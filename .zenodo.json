@@ -1,0 +1,28 @@
+{
+  "title": "Grantstamp: an open ownership registry and check protocol for AI agents",
+  "upload_type": "software",
+  "description": "Owners publish fingerprints and a per-use policy for their software and game builds, never the files. AI agents check the registry before they decompile, port, modify or redistribute a file, and get back the owner, the owner's policy for that use, a confidence band and a signed receipt.",
+  "creators": [
+    {
+      "name": "Das, Souvik"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": [
+    "AI agents",
+    "ownership",
+    "provenance",
+    "fingerprinting",
+    "MCP",
+    "licensing",
+    "registry"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://grantstamp.io",
+      "relation": "isDocumentedBy",
+      "resource_type": "other"
+    }
+  ],
+  "notes": "Client, CLI, MCP server, agent hook and website: Apache-2.0. Registry server (server/): AGPL-3.0-only. Protocol specification (spec/): CC BY 4.0."
+}
