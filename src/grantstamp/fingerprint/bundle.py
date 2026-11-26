@@ -1,0 +1,340 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""Build a layered identity bundle for a file, a directory or an archive.
+
+The bundle is what owners register and what agents send when they check. It
+holds only digests: SHA-256 per file, plus sampled 64-bit feature hashes per
+similarity layer. The content itself never leaves the machine.
+
+Layers per file:
+  sha256   exact identity (any change breaks it; zero false positives)
+  chunks   content-defined chunks (survives patches, edits, embedding)
+  strings  printable strings / code literals (survives recompiling, porting, decompiling)
+  symbols  identifier-like strings (API and symbol names; weaker evidence, stricter thresholds)
+  winnow   normalised code k-grams (survives reformatting and renaming in source)
+  dhash    perceptual image hash (survives re-encoding and resizing)
+  markers  embedded Grantstamp marker ids (owner-inserted, cheap, strippable)
+  manifest a signed grantstamp.json sidecar, if present
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import io
+import mmap
+import os
+import tarfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .. import __version__, brand
+from .. import manifest as manifest_mod
+from ..markers import find_markers
+from . import cdc, strings, winnow
+from .filetypes import detect
+from .image import HAVE_PIL, IMAGE_EXTENSIONS, dhash_path
+from .background import filter_layer
+from .sampling import subsample
+
+FORMAT = "grantstamp.bundle/1"
+REF_CAP = 262_144     # features kept per layer per file when registering
+QUERY_CAP = 65_536    # features sent per layer per file when checking
+WINNOW_MAX_BYTES = 8 * 1024 * 1024
+SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", ".idea", ".vs"}
+ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "dhash", "markers"})
+
+
+@dataclass
+class Options:
+    cap: int = QUERY_CAP
+    layers: frozenset[str] = ALL_LAYERS
+    max_files: int = 20_000
+    max_similarity_bytes: int = 512 * 1024 * 1024
+    archives: bool = True
+    max_archive_members: int = 10_000
+    max_member_bytes: int = 256 * 1024 * 1024
+    progress: Callable[[str], None] | None = None
+    exclude: tuple[str, ...] = ()
+    workers: int = 0  # 0 = auto (parallel for big folders), 1 = no parallelism
+    excluded: int = field(default=0)
+    skipped: int = field(default=0)
+    truncated: int = field(default=0)
+
+
+def _layer(hashes: list[int], cap: int) -> dict[str, Any] | None:
+    if not hashes:
+        return None
+    s, kept, n = subsample(hashes, cap)
+    return {"s": s, "n": n, "h": [f"{h:016x}" for h in kept]}
+
+
+def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts: Options) -> None:
+    """Fill similarity layers from a bytes-like object (bytes or mmap)."""
+    n = min(size, opts.max_similarity_bytes)
+    if n < size:
+        entry["truncated"] = True
+        opts.truncated += 1
+    view = data if n == size else memoryview(data)[:n]
+    is_code = kind == "code"
+    is_text = kind in ("code", "text")
+    if "strings" in opts.layers and kind != "image":
+        specific, symbols = strings.split(strings.extract(view, is_code=is_code, is_text=is_text))
+        lay = _layer(filter_layer("strings", strings.hashes(specific)), opts.cap)
+        if lay:
+            entry["strings"] = lay
+        lay = _layer(filter_layer("symbols", strings.hashes(symbols)), opts.cap)
+        if lay:
+            entry["symbols"] = lay
+    if "chunks" in opts.layers:
+        lay = _layer(filter_layer("chunks", cdc.chunk_hashes(data, n)), opts.cap)
+        if lay:
+            entry["chunks"] = lay
+    if "winnow" in opts.layers and is_text and n <= WINNOW_MAX_BYTES:
+        text = bytes(view).decode("latin-1")
+        lay = _layer(winnow.fingerprints(text), opts.cap)
+        if lay:
+            entry["winnow"] = lay
+    if "markers" in opts.layers:
+        found = find_markers(view)
+        if found:
+            entry["markers"] = found
+    if isinstance(view, memoryview):
+        view.release()
+
+
+def entry_from_bytes(data: bytes, rel: str, opts: Options | None = None) -> dict[str, Any]:
+    opts = opts or Options()
+    kind = detect(data[:65536], rel)
+    entry: dict[str, Any] = {"path": rel, "size": len(data), "kind": kind,
+                             "sha256": hashlib.sha256(data).hexdigest()}
+    if len(data) == 0:
+        return entry
+    _features(entry, data, len(data), kind, rel, opts)
+    if "dhash" in opts.layers and kind == "image" and HAVE_PIL:
+        try:
+            from PIL import Image  # type: ignore
+
+            with Image.open(io.BytesIO(data)) as im:
+                im = im.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+                px = list(im.getdata())
+            bits = 0
+            for y in range(8):
+                row = px[y * 9:(y + 1) * 9]
+                for x in range(8):
+                    bits = (bits << 1) | (1 if row[x] < row[x + 1] else 0)
+            entry["dhash"] = f"{bits:016x}"
+        except Exception:  # noqa: BLE001
+            pass
+    if Path(rel).name == brand.MANIFEST_FILENAME:
+        doc = manifest_mod.parse(data)
+        if doc:
+            entry["manifest"] = doc
+    return entry
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]:
+    """Fingerprint one file on disk. Archives also yield one entry per member."""
+    size = path.stat().st_size
+    with open(path, "rb") as fh:
+        head = fh.read(65536)
+    kind = detect(head, path.name)
+    entry: dict[str, Any] = {"path": rel, "size": size, "kind": kind, "sha256": _sha256_file(path)}
+    out = [entry]
+    if size == 0:
+        return out
+    if kind in ("zip", "tar") and opts.archives:
+        # the container gets exact identity and markers; members get every layer
+        out.extend(_archive_members(path, rel, kind, opts))
+        with open(path, "rb") as fh:
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                found = find_markers(mm) if "markers" in opts.layers else []
+            finally:
+                mm.close()
+        if found:
+            entry["markers"] = found
+        return out
+    with open(path, "rb") as fh:
+        mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            _features(entry, mm, size, kind, rel, opts)
+        finally:
+            try:
+                mm.close()
+            except BufferError:
+                pass
+    if "dhash" in opts.layers and (kind == "image" or path.suffix.lower() in IMAGE_EXTENSIONS):
+        d = dhash_path(path)
+        if d:
+            entry["dhash"] = d
+    if path.name == brand.MANIFEST_FILENAME and size < 1_000_000:
+        doc = manifest_mod.parse(path.read_bytes())
+        if doc:
+            entry["manifest"] = doc
+    return out
+
+
+def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        if kind == "zip":
+            with zipfile.ZipFile(path) as zf:
+                infos = [i for i in zf.infolist() if not i.is_dir()]
+                for info in infos[: opts.max_archive_members]:
+                    if info.file_size > opts.max_member_bytes:
+                        opts.skipped += 1
+                        continue
+                    data = zf.read(info)
+                    out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
+                opts.skipped += max(0, len(infos) - opts.max_archive_members)
+        else:
+            with tarfile.open(path) as tf:
+                count = 0
+                for member in tf:
+                    if not member.isfile():
+                        continue
+                    if count >= opts.max_archive_members or member.size > opts.max_member_bytes:
+                        opts.skipped += 1
+                        continue
+                    fh = tf.extractfile(member)
+                    if fh is None:
+                        continue
+                    out.append(entry_from_bytes(fh.read(), f"{rel}!/{member.name}", opts))
+                    count += 1
+    except (zipfile.BadZipFile, tarfile.TarError, OSError, RuntimeError):
+        pass
+    return out
+
+
+# Third-party runtime files that ship inside many builds. Registering them would
+# claim other people's work and make unrelated products "match". Skipped by
+# `grantstamp register` unless --no-default-excludes is given.
+DEFAULT_EXCLUDES = (
+    "vcruntime*.dll", "msvcp*.dll", "msvcr*.dll", "ucrtbase*.dll", "api-ms-win-*.dll", "concrt*.dll",
+    "d3dcompiler_*.dll", "dxcompiler.dll", "dxil.dll", "xinput*.dll", "vulkan-1.dll", "openal*.dll",
+    "steam_api*.dll", "steam_api*.so", "libsteam_api*", "eossdk-*.dll", "discord_game_sdk*", "galaxy*.dll",
+    "sdl2*.dll", "libsdl2*", "libcef*", "chrome_elf.dll", "icudtl.dat", "unityplayer.dll", "unitycrashhandler*",
+    "mono-2.0-*.dll", "monobleedingedge/*", "nvngx_*.dll", "amd_fidelityfx*.dll", "bink2*.dll", "oo2core_*.dll",
+    "libgcc_s*", "libstdc++*", "libwinpthread*", "qt5*.dll", "qt6*.dll", "libcrypto*", "libssl*", "zlib1.dll",
+)
+
+
+def _excluded(rel: str, patterns: tuple[str, ...]) -> bool:
+    low = rel.lower()
+    name = low.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(low, pat) or fnmatch.fnmatch(low, "*/" + pat)
+               for pat in patterns)
+
+
+def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]:
+    """Fingerprint a file or directory into a bundle dict."""
+    opts = opts or Options()
+    root = Path(path).expanduser()
+    if not root.exists():
+        raise FileNotFoundError(str(root))
+    files: list[dict[str, Any]] = []
+    if root.is_file():
+        files.extend(entry_from_file(root, root.name, opts))
+        kind = "file"
+    else:
+        kind = "directory"
+        todo: list[tuple[Path, str]] = []
+        total = 0
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            for fname in sorted(filenames):
+                p = Path(dirpath) / fname
+                if p.is_symlink() or not p.is_file():
+                    continue
+                if len(todo) >= opts.max_files:
+                    opts.skipped += 1
+                    continue
+                rel = p.relative_to(root).as_posix()
+                if opts.exclude and _excluded(rel, opts.exclude):
+                    opts.excluded += 1
+                    continue
+                todo.append((p, rel))
+                total += p.stat().st_size
+        workers = opts.workers or (min(8, os.cpu_count() or 1) if (len(todo) > 16 and total > 64 << 20) else 1)
+        if workers > 1:
+            files.extend(_parallel(todo, opts, workers))
+        else:
+            for p, rel in todo:
+                if opts.progress:
+                    opts.progress(rel)
+                files.extend(entry_from_file(p, rel, opts))
+    files.sort(key=lambda e: e["path"])
+    return {
+        "format": FORMAT,
+        "generator": f"grantstamp-py/{__version__}",
+        "root": root.name,
+        "kind": kind,
+        "files": files,
+        "stats": {
+            "files": len(files),
+            "bytes": sum(e["size"] for e in files if "!/" not in e["path"]),
+            "skipped": opts.skipped,
+            "truncated": opts.truncated,
+            "excluded": opts.excluded,
+        },
+    }
+
+
+def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
+    path, rel, cfg = args
+    o = Options(**cfg)
+    entries = entry_from_file(Path(path), rel, o)
+    return entries, o.skipped, o.truncated
+
+
+def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list[dict[str, Any]]:
+    from concurrent.futures import ProcessPoolExecutor
+
+    cfg = {"cap": opts.cap, "layers": opts.layers, "max_similarity_bytes": opts.max_similarity_bytes,
+           "archives": opts.archives, "max_archive_members": opts.max_archive_members,
+           "max_member_bytes": opts.max_member_bytes}
+    out: list[dict[str, Any]] = []
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        for (p, rel), (entries, skipped, truncated) in zip(
+                todo, pool.map(_work, [(str(p), rel, cfg) for p, rel in todo], chunksize=4)):
+            if opts.progress:
+                opts.progress(rel)
+            out.extend(entries)
+            opts.skipped += skipped
+            opts.truncated += truncated
+    return out
+
+
+def summarize(bundle: dict[str, Any]) -> dict[str, Any]:
+    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "dhash": 0, "markers": 0}
+    for e in bundle["files"]:
+        for k in ("chunks", "strings", "symbols", "winnow"):
+            if k in e:
+                layers[k] += len(e[k]["h"])
+        if "dhash" in e:
+            layers["dhash"] += 1
+        layers["markers"] += len(e.get("markers", []))
+    return {"files": len(bundle["files"]), "bytes": bundle["stats"]["bytes"], "features": layers}
+
+
+def strip_for_query(bundle: dict[str, Any]) -> dict[str, Any]:
+    """A copy without manifests' bulky fields; manifests are sent as hints instead."""
+    out = dict(bundle)
+    out["files"] = []
+    for e in bundle["files"]:
+        e2 = {k: v for k, v in e.items() if k != "manifest"}
+        if "manifest" in e:
+            e2["manifest_hint"] = {"stamp": e["manifest"].get("stamp"), "owner": e["manifest"].get("owner")}
+        out["files"].append(e2)
+    return out

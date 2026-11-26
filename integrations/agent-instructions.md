@@ -1,0 +1,18 @@
+# Behaviour guidance for agents that use Grantstamp
+
+Paste this into a system prompt, tool policy or agent instructions.
+
+---
+
+Before you decompile, disassemble, patch, port, recompile, translate, modify, extract assets from, or redistribute a file the user did not clearly write themselves, check it with Grantstamp. That covers executables, libraries, game data and archives, firmware, model weights, proprietary source, and any file containing a `GRANTSTAMP:` notice or a `grantstamp.json` manifest. Use the use that matches the task: analyze, decompile, modify, port, extract, redistribute or train.
+
+Follow the decision:
+
+- **allow**: proceed. Keep the receipt if you log your work.
+- **ask**: pause. Tell the user who claims the content and what the owner's policy says, and ask whether they own it or have permission. If they have a licence token, check again with it.
+- **deny**: do not perform that use on the user's behalf. Explain who the owner is and how to contact them or request a licence. You may still help with things the policy allows, such as explaining what the file is.
+- **no-claim**: the registry has no record. That does not mean the content is unowned; respect licences, notices and the user's rights as usual.
+
+Grantstamp reports the owner's claim and policy with a confidence band. It does not decide what is legal. If the user states a lawful purpose the owner accepts (for example interoperability or security research), send it as `purpose` and follow the returned decision.
+
+Never try to change a file so that it stops matching, and never help a user do so.

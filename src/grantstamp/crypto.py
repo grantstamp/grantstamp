@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""Ed25519 keys, JWKs, RFC 7638 thumbprints and compact JWS (EdDSA).
+
+Everything signed in Grantstamp (owner requests, licensee tokens, manifests,
+registry receipts, transparency-log heads) uses these primitives.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+from .util import b64url, b64url_decode, canonical_json, sha256_hex
+
+
+class SignatureError(Exception):
+    """Raised when a signature or token fails verification."""
+
+
+# ---------------------------------------------------------------- keys
+
+def generate_key() -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.generate()
+
+
+def private_key_to_pem(key: Ed25519PrivateKey) -> bytes:
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+
+def private_key_from_pem(pem: bytes | str) -> Ed25519PrivateKey:
+    if isinstance(pem, str):
+        pem = pem.encode("ascii")
+    key = serialization.load_pem_private_key(pem, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("not an Ed25519 private key")
+    return key
+
+
+def save_private_key(key: Ed25519PrivateKey, path: str | Path) -> Path:
+    path = Path(path).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = private_key_to_pem(key)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    return path
+
+
+def load_private_key(path: str | Path) -> Ed25519PrivateKey:
+    return private_key_from_pem(Path(path).expanduser().read_bytes())
+
+
+def public_jwk(key: Ed25519PrivateKey | Ed25519PublicKey) -> dict[str, str]:
+    pub = key.public_key() if isinstance(key, Ed25519PrivateKey) else key
+    raw = pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return {"kty": "OKP", "crv": "Ed25519", "x": b64url(raw)}
+
+
+def jwk_to_public_key(jwk: dict[str, Any]) -> Ed25519PublicKey:
+    if jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519" or not isinstance(jwk.get("x"), str):
+        raise ValueError("only Ed25519 OKP JWKs are supported")
+    raw = b64url_decode(jwk["x"])
+    if len(raw) != 32:
+        raise ValueError("bad Ed25519 public key length")
+    return Ed25519PublicKey.from_public_bytes(raw)
+
+
+def thumbprint(jwk_or_key: dict[str, Any] | Ed25519PrivateKey | Ed25519PublicKey) -> str:
+    """RFC 7638 JWK thumbprint (SHA-256, base64url). Used as the key id everywhere."""
+    jwk = jwk_or_key if isinstance(jwk_or_key, dict) else public_jwk(jwk_or_key)
+    required = {"crv": jwk["crv"], "kty": jwk["kty"], "x": jwk["x"]}
+    data = json.dumps(required, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    import hashlib
+
+    return b64url(hashlib.sha256(data).digest())
+
+
+# ---------------------------------------------------------------- raw sign/verify
+
+def sign_bytes(key: Ed25519PrivateKey, data: bytes) -> bytes:
+    return key.sign(data)
+
+
+def verify_bytes(pub: Ed25519PublicKey, signature: bytes, data: bytes) -> bool:
+    try:
+        pub.verify(signature, data)
+        return True
+    except InvalidSignature:
+        return False
+
+
+# ---------------------------------------------------------------- compact JWS
+
+def jws_sign(payload: dict[str, Any], key: Ed25519PrivateKey, *, typ: str, kid: str | None = None) -> str:
+    header = {"alg": "EdDSA", "typ": typ, "kid": kid or thumbprint(key)}
+    signing_input = b64url(canonical_json(header)) + "." + b64url(canonical_json(payload))
+    sig = key.sign(signing_input.encode("ascii"))
+    return signing_input + "." + b64url(sig)
+
+
+def jws_decode_unverified(token: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    try:
+        h, p, _s = token.split(".")
+        return json.loads(b64url_decode(h)), json.loads(b64url_decode(p))
+    except Exception as exc:  # noqa: BLE001
+        raise SignatureError(f"malformed token: {exc}") from exc
+
+
+def jws_verify(
+    token: str,
+    resolve_key: Callable[[str], Ed25519PublicKey | None],
+    *,
+    typ: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Verify a compact JWS. ``resolve_key(kid)`` returns the public key or None."""
+    try:
+        h_b64, p_b64, s_b64 = token.split(".")
+    except ValueError as exc:
+        raise SignatureError("token must have three parts") from exc
+    try:
+        header = json.loads(b64url_decode(h_b64))
+        payload = json.loads(b64url_decode(p_b64))
+        sig = b64url_decode(s_b64)
+    except Exception as exc:  # noqa: BLE001
+        raise SignatureError(f"malformed token: {exc}") from exc
+    if header.get("alg") != "EdDSA":
+        raise SignatureError("unsupported alg")
+    if typ is not None and header.get("typ") != typ:
+        raise SignatureError(f"unexpected token type {header.get('typ')!r}")
+    kid = header.get("kid")
+    if not isinstance(kid, str):
+        raise SignatureError("missing kid")
+    pub = resolve_key(kid)
+    if pub is None:
+        raise SignatureError("unknown signing key")
+    if not verify_bytes(pub, sig, f"{h_b64}.{p_b64}".encode("ascii")):
+        raise SignatureError("bad signature")
+    return header, payload
+
+
+def key_fingerprint_text(jwk: dict[str, Any]) -> str:
+    """Short human-readable fingerprint for display (first 16 hex of sha256 of x)."""
+    return sha256_hex(jwk["x"].encode("ascii"))[:16]

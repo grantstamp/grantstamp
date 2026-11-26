@@ -1,0 +1,21 @@
+# Single-server deployment with automatic HTTPS (Caddy). Edit Caddyfile and .env first.
+services:
+  registry:
+    build: .
+    restart: unless-stopped
+    environment:
+      GRANTSTAMP_PUBLIC_URL: ${GRANTSTAMP_PUBLIC_URL:-https://registry.grantstamp.org}
+      GRANTSTAMP_DB: ${GRANTSTAMP_DB:-sqlite:////data/grantstamp.db}
+    volumes:
+      - registry-data:/data
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [registry]
+volumes:
+  registry-data:
+  caddy-data:

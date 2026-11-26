@@ -1,0 +1,23 @@
+Grantstamp
+Copyright 2026 The Grantstamp Authors
+
+This product includes software developed by the Grantstamp project
+(https://grantstamp.org).
+
+Licensing is by directory:
+- server/ (the registry server, Python package grantstamp-server) is
+  licensed under the GNU Affero General Public License, version 3 only
+  (AGPL-3.0-only). See server/LICENSE.
+- spec/ (the protocol specification text) is licensed under the Creative
+  Commons Attribution 4.0 International licence (CC BY 4.0).
+- Everything else, including the client library, command-line tool, MCP
+  server, agent hook and website (Python package grantstamp), is licensed
+  under the Apache License, Version 2.0. See LICENSE.
+
+"Grantstamp", the Grantstamp seal and "Agents ask first" are trademarks of
+the project owner. See TRADEMARK.md. None of the licences above grants
+trademark rights.
+
+Bundled fonts (src/grantstamp/site/assets/fonts) are licensed under the
+SIL Open Font License 1.1: Public Sans (The Public Sans Project Authors)
+and Libre Caslon Text (Pablo Impallari). License texts are included there.

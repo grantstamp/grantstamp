@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|MultiEdit|Write|Bash",
+        "hooks": [
+          { "type": "command", "command": "grantstamp-hook", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}

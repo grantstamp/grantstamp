@@ -1,0 +1,228 @@
+import json
+import os
+
+import pytest
+
+from conftest import make_client
+from grantstamp.client import RegistryError
+from grantstamp.crypto import generate_key
+from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
+from grantstamp.tokens import issue_license
+
+
+def register_game(owner, builds, title="Starfall Courier"):
+    b = fingerprint(builds["release"], Options(cap=REF_CAP))
+    return owner["client"].register(b, title=title, version="0.9.4",
+                                    policy={"preset": "standard", "contact": "legal@starfall.example"})
+
+
+def test_owner_domain_verification(registry, owner):
+    pub = make_client(registry).owner(owner["id"])
+    assert pub["verified"] and pub["verified_domains"] == ["starfall.example"]
+
+
+def test_check_bands_for_recompiled_builds(registry, owner, builds):
+    stamp = register_game(owner, builds)["stamp"]
+    anon = make_client(registry)
+    exact = anon.check(fingerprint(builds["release"]), use="port")
+    assert exact["verdict"]["band"] == "exact" and exact["verdict"]["decision"] == "deny"
+    assert exact["verdict"]["stamp"] == stamp["id"]
+    assert exact["matches"][0]["owner"]["verified"]
+    assert "evidence" not in exact["matches"][0]  # anonymous callers get coarse answers
+    for name in ("stripped", "debug_O0", "size_Os") + (("clang_O3",) if "clang_O3" in builds else ()):
+        res = anon.check(fingerprint(builds[name]), use="port")
+        assert res["verdict"]["band"] in ("high", "exact"), (name, res["verdict"])
+        assert res["verdict"]["decision"] == "deny"
+
+
+def test_unrelated_binaries_do_not_match(registry, owner, builds):
+    register_game(owner, builds)
+    anon = make_client(registry)
+    for p in ("/bin/ls", "/usr/bin/env", "/usr/bin/python3"):
+        if os.path.exists(p):
+            res = anon.check(fingerprint(os.path.realpath(p)), use="analyze")
+            assert res["verdict"]["band"] == "none", (p, res["verdict"])
+
+
+def test_policy_allows_analyze_and_purpose(registry, owner, builds):
+    register_game(owner, builds)
+    anon = make_client(registry)
+    q = fingerprint(builds["release"])
+    assert anon.check(q, use="analyze")["verdict"]["decision"] == "allow"
+    res = anon.check(q, use="decompile", purpose="security-research")
+    assert res["verdict"]["decision"] == "allow" and res["matches"][0]["decision"]["via"] == "purpose"
+
+
+def test_license_token_unblocks(registry, owner, builds):
+    sid = register_game(owner, builds)["stamp"]["id"]
+    tok = issue_license(owner["key"], owner_id=owner["id"], subject="PortCo", stamps=[sid], uses=["port"])
+    anon = make_client(registry)
+    res = anon.check(fingerprint(builds["stripped"]), use="port", license_tokens=[tok])
+    assert res["verdict"]["decision"] == "allow"
+    assert res["matches"][0]["decision"]["via"] == "license"
+    # a token signed by someone else does not count
+    forged = issue_license(generate_key(), owner_id=owner["id"], subject="Pirate", stamps=[sid], uses=["port"])
+    res = anon.check(fingerprint(builds["stripped"]), use="port", license_tokens=[forged])
+    assert res["verdict"]["decision"] == "deny"
+    # revocation
+    jti = __import__("grantstamp.tokens", fromlist=["peek"]).peek(tok)["jti"]
+    owner["client"].revoke(jti)
+    res = anon.check(fingerprint(builds["stripped"]), use="port", license_tokens=[tok])
+    assert res["verdict"]["decision"] == "deny"
+
+
+def test_owner_checking_own_content_is_allowed(registry, owner, builds):
+    register_game(owner, builds)
+    res = owner["client"].check(fingerprint(builds["release"]), use="port")
+    assert res["verdict"]["decision"] == "allow" and res["matches"][0]["decision"]["via"] == "owner"
+    assert "evidence" in res["matches"][0]
+
+
+def test_conflicting_claim_is_flagged(registry, owner, builds):
+    register_game(owner, builds)
+    squatter = make_client(registry, generate_key())
+    squatter.create_owner("Totally Real Studio")
+    res = squatter.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="My Game")
+    assert res["conflicts"] and res["stamp"]["status"] == "conflict"
+    alerts = owner["client"].alerts()["alerts"]
+    assert any(a["kind"] == "conflict" for a in alerts)
+    # the verified, earlier owner still comes first
+    top = make_client(registry).check(fingerprint(builds["release"]), use="port")["matches"][0]
+    assert top["owner"]["name"] == "Starfall Studio"
+
+
+def test_alerts_and_probing(registry, owner, builds):
+    sid = register_game(owner, builds)["stamp"]["id"]
+    agent = make_client(registry, generate_key())
+    agent.create_agent("Prober")
+    full = fingerprint(builds["release"])
+    agent.check(full, use="port")
+    # near-miss probing: send a heavily reduced string set five times
+    e = full["files"][0]
+    hs = e["strings"]["h"]
+    for i in range(6):
+        noise = [os.urandom(8).hex() for _ in range(60)]
+        mixed = sorted(set(hs[i:i + 15] + noise))
+        weak = {**full, "files": [{**e, "sha256": f"{i:064x}", "chunks": None,
+                                   "strings": {"s": 0, "n": len(mixed), "h": mixed}}]}
+        res = agent.check(weak, use="port")
+        assert res["verdict"]["band"] in ("low", "medium"), res["verdict"]
+    kinds = {a["kind"] for a in owner["client"].alerts()["alerts"]}
+    assert "match" in kinds and "probing" in kinds, kinds
+    assert sid
+
+
+def test_markers_and_manifest_claims(registry, owner, builds, tmp_path):
+    from grantstamp import manifest
+
+    sid = register_game(owner, builds)["stamp"]["id"]
+    blob = b"random content " + f"GRANTSTAMP:1:{sid}".encode() + os.urandom(2000)
+    res = make_client(registry).check({"files": [entry_from_bytes(blob, "x.bin")]}, use="modify")
+    assert res["verdict"]["band"] == "medium" and res["verdict"]["stamp"] == sid
+    d = tmp_path / "dist"
+    d.mkdir()
+    (d / "readme.txt").write_text("hello there, this is a small distribution\n")
+    doc = manifest.build(owner["key"], stamp_id=sid, owner_id=owner["id"], owner_name="Starfall Studio",
+                         registry="http://testserver", title="Starfall Courier")
+    manifest.write(doc, d)
+    from grantstamp.fingerprint.bundle import strip_for_query
+
+    res = make_client(registry).check(strip_for_query(fingerprint(d)), use="modify")
+    assert res["verdict"]["stamp"] == sid
+
+
+def test_signature_required_and_tamper_rejected(registry, owner, builds):
+    anon = make_client(registry)
+    with pytest.raises(RegistryError) as ei:
+        anon._request("POST", "/v1/stamps", {"title": "x", "bundle": {"files": []}}, sign=False)
+    assert ei.value.status == 401
+    from grantstamp.httpsig import sign_request
+
+    body = json.dumps({"title": "x", "bundle": {"files": []}}).encode()
+    h = sign_request("POST", "http://testserver/v1/stamps", body, owner["key"])
+    tampered = body.replace(b'"x"', b'"y"')
+    r = registry["http"].post("/v1/stamps", content=tampered, headers={**h, "content-type": "application/json"})
+    assert r.status_code == 401
+
+
+def test_transparency_log_verifies(registry, owner, builds):
+    register_game(owner, builds)
+    res = make_client(registry).verify_log()
+    assert res["ok"] and res["entries"] >= 3
+
+
+def test_range_lookup(registry, owner, builds):
+    register_game(owner, builds)
+    sha = fingerprint(builds["release"])["files"][0]["sha256"]
+    anon = make_client(registry)
+    assert anon.exact_range(sha)
+    assert not anon.exact_range("0" * 64)
+
+
+def test_rate_limit_and_proof_of_work(registry, owner, builds):
+    registry["settings"].limits["anonymous"] = 2
+    app = registry["app"]
+    # rebuild limiter-sensitive client: exhaust bucket then rely on PoW retry
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from fastapi.testclient import TestClient
+
+    s = Settings(db_url=registry["settings"].db_url, public_url="http://testserver", dev=True, pow_bits=12)
+    s.limits["anonymous"] = 2
+    http = TestClient(create_app(s))
+    from grantstamp.client import Client
+
+    q = {"files": [entry_from_bytes(b"some content for a rate limit test, long enough" * 10, "a.txt")]}
+    no_pow = Client("http://testserver", None, http=http, solve_pow=False)
+    no_pow.check(q)
+    no_pow.check(q)
+    with pytest.raises(RegistryError) as ei:
+        no_pow.check(q)
+    assert ei.value.status == 429
+    with_pow = Client("http://testserver", None, http=http, solve_pow=True)
+    assert with_pow.check(q)["verdict"]["decision"] == "no-claim"
+    assert app
+
+
+def test_disputes_and_stamp_page(registry, owner, builds):
+    sid = register_game(owner, builds)["stamp"]["id"]
+    anon = make_client(registry)
+    res = anon.dispute(sid, "Someone", "someone@example.com", "I think this is mine", ["https://example.com/proof"])
+    assert res["status"] == "open"
+    page = registry["http"].get(f"/s/{sid}")
+    assert page.status_code == 200 and "Starfall Courier" in page.text and "Verified owner" in page.text
+    assert registry["http"].get("/s/notanid").status_code == 404
+    assert any(a["kind"] == "dispute" for a in owner["client"].alerts()["alerts"])
+
+
+def test_webhook_delivery(registry, owner, builds, monkeypatch):
+    sent = []
+    import grantstamp_server.app as appmod
+
+    monkeypatch.setattr(appmod, "post_webhook", lambda url, payload, headers, dev=False: sent.append(
+        (url, payload, headers)) or True)
+    owner["client"].set_webhook(owner["id"], "https://hooks.slack.example/T000", "slack")
+    register_game(owner, builds)
+    make_client(registry).check(fingerprint(builds["release"]), use="port")
+    assert sent and "text" in sent[0][1] and "Grantstamp-Signature" in sent[0][2]
+
+
+def test_large_upload_is_split(registry, owner):
+    files = [entry_from_bytes(os.urandom(64) + f"file number {i} with words".encode(), f"f{i}.bin")
+             for i in range(2500)]
+    res = owner["client"].register({"files": files}, title="Many files")
+    assert res["stored"]["files"] == 2500 and res["stamp"]["files"] == 2500
+
+
+def test_stats_count_checks(registry, owner, builds):
+    register_game(owner, builds)
+    anon = make_client(registry)
+    anon.check(fingerprint(builds["release"]), use="analyze")
+    anon.check({"files": [entry_from_bytes(b"unrelated content for stats test, long enough", "x.txt")]})
+    st = anon.stats()
+    assert st["checks_7d"] == 2 and st["matched_checks_7d"] == 1 and st["stamps"] == 1
+
+
+def test_site_pages_served(registry):
+    for path in ("/", "/check", "/spec", "/assets/style.css", "/.well-known/grantstamp", "/v1/stats"):
+        assert registry["http"].get(path).status_code == 200, path

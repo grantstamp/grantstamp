@@ -1,0 +1,26 @@
+# Posts a short registry-stats update every Monday (uses the same secrets as announce.yml).
+name: weekly-stats
+on:
+  schedule:
+    - cron: "41 15 * * 1"
+  workflow_dispatch:
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install httpx
+      - name: Build text from live stats
+        run: |
+          S=$(curl -fsS "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.org' }}/v1/stats")
+          OWN=$(echo "$S" | jq .verified_owners); STAMPS=$(echo "$S" | jq .stamps); AG=$(echo "$S" | jq .agents); CK=$(echo "$S" | jq .checks_7d)
+          echo "TEXT=Grantstamp this week: $OWN verified owners, $STAMPS registered stamps, $AG agents, $CK ownership checks in 7 days. Register your build or add the MCP server: https://grantstamp.org" >> "$GITHUB_ENV"
+      - run: python scripts/announce.py
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+          MASTODON_INSTANCE: ${{ secrets.MASTODON_INSTANCE }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}

@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026 The Grantstamp Authors
+"""In-memory token buckets per principal, with proof-of-work credit for anonymous callers."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+
+
+@dataclass
+class Bucket:
+    tokens: float
+    updated: float
+
+
+class RateLimiter:
+    def __init__(self, limits_per_minute: dict[str, int]):
+        self.limits = limits_per_minute
+        self._buckets: dict[str, Bucket] = {}
+        self._used_pow: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def _bucket(self, key: str, cls: str) -> Bucket:
+        cap = float(self.limits.get(cls, 30))
+        b = self._buckets.get(key)
+        t = time.monotonic()
+        if b is None:
+            b = Bucket(tokens=cap, updated=t)
+            self._buckets[key] = b
+        else:
+            refilled = min(cap, b.tokens + (t - b.updated) * cap / 60.0)
+            b.tokens = max(b.tokens, refilled)  # proof-of-work credit may exceed the cap
+            b.updated = t
+        return b
+
+    def allow(self, key: str, cls: str, cost: float = 1.0) -> tuple[bool, int]:
+        with self._lock:
+            if len(self._buckets) > 100_000:
+                self._buckets.clear()
+            b = self._bucket(key, cls)
+            if b.tokens >= cost:
+                b.tokens -= cost
+                return True, int(b.tokens)
+            return False, int(b.tokens)
+
+    def credit(self, key: str, cls: str, amount: float, challenge_id: str) -> bool:
+        """Add tokens once per solved challenge. Returns False if the challenge was used."""
+        with self._lock:
+            now = time.monotonic()
+            if len(self._used_pow) > 100_000:
+                self._used_pow = {k: v for k, v in self._used_pow.items() if now - v < 600}
+            if challenge_id in self._used_pow:
+                return False
+            self._used_pow[challenge_id] = now
+            b = self._bucket(key, cls)
+            b.tokens += amount
+            return True

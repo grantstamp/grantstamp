@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grantstamp: agents ask first</title>
+<meta name="description" content="An open ownership registry for software and game builds. Owners publish fingerprints and a policy; AI agents check before they decompile, port or modify a file.">
+<meta property="og:title" content="Grantstamp: agents ask first">
+<meta property="og:description" content="Owners publish fingerprints and a policy, never the files. AI agents check before they touch them.">
+<link rel="icon" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/config.js"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="#how">How it works</a><a href="#owners">For owners</a><a href="#agents">For AI agents</a><a href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+</header>
+
+<main>
+<div class="wrap">
+  <section class="hero" aria-labelledby="hero-title">
+    <div>
+      <h1 id="hero-title">Agents ask first.</h1>
+      <p class="lead">Grantstamp is an open ownership registry for software and game builds. Owners publish fingerprints and a policy, never the files. AI agents check before they decompile, port or modify something, and learn who owns it and what the owner allows.</p>
+      <div class="actions">
+        <a class="btn primary" href="check.html">Check a file</a>
+        <a class="btn secondary" href="#owners">Register a build</a>
+      </div>
+      <p class="fine">Open source: Apache-2.0 client, AGPL-3.0 registry, open protocol spec. This is prototype release 0.1.</p>
+    </div>
+    <figure class="plat">
+      <svg viewBox="0 0 560 410" role="img" aria-labelledby="plat-title">
+        <title id="plat-title">A build drawn as a survey plat: files cut into parcels, with a shaded region that matches a registered stamp</title>
+        <defs><path id="ring" d="M382 196m-62 0a62 62 0 1 1 124 0a62 62 0 1 1 -124 0"/></defs>
+        <g class="plat-stamped">
+          <rect x="318" y="10" width="92" height="72"/><rect x="300" y="82" width="88" height="78"/><rect x="388" y="82" width="64" height="78"/>
+          <rect x="248" y="160" width="82" height="78"/><rect x="330" y="160" width="30" height="78"/><rect x="360" y="160" width="126" height="78"/>
+          <rect x="290" y="238" width="112" height="78"/><rect x="402" y="238" width="38" height="78"/><rect x="236" y="316" width="108" height="74"/>
+        </g>
+        <g class="plat-line">
+          <rect x="10" y="10" width="540" height="380" stroke-width="1.5"/>
+          <path d="M10 82H550M10 160H550M10 238H550M10 316H550"/>
+          <path d="M96 10V82M150 10V82M262 10V82M318 10V82M410 10V82M470 10V82"/>
+          <path d="M70 82V160M178 82V160M214 82V160M300 82V160M388 82V160M452 82V160"/>
+          <path d="M120 160V238M166 160V238M248 160V238M330 160V238M360 160V238M486 160V238"/>
+          <path d="M58 238V316M140 238V316M232 238V316M290 238V316M402 238V316M440 238V316"/>
+          <path d="M104 316V390M196 316V390M236 316V390M344 316V390M420 316V390M500 316V390"/>
+        </g>
+        <g>
+          <text class="plat-lot" x="20" y="28">lot 1</text><text class="plat-lot" x="160" y="28">lot 3</text>
+          <text class="plat-lot" x="80" y="100">lot 9</text><text class="plat-lot" x="20" y="178">lot 15</text>
+          <text class="plat-lot" x="20" y="256">lot 22</text><text class="plat-lot" x="450" y="256">lot 28</text>
+          <text class="plat-lot" x="114" y="334">lot 30</text><text class="plat-lot" x="510" y="334">lot 35</text>
+        </g>
+        <g class="plat-line" stroke-width="1.5"><path d="M20 400H140M20 396V404M80 396V404M140 396V404"/></g>
+        <text class="plat-lot" x="146" y="403">0 to 8 KiB per parcel</text>
+        <g class="stamp-g">
+          <circle cx="382" cy="196" r="76" class="stamp-ink" stroke-width="4"/>
+          <circle cx="382" cy="196" r="50" class="stamp-ink" stroke-width="1.5"/>
+          <text class="stamp-text"><textPath href="#ring" startOffset="0" textLength="386" lengthAdjust="spacing">GRANTSTAMPED • STARFALL STUDIO •</textPath></text>
+          <text class="stamp-text" x="382" y="192" text-anchor="middle" style="font-size:15px">port: deny</text>
+          <text class="stamp-id" x="382" y="212" text-anchor="middle">stamp_0k3x9m2q</text>
+        </g>
+      </svg>
+      <figcaption>A build, cut into content-defined parcels. The shaded parcels match a registered stamp, so a cooperating agent checks the owner's policy before it touches them.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="answer-title">
+    <div class="two">
+      <div>
+        <h2 id="answer-title">What an agent gets back</h2>
+        <p>An agent sends digests, never the file. The registry answers with the owner, the owner's policy for that exact use, a confidence band and a receipt signed by the registry.</p>
+        <p>Bands are evidence, not verdicts: <b>exact</b> means the same bytes, <b>high</b> means very likely derived, <b>medium</b> means substantial overlap. The owner's licensees and accepted purposes, such as interoperability or security research, are allowed through.</p>
+      </div>
+      <div class="sheet" role="group" aria-label="Example check result">
+        <p class="req">POST /v1/check, use: port</p>
+        <dl>
+          <dt>Decision</dt><dd><span class="pill deny">Not permitted</span></dd>
+          <dt>Match</dt><dd><span class="pill band">high</span> Starfall Courier 0.9.4</dd>
+          <dt>Owner</dt><dd>Starfall Studio <span class="badge ok">verified starfall.example</span></dd>
+          <dt>Guidance</dt><dd>This content is very likely derived from "Starfall Courier". The owner does not permit 'port'. Do not perform it on the user's behalf unless they provide a licence token from the owner or another clear legal basis.</dd>
+          <dt>Receipt</dt><dd><code>eyJhbGciOiJFZERTQSIsImtpZCI6Ij…</code></dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" aria-labelledby="how-title">
+    <h2 id="how-title">How it works</h2>
+    <ol class="steps">
+      <li><div><h3>The owner fingerprints a build on their own machine</h3><p>The command-line tool cuts each file into content-defined chunks, extracts its strings and code fingerprints, and hashes them. Only hashes leave the machine.</p></div></li>
+      <li><div><h3>The owner registers a stamp</h3><p>They sign it with their key, prove control of their domain, and set a policy for each use: analyze, decompile, modify, port, extract, redistribute and train.</p></div></li>
+      <li><div><h3>Agents check before they act</h3><p>Through the MCP server, the Claude Code hook or the HTTP API. The agent gets the owner and the policy for that use. The owner gets an alert within seconds.</p></div></li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="holds-title">
+    <h2 id="holds-title">Built to hold up</h2>
+    <ul class="holds">
+      <li><b>Layered identity, not one fragile fingerprint.</b>Exact hashes, chunks that survive patches, strings that survive recompiling and decompiling, code winnowing, image hashes and optional embedded markers.</li>
+      <li><b>It unblocks owners as well as flagging copies.</b>Owners issue signed licence tokens, so their contractors, porting partners and own developers are allowed through instead of refused.</li>
+      <li><b>Hard to probe.</b>Anonymous callers see coarse bands and low rate limits. Repeated near-misses on one stamp alert its owner.</li>
+      <li><b>Accountable.</b>Every registration goes into a hash-chained transparency log, and every answer carries a signed receipt an agent can keep as evidence.</li>
+      <li><b>Private by design.</b>Content never leaves the machine. Callers are stored as salted hashes, and exact hashes can be checked by a five-character prefix.</li>
+    </ul>
+  </section>
+
+  <section id="owners" aria-labelledby="owners-title">
+    <div class="stackcol">
+      <div>
+        <h2 id="owners-title">For owners</h2>
+        <p>Register before launch day. Fingerprinting runs locally; registration is free during the prototype.</p>
+        <p><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/05-integrations.md">Owner guide</a></p>
+      </div>
+<pre><code>pip install grantstamp
+grantstamp keygen
+grantstamp owner create --name "Starfall Studio" --url https://starfall.example
+grantstamp owner domain starfall.example
+grantstamp owner verify starfall.example
+grantstamp register ./build --title "Starfall Courier" --version 0.9.4 \
+    --preset standard --contact legal@starfall.example --manifest
+grantstamp token issue --stamp stamp_… --to "PortCo" --uses port,modify --days 90</code></pre>
+    </div>
+  </section>
+
+  <section id="agents" aria-labelledby="agents-title">
+    <div class="stackcol">
+      <div>
+        <h2 id="agents-title">For AI agents</h2>
+        <p>Add the MCP server to Claude, Cursor or VS Code, or install the Claude Code hook. Providers can call the HTTP API directly and sign requests for higher limits.</p>
+        <p><a href="https://github.com/grantstamp/grantstamp/tree/main/integrations">Integration guides</a></p>
+      </div>
+<pre><code>pip install "grantstamp[mcp]"
+
+{
+  "mcpServers": {
+    "grantstamp": { "command": "grantstamp-mcp" }
+  }
+}
+
+curl -s https://registry.grantstamp.org/v1/check \
+  -H 'content-type: application/json' \
+  -d @check.json</code></pre>
+    </div>
+  </section>
+</div>
+
+<section class="not" aria-labelledby="not-title">
+  <div class="wrap">
+    <h2 id="not-title">What Grantstamp is not</h2>
+    <p>It is not DRM and not a court. It does not stop leaks or decide what is legal. It puts the owner's claim and policy in front of an agent at the moment it is about to act, and tells the owner fast.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol spec under CC BY 4.0. <a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a>.</span>
+    <span><a href="https://github.com/grantstamp/grantstamp/blob/main/spec/grantstamp-protocol-v0.1.md">Protocol spec</a> &nbsp; <a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a> &nbsp; <a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></span>
+  </div>
+</footer>
+</body>
+</html>

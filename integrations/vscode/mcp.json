@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "grantstamp": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["grantstamp", "mcp"],
+      "env": { "GRANTSTAMP_REGISTRY": "https://registry.grantstamp.org" }
+    }
+  }
+}

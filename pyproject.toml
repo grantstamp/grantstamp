@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "grantstamp"
+version = "0.1.0"
+description = "Open ownership registry and check protocol for AI agents: owners publish fingerprints and policies, agents check before they touch a file."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "Grantstamp contributors" }]
+keywords = ["ai-agents", "mcp", "provenance", "ownership", "fingerprinting", "licensing", "copyright", "registry"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+  "Topic :: Software Development :: Libraries",
+]
+dependencies = [
+  "cryptography>=42",
+  "httpx>=0.27",
+  "numpy>=1.24",
+  "mcp>=1.2",
+]
+
+[project.optional-dependencies]
+# The registry server is a separate package under AGPL-3.0: pip install grantstamp-server.
+# This package (Apache-2.0) never depends on it.
+mcp = []  # kept for compatibility: the MCP SDK is a core dependency
+images = ["Pillow>=10"]
+all = ["Pillow>=10"]
+dev = ["pytest>=8", "Pillow>=10"]
+
+[project.urls]
+Homepage = "https://grantstamp.org"
+Documentation = "https://github.com/grantstamp/grantstamp/tree/main/docs"
+Source = "https://github.com/grantstamp/grantstamp"
+Issues = "https://github.com/grantstamp/grantstamp/issues"
+
+[project.scripts]
+grantstamp = "grantstamp.cli:main"
+grantstamp-hook = "grantstamp.hook:main"
+grantstamp-mcp = "grantstamp.mcp_server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/grantstamp"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/grantstamp", "/README.md", "/LICENSE", "/NOTICE", "/spec", "/docs", "/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

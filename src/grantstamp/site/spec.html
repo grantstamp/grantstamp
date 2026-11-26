@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protocol · Grantstamp</title>
+<link rel="icon" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="page">
+<header class="bar"><a class="logo" href="./">Grantstamp</a><nav><a href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></header>
+<main class="narrow">
+  <h1>Grantstamp protocol 0.1</h1>
+  <p>The full specification lives in the repository: <a href="https://github.com/grantstamp/grantstamp/blob/main/spec/grantstamp-protocol-v0.1.md">spec/grantstamp-protocol-v0.1.md</a>. Interactive API documentation for this registry is at <a href="/docs">/docs</a>.</p>
+  <h2>Endpoints</h2>
+  <table class="policy">
+    <thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /.well-known/grantstamp</code></td><td>Registry descriptor, signing keys and vocabularies</td></tr>
+      <tr><td><code>POST /v1/check</code></td><td>Check a bundle of digests for an intended use</td></tr>
+      <tr><td><code>GET /v1/range/{prefix}</code></td><td>Exact-hash lookup by five-character prefix</td></tr>
+      <tr><td><code>POST /v1/owners</code></td><td>Create an owner (request signed by the new key)</td></tr>
+      <tr><td><code>POST /v1/stamps</code></td><td>Register a stamp (owner-signed)</td></tr>
+      <tr><td><code>GET /v1/stamps/{id}</code></td><td>Public stamp record and policy</td></tr>
+      <tr><td><code>GET /v1/log</code>, <code>/v1/log/head</code></td><td>Transparency log and its signed head</td></tr>
+      <tr><td><code>POST /v1/disputes</code></td><td>Dispute a stamp</td></tr>
+    </tbody>
+  </table>
+</main>
+</body>
+</html>

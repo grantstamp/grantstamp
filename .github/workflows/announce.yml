@@ -1,0 +1,27 @@
+# Posts release notes to Bluesky and Mastodon when a GitHub release is published.
+# Add repository secrets BLUESKY_HANDLE, BLUESKY_APP_PASSWORD, MASTODON_INSTANCE, MASTODON_TOKEN (any subset).
+name: announce
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "Text to post"
+        required: true
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install httpx
+      - run: python scripts/announce.py
+        env:
+          TEXT: ${{ github.event.inputs.text || format('Grantstamp {0} is out: {1}', github.event.release.tag_name, github.event.release.html_url) }}
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+          MASTODON_INSTANCE: ${{ secrets.MASTODON_INSTANCE }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}

@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "grantstamp-server"
+version = "0.1.0"
+description = "The Grantstamp registry server: stores owners' stamps and answers AI agents' ownership checks."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Grantstamp contributors" }]
+keywords = ["ai-agents", "provenance", "ownership", "registry", "fastapi"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: FastAPI",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+  "Topic :: Security",
+]
+dependencies = [
+  "grantstamp==0.1.0",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+images = ["Pillow>=10"]
+
+[project.urls]
+Homepage = "https://grantstamp.org"
+Source = "https://github.com/grantstamp/grantstamp/tree/main/server"
+Issues = "https://github.com/grantstamp/grantstamp/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/grantstamp_server"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/grantstamp_server", "/README.md", "/LICENSE"]

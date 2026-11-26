@@ -1,0 +1,15 @@
+# Render Blueprint: free web service (sleeps after 15 min idle) + external Postgres (e.g. Neon free plan).
+# In the Render dashboard set GRANTSTAMP_DB to your Neon connection string (postgresql://...?sslmode=require).
+services:
+  - type: web
+    name: grantstamp-registry
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: GRANTSTAMP_DB
+        sync: false
+      - key: GRANTSTAMP_PUBLIC_URL
+        value: https://registry.grantstamp.org
+      - key: GRANTSTAMP_REGISTRY_KEY
+        sync: false

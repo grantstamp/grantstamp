@@ -1,0 +1,35 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.grantstamp/grantstamp",
+  "title": "Grantstamp",
+  "description": "Check who owns a file and what the owner allows before decompiling, porting or modifying it.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/grantstamp/grantstamp",
+    "source": "github"
+  },
+  "websiteUrl": "https://grantstamp.org",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "grantstamp",
+      "version": "0.1.0",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GRANTSTAMP_REGISTRY",
+          "description": "Registry URL (default https://registry.grantstamp.org)",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}
