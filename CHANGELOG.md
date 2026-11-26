@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 (2026-11-26)
+
+- Registry server: reconnects to Postgres after hosted databases (such as Neon) pause and close idle connections, and recovers after a failed statement instead of failing every later request. A new Postgres test kills the server's connection mid-run.
+- Release workflow: a re-run after a partial upload skips files already on PyPI.
+- Announce workflow: fixed a YAML error that failed it on every push.
+- Archiving: Zenodo and citation metadata (`.zenodo.json`, `CITATION.cff`). Each GitHub release now gets a DOI.
+
 ## 0.1.0 (2026-11-26)
 
 First public prototype.

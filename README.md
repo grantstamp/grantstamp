@@ -100,6 +100,10 @@ The full results are in [bench/RESULTS.md](bench/RESULTS.md), reproducible with 
 
 It is not DRM and not a court. It does not stop leaks, make anything uncrackable or decide what is legal. It puts the owner's signed claim and policy in front of a cooperating agent at the moment it is about to act, and tells the owner fast.
 
+## Citing
+
+Each release is archived on Zenodo with a DOI and in Software Heritage. Citation details are in [CITATION.cff](CITATION.cff); GitHub's "Cite this repository" button uses it.
+
 ## License
 
 The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)): anyone who runs a modified copy for others must publish their changes. Agents and tools that only check the registry need only the Apache-2.0 client. The protocol specification is CC BY 4.0.
