@@ -1,5 +1,7 @@
 # Grantstamp
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24640292.svg)](https://doi.org/10.5281/zenodo.24640292)
+
 **Agents ask first.** Grantstamp™ is an open ownership registry and check protocol for AI agents. Owners publish fingerprints and a policy for their software and game builds, but never the files themselves. Before an agent decompiles, ports, modifies or redistributes a file, it checks the registry. It gets back who owns the file, what the owner allows for that exact use, a confidence band and a signed receipt.
 
 <!-- mcp-name: io.github.grantstamp/grantstamp -->
@@ -102,7 +104,7 @@ It is not DRM and not a court. It does not stop leaks, make anything uncrackable
 
 ## Citing
 
-Each release is archived on Zenodo with a DOI and in Software Heritage. Citation details are in [CITATION.cff](CITATION.cff); GitHub's "Cite this repository" button uses it.
+Each release is archived on Zenodo with a DOI (badge above) and in Software Heritage. Citation details are in [CITATION.cff](CITATION.cff); GitHub's "Cite this repository" button uses it.
 
 ## License
 
