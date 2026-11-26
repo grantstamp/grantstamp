@@ -28,7 +28,7 @@ jobs:
           python-version: "3.13"
       - name: Build the current version's docs and stamp the build details
         run: |
-          pip install -q markdown .
+          pip install -q markdown segno .
           python scripts/build_site.py --build-info
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

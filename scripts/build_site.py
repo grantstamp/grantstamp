@@ -63,6 +63,16 @@ FOOTER = [
                          ("contact@grantstamp.io", "mailto:contact@grantstamp.io")]),
 ]
 
+# Gifts to the author: one line in the footer of every page. Leave both addresses empty to show nothing.
+# Paste your PUBLIC receiving addresses here (never a recovery phrase or private key), then run
+# `python scripts/build_site.py` and commit. The script refuses an address that fails its checks.
+GIFT = {
+    "Bitcoin": "bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn",
+    "Ethereum": "0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8",
+}
+GIFT_LINE = ("Donations help the author cover personal expenses such as tuition, rent and groceries. "
+             "They are gifts: they do not pay for Grantstamp, which stays free, and nothing is given in return.")
+
 # Documentation pages: (section, slug, title, source). A source is a path in the repository, or
 # "cli:" for the generated command reference. Pages whose source is missing in a version are skipped.
 DOCS = [
@@ -102,12 +112,90 @@ def header(root: str, active: str) -> str:
             f'</header>')
 
 
+_B32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _bech32_ok(addr: str) -> bool:
+    """BIP-173 / BIP-350 checksum for bc1... addresses (segwit and taproot)."""
+    if addr != addr.lower() or not addr.startswith("bc1") or any(c not in _B32 for c in addr[3:]):
+        return False
+    values = [ord(c) >> 5 for c in "bc"] + [0] + [ord(c) & 31 for c in "bc"] + [_B32.index(c) for c in addr[3:]]
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ v
+        for i, g in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
+            chk ^= g if (top >> i) & 1 else 0
+    return chk in (1, 0x2BC830A3)
+
+
+def _base58check_ok(addr: str) -> bool:
+    """Checksum for legacy 1... and 3... addresses."""
+    import hashlib
+
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    if any(c not in alphabet for c in addr):
+        return False
+    n = 0
+    for c in addr:
+        n = n * 58 + alphabet.index(c)
+    raw = n.to_bytes(25, "big") if n < 256 ** 25 else b""
+    return len(raw) == 25 and hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
+
+
+def check_gift_address(coin: str, addr: str) -> None:
+    ok = (_bech32_ok(addr) or (addr[:1] in "13" and _base58check_ok(addr))) if coin == "Bitcoin" else \
+        bool(re.fullmatch(r"0x[0-9a-fA-F]{40}", addr))
+    if not ok:
+        sys.exit(f"The {coin} address in GIFT does not look right: {addr!r}. Copy it again from your wallet; "
+                 "money sent to a mistyped address cannot be recovered.")
+
+
+def gift(root: str) -> str:
+    """The donation line, or nothing when no address is set."""
+    rows = []
+    for coin, addr in GIFT.items():
+        addr = addr.strip()
+        if not addr:
+            continue
+        check_gift_address(coin, addr)
+        qr = SITE / "assets" / f"gift-{coin.lower()}.svg"
+        img = (f'<a class="qr" href="{root}assets/{qr.name}"><img src="{root}assets/{qr.name}" width="96" height="96" '
+               f'alt="QR code for the {coin} address" loading="lazy"></a>') if qr.exists() else ""
+        rows.append(f'<li>{img}<span><b>{coin}</b><code>{addr}</code>'
+                    f'<button type="button" data-copy="{addr}">Copy address</button></span></li>')
+    if not rows:
+        return ""
+    return (f'    <details class="gift"><summary>{html.escape(GIFT_LINE)}</summary>'
+            f'<ul>{"".join(rows)}</ul></details>\n')
+
+
+def write_gift_qr() -> None:
+    """QR codes for the addresses in GIFT, as static files. Needs: pip install segno."""
+    wanted = {f"gift-{coin.lower()}.svg": (coin, addr.strip()) for coin, addr in GIFT.items() if addr.strip()}
+    for old in (SITE / "assets").glob("gift-*.svg"):
+        if old.name not in wanted:
+            old.unlink()
+    if not wanted:
+        return
+    try:
+        import segno
+    except ImportError:
+        print("segno is not installed, so no QR codes were made (pip install segno)")
+        return
+    for name, (coin, addr) in wanted.items():
+        check_gift_address(coin, addr)
+        text = f"bitcoin:{addr}" if coin == "Bitcoin" else addr
+        segno.make(text, error="m").save(str(SITE / "assets" / name), scale=4, border=3, dark="#1c2330",
+                                         light="#ffffff", xmldecl=False, nl=False)
+
+
 def footer(root: str) -> str:
     cols = []
     for title, links in FOOTER:
         items = "".join(f'<li><a href="{href(root, t)}">{html.escape(label)}</a></li>' for label, t in links)
         cols.append(f"<div><h2>{title}</h2><ul>{items}</ul></div>")
-    return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{"".join(cols)}</div>\n'
+    return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{"".join(cols)}</div>\n{gift(root)}'
             '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source '
             'project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
             '<p class="build" data-build>registry and site versions load here</p></div>\n  </div>\n</footer>\n'
@@ -353,6 +441,7 @@ def main() -> None:
     if args.build_info:
         info = {"commit": os.environ.get("GITHUB_SHA", ""), "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         (SITE / "assets" / "build.json").write_text(json.dumps(info) + "\n")
+    write_gift_qr()
     print(f"chrome refreshed in {stamp_chrome()} pages")
 
 

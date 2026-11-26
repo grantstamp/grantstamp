@@ -393,3 +393,13 @@ footer .build { font-family: var(--mono); font-size: 0.82rem; }
 .cards li { display: grid; }
 .case > *, .two > *, .hero > *, .cols > * { min-width: 0; }
 .prose h1 a.anchor { display: none; }
+
+/* one line about gifts to the author; the addresses open on request */
+.gift { border-top: 1px solid var(--rule); padding: 1rem 0 1.1rem; }
+.gift summary { cursor: pointer; max-width: 82ch; }
+.gift ul { display: grid; gap: 0.9rem; margin: 0.9rem 0 0; }
+.gift li { display: flex; gap: 0.9rem; align-items: center; }
+.gift li > span { display: grid; gap: 0.25rem; justify-items: start; min-width: 0; }
+.gift code { overflow-wrap: anywhere; color: var(--ink); }
+.gift .qr img { display: block; background: #fff; border: 1px solid var(--rule); }
+.gift button { font: 600 0.82rem var(--sans); border: 1px solid var(--ink-2); background: var(--paper); color: var(--ink); border-radius: 6px; padding: 0.2rem 0.6rem; cursor: pointer; }

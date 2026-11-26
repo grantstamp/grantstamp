@@ -104,3 +104,38 @@ def test_registry_serves_the_whole_site(registry):
     assert http.get("/docs", follow_redirects=False).status_code in (301, 307, 308)
     assert http.head("/pricing").status_code == 200
     assert http.get("/no-such-page").status_code == 404
+
+
+BTC = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"        # BIP-173 test vector, not anyone's wallet here
+ETH = "0x52908400098527886E0F7030069857D2E4169EE7"        # EIP-55 test vector
+
+
+def test_no_donation_line_until_addresses_are_set():
+    mod = _build_site()
+    if any(mod.GIFT.values()):
+        pytest.skip("addresses are set in scripts/build_site.py")
+    assert mod.gift("") == "" and 'class="gift"' not in (SITE / "index.html").read_text()
+
+
+def test_donation_line_shows_the_addresses_and_rejects_typos(tmp_path, monkeypatch):
+    import shutil
+
+    mod = _build_site()
+    copy = tmp_path / "site"
+    shutil.copytree(SITE, copy)
+    monkeypatch.setattr(mod, "SITE", copy)
+    monkeypatch.setattr(mod, "GIFT", {"Bitcoin": BTC, "Ethereum": ETH})
+    mod.write_gift_qr()
+    assert mod.stamp_chrome() > 25
+    page = (copy / "docs" / "0.2" / "owners.html").read_text()
+    assert "Donations help the author cover personal expenses such as tuition, rent and groceries." in page
+    assert BTC in page and ETH in page and f'data-copy="{BTC}"' in page
+    if (copy / "assets" / "gift-bitcoin.svg").exists():      # made when segno is installed
+        assert '../../assets/gift-bitcoin.svg' in page
+
+    for coin, bad in (("Bitcoin", BTC[:-1] + "5"), ("Bitcoin", "1BoatSLRHtKNngkdXEeobR76b53LETtpyX"),
+                      ("Ethereum", ETH[:-1]), ("Ethereum", "bc1" + "q" * 39)):
+        with pytest.raises(SystemExit):
+            mod.check_gift_address(coin, bad)
+    mod.check_gift_address("Bitcoin", "1BoatSLRHtKNngkdXEeobR76b53LETtpyT")                # legacy address
+    mod.check_gift_address("Bitcoin", "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr")  # taproot
