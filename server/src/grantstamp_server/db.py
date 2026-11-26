@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
@@ -182,11 +183,8 @@ class Database:
         self.url = url
         self.lock = threading.RLock()
         if url.startswith(("postgres://", "postgresql://")):
-            import psycopg  # type: ignore
-            from psycopg.rows import dict_row  # type: ignore
-
             self.dialect = "postgres"
-            self.conn = psycopg.connect(url, autocommit=False, row_factory=dict_row)
+            self._connect()
         else:
             path = url[len("sqlite:///"):] if url.startswith("sqlite:///") else url
             if path != ":memory:":
@@ -198,7 +196,66 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=OFF")
         self._in_tx = 0
+        self._last_used = time.monotonic()
         self.migrate()
+
+    # ------------------------------------------------------------ connection health (Postgres)
+    # Hosted Postgres (Neon, Supabase, ...) pauses idle databases and closes their
+    # connections, and any failed statement leaves a Postgres connection unusable
+    # until rollback. The registry keeps one connection, so it checks it before use
+    # and reconnects instead of failing every later request.
+    IDLE_PROBE_SECONDS = 30.0
+
+    def _connect(self) -> None:
+        import psycopg  # type: ignore
+        from psycopg.rows import dict_row  # type: ignore
+
+        self.conn = psycopg.connect(self.url, autocommit=False, row_factory=dict_row, connect_timeout=20,
+                                    keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+
+    def _reconnect(self) -> None:
+        try:
+            self.conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self._connect()
+
+    def _ensure_connection(self) -> None:
+        """Called with the lock held, outside any transaction."""
+        if self.dialect != "postgres":
+            return
+        import psycopg  # type: ignore
+
+        if self.conn.closed or getattr(self.conn, "broken", False):
+            self._reconnect()
+        elif self.conn.info.transaction_status == psycopg.pq.TransactionStatus.INERROR:
+            self.conn.rollback()
+        elif time.monotonic() - self._last_used > self.IDLE_PROBE_SECONDS:
+            try:
+                self.conn.execute("SELECT 1")
+                self.conn.commit()
+            except psycopg.Error:
+                self._reconnect()
+        self._last_used = time.monotonic()
+
+    @staticmethod
+    def _is_connection_error(exc: BaseException) -> bool:
+        import psycopg  # type: ignore
+
+        # OperationalError covers closed sockets and server shutdowns (incl. AdminShutdown).
+        return isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError))
+
+    def _recover(self) -> None:
+        """After a failed statement outside a transaction: leave the connection usable."""
+        if self.dialect != "postgres":
+            return
+        try:
+            if self.conn.closed or getattr(self.conn, "broken", False):
+                self._reconnect()
+            else:
+                self.conn.rollback()
+        except Exception:  # noqa: BLE001
+            self._reconnect()
 
     # ------------------------------------------------------------ helpers
     def _sql(self, sql: str) -> str:
@@ -219,6 +276,8 @@ class Database:
     def transaction(self) -> Iterator[None]:
         with self.lock:
             outer = self._in_tx == 0
+            if outer:
+                self._ensure_connection()
             if outer and self.dialect == "sqlite":
                 self.conn.execute("BEGIN IMMEDIATE")
             self._in_tx += 1
@@ -227,7 +286,10 @@ class Database:
             except BaseException:
                 self._in_tx -= 1
                 if outer:
-                    self.conn.rollback()
+                    try:
+                        self.conn.rollback()
+                    except Exception:  # noqa: BLE001  (connection lost mid-transaction)
+                        self._recover()
                 raise
             else:
                 self._in_tx -= 1
@@ -248,11 +310,21 @@ class Database:
 
     def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         with self.lock:
-            cur = self._raw_execute(sql, params)
-            rows = cur.fetchall()
-            if self.dialect == "postgres" and self._in_tx == 0:
-                self.conn.commit()  # end the implicit read transaction
-            return [dict(r) for r in rows]
+            if self._in_tx:
+                return [dict(r) for r in self._raw_execute(sql, params).fetchall()]
+            self._ensure_connection()
+            for attempt in (1, 2):
+                try:
+                    rows = self._raw_execute(sql, params).fetchall()
+                    if self.dialect == "postgres":
+                        self.conn.commit()  # end the implicit read transaction
+                    return [dict(r) for r in rows]
+                except Exception as exc:  # noqa: BLE001
+                    self._recover()
+                    lost = self.dialect == "postgres" and self._is_connection_error(exc)
+                    if attempt == 2 or not lost:
+                        raise
+            raise AssertionError("unreachable")
 
     def one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
         rows = self.query(sql, params)
