@@ -19,6 +19,8 @@ jobs:
       # Add this workflow as a trusted publisher on PyPI for both project names.
       - run: pip install build && python -m build && python -m build server --outdir dist
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true   # a re-run after a partial upload continues instead of failing
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
