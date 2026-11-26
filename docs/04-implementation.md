@@ -6,19 +6,21 @@
 src/grantstamp/     client package `grantstamp` (Apache-2.0)
   fingerprint/      bundle.py (files, folders, zip/tar), cdc.py, strings.py, winnow.py, image.py,
                     sampling.py, background.py (+ background_*_v1.u64), filetypes.py
-  site/             index.html, check.html, spec.html, assets/ (CSS, fonts, JS checker)
-  cli.py  client.py  mcp_server.py  hook.py  crypto.py  httpsig.py  policy.py  tokens.py
+  site/             the website: home, check, stamps (search), security, pricing, status, docs/<version>/,
+                    assets/ (CSS, fonts, JS); built by scripts/build_site.py
+  cli.py  client.py  mcp_server.py  hook.py  crypto.py  httpsig.py  policy.py  tokens.py  claims.py
   manifest.py  markers.py  pow.py  util.py  brand.py
 server/src/grantstamp_server/
                     registry package `grantstamp-server` (AGPL-3.0-only): app.py (FastAPI),
                     matching.py, store.py, db.py, net.py, ratelimit.py, pages.py, admin.py,
                     config.py, cli.py
-tests/              44 tests: crypto, signatures, fingerprints, policies, tokens, server flow,
+tests/              75 tests: crypto, signatures, fingerprints, policies, tokens, server flow, claims and audit,
+                    search, fair use, caller identity, the website,
                     JS/Python parity, hook, MCP, Postgres
-bench/              run_bench.py + RESULTS.md
+bench/              run_bench.py + RESULTS.md (detection); load_bench.py + LOAD.md (speed and size)
 examples/           demo.py (end-to-end story), toygame/ (sample C "game")
 integrations/       Claude Code, Claude Desktop, Cursor, VS Code configs; agent instructions
-scripts/            build_background.py, rebrand.py, announce.py
+scripts/            build_site.py (docs and shared page chrome), build_background.py, rebrand.py, announce.py
 spec/               grantstamp-protocol-v0.1.md
 ```
 
@@ -80,7 +82,11 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 - **Keys**: Ed25519 via `cryptography`. The key id is the RFC 7638 JWK thumbprint (test vector from RFC 8037 included).
 - **Requests**: RFC 9421 HTTP Message Signatures covering `@method @authority @path [@query] [content-digest]`, with `created`, `expires`, `keyid`, `alg="ed25519"`, `nonce` and `tag="grantstamp"`. The body is bound by RFC 9530 `Content-Digest`. The registry enforces a 5-minute skew window and a nonce replay cache. `Signature-Agent` triggers Web Bot Auth key-directory discovery.
 - **Tokens, manifests, receipts, log heads**: compact JWS (EdDSA) over canonical JSON (sorted keys, no floats; JCS-equivalent for these types).
-- **Transparency log**: `hash = SHA-256(canonical({seq, ts, kind, subject, digest, prev}))`, chained from 64 zeros, with a signed head at `/v1/log/head`. `grantstamp log verify` checks the whole chain.
+- **Transparency log**: `hash = SHA-256(canonical({seq, ts, kind, subject, digest, prev}))`, chained from 64 zeros, with a signed head at `/v1/log/head`. `grantstamp log verify` checks the whole chain, and `grantstamp audit` also compares it with the public witness.
+- **Owner claims** (`claims.py`): the client signs a compact JWS (`typ: grantstamp-claim+jws`) for every registration, upload, policy change, listing change and withdrawal. The registry checks it against the request, stores it and serves it at `/v1/stamps/{id}/proof`. The registry cannot produce a valid claim, so it cannot create or alter a stamp on its own. See [Verify a stamp yourself](verification.md).
+- **Registration receipts**: the response to `POST /v1/stamps` includes a JWS (`typ: grantstamp-registration+jws`) signed by the registry, naming the stamp, the bundle digest, the claim's hash and the log entry.
+- **Caller address**: rate limits for anonymous callers use the address from the header named by `GRANTSTAMP_IP_HEADER`, or else the `GRANTSTAMP_PROXY_HOPS`-th entry from the right of `X-Forwarded-For`. The left-hand entries are whatever the caller sent and are never trusted. On Render the header defaults to `CF-Connecting-IP`.
+- **Fair use**: each owner has a ceiling on stamps and on stored fingerprint features; owners without a verified domain share one pool; and the registry as a whole has a ceiling sized to its database (`GRANTSTAMP_QUOTA_*`; 0 turns a ceiling off). Anonymous callers are counted per IPv4 address or per IPv6 /64.
 - **Proof of work**: `GET /v1/pow` returns an HMAC-signed challenge. The client finds `n` such that `SHA-256(challenge:n)` has at least `bits` leading zero bits (20 by default, about a second) and sends `Grantstamp-PoW: challenge:n` for extra anonymous quota, usable once.
 
 ## HTTP API
@@ -97,17 +103,25 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/owners/{id}/domains/{domain}/verify` | owner | checks DNS TXT `_grantstamp.<domain>` or `https://<domain>/.well-known/grantstamp-verify.txt` |
 | `PUT /v1/owners/{id}/webhook` | owner | `{url, format: json\|slack\|discord}` |
 | `GET /v1/alerts?since=` | owner | alerts and per-stamp event summary |
-| `POST /v1/stamps` | owner | `{title, version?, kind?, description?, policy?, bundle}` → stamp, conflicts, marker, notice |
-| `POST /v1/stamps/{id}/files` | owner | append more files (the CLI splits large builds) |
-| `PUT /v1/stamps/{id}/policy` | owner | replace the policy |
-| `POST /v1/stamps/{id}/withdraw` | owner | withdraw a stamp |
+| `POST /v1/stamps` | owner | `{title, version?, kind?, description?, policy?, bundle, listed?, claim?}` → stamp, conflicts, marker, notice, receipt |
+| `POST /v1/stamps/{id}/files` | owner | append more files (the CLI splits large builds); `{files, claim?}` |
+| `PUT /v1/stamps/{id}/policy` | owner | replace the policy; `{policy, claim?}` |
+| `PUT /v1/stamps/{id}/listing` | owner | show the stamp in search or keep it out; `{listed, claim?}` |
+| `POST /v1/stamps/{id}/withdraw` | owner | withdraw a stamp and delete its fingerprints; `{claim?}` |
+| `POST /v1/stamps/{id}/attest` | owner | add an owner claim to a stamp registered without one; `{claim}` |
+| `GET /v1/stamps?q=&owner=&before=&limit=` | optional | search listed stamps by title, version, kind or owner name |
 | `GET /v1/stamps/{id}` · `GET /s/{id}` | none | public stamp as JSON or HTML |
+| `GET /v1/stamps/{id}/proof` | none | owner claims, owner keys and DNS records, and the stamp's log entries |
+| `GET /s/{id}/qr.svg` · `qr.png` · `badge.svg` | none | QR code for the stamp's page, and a badge |
 | `GET /v1/stamps/{id}/snippet?lang=` | none | marker source snippet |
 | `POST /v1/tokens/verify` · `POST /v1/tokens/revoke` | none · owner | licence tokens |
 | `POST /v1/agents` | signed by the new key | register an agent key |
 | `POST /v1/disputes` · `GET /v1/disputes/{id}` · `GET /v1/disputes/new?stamp=` | none | disputes (form included) |
 | `GET /v1/log` · `GET /v1/log/head` | none | transparency log |
-| `GET /v1/pow` · `GET /v1/stats` · `GET /healthz` · `GET /docs` | none | utilities; OpenAPI UI at /docs |
+| `GET /v1/pow` · `GET /v1/stats` · `GET /healthz` | none | utilities |
+| `GET /v1/status` | none | version, build commit, database health and size, log head (cached for 10 seconds) |
+| `GET /v1/whoami` | optional | the caller's class and rate limit, as the registry sees it |
+| `GET /v1/docs` | none | OpenAPI UI (it was at `/docs` in 0.1; `/docs/` now serves this documentation) |
 
 The check response looks like this:
 
@@ -132,8 +146,13 @@ The check response looks like this:
 | `grantstamp owner create --name … [--url --contact]` | create the owner and save the id in `~/.grantstamp/config.json` |
 | `grantstamp owner domain <domain>` / `verify <domain>` | domain challenge, then verification |
 | `grantstamp owner webhook <url> --format slack` | alerts to Slack, Discord or JSON |
-| `grantstamp register <path> --title … [--preset --policy --contact --manifest --exclude]` | fingerprint locally and register a stamp |
+| `grantstamp register <path> --title … [--preset --policy --contact --manifest --exclude --unlisted]` | fingerprint locally, sign a claim and register a stamp; saves the receipt |
 | `grantstamp policy <stamp> --preset …` · `withdraw <stamp>` | manage stamps |
+| `grantstamp list <stamp>` · `unlist <stamp>` | show a stamp in search or keep it out |
+| `grantstamp search <words> [--owner]` | search listed stamps |
+| `grantstamp qr <stamp> [--out file.png]` | save the QR code for a stamp's page |
+| `grantstamp attest <stamp>` | sign a stamp that was registered with 0.1 |
+| `grantstamp audit [<stamp> …] [--witness --no-dns --json]` | verify the log, the public witness and stamps; exits 1 on any problem |
 | `grantstamp alerts [--hours 24]` | matches, probing, conflicts, disputes |
 | `grantstamp token issue --stamp … --to … --uses port,modify [--days]` · `verify` · `revoke` | licence tokens |
 | `grantstamp marker <stamp> --lang cpp` · `manifest <stamp> --dir build/` | embedded notice and signed sidecar |
@@ -144,13 +163,13 @@ The check response looks like this:
 | `grantstamp serve [--db --public-url --dev]` · `grantstamp mcp` | run the registry or the MCP server |
 | `grantstamp admin --db … verify-domain\|trust-agent\|stamp-status\|owner-status\|disputes\|resolve\|stats` | operator actions (logged) |
 
-Environment variables: `GRANTSTAMP_REGISTRY`, `GRANTSTAMP_HOME`, `GRANTSTAMP_DB` (or `DATABASE_URL`), `GRANTSTAMP_PUBLIC_URL`, `GRANTSTAMP_REGISTRY_KEY`, `GRANTSTAMP_DEV`, `GRANTSTAMP_POW_BITS`, `GRANTSTAMP_LIMIT_ANONYMOUS` (and the other `LIMIT_*` variables), `GRANTSTAMP_COMMON_OWNERS`, `GRANTSTAMP_OPEN_REGISTRATION`, `GRANTSTAMP_HOOK_FAIL_CLOSED`.
+Environment variables: `GRANTSTAMP_REGISTRY`, `GRANTSTAMP_HOME`, `GRANTSTAMP_DB` (or `DATABASE_URL`), `GRANTSTAMP_PUBLIC_URL`, `GRANTSTAMP_REGISTRY_KEY`, `GRANTSTAMP_DEV`, `GRANTSTAMP_POW_BITS`, `GRANTSTAMP_LIMIT_ANONYMOUS` (and the other `LIMIT_*` variables), `GRANTSTAMP_IP_HEADER`, `GRANTSTAMP_PROXY_HOPS`, `GRANTSTAMP_QUOTA_STAMPS_UNVERIFIED`, `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED`, `GRANTSTAMP_QUOTA_STAMPS_VERIFIED`, `GRANTSTAMP_QUOTA_FEATURES_VERIFIED`, `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL`, `GRANTSTAMP_QUOTA_FEATURES_TOTAL`, `GRANTSTAMP_COMMIT`, `GRANTSTAMP_COMMON_OWNERS`, `GRANTSTAMP_OPEN_REGISTRATION`, `GRANTSTAMP_HOOK_FAIL_CLOSED`.
 
 ## MCP tools (`grantstamp-mcp` or `grantstamp mcp`)
 
 - `check_ownership(path, intended_use="analyze", purpose?, license_token?)` returns the decision, band, guidance, stamp, owner, the policy for that use and a receipt.
 - `fingerprint_summary(path)` summarises the local identity layers (no network).
-- `get_stamp(stamp_id)` and `verify_license_token(token, stamp_id?)`.
+- `get_stamp(stamp_id)`, `search_stamps(query, limit?)` and `verify_license_token(token, stamp_id?)`.
 - Server instructions tell the model when to call `check_ownership` and how to follow each decision.
 
 ## Claude Code hook (`grantstamp-hook`)
@@ -164,12 +183,14 @@ It prints `permissionDecision: deny|ask` with the owner's guidance and stays sil
 ## Tests and benchmark
 
 ```bash
-pytest                                   # 44 tests (Postgres test runs if GRANTSTAMP_TEST_PG is set)
+pytest                                   # 75 tests (the Postgres tests run if GRANTSTAMP_TEST_PG is set)
 python examples/demo.py                  # end-to-end story in ~10 s
 python bench/run_bench.py                # detection + cross-match + throughput → bench/RESULTS.md
+python bench/load_bench.py --db postgresql://…   # speed and storage with 3,000 files → bench/LOAD.md
 ```
 
 Benchmark summary (prototype scale; see [bench/RESULTS.md](../bench/RESULTS.md)):
 - **Detection.** Recompiled toy-game variants all matched high, and the exact copy matched exact. The variants covered gcc and clang at -O0, -O2, -O3, -Os and -O3 with LTO, plus stripped, 50 bytes flipped and half the strings rewritten. The ported folder matched exact (copied assets) and synthetic decompiler output matched high.
 - **Cross-matches.** 400 Linux executables were checked against 60 others registered under 60 owners, with 0 medium-or-higher matches across different Debian source packages. All 21 medium or high matches were within the same source package (real shared code).
-- **Speed.** About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. A check round-trip takes about 35 ms locally.
+- **Speed.** About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 15 ms at the median and 87 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 58 checks a second ([bench/LOAD.md](../bench/LOAD.md)).
+- **Size.** About 76 KB of database per registered executable (842 features at 92 bytes each, indexes included).

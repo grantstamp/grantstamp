@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="js-off">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,11 +10,15 @@
 <script src="assets/config.js"></script>
 </head>
 <body class="page">
+<!-- chrome:header active="check" -->
+<a class="skip" href="#main">Skip to content</a>
 <header class="bar">
   <a class="logo" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
-  <nav><a href="./#how">How it works</a><a href="./#owners">For owners</a><a href="./#agents">For AI agents</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a class="btn primary" href="check.html" aria-current="page">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a class="btn primary" href="check.html" aria-current="page">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
 </header>
-<main class="narrow">
+<!-- /chrome:header -->
+<main id="main" class="narrow">
   <h1>Check a file</h1>
   <p>Find out whether a file matches a registered stamp before you work on it. The file stays in your browser. Only its SHA-256 and hashed strings go to the registry.</p>
   <div class="stack">
@@ -43,6 +47,15 @@
   <div id="result" class="result" aria-live="polite"></div>
   <p class="fine">The browser check compares exact hashes and strings. Folders, archives and chunk-level matching need the command-line tool: <code>pip install grantstamp</code>, then <code>grantstamp check &lt;path&gt;</code>.</p>
 </main>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="check.html">Check a file</a></li><li><a href="stamps.html">Search stamps</a></li><li><a href="pricing.html">Pricing</a></li><li><a href="status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="docs/">Documentation</a></li><li><a href="docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="security.html">Security</a></li><li><a href="docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+<!-- /chrome:footer -->
 <script type="module" src="assets/check-page.js"></script>
 </body>
 </html>

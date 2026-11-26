@@ -46,6 +46,18 @@ def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]
     return store.stamp_public(stamp_id) or {}
 
 
+def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:
+    """Suspend a stamp and delete its fingerprints, to free the space a junk registration took."""
+    if not store.stamp(stamp_id):
+        raise SystemExit(f"no such stamp {stamp_id}")
+    with store.db.transaction():
+        store.set_stamp_status(stamp_id, "suspended")
+        store.purge_files(stamp_id)
+        store.db.execute("UPDATE stamps SET files = 0, bytes = 0 WHERE id = ?", (stamp_id,))
+        store.log_append("stamp.purged", stamp_id, {"note": note})
+    return store.stamp_public(stamp_id) or {}
+
+
 def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]:
     if status not in ("active", "suspended"):
         raise SystemExit("status must be active or suspended")

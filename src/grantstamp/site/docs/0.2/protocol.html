@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protocol specification · Grantstamp 0.2 docs</title>
+<meta name="description" content="Protocol specification: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol" aria-current="page">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="protocol" --><!-- /chrome:banner -->
+<h1 id="grantstamp-protocol-version-01-draft">Grantstamp protocol, version 0.1 (draft)<a class="anchor" href="#grantstamp-protocol-version-01-draft" title="Link to this section">#</a></h1>
+<p>Status: working draft, 2026-11-26. This document is licensed under CC BY 4.0. The reference implementation is in this repository (Apache-2.0).</p>
+<p>The key words MUST, SHOULD and MAY are to be read as described in RFC 2119 and RFC 8174.</p>
+<h2 id="1-purpose">1. Purpose<a class="anchor" href="#1-purpose" title="Link to this section">#</a></h2>
+<p>Grantstamp lets content owners publish verifiable ownership claims and per-use policies for software, game builds and other files, without publishing the content. It lets automated agents check a file before operating on it. A <em>check</em> answers three questions: who claims this content, how strong the evidence is, and what the owner allows for the intended use.</p>
+<h2 id="2-terms">2. Terms<a class="anchor" href="#2-terms" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Owner</strong>: a principal identified by one or more Ed25519 keys, optionally with verified domains.</li>
+<li><strong>Stamp</strong>: an owner's claim over a set of files (a title or release), with a policy.</li>
+<li><strong>Bundle</strong>: the digests computed locally for one or more files.</li>
+<li><strong>Agent</strong>: a principal that checks content, identified by an Ed25519 key, or anonymous.</li>
+<li><strong>Band</strong>: the strength of evidence. One of <code>exact</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>none</code>.</li>
+<li><strong>Use</strong>: one of <code>analyze</code>, <code>decompile</code>, <code>modify</code>, <code>port</code>, <code>extract</code>, <code>redistribute</code>, <code>train</code>.</li>
+<li><strong>Purpose</strong>: one of <code>interoperability</code>, <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>.</li>
+</ul>
+<h2 id="3-bundle-format">3. Bundle format<a class="anchor" href="#3-bundle-format" title="Link to this section">#</a></h2>
+<pre><code class="language-json">{
+  &quot;format&quot;: &quot;grantstamp.bundle/1&quot;,
+  &quot;generator&quot;: &quot;grantstamp-py/0.1.0&quot;,
+  &quot;root&quot;: &quot;release&quot;,
+  &quot;kind&quot;: &quot;file | directory&quot;,
+  &quot;files&quot;: [ FileEntry, ... ],
+  &quot;stats&quot;: {&quot;files&quot;: 0, &quot;bytes&quot;: 0, &quot;skipped&quot;: 0, &quot;truncated&quot;: 0, &quot;excluded&quot;: 0}
+}
+</code></pre>
+<p>A FileEntry has these fields:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Required</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>path</code></td>
+<td>string</td>
+<td>yes</td>
+<td>path relative to the root; archive members are written <code>archive.zip!/member</code></td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td>integer</td>
+<td>yes</td>
+<td>bytes</td>
+</tr>
+<tr>
+<td><code>kind</code></td>
+<td>string</td>
+<td>yes</td>
+<td><code>pe</code>, <code>elf</code>, <code>macho</code>, <code>xex</code>, <code>dex</code>, <code>wasm</code>, <code>java-class</code>, <code>zip</code>, <code>tar</code>, <code>image</code>, <code>code</code>, <code>text</code>, <code>binary</code></td>
+</tr>
+<tr>
+<td><code>sha256</code></td>
+<td>string</td>
+<td>yes</td>
+<td>64 lowercase hex characters</td>
+</tr>
+<tr>
+<td><code>chunks</code>, <code>strings</code>, <code>symbols</code>, <code>winnow</code></td>
+<td>Layer</td>
+<td>no</td>
+<td>similarity layers</td>
+</tr>
+<tr>
+<td><code>dhash</code></td>
+<td>string</td>
+<td>no</td>
+<td>16 hex characters</td>
+</tr>
+<tr>
+<td><code>markers</code></td>
+<td>[string]</td>
+<td>no</td>
+<td>stamp IDs found in embedded markers</td>
+</tr>
+<tr>
+<td><code>manifest_hint</code></td>
+<td>object</td>
+<td>no</td>
+<td><code>{"stamp", "owner"}</code> from a signed sidecar manifest</td>
+</tr>
+<tr>
+<td><code>truncated</code></td>
+<td>boolean</td>
+<td>no</td>
+<td>similarity layers cover only a prefix of the file</td>
+</tr>
+</tbody>
+</table>
+<p>A Layer is <code>{"s": rate, "n": distinct_features, "h": [hex16, ...]}</code>, where <code>h</code> is sorted ascending and contains only hashes whose top <code>s</code> bits are zero.</p>
+<h2 id="4-feature-definitions-normative">4. Feature definitions (normative)<a class="anchor" href="#4-feature-definitions-normative" title="Link to this section">#</a></h2>
+<p><code>H(domain, data)</code> = the first 8 bytes of <code>SHA-256(domain || 0x00 || data)</code>, read as a big-endian uint64 and written as 16 lowercase hex characters.</p>
+<h3 id="chunks-domain-dmchunkv1">Chunks (domain <code>dm/chunk/v1</code>)<a class="anchor" href="#chunks-domain-dmchunkv1" title="Link to this section">#</a></h3>
+<ul>
+<li><code>T[i]</code> = the first 4 bytes, big-endian, of <code>SHA-256("dm/buz/v1" || byte(i))</code>, for i in 0..255.</li>
+<li><code>P = 0x9E3779B1</code>.</li>
+<li>For every position <code>i ≥ 31</code>: <code>h_i = Σ_{j=0}^{31} T[b_{i−j}] · P^j mod 2^32</code>.</li>
+<li>Position <code>i</code> is a <em>candidate</em> if <code>h_i &gt;&gt; 20 == 0</code>; the candidate end offset is <code>i + 1</code>.</li>
+<li>Walk the candidates in order, starting from <code>last = 0</code>:</li>
+<li>while <code>p − last &gt; 65536</code>, emit a forced end at <code>last + 65536</code>;</li>
+<li>if <code>p − last ≥ 2048</code>, emit <code>p</code>.</li>
+<li>After the last candidate, force ends every 65536 bytes, then emit the file size.</li>
+<li>Each chunk's feature is <code>H("dm/chunk/v1", chunk bytes)</code>.</li>
+</ul>
+<h3 id="strings-and-symbols-domain-dmstrv1">Strings and symbols (domain <code>dm/str/v1</code>)<a class="anchor" href="#strings-and-symbols-domain-dmstrv1" title="Link to this section">#</a></h3>
+<ol>
+<li>Take every maximal run of bytes in 0x20–0x7E with length ≥ 6.</li>
+<li>If the file kind is not <code>code</code> or <code>text</code>, also take every maximal run of (0x20–0x7E, 0x00) pairs with at least 6 pairs, keeping the even bytes.</li>
+<li>For every ASCII run containing <code>"</code>: match <code>"((?:[^"\\]|\\.){4,})"</code> (non-overlapping, left to right). Split each match's content on <code>\\(?:x[0-9A-Fa-f]{1,4}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|.)</code> and add the pieces.</li>
+<li>If the kind is not <code>code</code>, add the runs themselves.</li>
+<li>Normalise each candidate:
+   - replace every whitespace sequence with one space and trim;
+   - reject it if shorter than 6;
+   - truncate to 256 characters;
+   - reject it if it has fewer than 4 ASCII letters;
+   - reject it if 10 × (letters + digits + spaces) &lt; 6 × length.</li>
+<li>Deduplicate. Features matching <code>^[A-Za-z_][A-Za-z0-9_.:$@]*$</code> form the <code>symbols</code> layer; the rest form <code>strings</code>. Both use <code>H("dm/str/v1", ascii bytes)</code>.</li>
+</ol>
+<p>The kind <code>code</code> is assigned to text files with these extensions: .c .h .cc .cpp .cxx .hpp .hh .hxx .inl .m .mm .cs .java .kt .kts .scala .go .rs .swift .js .jsx .ts .tsx .mjs .cjs .py .rb .php .lua .gd .hlsl .glsl .shader .cg .vert .frag .comp .asm .s .dart .zig .nim .v .sv .vhd .sql .sh .ps1 .pl .r.</p>
+<p>A file is <code>text</code> if its first 64 KiB contain no NUL byte and at least 95% of its first 8 KiB are 0x09, 0x0A, 0x0D, 0x20–0x7E or ≥ 0x80.</p>
+<h3 id="winnow-domain-dmwinv1">Winnow (domain <code>dm/win/v1</code>)<a class="anchor" href="#winnow-domain-dmwinv1" title="Link to this section">#</a></h3>
+<ol>
+<li>Remove <code>/* … */</code> comments.</li>
+<li>Replace string literals with <code>"S"</code>, then remove <code>//…</code> and <code>#…</code> comments.</li>
+<li>Tokenise with <code>[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]</code>.</li>
+<li>Map identifiers that are not keywords to <code>I</code> and numbers to <code>N</code>.</li>
+<li>Hash every run of 12 tokens, joined with single spaces.</li>
+<li>Keep the minimum hash of every window of 8 consecutive hashes.</li>
+</ol>
+<p>The keyword list is in the reference implementation.</p>
+<h3 id="dhash">dHash<a class="anchor" href="#dhash" title="Link to this section">#</a></h3>
+<p>Convert the image to greyscale with the Lanczos filter at 9×8. Bit <code>(y·8 + x)</code>, read most-significant-first, is 1 if <code>p[y][x] &lt; p[y][x+1]</code>.</p>
+<h3 id="markers">Markers<a class="anchor" href="#markers" title="Link to this section">#</a></h3>
+<p>The ASCII string <code>GRANTSTAMP:1:&lt;stamp id&gt;</code> or its UTF-16LE form. A stamp ID is <code>stamp_</code> followed by 16 characters from <code>0123456789abcdefghjkmnpqrstvwxyz</code>.</p>
+<h3 id="background-removal-and-sampling">Background removal and sampling<a class="anchor" href="#background-removal-and-sampling" title="Link to this section">#</a></h3>
+<p>Implementations SHOULD remove the published background features (<code>background_*_v1.u64</code>) before sampling. A layer exceeding the cap (262,144 when registering, 65,536 when checking) MUST be sampled by increasing <code>s</code> until it fits.</p>
+<h2 id="5-policy">5. Policy<a class="anchor" href="#5-policy" title="Link to this section">#</a></h2>
+<pre><code class="language-json">{
+  &quot;default&quot;: &quot;allow | ask | deny&quot;,
+  &quot;uses&quot;: {&quot;analyze&quot;: &quot;allow&quot;, &quot;decompile&quot;: &quot;deny&quot;, &quot;modify&quot;: &quot;deny&quot;, &quot;port&quot;: &quot;deny&quot;,
+           &quot;extract&quot;: &quot;deny&quot;, &quot;redistribute&quot;: &quot;deny&quot;, &quot;train&quot;: &quot;deny&quot;},
+  &quot;accept_purposes&quot;: [&quot;interoperability&quot;, &quot;security-research&quot;],
+  &quot;message&quot;: &quot;free text&quot;, &quot;contact&quot;: &quot;mailto: or URL&quot;, &quot;license_url&quot;: &quot;URL&quot;, &quot;request_url&quot;: &quot;URL&quot;,
+  &quot;aipref&quot;: &quot;optional IETF aipref expression&quot;, &quot;rsl&quot;: &quot;optional RSL document URL&quot;
+}
+</code></pre>
+<p>To evaluate a use:
+1. A valid licence token covering the use (or <code>*</code>) gives <code>allow</code> via <code>license</code>.
+2. Otherwise the use's action applies. If that action is not <code>allow</code> and the declared purpose is in <code>accept_purposes</code>, the result is <code>allow</code> via <code>purpose</code>.
+3. Registries MUST NOT return a hard <code>deny</code> for a <code>medium</code> match. They MUST return <code>ask</code> via <code>evidence</code>, keeping the owner's action as <code>owner_action</code>.</p>
+<h2 id="6-check">6. Check<a class="anchor" href="#6-check" title="Link to this section">#</a></h2>
+<p><code>POST /v1/check</code> with body <code>{"bundle": Bundle, "use": Use, "purpose"?: Purpose, "license_tokens"?: [JWS]}</code>. The response is:</p>
+<pre><code class="language-json">{
+  &quot;registry&quot;: &quot;https://…&quot;, &quot;access&quot;: &quot;anonymous | registered | trusted | owner&quot;,
+  &quot;verdict&quot;: {&quot;band&quot;: Band, &quot;decision&quot;: &quot;allow | ask | deny | none | no-claim&quot;, &quot;stamp&quot;: &quot;stamp_…&quot; | null,
+              &quot;guidance&quot;: &quot;plain-language instruction for the agent&quot;},
+  &quot;matches&quot;: [{&quot;band&quot;, &quot;stamp&quot;: {&quot;id&quot;,&quot;title&quot;,&quot;version&quot;,&quot;status&quot;,&quot;page&quot;}, &quot;owner&quot;: {&quot;id&quot;,&quot;name&quot;,&quot;url&quot;,&quot;verified&quot;,&quot;verified_domains&quot;},
+               &quot;policy&quot;: Policy, &quot;decision&quot;: {&quot;action&quot;,&quot;via&quot;,&quot;use&quot;,…}, &quot;licenses&quot;?, &quot;confidence&quot;?, &quot;evidence&quot;?}],
+  &quot;receipt&quot;: &quot;compact JWS&quot;
+}
+</code></pre>
+<p>Registries SHOULD:
+- hide <code>low</code> matches, scores and evidence from anonymous callers;
+- rank matches by band, then verified owners, then score, then registration time;
+- record a match event and alert owners.</p>
+<p>Bands are defined by the registry's published thresholds. The reference thresholds are in <code>docs/04-implementation.md</code>.</p>
+<h2 id="7-authentication">7. Authentication<a class="anchor" href="#7-authentication" title="Link to this section">#</a></h2>
+<p>Signed requests use RFC 9421 HTTP Message Signatures with Ed25519:</p>
+<ul>
+<li>components: <code>"@method" "@authority" "@path"</code>, plus <code>"@query"</code> if a query is present and <code>"content-digest"</code> if a body is present (RFC 9530, <code>sha-256</code>);</li>
+<li>parameters: <code>created</code>, <code>expires</code> (at most 3600 seconds later), <code>keyid</code> = RFC 7638 JWK thumbprint, <code>alg="ed25519"</code>, <code>nonce</code>, <code>tag="grantstamp"</code>;</li>
+<li>registries MUST reject signatures outside a 300-second skew window and replayed nonces;</li>
+<li><code>Signature-Agent: "&lt;https origin&gt;"</code> MAY be sent, and registries MAY fetch <code>&lt;origin&gt;/.well-known/http-message-signatures-directory</code> (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts;</li>
+<li>new owners and agents prove possession by signing their registration request with the key they register.</li>
+</ul>
+<h2 id="8-licence-tokens">8. Licence tokens<a class="anchor" href="#8-licence-tokens" title="Link to this section">#</a></h2>
+<p>Compact JWS with header <code>{"alg":"EdDSA","typ":"grantstamp-license+jws","kid":&lt;owner key thumbprint&gt;}</code> and payload <code>{"v":1,"iss":owner_id,"sub":licensee,"stamps":[stamp ids or "*"],"uses":[uses or "*"],"iat","nbf","exp","jti","aud":"grantstamp","note"?}</code>.</p>
+<p>Verifiers MUST check:
+- the signature against a key registered to <code>iss</code>;
+- the time window;
+- <code>aud</code>;
+- that the stamp is in scope;
+- that <code>jti</code> has not been revoked (<code>POST /v1/tokens/revoke</code>).</p>
+<h2 id="9-receipts">9. Receipts<a class="anchor" href="#9-receipts" title="Link to this section">#</a></h2>
+<p>Every check response includes a compact JWS (<code>typ: grantstamp-receipt+jws</code>) signed by the registry key, published at <code>/.well-known/grantstamp</code> and <code>/.well-known/http-message-signatures-directory</code>. The payload is <code>{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}</code>, where <code>qd</code> is the SHA-256 of the canonical JSON of the bundle.</p>
+<h2 id="10-manifests">10. Manifests<a class="anchor" href="#10-manifests" title="Link to this section">#</a></h2>
+<p><code>grantstamp.json</code> at a distribution root contains <code>{"format":"grantstamp.manifest/1","stamp","owner","owner_name","registry","title","version"?,"issued","notice","jws"}</code>. Here <code>jws</code> (<code>typ: grantstamp-manifest+jws</code>) signs all the other fields, and verifiers MUST check that the visible fields equal the signed payload.</p>
+<h2 id="11-transparency-log">11. Transparency log<a class="anchor" href="#11-transparency-log" title="Link to this section">#</a></h2>
+<p>Each entry is <code>{"seq","ts","kind","subject","digest","prev","hash"}</code>, where <code>hash = SHA-256(canonical({seq,ts,kind,subject,digest,prev}))</code> and the first <code>prev</code> is 64 zeros. <code>GET /v1/log/head</code> returns <code>{"registry","seq","hash","at","jws"}</code> (<code>typ: grantstamp-loghead+jws</code>). Kinds include <code>owner.created</code>, <code>domain.verified</code>, <code>stamp.registered</code>, <code>stamp.files</code>, <code>stamp.policy</code>, <code>stamp.status</code>, <code>token.revoked</code>, <code>agent.trust</code>, <code>dispute.opened</code>, <code>dispute.resolved</code> and <code>owner.status</code>.</p>
+<h3 id="owner-claims-added-in-release-02-optional-in-protocol-01">Owner claims (added in release 0.2; optional in protocol 0.1)<a class="anchor" href="#owner-claims-added-in-release-02-optional-in-protocol-01" title="Link to this section">#</a></h3>
+<p>An owner MAY attach a <strong>claim</strong> to each management request, and clients SHOULD. A claim is a compact JWS (EdDSA, <code>typ: grantstamp-claim+jws</code>, <code>kid</code> = the owner key's thumbprint) whose payload is <code>{"act", …, "iat"}</code>:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th><code>act</code></th>
+<th>Sent with</th>
+<th>Other payload fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>register</code></td>
+<td><code>POST /v1/stamps</code></td>
+<td><code>title</code>, <code>version</code>, <code>policy</code>, <code>files</code>, <code>n</code>, <code>listed</code></td>
+</tr>
+<tr>
+<td><code>files</code></td>
+<td><code>POST /v1/stamps/{id}/files</code></td>
+<td><code>stamp</code>, <code>files</code>, <code>n</code></td>
+</tr>
+<tr>
+<td><code>policy</code></td>
+<td><code>PUT /v1/stamps/{id}/policy</code></td>
+<td><code>stamp</code>, <code>policy</code></td>
+</tr>
+<tr>
+<td><code>listing</code></td>
+<td><code>PUT /v1/stamps/{id}/listing</code></td>
+<td><code>stamp</code>, <code>listed</code></td>
+</tr>
+<tr>
+<td><code>withdraw</code></td>
+<td><code>POST /v1/stamps/{id}/withdraw</code></td>
+<td><code>stamp</code></td>
+</tr>
+<tr>
+<td><code>attest</code></td>
+<td><code>POST /v1/stamps/{id}/attest</code></td>
+<td><code>stamp</code>, <code>title</code>, <code>version</code>, <code>policy</code>, <code>n</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>policy</code> is the digest (<code>sha256:</code> + hex of SHA-256 over canonical JSON) of the normalized policy. <code>files</code> is <code>sha256:</code> + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with <code>\n</code>. <code>n</code> is the number of files. A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose <code>iat</code> is more than 600 seconds from its clock. A registry MUST store accepted claims unchanged and return them from <code>GET /v1/stamps/{id}/proof</code>, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp.</p>
+<p>The response to <code>POST /v1/stamps</code> includes <code>receipt</code>: a JWS signed by the registry (<code>typ: grantstamp-registration+jws</code>) with <code>{"iss","iat","stamp","owner","title","bundle","claim","log":{"seq","hash"}}</code>.</p>
+<h3 id="listing-and-search-added-in-release-02">Listing and search (added in release 0.2)<a class="anchor" href="#listing-and-search-added-in-release-02" title="Link to this section">#</a></h3>
+<p>A stamp is listed unless it is registered with <code>"listed": false</code>. <code>GET /v1/stamps?q=&amp;owner=&amp;before=&amp;limit=</code> returns listed, active stamps, newest first, matching every word of <code>q</code> against the title, version, kind or owner name; a full stamp id as <code>q</code> returns that stamp whether or not it is listed. Unlisted stamps MUST still match checks and MUST still be served at <code>GET /v1/stamps/{id}</code>.</p>
+<h2 id="12-discovery">12. Discovery<a class="anchor" href="#12-discovery" title="Link to this section">#</a></h2>
+<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.</p>
+<p>Domain verification uses either:
+- a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code>; or
+- <code>https://&lt;domain&gt;/.well-known/grantstamp-verify.txt</code> containing that token.</p>
+<h2 id="13-proof-of-work">13. Proof of work<a class="anchor" href="#13-proof-of-work" title="Link to this section">#</a></h2>
+<p><code>GET /v1/pow</code> returns <code>{"challenge","bits","expires"}</code>. A client sends <code>Grantstamp-PoW: &lt;challenge&gt;:&lt;n&gt;</code> where <code>SHA-256(challenge ":" n)</code> has at least <code>bits</code> leading zero bits. Each challenge is accepted once.</p>
+<h2 id="14-privacy-considerations">14. Privacy considerations<a class="anchor" href="#14-privacy-considerations" title="Link to this section">#</a></h2>
+<p>Clients MUST NOT send file content. Registries SHOULD store callers only as keyed hashes, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (<code>GET /v1/range/{5 hex}</code>).</p>
+<h2 id="15-security-considerations">15. Security considerations<a class="anchor" href="#15-security-considerations" title="Link to this section">#</a></h2>
+<p>See <code>docs/threat-model.md</code>. Answers are evidence of similarity plus the owner's claim. They are not determinations of ownership or legality.</p>
+<h2 id="16-mapping-to-other-vocabularies-informative-token-names-follow-drafts-current-at-the-time-of-writing-so-check-the-latest-versions">16. Mapping to other vocabularies (informative; token names follow drafts current at the time of writing, so check the latest versions)<a class="anchor" href="#16-mapping-to-other-vocabularies-informative-token-names-follow-drafts-current-at-the-time-of-writing-so-check-the-latest-versions" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Grantstamp use</th>
+<th>IETF aipref (draft)</th>
+<th>RSL</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>train</td>
+<td><code>train-ai</code></td>
+<td><code>ai-train</code></td>
+</tr>
+<tr>
+<td>analyze</td>
+<td>(AI input; under discussion)</td>
+<td><code>ai-input</code></td>
+</tr>
+<tr>
+<td>redistribute</td>
+<td>—</td>
+<td>licence <code>permits</code>/<code>prohibits</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="17-versioning">17. Versioning<a class="anchor" href="#17-versioning" title="Link to this section">#</a></h2>
+<p>Changing any constant in §4 requires new domain strings (<code>…/v2</code>) and a new bundle format version. Registries SHOULD accept the old and new versions side by side during a migration.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="cli.html"><span>Previous</span>Command reference</a><a class="next" href="run-a-registry.html"><span>Next</span>Run a registry</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/spec/grantstamp-protocol-v0.1.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

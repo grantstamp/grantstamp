@@ -42,6 +42,8 @@ def admin(args) -> None:
         res = ops.trust_agent(store, args.agent, args.level)
     elif args.admin_cmd == "stamp-status":
         res = ops.set_stamp_status(store, args.stamp, args.status)
+    elif args.admin_cmd == "purge-stamp":
+        res = ops.purge_stamp(store, args.stamp, args.note)
     elif args.admin_cmd == "owner-status":
         res = ops.set_owner_status(store, args.owner, args.status)
     elif args.admin_cmd == "disputes":

@@ -5,17 +5,19 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import urlencode
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import __version__, brand
+from . import claims
 from . import pow as pow_mod
-from .crypto import jwk_to_public_key, jws_verify, public_jwk
+from .crypto import SignatureError, jwk_to_public_key, jws_decode_unverified, jws_verify, public_jwk, thumbprint
 from .httpsig import sign_request
-from .util import canonical_json, default_registry, sha256_hex
+from .util import canonical_json, default_registry, digest_json, sha256_hex
 
 UPLOAD_MAX_FILES = 2000
 UPLOAD_MAX_BYTES = 16 * 1024 * 1024
@@ -80,8 +82,30 @@ class Client:
     def stats(self) -> dict[str, Any]:
         return self._request("GET", "/v1/stats", sign=False)
 
+    def status(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/status", sign=False)
+
+    def whoami(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/whoami")
+
     def stamp(self, stamp_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/stamps/{stamp_id}", sign=False)
+
+    def proof(self, stamp_id: str) -> dict[str, Any]:
+        """The owner's signed claims, keys and DNS records, and the log entries, for one stamp."""
+        return self._request("GET", f"/v1/stamps/{stamp_id}/proof", sign=False)
+
+    def search(self, query: str = "", *, owner: str | None = None, before: int | None = None,
+               limit: int = 20) -> dict[str, Any]:
+        """Search listed stamps by title, version, kind or owner name."""
+        return self._request("GET", "/v1/stamps", params={"q": query, "owner": owner, "before": before,
+                                                          "limit": limit}, sign=False)
+
+    def qr(self, stamp_id: str, kind: str = "svg") -> bytes:
+        r = self.http.get(f"{self.base}/s/{stamp_id}/qr.{kind}")
+        if r.status_code >= 400:
+            raise RegistryError(r.status_code, r.text)
+        return r.content
 
     def owner(self, owner_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/owners/{owner_id}", sign=False)
@@ -114,8 +138,8 @@ class Client:
     def log_head(self) -> dict[str, Any]:
         return self._request("GET", "/v1/log/head", sign=False)
 
-    def verify_log(self) -> dict[str, Any]:
-        """Download the whole transparency log, check the hash chain and the signed head."""
+    def _verified_log(self) -> tuple[dict[str, Any], dict[str, Any], dict[int, str]]:
+        """Download the whole log and check it. Returns (registry keys, signed head, hash at each seq)."""
         desc = self.descriptor()
         keys = {k["kid"]: jwk_to_public_key(k) for k in desc["jwks"]["keys"]}
         head = self.log_head()
@@ -135,7 +159,162 @@ class Client:
             after = seq
         if hash_at.get(head["seq"]) != head["hash"]:
             raise ValueError("signed log head does not match the downloaded entries")
-        return {"entries": seq, "head": head["hash"], "head_seq": head["seq"], "ok": True}
+        return keys, head, hash_at
+
+    def verify_log(self) -> dict[str, Any]:
+        """Download the whole transparency log, check the hash chain and the signed head."""
+        _keys, head, hash_at = self._verified_log()
+        return {"entries": max(hash_at), "head": head["hash"], "head_seq": head["seq"], "ok": True}
+
+    def audit(self, stamps: list[str] | tuple[str, ...] = (), *, witness: str | None = None,
+              dns_lookup: Callable[[str], list[str]] | None = None, check_dns: bool = True) -> dict[str, Any]:
+        """Check the registry's records without trusting the registry.
+
+        1. The log: every entry chains to the one before it, and the head is signed.
+        2. The witness (a file or URL of log heads saved outside the registry): each saved head
+           must still be in the log, so history was not rewritten after it was witnessed.
+        3. Each stamp: the owner's signed claims match what the registry publishes, the owner's
+           key was logged, and the owner's DNS record names that key.
+
+        Raises ``ValueError`` if the log itself is broken. Problems with a witness or a stamp are
+        returned in the report under ``problems``.
+        """
+        keys, head, hash_at = self._verified_log()
+        report: dict[str, Any] = {"registry": self.base, "ok": True,
+                                  "log": {"entries": max(hash_at), "head": head["hash"], "head_seq": head["seq"]},
+                                  "witness": None, "stamps": []}
+        if witness:
+            report["witness"] = self._audit_witness(witness, keys, hash_at)
+        for sid in stamps:
+            report["stamps"].append(self._audit_stamp(sid, hash_at, dns_lookup if check_dns else None,
+                                                      check_dns))
+        report["ok"] = not (report["witness"] or {}).get("problems") and \
+            not any(s["problems"] for s in report["stamps"])
+        return report
+
+    def _audit_witness(self, source: str, keys: dict[str, Any], hash_at: dict[int, str]) -> dict[str, Any]:
+        if source.startswith(("http://", "https://")):
+            r = httpx.get(source, timeout=30, follow_redirects=True)
+            r.raise_for_status()
+            text = r.text
+        else:
+            text = Path(source).read_text()
+        out: dict[str, Any] = {"source": source, "heads": 0, "matched": 0, "retired_keys": 0, "first": None,
+                               "last": None, "problems": []}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                w = json.loads(line)
+                seq, digest, at = int(w["seq"]), str(w["hash"]), int(w["at"])
+            except (ValueError, KeyError, TypeError):
+                out["problems"].append("unreadable line in the witness file")
+                continue
+            if w.get("registry", self.base).rstrip("/") != self.base:
+                continue
+            out["heads"] += 1
+            out["first"] = at if out["first"] is None else min(out["first"], at)
+            out["last"] = at if out["last"] is None else max(out["last"], at)
+            try:
+                _h, payload = jws_verify(w.get("jws", ""), keys.get, typ="grantstamp-loghead+jws")
+                if payload.get("seq") != seq or payload.get("hash") != digest:
+                    out["problems"].append(f"witnessed head at seq {seq} does not match its own signature")
+                    continue
+            except SignatureError as exc:
+                if "unknown signing key" in str(exc):
+                    out["retired_keys"] += 1  # signed before the registry rotated its key; the hash still counts
+                else:
+                    out["problems"].append(f"witnessed head at seq {seq}: {exc}")
+                    continue
+            if seq not in hash_at:
+                out["problems"].append(f"the log is shorter than the head witnessed at seq {seq}: entries were removed")
+            elif hash_at[seq] != digest:
+                out["problems"].append(f"the log was rewritten: entry {seq} no longer matches the witnessed head")
+            else:
+                out["matched"] += 1
+        if not out["heads"]:
+            out["problems"].append("the witness file has no heads for this registry")
+        return out
+
+    def _audit_stamp(self, sid: str, hash_at: dict[int, str], dns_lookup: Callable[[str], list[str]] | None,
+                     check_dns: bool) -> dict[str, Any]:
+        proof = self.proof(sid)
+        pub = self.stamp(sid)
+        res: dict[str, Any] = {"stamp": sid, "title": pub["title"], "status": pub["status"],
+                               "owner": pub["owner"]["name"], "owner_signed": False, "claims": 0,
+                               "domains": [], "problems": [], "notes": []}
+        owner_keys = {}
+        for k in proof["owner"].get("keys", []):
+            if thumbprint(k["jwk"]) != k["kid"]:
+                res["problems"].append("an owner key id does not match its key")
+                continue
+            owner_keys[k["kid"]] = jwk_to_public_key(k["jwk"])
+        signing_kids: set[str] = set()
+        state: dict[str, Any] = {}
+        withdrawn = False
+        for c in proof["claims"]:
+            try:
+                kid, payload = claims.verify(c["jws"], owner_keys.get)
+            except SignatureError as exc:
+                res["problems"].append(f"a stored claim does not verify: {exc}")
+                continue
+            if payload.get("stamp", sid) != sid:
+                res["problems"].append("a stored claim belongs to a different stamp")
+                continue
+            res["claims"] += 1
+            signing_kids.add(kid)
+            if payload["act"] in ("register", "attest"):
+                res["owner_signed"] = True
+                state.update({k: payload[k] for k in ("title", "version", "policy") if k in payload})
+            if payload["act"] in ("register", "listing") and "listed" in payload:
+                state["listed"] = payload["listed"]
+            if payload["act"] == "policy":
+                state["policy"] = payload["policy"]
+            if payload["act"] == "withdraw":
+                withdrawn = True
+        if not res["owner_signed"]:
+            res["notes"].append("registered before owner claims existed; the owner can add one with "
+                                "`grantstamp attest`")
+        else:
+            if state.get("title") != pub["title"] or state.get("version") != pub.get("version"):
+                res["problems"].append("the published title or version differs from what the owner signed")
+            if state.get("policy") != digest_json(pub["policy"]):
+                res["problems"].append("the published policy differs from the one the owner signed")
+            if "listed" in state and state["listed"] != pub.get("listed", True):
+                res["problems"].append("the listing differs from what the owner signed")
+            if pub["status"] == "withdrawn" and not withdrawn:
+                res["problems"].append("the stamp is withdrawn but the owner signed no withdrawal")
+        if withdrawn and pub["status"] != "withdrawn":
+            res["problems"].append("the owner withdrew this stamp but the registry still shows it")
+        for e in proof["log"] + proof.get("owner_log", []):
+            if hash_at.get(e["seq"]) != e["hash"]:
+                res["problems"].append(f"log entry {e['seq']} for this stamp is not in the verified log")
+        if not any(e["kind"] == "stamp.registered" for e in proof["log"]):
+            res["problems"].append("the log has no registration entry for this stamp")
+        logged = {e["digest"] for e in proof.get("owner_log", []) if e["kind"] == "owner.created"}
+        for k in proof["owner"].get("keys", []):
+            if k["kid"] in (signing_kids or owner_keys) and \
+                    digest_json({"name": proof["owner"]["name"], "jwk": k["jwk"]}) not in logged:
+                res["notes"].append(f"key {k['kid'][:12]} is not the key logged when the owner was created")
+        if check_dns:
+            lookup = dns_lookup or _doh_txt
+            kids = signing_kids or set(owner_keys)
+            for d in proof["owner"].get("domains", []):
+                entry: dict[str, Any] = {"domain": d["domain"], "method": d["method"], "ok": None}
+                if d["method"] == "dns":
+                    try:
+                        records = lookup(d["dns"]["name"])
+                        entry["ok"] = any(r == d["dns"]["value"] and r.rsplit(":", 1)[-1] in kids for r in records)
+                        if not entry["ok"]:
+                            res["notes"].append(f"{d['dns']['name']} no longer carries a record for this owner's key")
+                    except Exception as exc:  # noqa: BLE001  (offline, resolver down)
+                        res["notes"].append(f"could not look up {d['dns']['name']}: {exc}")
+                else:
+                    res["notes"].append(f"{d['domain']} was verified by {d['method']}, which cannot be re-checked "
+                                        "from DNS")
+                res["domains"].append(entry)
+        return res
 
     # ------------------------------------------------------------ owners
     def create_owner(self, name: str, contact: str | None = None, url: str | None = None) -> dict[str, Any]:
@@ -155,9 +334,13 @@ class Client:
     def alerts(self, since: int = 0) -> dict[str, Any]:
         return self._request("GET", "/v1/alerts", params={"since": since}, sign=True)
 
+    def _claim(self, act: str, **fields: Any) -> str:
+        assert self.key is not None, "an owner key is required"
+        return claims.sign(self.key, act, **fields)
+
     def register(self, bundle: dict[str, Any], *, title: str, policy: dict[str, Any] | None = None,
                  version: str | None = None, kind: str | None = None,
-                 description: str | None = None) -> dict[str, Any]:
+                 description: str | None = None, listed: bool = True) -> dict[str, Any]:
         files = bundle["files"]
         parts: list[list[dict[str, Any]]] = []
         cur: list[dict[str, Any]] = []
@@ -172,12 +355,17 @@ class Client:
         if cur or not parts:
             parts.append(cur)
         first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
+        claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
+                            files=claims.files_digest(parts[0]), n=len(parts[0]), listed=listed)
         res = self._request("POST", "/v1/stamps", {"title": title, "policy": policy, "version": version,
-                                                  "kind": kind, "description": description, "bundle": first},
-                            sign=True)
+                                                  "kind": kind, "description": description, "bundle": first,
+                                                  "listed": listed, "claim": claim}, sign=True)
         sid = res["stamp"]["id"]
         for part in parts[1:]:
-            more = self._request("POST", f"/v1/stamps/{sid}/files", {"files": part}, sign=True)
+            more = self._request("POST", f"/v1/stamps/{sid}/files", {
+                "files": part,
+                "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part)),
+            }, sign=True)
             res["stored"]["files"] += more["stored"]["files"]
             res["stored"]["features"] += more["stored"]["features"]
             res["conflicts"].extend(more["conflicts"])
@@ -186,10 +374,29 @@ class Client:
         return res
 
     def set_policy(self, stamp_id: str, policy: dict[str, Any]) -> dict[str, Any]:
-        return self._request("PUT", f"/v1/stamps/{stamp_id}/policy", {"policy": policy}, sign=True)
+        claim = self._claim("policy", stamp=stamp_id, policy=claims.policy_digest(policy))
+        return self._request("PUT", f"/v1/stamps/{stamp_id}/policy", {"policy": policy, "claim": claim}, sign=True)
+
+    def set_listed(self, stamp_id: str, listed: bool) -> dict[str, Any]:
+        """Listed stamps appear in search. Unlisted stamps are still reachable by link and still match checks."""
+        claim = self._claim("listing", stamp=stamp_id, listed=listed)
+        return self._request("PUT", f"/v1/stamps/{stamp_id}/listing", {"listed": listed, "claim": claim}, sign=True)
 
     def withdraw(self, stamp_id: str) -> dict[str, Any]:
-        return self._request("POST", f"/v1/stamps/{stamp_id}/withdraw", {}, sign=True)
+        return self._request("POST", f"/v1/stamps/{stamp_id}/withdraw",
+                             {"claim": self._claim("withdraw", stamp=stamp_id)}, sign=True)
+
+    def attest(self, stamp_id: str) -> dict[str, Any]:
+        """Sign a stamp that was registered before owner claims existed, as the registry shows it now."""
+        d = self.stamp(stamp_id)
+        claim = self._claim("attest", stamp=stamp_id, title=d["title"], version=d.get("version"),
+                            policy=digest_json(d["policy"]), n=d["files"])
+        return self._request("POST", f"/v1/stamps/{stamp_id}/attest", {"claim": claim}, sign=True)
+
+    @staticmethod
+    def read_receipt(token: str) -> dict[str, Any]:
+        """The contents of a registration receipt (not verified; use the registry's keys to verify)."""
+        return jws_decode_unverified(token)[1]
 
     def revoke(self, jti: str) -> dict[str, Any]:
         return self._request("POST", "/v1/tokens/revoke", {"jti": jti}, sign=True)
@@ -199,3 +406,18 @@ class Client:
         assert self.key is not None, "an agent key is required"
         return self._request("POST", "/v1/agents", {"name": name, "url": url, "contact": contact,
                                                     "jwk": public_jwk(self.key)}, sign=True)
+
+
+def _doh_txt(name: str) -> list[str]:
+    """TXT records for ``name`` from two public DNS-over-HTTPS resolvers."""
+    last: Exception | None = None
+    for endpoint in ("https://cloudflare-dns.com/dns-query", "https://dns.google/resolve"):
+        try:
+            r = httpx.get(endpoint, params={"name": name, "type": "TXT"}, headers={"accept": "application/dns-json"},
+                          timeout=8)
+            r.raise_for_status()
+            return [str(a.get("data", "")).replace('" "', "").strip('"') for a in r.json().get("Answer", [])
+                    if a.get("type") == 16]
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise RuntimeError(str(last))

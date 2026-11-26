@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect an agent · Grantstamp 0.2 docs</title>
+<meta name="description" content="Connect an agent: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents" aria-current="page">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="agents" --><!-- /chrome:banner -->
+<h1 id="connect-an-agent">Connect an agent<a class="anchor" href="#connect-an-agent" title="Link to this section">#</a></h1>
+<p>Every integration fingerprints files on the machine where the agent runs and sends only hashes. The default registry is <code>https://registry.grantstamp.io</code>; set <code>GRANTSTAMP_REGISTRY</code> to use another.</p>
+<h2 id="mcp-server">MCP server<a class="anchor" href="#mcp-server" title="Link to this section">#</a></h2>
+<p>The MCP server gives a model a <code>check_ownership</code> tool and instructions for when to call it.</p>
+<p><strong>Claude Code</strong></p>
+<pre><code class="language-bash">pip install grantstamp
+claude mcp add grantstamp -- grantstamp-mcp
+</code></pre>
+<p><strong>Claude Desktop, Cursor, VS Code</strong></p>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;grantstamp&quot;: { &quot;command&quot;: &quot;uvx&quot;, &quot;args&quot;: [&quot;grantstamp&quot;, &quot;mcp&quot;] }
+  }
+}
+</code></pre>
+<p>Put that in <code>claude_desktop_config.json</code>, <code>~/.cursor/mcp.json</code> or, with <code>"servers"</code> in place of <code>"mcpServers"</code> and <code>"type": "stdio"</code>, in <code>.vscode/mcp.json</code>. Ready-made files are in the repository under <a href="https://github.com/grantstamp/grantstamp/tree/main/integrations">integrations/</a>.</p>
+<p>Tools: <code>check_ownership(path, intended_use, purpose?, license_token?)</code>, <code>fingerprint_summary(path)</code>, <code>get_stamp(stamp_id)</code>, <code>search_stamps(query)</code>, <code>verify_license_token(token, stamp_id?)</code>.</p>
+<h2 id="claude-code-hook">Claude Code hook<a class="anchor" href="#claude-code-hook" title="Link to this section">#</a></h2>
+<p>The hook runs before Claude Code reads, edits or runs a command on a binary or game file, and applies the owner's decision without relying on the model to ask.</p>
+<pre><code class="language-json">{
+  &quot;hooks&quot;: {
+    &quot;PreToolUse&quot;: [
+      { &quot;matcher&quot;: &quot;Read|Edit|MultiEdit|Write|Bash&quot;,
+        &quot;hooks&quot;: [ { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;grantstamp-hook&quot;, &quot;timeout&quot;: 30 } ] }
+    ]
+  }
+}
+</code></pre>
+<p>Merge that into <code>.claude/settings.json</code>. A deny blocks the tool call and tells Claude why. An ask makes Claude Code ask you. Allows and files with no claim pass silently.</p>
+<p>If the registry cannot be reached the hook lets the call through. Set <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> to block instead.</p>
+<h2 id="command-line">Command line<a class="anchor" href="#command-line" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp check path/to/file --use port --exit-code
+</code></pre>
+<p>Exit code 0 means allow or no claim, 2 means deny, 3 means ask. Use it in scripts and CI.</p>
+<h2 id="http">HTTP<a class="anchor" href="#http" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp fingerprint path/to/file --out bundle.json
+jq -n --slurpfile b bundle.json '{bundle: $b[0], use: &quot;port&quot;}' &gt; check.json
+curl -s https://registry.grantstamp.io/v1/check -H 'content-type: application/json' -d @check.json
+</code></pre>
+<pre><code class="language-python">from grantstamp.client import Client
+from grantstamp.fingerprint import fingerprint
+
+res = Client().check(fingerprint(&quot;game.exe&quot;), use=&quot;decompile&quot;)
+print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&quot;guidance&quot;])
+</code></pre>
+<p>The interactive API reference for the public registry is at <a href="https://registry.grantstamp.io/v1/docs">registry.grantstamp.io/v1/docs</a>.</p>
+<h2 id="what-comes-back">What comes back<a class="anchor" href="#what-comes-back" title="Link to this section">#</a></h2>
+<pre><code class="language-json">{
+  &quot;access&quot;: &quot;anonymous&quot;,
+  &quot;verdict&quot;: {&quot;band&quot;: &quot;high&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;stamp&quot;: &quot;stamp_…&quot;,
+              &quot;guidance&quot;: &quot;This content is very likely derived from …&quot;},
+  &quot;matches&quot;: [{&quot;band&quot;: &quot;high&quot;, &quot;stamp&quot;: {&quot;id&quot;: &quot;stamp_…&quot;, &quot;title&quot;: &quot;…&quot;},
+               &quot;owner&quot;: {&quot;name&quot;: &quot;…&quot;, &quot;verified&quot;: true},
+               &quot;decision&quot;: {&quot;action&quot;: &quot;deny&quot;, &quot;via&quot;: &quot;policy&quot;, &quot;use&quot;: &quot;port&quot;}}],
+  &quot;receipt&quot;: &quot;eyJhbGciOiJFZERTQSIs…&quot;
+}
+</code></pre>
+<p>How an agent should act on <code>verdict.decision</code>:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Decision</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>allow</code></td>
+<td>Go ahead. Keep the receipt.</td>
+</tr>
+<tr>
+<td><code>ask</code></td>
+<td>Tell the user who owns the content and what the owner asks. Continue only if the user confirms they have the right.</td>
+</tr>
+<tr>
+<td><code>deny</code></td>
+<td>Do not perform that use. Tell the user why, and how to reach the owner or get a licence token.</td>
+</tr>
+<tr>
+<td><code>no-claim</code></td>
+<td>Nothing is registered. That does not mean the content is unowned: respect licences and notices as usual.</td>
+</tr>
+</tbody>
+</table>
+<p>If the registry cannot be reached, say that ownership could not be checked. Do not treat it as no claim.</p>
+<h2 id="declaring-a-purpose-or-a-licence">Declaring a purpose or a licence<a class="anchor" href="#declaring-a-purpose-or-a-licence" title="Link to this section">#</a></h2>
+<ul>
+<li><code>--purpose interoperability</code> (or <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>) is honoured when the owner's policy accepts that purpose. The receipt records what was declared.</li>
+<li><code>--token &lt;jws&gt;</code> presents a licence token from the owner. Tokens saved as <code>~/.grantstamp/licenses/*.jws</code> are sent automatically.</li>
+</ul>
+<h2 id="higher-limits-for-tools-and-providers">Higher limits for tools and providers<a class="anchor" href="#higher-limits-for-tools-and-providers" title="Link to this section">#</a></h2>
+<p>Anonymous callers get 30 requests a minute, coarse bands, and can earn more with a short proof-of-work. To get more:</p>
+<ol>
+<li><code>grantstamp keygen --role agent &amp;&amp; grantstamp agent register --name "Your Product" --url https://your.domain</code>. Requests are now signed (RFC 9421 HTTP Message Signatures, compatible with Web Bot Auth) and limited to 600 a minute.</li>
+<li>Ask the registry operator to mark the agent as trusted to receive scores and per-layer evidence at 6,000 requests a minute.</li>
+</ol>
+<p><code>GET /v1/whoami</code> shows how the registry sees a caller and its limit.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="owners.html"><span>Previous</span>Register your first stamp</a><a class="next" href="verification.html"><span>Next</span>Verify a stamp yourself</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/agents.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

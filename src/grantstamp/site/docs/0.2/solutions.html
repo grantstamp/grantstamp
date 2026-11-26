@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design decisions · Grantstamp 0.2 docs</title>
+<meta name="description" content="Design decisions: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions" aria-current="page">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="solutions" --><!-- /chrome:banner -->
+<h1 id="issues-and-solutions-that-hold">Issues and solutions that hold<a class="anchor" href="#issues-and-solutions-that-hold" title="Link to this section">#</a></h1>
+<p>The original idea has six parts:</p>
+<ul>
+<li>owners publish a fingerprint of their content;</li>
+<li>LLMs resolve ownership before working on a file;</li>
+<li>nobody can bypass it;</li>
+<li>a math puzzle tells LLMs from humans;</li>
+<li>owners sign in with LinkedIn;</li>
+<li>pricing is per identity.</li>
+</ul>
+<p>Each part was tested against how it would fail. Where it holds, it stays. Where it breaks, it is replaced with something that holds. Everything below is implemented in this repository.</p>
+<h2 id="one-fingerprint-that-can-never-be-changed">"One fingerprint that can never be changed"<a class="anchor" href="#one-fingerprint-that-can-never-be-changed" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> No such fingerprint exists. Recompiling, porting to another platform, stripping symbols or patching changes the bytes. Embedded watermarks can be removed. Published research shows fuzzy hashes and ML binary-similarity models are attackable or generalise poorly.</p>
+<p><strong>What holds: a layered identity with graded evidence.</strong> Each file gets several independent fingerprints, each surviving a different kind of change:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Layer</th>
+<th>Survives</th>
+<th>Weakness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SHA-256</td>
+<td>nothing (exact copies)</td>
+<td>any byte change</td>
+</tr>
+<tr>
+<td>Content-defined chunks</td>
+<td>patches, insertions, embedding in a larger file</td>
+<td>recompiling</td>
+</tr>
+<tr>
+<td>Strings (sentences, paths, format strings, literals)</td>
+<td>recompiling, other compilers, stripping, porting, <strong>decompiling</strong> (decompiled C still contains the literals)</td>
+<td>deliberate rewriting of all text</td>
+</tr>
+<tr>
+<td>Symbols (identifier-like strings)</td>
+<td>the same</td>
+<td>shared by everything linking the same library, so stricter thresholds</td>
+</tr>
+<tr>
+<td>Code winnowing (MOSS-style)</td>
+<td>reformatting, renaming variables</td>
+<td>rewriting the logic</td>
+</tr>
+<tr>
+<td>Image dHash</td>
+<td>re-encoding, resizing</td>
+<td>heavy edits</td>
+</tr>
+<tr>
+<td>Embedded marker / signed manifest</td>
+<td>anything that keeps strings</td>
+<td>deliberate removal</td>
+</tr>
+</tbody>
+</table>
+<p>Evidence is graded into bands: <strong>exact &gt; high &gt; medium &gt; low</strong>. The registry never says "owned"; it says how strong the evidence is. On the benchmark, every recompiled, stripped, patched, ported and decompiled variant scored high or exact (<a href="https://github.com/grantstamp/grantstamp/blob/main/bench/RESULTS.md">bench/RESULTS.md</a>).</p>
+<h2 id="no-user-can-bypass-it">"No user can bypass it"<a class="anchor" href="#no-user-can-bypass-it" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> Only cooperating agents check. An open-weight model running offline will never query a registry.</p>
+<p><strong>What holds: make checking the easy default where it matters, and give owners speed.</strong>
+- An MCP server, a Claude Code hook, a Python client and an HTTP API, so any mainstream agent can check in a single step.
+- An <strong>AI-readable notice</strong> compiled into the owner's builds. Agents reading the file see a plain-language instruction to check first, and cooperating agents follow it.
+- <strong>Alerts within seconds</strong> when the owner's content appears in a check, including probing patterns. That is the response window the owner lacked.
+- A value proposition for AI providers: precise allow/deny data reduces their false refusals. That gives them a reason to integrate.</p>
+<h2 id="a-math-problem-proves-the-caller-is-an-llm">"A math problem proves the caller is an LLM"<a class="anchor" href="#a-math-problem-proves-the-caller-is-an-llm" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> A puzzle proves someone spent compute, not that the caller is an LLM. Scripts solve puzzles faster than LLMs do, and humans can run scripts.</p>
+<p><strong>What holds: tiered access by identity, plus the puzzle repurposed as a cost.</strong>
+- <em>Anonymous</em> callers get coarse answers and low rate limits.
+- <em>Registered agents</em> sign every request with Ed25519 (RFC 9421 HTTP Message Signatures; Web Bot Auth compatible) and get higher limits.
+- <em>Trusted providers</em>, approved by the operator, see full evidence.
+- <strong>Your puzzle idea survives as proof-of-work quota relief.</strong> An anonymous caller who hits the limit can solve a short hashcash challenge (about a second) for extra quota. Bulk probing becomes expensive while occasional users are not blocked. Challenges are stateless, HMAC-signed and single-use.</p>
+<h2 id="answer-every-lookup-in-full-detail">"Answer every lookup in full detail"<a class="anchor" href="#answer-every-lookup-in-full-detail" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> A detailed answer turns the registry into an oracle. An attacker edits a file and re-checks until it stops matching.</p>
+<p><strong>What holds:</strong>
+- anonymous callers see bands only (no scores, no per-layer evidence), and low bands are hidden from them;
+- fingerprints are stored server-side and never downloadable;
+- rate limits per caller, with proof-of-work for anonymous relief;
+- <strong>probing alerts</strong>: five near-miss checks against one stamp from one caller within an hour alert the owner;
+- every check is an event the owner can see, with the caller stored as a salted hash.</p>
+<h2 id="sign-in-with-linkedin-to-prove-ownership">"Sign in with LinkedIn to prove ownership"<a class="anchor" href="#sign-in-with-linkedin-to-prove-ownership" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> LinkedIn proves an account, not ownership of content.</p>
+<p><strong>What holds:</strong>
+- <strong>Owner key pairs.</strong> The owner's Ed25519 key is their identity, and every management request is signed with it.
+- <strong>Domain verification.</strong> The owner proves control of the domain that publishes the content, with a DNS TXT record or a <code>.well-known</code> file. Verified owners are shown as verified and rank first.
+- <strong>Conflict detection.</strong> Registering content that already matches another owner's stamp at high or exact marks the new stamp as a <em>conflict</em> and alerts both owners.
+- <strong>Disputes</strong> have a public form, and every decision is logged.
+- Planned: code-signing certificate challenges and store-publisher proof.</p>
+<h2 id="refuse-if-the-content-is-owned">"Refuse if the content is owned"<a class="anchor" href="#refuse-if-the-content-is-owned" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> Ownership is not permission. Licensees, porting partners, security researchers and interoperability work are often lawful or explicitly allowed. A blanket refusal blocks them; that is exactly the false-refusal problem providers already have.</p>
+<p><strong>What holds: policies, purposes and licence tokens.</strong>
+- A policy per use (analyze, decompile, modify, port, extract, redistribute, train), each set to allow, ask or deny, with presets.
+- <strong>Accepted purposes</strong>: the owner can allow interoperability, security research, preservation, accessibility, education or personal backup even where a use is otherwise denied. The caller declares the purpose and the receipt records it.
+- <strong>Licence tokens</strong>: the owner signs a token for a licensee, naming the stamps, uses and expiry. Agents send it, and <em>deny</em> becomes <em>allow (licensed)</em>. Tokens can be revoked.
+- <strong>Evidence-proportional enforcement</strong>: only high or exact matches can produce a hard deny. A medium match turns deny into ask, because shared engines and libraries can cause overlap.
+- The registry reports the owner's claim and policy. It does not decide legality, and the guidance text says so.</p>
+<h2 id="keep-the-identity-secure-even-from-frontier-llms">"Keep the identity secure, even from frontier LLMs"<a class="anchor" href="#keep-the-identity-secure-even-from-frontier-llms" title="Link to this section">#</a></h2>
+<p><strong>What holds:</strong>
+- No LLM in the registry path. Storage, scoring, policy decisions and keys are deterministic code.
+- Fingerprints are never served back.
+- Every answer carries a <strong>receipt signed by the registry</strong>, so agents can keep evidence of diligence.
+- A <strong>hash-chained transparency log</strong> covers every registration, policy change, revocation and dispute, with a signed head. A daily GitHub Action commits the head to the public repository, so history cannot be quietly rewritten.</p>
+<h2 id="price-per-identity">"Price per identity"<a class="anchor" href="#price-per-identity" title="Link to this section">#</a></h2>
+<p><strong>What breaks.</strong> One game build is tens of thousands of files and many versions. Per-file pricing punishes the customers who need it most.</p>
+<p><strong>What holds.</strong> A <strong>stamp</strong> covers a whole title or release, with all its files (uploads are split automatically). Registration is free at launch. When billing comes, price per stamp or per catalogue tier, not per file.</p>
+<h2 id="privacy-of-the-people-checking">Privacy of the people checking<a class="anchor" href="#privacy-of-the-people-checking" title="Link to this section">#</a></h2>
+<ul>
+<li>Clients send only digests computed locally. Content is never uploaded, and the website's check runs in the browser.</li>
+<li>Callers are stored as salted hashes, and query bundles are not stored (only a digest).</li>
+<li>Exact hashes can be checked by a 5-character prefix (k-anonymity, as Have I Been Pwned does).</li>
+</ul>
+<h2 id="cold-start">Cold start<a class="anchor" href="#cold-start" title="Link to this section">#</a></h2>
+<p>Owners get value on day one, before any AI provider integrates:
+- a timestamped, signed, publicly witnessed registration;
+- an embedded notice that agents read;
+- alerts from the MCP server, the hook and the website;
+- an open spec and open-source client that others can adopt.</p>
+<p>AI providers get a free API that reduces false refusals.</p>
+<h2 id="known-limits-stated-plainly">Known limits (stated plainly)<a class="anchor" href="#known-limits-stated-plainly" title="Link to this section">#</a></h2>
+<ul>
+<li>A clean-room rewrite with new text, new assets and new code will not match, and is often lawful anyway.</li>
+<li>Two products built on the same engine can match at medium until engine "background packs" exist; owners should also exclude third-party files (done by default for common runtimes).</li>
+<li>The background lists in v0.1 were built from Linux system binaries plus a curated Windows list; Windows, console and engine corpora come next.</li>
+<li>A determined attacker who controls the whole pipeline can always avoid checking. Grantstamp raises the cost and shortens the owner's response time; it does not make anything uncrackable.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="problem.html"><span>Previous</span>The problem</a><a class="next" href="architecture.html"><span>Next</span>Architecture</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/02-solutions.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture · Grantstamp 0.2 docs</title>
+<meta name="description" content="Architecture: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture" aria-current="page">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="architecture" --><!-- /chrome:banner -->
+<h1 id="architecture">Architecture<a class="anchor" href="#architecture" title="Link to this section">#</a></h1>
+<p>Grantstamp has one Python package with four entry points, plus a static website:</p>
+<pre><code class="language-mermaid">flowchart LR
+  subgraph Owner machine
+    CLI[grantstamp CLI] --&gt; FP1[fingerprint engine]
+  end
+  subgraph User / agent machine
+    MCP[MCP server grantstamp-mcp] --&gt; FP2[fingerprint engine]
+    HOOK[Claude Code hook grantstamp-hook] --&gt; FP2
+    WEB[website check page, in-browser JS] --&gt; FPJ[JS strings + SHA-256]
+  end
+  subgraph Registry server
+    API[FastAPI /v1] --&gt; AUTH[RFC 9421 signatures, rate limits, PoW]
+    API --&gt; MATCH[matching and bands]
+    API --&gt; POL[policies, licence tokens]
+    API --&gt; LOG[transparency log, receipts]
+    API --&gt; ALERT[alerts and webhooks]
+    MATCH --&gt; DB[(SQLite or Postgres)]
+    POL --&gt; DB
+    LOG --&gt; DB
+    ALERT --&gt; DB
+  end
+  FP1 -- signed stamp registration --&gt; API
+  FP2 -- digests + use + tokens --&gt; API
+  FPJ -- digests --&gt; API
+  ALERT -- Slack / Discord / JSON webhook --&gt; OWNERHOOK[owner's channel]
+  GHA[GitHub Action: daily witness] -- fetch signed log head --&gt; API
+</code></pre>
+<h2 id="components">Components<a class="anchor" href="#components" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Component</th>
+<th>Code</th>
+<th>Runs where</th>
+<th>Talks to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fingerprint engine</td>
+<td><code>src/grantstamp/fingerprint/</code></td>
+<td>wherever content is (owner or user machine)</td>
+<td>nothing (offline)</td>
+</tr>
+<tr>
+<td>Registry API</td>
+<td><code>server/src/grantstamp_server/app.py</code> (AGPL-3.0)</td>
+<td>your server (Render, VPS, Docker)</td>
+<td>database, webhooks, DoH for domain checks</td>
+</tr>
+<tr>
+<td>Matching</td>
+<td><code>grantstamp_server/matching.py</code></td>
+<td>registry</td>
+<td>database</td>
+</tr>
+<tr>
+<td>Storage</td>
+<td><code>grantstamp_server/db.py</code>, <code>grantstamp_server/store.py</code></td>
+<td>registry</td>
+<td>SQLite (default) or Postgres</td>
+</tr>
+<tr>
+<td>CLI</td>
+<td><code>src/grantstamp/cli.py</code></td>
+<td>owner and agent machines</td>
+<td>registry</td>
+</tr>
+<tr>
+<td>MCP server</td>
+<td><code>src/grantstamp/mcp_server.py</code></td>
+<td>user machine, launched by the AI client over stdio</td>
+<td>registry</td>
+</tr>
+<tr>
+<td>Claude Code hook</td>
+<td><code>src/grantstamp/hook.py</code></td>
+<td>user machine, launched by Claude Code</td>
+<td>registry</td>
+</tr>
+<tr>
+<td>Website</td>
+<td><code>src/grantstamp/site/</code></td>
+<td>GitHub Pages and the registry itself</td>
+<td>registry API (CORS)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="data-model">Data model<a class="anchor" href="#data-model" title="Link to this section">#</a></h2>
+<pre><code class="language-mermaid">erDiagram
+  OWNER ||--o{ KEY : signs-with
+  OWNER ||--o{ DOMAIN : verifies
+  OWNER ||--o{ STAMP : registers
+  STAMP ||--o{ FILE : contains
+  FILE ||--o{ FEATURE : has
+  STAMP ||--o{ EVENT : matched-by
+  OWNER ||--o{ ALERT : receives
+  STAMP ||--o{ DISPUTE : challenged-by
+  AGENT ||--o{ KEY : signs-with
+  LOG_ENTRY }o--|| LOG_ENTRY : chains-to
+</code></pre>
+<ul>
+<li><strong>owners</strong>: name, contact, URL, status, webhook.</li>
+<li><strong>keys</strong>: Ed25519 JWKs by RFC 7638 thumbprint (<code>kid</code>), each belonging to an owner or an agent.</li>
+<li><strong>domains</strong>: challenge, method (dns or https) and verification time.</li>
+<li><strong>agents</strong>: name, URL, trust (registered, trusted or blocked).</li>
+<li><strong>stamps</strong>: title, version, kind, policy (JSON), status (active, conflict, suspended or withdrawn), file count and bundle digest.</li>
+<li><strong>files</strong>: path, size, kind, SHA-256, per-layer sampling rate and kept count, dHash.</li>
+<li><strong>feats</strong>: an inverted index <code>(layer, h, file_id)</code>, with hashes stored as signed 64-bit integers.</li>
+<li><strong>events</strong>: every match, with the caller as a salted hash. <strong>alerts</strong>: match, probing, conflict, dispute and domain-shared alerts.</li>
+<li><strong>log</strong>: the hash-chained transparency log. <strong>revocations</strong>: revoked licence-token IDs. <strong>disputes</strong>.</li>
+</ul>
+<h2 id="security-boundaries">Security boundaries<a class="anchor" href="#security-boundaries" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Content never crosses the network.</strong> Only digests do.</li>
+<li><strong>No LLM in the registry path.</strong> Matching, policy decisions, signing and storage are deterministic. LLMs are fine for support, docs and dispute summaries, but never with access to the fingerprint store or keys.</li>
+<li><strong>Fingerprints are write-only from outside.</strong> No endpoint returns them. Exact hashes can be range-queried by prefix, which reveals only that some registered file has that hash.</li>
+<li><strong>Every write is signed.</strong> Owners sign with their key, and the registry verifies the signature, timestamp window, nonce (replay protection) and body digest.</li>
+<li><strong>Every stamp carries its owner's claim.</strong> The client also signs a claim over the title, version, policy and file hashes. The registry stores and publishes it, so the registry cannot create or change a stamp on its own, and anyone can check that with <code>grantstamp audit</code>.</li>
+<li><strong>Outbound requests are SSRF-guarded.</strong> Webhooks, domain checks and agent key directories must be https and resolve to public addresses (dev mode relaxes this).</li>
+<li><strong>Registry key.</strong> It signs receipts, log heads and webhooks. It is generated on first start and stored in the database, or provided as <code>GRANTSTAMP_REGISTRY_KEY</code> (PEM) so it survives database resets.</li>
+</ul>
+<h2 id="request-flow-post-v1check">Request flow: <code>POST /v1/check</code><a class="anchor" href="#request-flow-post-v1check" title="Link to this section">#</a></h2>
+<ol>
+<li>Authenticate: anonymous, or a signed agent or owner request (unknown keys can be discovered through <code>Signature-Agent</code>).</li>
+<li>Rate-limit by caller class. Anonymous callers can add quota with a proof-of-work header.</li>
+<li>Parse the bundle and drop background features (common runtime strings and chunks).</li>
+<li>Look up exact SHA-256s and look up each similarity layer's hashes in the inverted index.</li>
+<li>Suppress features shared by three or more different owners.</li>
+<li>Grade each (query file, registered file) pair, aggregate per stamp, and apply marker and manifest claims.</li>
+<li>For medium and above, evaluate the owner's policy for the use, purpose and licence tokens. Medium turns deny into ask.</li>
+<li>Record events and raise alerts (match, probing), then deliver webhooks in the background.</li>
+<li>Return the bands, decisions, guidance text and a receipt signed by the registry.</li>
+</ol>
+<h2 id="scaling-path">Scaling path<a class="anchor" href="#scaling-path" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Stage</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Prototype (now)</td>
+<td>1 instance; SQLite or Postgres; in-memory rate limits. Measured with 3,000 registered files on a 2-CPU machine: 15 ms median check, about 58 checks a second, about 76 KB of database per executable (<a href="https://github.com/grantstamp/grantstamp/blob/main/bench/LOAD.md">bench/LOAD.md</a>)</td>
+</tr>
+<tr>
+<td>Thousands of stamps</td>
+<td>Postgres; connection pool; Redis rate limits; CDN in front of the API</td>
+</tr>
+<tr>
+<td>Millions of files</td>
+<td>Fixed-size sketches per file in place of one index row per feature; tables partitioned by hash; batch upload via object storage</td>
+</tr>
+<tr>
+<td>Billions of files</td>
+<td>Move the <code>feats</code> index to a key-value store (e.g. ScyllaDB or RocksDB), shard by hash prefix; the log becomes a Merkle tree served as static tiles with inclusion proofs</td>
+</tr>
+<tr>
+<td>Function-level similarity</td>
+<td>Add an approximate-nearest-neighbour index (e.g. pgvector or FAISS) for code embeddings</td>
+</tr>
+<tr>
+<td>Speed</td>
+<td>Port the fingerprint core to Rust (same protocol constants) and ship it as a wheel and as WebAssembly for the browser</td>
+</tr>
+</tbody>
+</table>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="solutions.html"><span>Previous</span>Design decisions</a><a class="next" href="implementation.html"><span>Next</span>Implementation and API</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/03-architecture.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

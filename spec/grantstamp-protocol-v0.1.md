@@ -177,6 +177,27 @@ Every check response includes a compact JWS (`typ: grantstamp-receipt+jws`) sign
 
 Each entry is `{"seq","ts","kind","subject","digest","prev","hash"}`, where `hash = SHA-256(canonical({seq,ts,kind,subject,digest,prev}))` and the first `prev` is 64 zeros. `GET /v1/log/head` returns `{"registry","seq","hash","at","jws"}` (`typ: grantstamp-loghead+jws`). Kinds include `owner.created`, `domain.verified`, `stamp.registered`, `stamp.files`, `stamp.policy`, `stamp.status`, `token.revoked`, `agent.trust`, `dispute.opened`, `dispute.resolved` and `owner.status`.
 
+### 11.1 Owner claims (added in release 0.2; optional in protocol 0.1)
+
+An owner MAY attach a **claim** to each management request, and clients SHOULD. A claim is a compact JWS (EdDSA, `typ: grantstamp-claim+jws`, `kid` = the owner key's thumbprint) whose payload is `{"act", …, "iat"}`:
+
+| `act` | Sent with | Other payload fields |
+| --- | --- | --- |
+| `register` | `POST /v1/stamps` | `title`, `version`, `policy`, `files`, `n`, `listed` |
+| `files` | `POST /v1/stamps/{id}/files` | `stamp`, `files`, `n` |
+| `policy` | `PUT /v1/stamps/{id}/policy` | `stamp`, `policy` |
+| `listing` | `PUT /v1/stamps/{id}/listing` | `stamp`, `listed` |
+| `withdraw` | `POST /v1/stamps/{id}/withdraw` | `stamp` |
+| `attest` | `POST /v1/stamps/{id}/attest` | `stamp`, `title`, `version`, `policy`, `n` |
+
+`policy` is the digest (`sha256:` + hex of SHA-256 over canonical JSON) of the normalized policy. `files` is `sha256:` + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with `\n`. `n` is the number of files. A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose `iat` is more than 600 seconds from its clock. A registry MUST store accepted claims unchanged and return them from `GET /v1/stamps/{id}/proof`, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp.
+
+The response to `POST /v1/stamps` includes `receipt`: a JWS signed by the registry (`typ: grantstamp-registration+jws`) with `{"iss","iat","stamp","owner","title","bundle","claim","log":{"seq","hash"}}`.
+
+### 11.2 Listing and search (added in release 0.2)
+
+A stamp is listed unless it is registered with `"listed": false`. `GET /v1/stamps?q=&owner=&before=&limit=` returns listed, active stamps, newest first, matching every word of `q` against the title, version, kind or owner name; a full stamp id as `q` returns that stamp whether or not it is listed. Unlisted stamps MUST still match checks and MUST still be served at `GET /v1/stamps/{id}`.
+
 ## 12. Discovery
 
 `GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.

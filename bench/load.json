@@ -1,0 +1,94 @@
+{
+  "date": "2026-11-26",
+  "version": "0.2.1",
+  "engine": "PostgreSQL 16",
+  "machine": "2 vCPU, x86_64, Python 3.13.18",
+  "registered": {
+    "files": 3000,
+    "stamps": 120,
+    "owners": 40,
+    "bytes": 1210547016,
+    "features": 2524530,
+    "features_per_file": 842,
+    "db_bytes": 232742912,
+    "db_bytes_per_file": 77581,
+    "db_bytes_per_feature": 92.2,
+    "files_per_second": 46.4,
+    "stamp_ms": {
+      "n": 120,
+      "p50": 431.8,
+      "p95": 1181.6,
+      "p99": 3504.3,
+      "max": 3613.8,
+      "mean": 539.1
+    }
+  },
+  "fingerprint": {
+    "register_mib_s": 17.7,
+    "check_mib_s": 20.7,
+    "check_ms_per_file": 16.4,
+    "mean_file_kib": 347,
+    "request_kib": 12.4
+  },
+  "check_registered_ms": {
+    "n": 300,
+    "p50": 15.1,
+    "p95": 87.0,
+    "p99": 220.7,
+    "max": 303.3,
+    "mean": 27.5
+  },
+  "check_registered_bands": {
+    "exact": 294,
+    "high": 4,
+    "low": 2
+  },
+  "check_unrelated_ms": {
+    "n": 300,
+    "p50": 12.3,
+    "p95": 62.5,
+    "p99": 81.1,
+    "max": 149.6,
+    "mean": 19.4
+  },
+  "check_unrelated_bands": {
+    "none": 215,
+    "low": 33,
+    "medium": 25,
+    "high": 25,
+    "exact": 2
+  },
+  "range_ms": {
+    "n": 200,
+    "p50": 1.5,
+    "p95": 2.0,
+    "p99": 2.5,
+    "max": 6.9,
+    "mean": 1.6
+  },
+  "search_ms": {
+    "n": 120,
+    "p50": 2.3,
+    "p95": 3.1,
+    "p99": 4.0,
+    "max": 21.4,
+    "mean": 2.5
+  },
+  "browse_ms": {
+    "n": 100,
+    "p50": 2.9,
+    "p95": 3.8,
+    "p99": 4.4,
+    "max": 5.3,
+    "mean": 3.0
+  },
+  "checks_per_second": {
+    "1": 57.9,
+    "4": 53.3,
+    "16": 44.2
+  },
+  "audit": {
+    "log_entries": 221,
+    "seconds": 0.02
+  }
+}

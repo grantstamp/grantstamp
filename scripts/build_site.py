@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Build the parts of the website that are generated.
+
+1. Documentation: renders the Markdown in docs/, the protocol spec, the changelog and a CLI
+   reference into src/grantstamp/site/docs/<version>/, one folder per minor version. Building a
+   version leaves the other versions' pages alone, so old documentation stays as it was released.
+2. Page chrome: writes the same header, footer and version switcher into every HTML page of the
+   site, between the ``<!-- chrome:... -->`` markers.
+
+Usage:
+    python scripts/build_site.py                 # build the current version's docs, refresh chrome
+    python scripts/build_site.py --chrome        # refresh chrome only
+    python scripts/build_site.py --version 0.1 --source /path/to/checkout-of-v0.1.2 --ref v0.1.2
+    python scripts/build_site.py --build-info    # also write assets/build.json (used by CI)
+
+Needs: pip install markdown
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import posixpath
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "src" / "grantstamp" / "site"
+REPO = "https://github.com/grantstamp/grantstamp"
+
+LOGO = ('<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" '
+        'stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" '
+        'stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+
+# (key, label, href relative to the site root)
+NAV = [
+    ("how", "How it works", "./#how"),
+    ("cases", "Use cases", "./#cases"),
+    ("stamps", "Stamps", "stamps.html"),
+    ("docs", "Docs", "docs/"),
+    ("security", "Security", "security.html"),
+    ("pricing", "Pricing", "pricing.html"),
+    ("status", "Status", "status.html"),
+]
+
+FOOTER = [
+    ("Use it", [("Check a file", "check.html"), ("Search stamps", "stamps.html"), ("Pricing", "pricing.html"),
+                ("Status", "status.html")]),
+    ("Build with it", [("Documentation", "docs/"), ("Protocol", "docs/latest/protocol.html"),
+                       ("API reference", "https://registry.grantstamp.io/v1/docs"), ("Source on GitHub", REPO),
+                       ("grantstamp on PyPI", "https://pypi.org/project/grantstamp/")]),
+    ("Check our work", [("Security", "security.html"), ("Verify a stamp", "docs/latest/verification.html"),
+                        ("Public log witness", f"{REPO}/tree/main/witness"),
+                        ("Archived release (DOI)", "https://doi.org/10.5281/zenodo.24640292")]),
+    ("The small print", [("Terms", f"{REPO}/blob/main/docs/TERMS.md"), ("Privacy", f"{REPO}/blob/main/docs/PRIVACY.md"),
+                         ("Disputes", f"{REPO}/blob/main/docs/DISPUTES.md"),
+                         ("Trademark policy", f"{REPO}/blob/main/TRADEMARK.md"),
+                         ("contact@grantstamp.io", "mailto:contact@grantstamp.io")]),
+]
+
+# Documentation pages: (section, slug, title, source). A source is a path in the repository, or
+# "cli:" for the generated command reference. Pages whose source is missing in a version are skipped.
+DOCS = [
+    ("Start", "index", "Overview", "docs/overview.md"),
+    ("Start", "owners", "Register your first stamp", "docs/owners.md"),
+    ("Start", "agents", "Connect an agent", "docs/agents.md"),
+    ("Trust", "verification", "Verify a stamp yourself", "docs/verification.md"),
+    ("Trust", "threat-model", "Threat model", "docs/threat-model.md"),
+    ("Background", "problem", "The problem", "docs/01-problem.md"),
+    ("Background", "solutions", "Design decisions", "docs/02-solutions.md"),
+    ("Reference", "architecture", "Architecture", "docs/03-architecture.md"),
+    ("Reference", "implementation", "Implementation and API", "docs/04-implementation.md"),
+    ("Reference", "cli", "Command reference", "cli:"),
+    ("Reference", "protocol", "Protocol specification", "spec/grantstamp-protocol-v0.1.md"),
+    ("Operate", "run-a-registry", "Run a registry", "docs/05-integrations.md"),
+    ("Operate", "changelog", "Changelog", "CHANGELOG.md"),
+]
+
+
+def href(root: str, target: str) -> str:
+    return target if re.match(r"^(https?:|mailto:)", target) else root + target
+
+
+def header(root: str, active: str) -> str:
+    links = []
+    for key, label, target in NAV:
+        cur = ' aria-current="page"' if key == active else ""
+        links.append(f'<a href="{href(root, target)}"{cur}>{label}</a>')
+    cur = ' aria-current="page"' if active == "check" else ""
+    links.append(f'<a class="btn primary" href="{href(root, "check.html")}"{cur}>Check a file</a>')
+    links.append(f'<a href="{REPO}">GitHub</a>')
+    nav = "".join(links)
+    return (f'<a class="skip" href="#main">Skip to content</a>\n<header class="bar">\n'
+            f'  <a class="logo" href="{root}./">{LOGO}Grantstamp</a>\n'
+            f'  <nav aria-label="Main">{nav}</nav>\n'
+            f'  <details class="menu"><summary>Menu</summary><nav aria-label="Main">{nav}</nav></details>\n'
+            f'</header>')
+
+
+def footer(root: str) -> str:
+    cols = []
+    for title, links in FOOTER:
+        items = "".join(f'<li><a href="{href(root, t)}">{html.escape(label)}</a></li>' for label, t in links)
+        cols.append(f"<div><h2>{title}</h2><ul>{items}</ul></div>")
+    return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{"".join(cols)}</div>\n'
+            '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source '
+            'project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
+            '<p class="build" data-build>registry and site versions load here</p></div>\n  </div>\n</footer>\n'
+            f'<script src="{root}assets/site.js" defer></script>')
+
+
+def versions() -> list[dict]:
+    f = SITE / "docs" / "versions.json"
+    return json.loads(f.read_text()) if f.exists() else []
+
+
+def version_select(current: str) -> str:
+    opts = "".join(
+        f'<option value="{v["version"]}"{" selected" if v["version"] == current else ""}>'
+        f'{v["version"]}{" (latest)" if v.get("latest") else ""}</option>' for v in versions())
+    return f'<label for="docs-version">Version</label><select id="docs-version" data-current="{current}">{opts}</select>'
+
+
+def stamp_chrome() -> int:
+    """Rewrite the header, footer and version switcher in every page. Returns how many files changed."""
+    changed = 0
+    for page in sorted(SITE.rglob("*.html")):
+        rel = page.relative_to(SITE)
+        root = "/" if rel.name == "404.html" else "../" * (len(rel.parts) - 1)  # 404 is served at any depth
+        text = old = page.read_text()
+        m = re.search(r'<!-- chrome:header( active="([a-z]*)")? -->', text)
+        if not m:
+            continue
+        active = m.group(2) or ""
+        text = re.sub(r'(<!-- chrome:header[^>]*-->).*?(<!-- /chrome:header -->)',
+                      lambda g: f"{g.group(1)}\n{header(root, active)}\n{g.group(2)}", text, flags=re.S)
+        text = re.sub(r'(<!-- chrome:footer -->).*?(<!-- /chrome:footer -->)',
+                      lambda g: f"{g.group(1)}\n{footer(root)}\n{g.group(2)}", text, flags=re.S)
+        v = re.search(r'<!-- chrome:versions current="([0-9.]+)" -->', text)
+        if v:
+            text = re.sub(r'(<!-- chrome:versions[^>]*-->).*?(<!-- /chrome:versions -->)',
+                          lambda g: f"{g.group(1)}{version_select(v.group(1))}{g.group(2)}", text, flags=re.S)
+        bn = re.search(r'<!-- chrome:banner slug="([a-z0-9-]+)" -->', text)
+        if v and bn:
+            newest = next((x["version"] for x in versions() if x.get("latest")), v.group(1))
+            note = "" if v.group(1) == newest else (
+                f'<div class="old-version"><p>This is the documentation for version {v.group(1)}. '
+                f'<a href="../{newest}/{bn.group(1)}.html">Read this page for version {newest}</a>, the latest.</p></div>'
+                if (SITE / "docs" / newest / f"{bn.group(1)}.html").exists() else
+                f'<div class="old-version"><p>This is the documentation for version {v.group(1)}. '
+                f'<a href="../{newest}/index.html">Read the documentation for version {newest}</a>, the latest.</p></div>')
+            text = re.sub(r'(<!-- chrome:banner[^>]*-->).*?(<!-- /chrome:banner -->)',
+                          lambda g: f"{g.group(1)}{note}{g.group(2)}", text, flags=re.S)
+        if text != old:
+            page.write_text(text)
+            changed += 1
+    return changed
+
+
+# ---------------------------------------------------------------- documentation
+def cli_reference(source: Path) -> str:
+    """Markdown for every command's --help, taken from the client in ``source``."""
+    code = r'''
+import argparse, sys
+from grantstamp.cli import build_parser
+
+def walk(parser, name):
+    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    yield name, parser.format_help()
+    for a in subs:
+        for sub, p in a.choices.items():
+            yield from walk(p, f"{name} {sub}")
+
+for name, text in walk(build_parser(), "grantstamp"):
+    print("\x1e" + name + "\x1f" + text)
+'''
+    env = {**os.environ, "PYTHONPATH": str(source / "src"), "COLUMNS": "96", "GRANTSTAMP_HOME": "/nonexistent"}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
+    parts = ["# Command reference\n\nEvery command of the `grantstamp` tool, as printed by `--help`. "
+             "Install it with `pip install grantstamp`.\n"]
+    for block in out.split("\x1e")[1:]:
+        name, text = block.split("\x1f", 1)
+        text = re.sub(r"\(default: config, \$GRANTSTAMP_REGISTRY or [^)]*\)",
+                      "(default: config, $GRANTSTAMP_REGISTRY or the public registry)", text.rstrip())
+        depth = name.count(" ")
+        parts.append(f"{'#' * min(2 + depth, 4)} `{name}`\n\n```text\n{text}\n```\n")
+    return "\n".join(parts)
+
+
+def markdown_version() -> str:
+    import markdown
+
+    return markdown.__version__
+
+
+def render(md_text: str) -> tuple[str, list[tuple[str, str]]]:
+    import markdown
+
+    md = markdown.Markdown(extensions=["tables", "fenced_code", "sane_lists", "toc"],
+                           extension_configs={"toc": {"permalink": "#", "permalink_class": "anchor",
+                                                      "permalink_title": "Link to this section",
+                                                      "toc_depth": "2-3"}})
+    body = md.convert(md_text)
+    heads = [(t["id"], t["name"]) for t in md.toc_tokens[0]["children"]] if md.toc_tokens else []  # type: ignore[attr-defined]
+    return body, heads
+
+
+def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
+    out = SITE / "docs" / version
+    out.mkdir(parents=True, exist_ok=True)
+    pages = [(sec, slug, title, src) for sec, slug, title, src in DOCS
+             if src == "cli:" or (source / src).exists()]
+    if not any(slug == "index" for _s, slug, _t, _x in pages):  # 0.1 had no overview page
+        first = next(p for p in pages if p[1] == "problem")
+        pages = [("Start", "index", "The problem", first[3])] + [p for p in pages if p[1] != "problem"]
+    by_source = {src: slug for _s, slug, _t, src in pages}
+
+    def rewrite(m: re.Match) -> str:
+        url, frag = m.group(2), m.group(3) or ""
+        if not url or re.match(r"^(https?:|mailto:)", url):
+            return m.group(0)
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(current_src), url))
+        if target in by_source:
+            return f'{m.group(1)}{by_source[target]}.html{frag}"'
+        return f'{m.group(1)}{REPO}/blob/{ref}/{target}{frag}"'
+
+    sidebar_sections: list[str] = []
+    for sec in dict.fromkeys(p[0] for p in pages):
+        items = "".join(f'<li><a href="{slug}.html" data-slug="{slug}">{html.escape(title)}</a></li>'
+                        for s, slug, title, _x in pages if s == sec)
+        sidebar_sections.append(f"<h2>{sec}</h2><ul>{items}</ul>")
+    sidebar = "".join(sidebar_sections)
+
+    for i, (sec, slug, title, src) in enumerate(pages):
+        current_src = "docs/cli.md" if src == "cli:" else src
+        text = cli_reference(source) if src == "cli:" else (source / src).read_text()
+        text = re.sub(r"\A# \d+\. ", "# ", text)                      # "# 3. Architecture" -> "# Architecture"
+        text = re.sub(r"(?m)^(#{2,3}) \d+\.\d+ ", r"\1 ", text)       # "## 5.2 GitHub" -> "## GitHub"
+        body, _heads = render(text)
+        body = re.sub(r'(<a [^>]*href=")([^"#]*)(#[^"]*)?"', rewrite, body)
+        body = body.replace("<table>", '<table tabindex="0">')
+        nav = sidebar.replace(f'data-slug="{slug}"', f'data-slug="{slug}" aria-current="page"')
+        prev_ = pages[i - 1] if i else None
+        next_ = pages[i + 1] if i + 1 < len(pages) else None
+        pager = '<nav class="pager" aria-label="Previous and next page">'
+        if prev_:
+            pager += f'<a class="prev" href="{prev_[1]}.html"><span>Previous</span>{html.escape(prev_[2])}</a>'
+        if next_:
+            pager += f'<a class="next" href="{next_[1]}.html"><span>Next</span>{html.escape(next_[2])}</a>'
+        pager += "</nav>"
+        banner = f'<!-- chrome:banner slug="{slug}" --><!-- /chrome:banner -->\n'
+        edit = "" if src == "cli:" else (f'<a href="{REPO}/blob/{ref}/{src}">Source of this page on GitHub</a>. ')
+        page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)} · Grantstamp {version} docs</title>
+<meta name="description" content="{html.escape(title)}: Grantstamp {version} documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown {markdown_version()}">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="{version}" --><!-- /chrome:versions -->
+    {nav}
+    </details>
+  </aside>
+  <main id="main" class="prose">
+{banner}{body}
+{pager}
+    <p class="docs-foot">{edit}Documentation for Grantstamp {version}, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>
+"""
+        (out / f"{slug}.html").write_text(page)
+    # drop pages that no longer exist in this version
+    keep = {f"{slug}.html" for _s, slug, _t, _x in pages}
+    for f in out.glob("*.html"):
+        if f.name not in keep:
+            f.unlink()
+
+
+def write_versions(version: str, latest: bool) -> None:
+    vs = [v for v in versions() if v["version"] != version]
+    if latest:
+        for v in vs:
+            v.pop("latest", None)
+    entry = {"version": version, "path": f"{version}/"}
+    if latest:
+        entry["latest"] = True
+    vs.append(entry)
+    vs.sort(key=lambda v: [int(x) for x in v["version"].split(".")], reverse=True)
+    docs = SITE / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "versions.json").write_text(json.dumps(vs, indent=2) + "\n")
+    newest = next(v["version"] for v in vs if v.get("latest"))
+    # /docs/ and /docs/latest/<page> send the reader to the newest version.
+    redirect = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Grantstamp documentation</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="canonical" href="{to}"><meta http-equiv="refresh" content="0; url={to}">
+<script>location.replace("{to}" + location.hash)</script></head>
+<body><p><a href="{to}">Grantstamp documentation, version {v}</a></p></body></html>
+"""
+    (docs / "index.html").write_text(redirect.format(to=f"{newest}/index.html", v=newest))
+    latest_dir = docs / "latest"
+    latest_dir.mkdir(exist_ok=True)
+    for f in latest_dir.glob("*.html"):
+        f.unlink()
+    for f in sorted((docs / newest).glob("*.html")):
+        (latest_dir / f.name).write_text(redirect.format(to=f"../{newest}/{f.name}", v=newest))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", help="docs version to build (default: this checkout's minor version)")
+    ap.add_argument("--source", default=str(ROOT), help="checkout to read the docs and CLI from")
+    ap.add_argument("--ref", help="git ref that links to GitHub point at (default: v<version>.0 … or main)")
+    ap.add_argument("--chrome", action="store_true", help="only refresh headers, footers and version menus")
+    ap.add_argument("--build-info", action="store_true", help="write assets/build.json from $GITHUB_SHA")
+    args = ap.parse_args()
+
+    if not args.chrome:
+        sys.path.insert(0, str(ROOT / "src"))
+        from grantstamp import __version__
+
+        current = ".".join(__version__.split(".")[:2])
+        version = args.version or current
+        known = [v["version"] for v in versions()] + [version]
+        newest = max(known, key=lambda v: [int(x) for x in v.split(".")])
+        latest = version == newest
+        write_versions(version, latest)
+        build_docs(version, Path(args.source), args.ref or "main", latest)
+        write_versions(version, latest)  # again, now that the pages exist, for the /docs/latest/ redirects
+        print(f"docs {version}: {len(list((SITE / 'docs' / version).glob('*.html')))} pages")
+    if args.build_info:
+        info = {"commit": os.environ.get("GITHUB_SHA", ""), "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        (SITE / "assets" / "build.json").write_text(json.dumps(info) + "\n")
+    print(f"chrome refreshed in {stamp_chrome()} pages")
+
+
+if __name__ == "__main__":
+    main()

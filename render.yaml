@@ -13,3 +13,7 @@ services:
         value: https://registry.grantstamp.io
       - key: GRANTSTAMP_REGISTRY_KEY
         sync: false
+      # Render sits behind Cloudflare, which sets this header itself. The registry picks it up on Render
+      # without this line; it is here so the setting is visible.
+      - key: GRANTSTAMP_IP_HEADER
+        value: cf-connecting-ip

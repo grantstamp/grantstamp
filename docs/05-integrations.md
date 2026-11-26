@@ -56,7 +56,7 @@ In GitHub, add the custom domain under Settings → Pages *before* you create th
 2. Copy the connection string. It looks like `postgresql://user:password@ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require`.
 3. Keep it secret. It goes into Render as `GRANTSTAMP_DB`.
 
-The registry creates its tables on first start. The free plan's 1 GB holds roughly tens of thousands of registered files at prototype density.
+The registry creates its tables on first start, and adds new columns itself when you upgrade. Storage is what fills first: measured at about 76 KB of database per registered executable and about 16 MB per GB of art or data files ([bench/LOAD.md](../bench/LOAD.md)). A 0.5 GB free plan therefore holds about 6,000 executables or about 30 GB of game assets. `GET /v1/status` reports the database size, and the fair-use ceilings in 5.12 stop one owner from filling it.
 
 ## 5.5 Render web service (10 minutes)
 
@@ -68,7 +68,7 @@ The registry creates its tables on first start. The free plan's 1 GB holds rough
      ```bash
      python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"
      ```
-3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `{"ok": true}`.
+3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `"ok": true` and the version you expect. `GET /v1/whoami` shows how the registry sees you; the `caller` value must stay the same when you add a made-up `X-Forwarded-For` header (on Render the registry reads `CF-Connecting-IP` for this without any setting).
 4. Settings → Custom Domains → add `registry.grantstamp.io`, then create the CNAME from 5.3.
 
 **Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake; one service running all month stays within Render's 750 free hours. For always-on with no cold starts, move to a paid instance (about $7 a month).
@@ -114,7 +114,8 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 
 - **Your alerts:** create a Slack incoming webhook or a Discord channel webhook, then run `grantstamp owner webhook <url> --format slack` (or `--format discord`).
 - **Uptime:** create a free UptimeRobot HTTP monitor on `https://registry.grantstamp.io/healthz` every 5 minutes, with email alerts.
-- **Log witness:** `.github/workflows/witness.yml` commits the signed log head daily to `witness/heads.jsonl`. It needs the `REGISTRY_URL` variable from 5.2, and you can run it manually once to test.
+- **Log witness:** `.github/workflows/witness.yml` commits the signed log head daily to `witness/heads.jsonl`, saves a copy under `witness/ots/` and timestamps that copy with OpenTimestamps. It needs the `REGISTRY_URL` variable from 5.2, and you can run it manually once to test. Check it with `grantstamp audit`.
+- **Status page:** `status.html` on the website asks the registry, the witness file and PyPI from the visitor's browser. It needs no setup.
 
 ## 5.10 Social automation (optional)
 
@@ -137,6 +138,27 @@ See [../integrations/README.md](../integrations/README.md): Claude Code (MCP and
 | trust an AI provider's agent (full evidence) | `grantstamp admin --db … trust-agent agt_…` |
 | list and resolve disputes | `grantstamp admin --db … disputes` · `grantstamp admin --db … resolve dsp_… upheld --note "…"` |
 | suspend an abusive owner or stamp | `grantstamp admin --db … owner-status own_… suspended` · `stamp-status stamp_… suspended` |
+| free the space a junk stamp took | `grantstamp admin --db … purge-stamp stamp_… --note "…"` (suspends it and deletes its fingerprints) |
 | stats | `grantstamp admin --db … stats` or `GET /v1/stats` |
 
 Run these from your own machine with the Neon connection string. Each one is written to the transparency log.
+
+**Settings that protect the registry** (environment variables on the server):
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `GRANTSTAMP_IP_HEADER` | `cf-connecting-ip` on Render, otherwise empty | The header your edge sets with the caller's address. Use it behind Cloudflare. |
+| `GRANTSTAMP_PROXY_HOPS` | `1` | Without the header above: which entry of `X-Forwarded-For` to trust, counted from the right. Set it to the number of your own proxies. Entries further left come from the caller and are ignored. |
+| `GRANTSTAMP_QUOTA_STAMPS_UNVERIFIED` / `_VERIFIED` | 25 / 5,000 | Stamps one owner may hold. 0 means no ceiling. |
+| `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED` / `_VERIFIED` | 250,000 / 2,000,000 | Fingerprint features one owner may store (about 92 bytes each). |
+| `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL` | 1,000,000 | Features all unverified owners may store between them, so throwaway accounts cannot fill the registry. |
+| `GRANTSTAMP_QUOTA_FEATURES_TOTAL` | 4,000,000 | Features the whole registry may store. The default suits a 0.5 GB database; raise it when you buy more. `GET /v1/status` shows how much is used. |
+| `GRANTSTAMP_LIMIT_ANONYMOUS` and the other `LIMIT_*` | 30, 600, 6,000 a minute | Rate limits per caller class. |
+| `GRANTSTAMP_OPEN_REGISTRATION` | `1` | Set to `0` to stop new owner accounts. |
+
+**Before you announce the registry**, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:
+
+1. In Cloudflare, set SSL/TLS → Overview to **Full** (Render's guide for Cloudflare asks for this mode).
+2. Switch the `registry` DNS record from "DNS only" to "Proxied".
+3. Add one rate-limiting rule for paths starting with `/v1/` (the free plan includes one).
+4. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor is sharing one rate-limit bucket: switch the record back to "DNS only" and check `GRANTSTAMP_IP_HEADER`.

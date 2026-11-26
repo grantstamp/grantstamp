@@ -158,6 +158,16 @@ CREATE TABLE IF NOT EXISTS counters (
   PRIMARY KEY (day, name)
 );
 
+CREATE TABLE IF NOT EXISTS claims (
+  id {AUTOID},
+  stamp_id TEXT NOT NULL,
+  act TEXT NOT NULL,
+  kid TEXT NOT NULL,
+  jws TEXT NOT NULL,
+  ts BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS claims_stamp ON claims (stamp_id, id);
+
 CREATE TABLE IF NOT EXISTS disputes (
   id TEXT PRIMARY KEY,
   stamp_id TEXT NOT NULL,
@@ -171,6 +181,12 @@ CREATE TABLE IF NOT EXISTS disputes (
   resolved BIGINT
 );
 """
+
+# Columns added after 0.1. CREATE TABLE IF NOT EXISTS leaves existing tables alone,
+# so each new column is added here when it is missing: (table, column, definition).
+COLUMNS = [
+    ("stamps", "listed", "INTEGER NOT NULL DEFAULT 1"),
+]
 
 AUTOID = {
     "sqlite": "INTEGER PRIMARY KEY AUTOINCREMENT",
@@ -266,6 +282,20 @@ class Database:
         with self.transaction():
             for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
                 self._raw_execute(stmt, ())
+            for table, column, definition in COLUMNS:
+                if column not in self._columns(table):
+                    self._raw_execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
+
+    def _columns(self, table: str) -> set[str]:
+        if self.dialect == "postgres":
+            cur = self._raw_execute(
+                "SELECT column_name AS name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = ?", (table,))
+        else:
+            cur = self._raw_execute(f"PRAGMA table_info({table})", ())
+        return {dict(r)["name"] for r in cur.fetchall()}
 
     def _raw_execute(self, sql: str, params: Sequence[Any]):
         cur = self.conn.cursor()

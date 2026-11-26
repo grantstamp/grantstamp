@@ -1,0 +1,11 @@
+[
+  {
+    "version": "0.2",
+    "path": "0.2/",
+    "latest": true
+  },
+  {
+    "version": "0.1",
+    "path": "0.1/"
+  }
+]

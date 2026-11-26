@@ -30,6 +30,21 @@ class Settings:
     max_body: int = 64 * 1024 * 1024
     common_owners: int = 3
     open_registration: bool = True
+    # Which request header carries the caller's address. Empty: use X-Forwarded-For,
+    # counting ``proxy_hops`` entries from the right (the ones your own proxies added).
+    ip_header: str = ""
+    proxy_hops: int = 1
+    # Fair-use ceilings per owner; 0 means no ceiling.
+    # Features are what fills the database: about 90 bytes each, about 175,000 per GB of content.
+    quota_stamps_unverified: int = 25
+    quota_features_unverified: int = 250_000
+    quota_stamps_verified: int = 5_000
+    quota_features_verified: int = 2_000_000
+    # Registry-wide ceilings, sized for a 0.5 GB database. All unverified owners share the first,
+    # so throwaway accounts cannot fill the registry between them; the second covers everyone.
+    quota_features_unverified_total: int = 1_000_000
+    quota_features_total: int = 4_000_000
+    commit: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -46,6 +61,17 @@ class Settings:
             max_body=_int("MAX_BODY", 64 * 1024 * 1024),
             common_owners=_int("COMMON_OWNERS", 3),
             open_registration=env("OPEN_REGISTRATION", "1") == "1",
+            # Render puts every service behind Cloudflare, which sets CF-Connecting-IP itself;
+            # Render only appends to X-Forwarded-For, so a caller can forge its first entry.
+            ip_header=(env("IP_HEADER") or ("cf-connecting-ip" if os.environ.get("RENDER") else "")).lower(),
+            proxy_hops=max(1, _int("PROXY_HOPS", 1)),
+            quota_stamps_unverified=_int("QUOTA_STAMPS_UNVERIFIED", 25),
+            quota_features_unverified=_int("QUOTA_FEATURES_UNVERIFIED", 250_000),
+            quota_stamps_verified=_int("QUOTA_STAMPS_VERIFIED", 5_000),
+            quota_features_verified=_int("QUOTA_FEATURES_VERIFIED", 2_000_000),
+            quota_features_unverified_total=_int("QUOTA_FEATURES_UNVERIFIED_TOTAL", 1_000_000),
+            quota_features_total=_int("QUOTA_FEATURES_TOTAL", 4_000_000),
+            commit=(env("COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or "")[:40],
         )
         for k in list(s.limits):
             s.limits[k] = _int(f"LIMIT_{k.upper()}", s.limits[k])

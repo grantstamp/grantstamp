@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changelog · Grantstamp 0.1 docs</title>
+<meta name="description" content="Changelog: Grantstamp 0.1 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.1" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.1"><option value="0.2">0.2 (latest)</option><option value="0.1" selected>0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">The problem</a></li></ul><h2>Trust</h2><ul><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog" aria-current="page">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="changelog" --><div class="old-version"><p>This is the documentation for version 0.1. <a href="../0.2/changelog.html">Read this page for version 0.2</a>, the latest.</p></div><!-- /chrome:banner -->
+<h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
+<h2 id="012-2026-11-26">0.1.2 (2026-11-26)<a class="anchor" href="#012-2026-11-26" title="Link to this section">#</a></h2>
+<ul>
+<li>Registry server: reconnects to Postgres after hosted databases (such as Neon) pause and close idle connections, and recovers after a failed statement instead of failing every later request. A new Postgres test kills the server's connection mid-run.</li>
+<li>Release workflow: a re-run after a partial upload skips files already on PyPI.</li>
+<li>Announce workflow: fixed a YAML error that failed it on every push.</li>
+<li>Archiving: Zenodo and citation metadata (<code>.zenodo.json</code>, <code>CITATION.cff</code>). Each GitHub release now gets a DOI.</li>
+</ul>
+<h2 id="010-2026-11-26">0.1.0 (2026-11-26)<a class="anchor" href="#010-2026-11-26" title="Link to this section">#</a></h2>
+<p>First public prototype.</p>
+<ul>
+<li>
+<p>Two packages from one repository: <code>grantstamp</code> (client, CLI, MCP server, agent hook, website; Apache-2.0) and <code>grantstamp-server</code> (registry; AGPL-3.0-only). The client never depends on the server.</p>
+</li>
+<li>
+<p>Layered fingerprints: SHA-256, content-defined chunks, strings, symbols, code winnowing, image dHash, embedded markers, and signed <code>grantstamp.json</code> manifests.</p>
+</li>
+<li>Registry server (FastAPI) on SQLite or Postgres. It supports owner keys and domain verification, stamps with per-use policies, checks graded in confidence bands, licensee tokens, signed receipts, a hash-chained transparency log, alerts and webhooks (JSON, Slack, Discord), disputes, rate limits with proof-of-work relief, and k-anonymity exact lookup.</li>
+<li>RFC 9421 HTTP Message Signatures (Ed25519) for owners and agents, with Web Bot Auth key-directory discovery.</li>
+<li><code>grantstamp</code> command-line tool, MCP server, and Claude Code PreToolUse hook.</li>
+<li>Website with an in-browser file check that matches the Python features bit for bit.</li>
+<li>Benchmark: recompiled, stripped, patched, ported and decompiled variants all match high or exact. There were no medium-or-higher cross-matches between different source packages in a 400-binary sample.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="run-a-registry.html"><span>Previous</span>Run a registry</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/v0.1.2/CHANGELOG.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.1, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

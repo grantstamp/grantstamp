@@ -219,13 +219,19 @@ def cmd_register(args):
         return
     c = client(args, "owner")
     res = c.register(b, title=args.title, policy=_load_policy(args), version=args.version, kind=args.kind,
-                     description=args.description)
+                     description=args.description, listed=not args.unlisted)
     stamp = res["stamp"]
+    if res.get("receipt"):
+        rdir = home_dir() / "receipts"
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / f"{stamp['id']}.jws").write_text(res["receipt"] + "\n")
     cfg = load_config()
     cfg.setdefault("stamps", {})[stamp["id"]] = {"title": stamp["title"], "version": stamp.get("version")}
     save_config(cfg)
     print(f"registered stamp {stamp['id']}  ({res['stored']['files']} files, {res['stored']['features']} features)")
-    print(f"public page: {res['page']}")
+    print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
+    if res.get("receipt"):
+        print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")
     if res["conflicts"]:
         print("WARNING: this content overlaps another owner's stamp; it is marked as a conflict:")
         for cf in res["conflicts"]:
@@ -329,6 +335,80 @@ def cmd_show(args):
     print(f"{res['title']} {res.get('version') or ''}  [{res['status']}]  {res['files']} files")
     print(f"owner: {own['name']} ({own['id']}) verified: {', '.join(own['verified_domains']) or 'no'}")
     print("policy: " + ", ".join(f"{u}={a}" for u, a in res["policy"]["uses"].items()))
+    if "owner_signed" in res:
+        print(f"signed by the owner: {'yes' if res['owner_signed'] else 'no'}; "
+              f"listed in search: {'yes' if res.get('listed', True) else 'no'}")
+    print(f"page: {registry_url(args)}/s/{res['id']}")
+
+
+def cmd_search(args):
+    res = client(args).search(" ".join(args.query), owner=args.owner, limit=args.limit)
+    if args.json:
+        return out(res, True)
+    if not res["results"]:
+        print("no listed stamps match")
+        return
+    for r in res["results"]:
+        own = r["owner"]
+        print(f"{r['id']}  {r['title']} {r.get('version') or ''}".rstrip()
+              + f"  by {own['name']}{' (verified)' if own['verified'] else ''}, {r['files']} files")
+
+
+def cmd_listing(args):
+    res = client(args, "owner").set_listed(args.stamp, args.cmd == "list")
+    print(f"{args.stamp} is now {'listed in search' if res['stamp']['listed'] else 'unlisted'}")
+
+
+def cmd_attest(args):
+    res = client(args, "owner").attest(args.stamp)
+    print(f"signed: {res['stamp']['id']} now carries your signature; anyone can check it with "
+          f"`grantstamp audit {res['stamp']['id']}`")
+
+
+def cmd_qr(args):
+    c = client(args)
+    kind = "png" if (args.out or "").lower().endswith(".png") else "svg"
+    data = c.qr(args.stamp, kind)
+    dest = Path(args.out or f"{args.stamp}.svg")
+    dest.write_bytes(data)
+    print(f"QR code for {c.base}/s/{args.stamp} written to {dest}")
+
+
+def cmd_audit(args):
+    from .util import iso
+
+    c = client(args)
+    witness = args.witness or (brand.WITNESS_URL if c.base == brand.DEFAULT_REGISTRY else None)
+    try:
+        rep = c.audit(args.stamp, witness=None if args.no_witness else witness, check_dns=not args.no_dns)
+    except ValueError as exc:
+        sys.exit(f"FAILED: {exc}")
+    if args.json:
+        out(rep, True)
+        sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
+    lg = rep["log"]
+    print(f"log: OK, {lg['entries']} entries chain to the signed head {lg['head'][:16]}…")
+    w = rep["witness"]
+    if w is None:
+        print("witness: skipped (pass --witness FILE_OR_URL to compare against saved log heads)")
+    else:
+        for prob in w["problems"]:
+            print(f"witness: PROBLEM: {prob}")
+        if w["heads"]:
+            print(f"witness: {w['matched']} of {w['heads']} saved heads are still in the log "
+                  f"(saved {iso(w['first'])} to {iso(w['last'])})")
+    for s in rep["stamps"]:
+        verdict = "PROBLEM" if s["problems"] else ("OK, signed by the owner" if s["owner_signed"]
+                                                    else "OK, but not signed by the owner")
+        print(f"{s['stamp']} \"{s['title']}\" by {s['owner']}: {verdict} ({s['claims']} claims)")
+        for d in s["domains"]:
+            if d["ok"]:
+                print(f"  {d['domain']}: DNS record names the owner's key")
+        for prob in s["problems"]:
+            print(f"  PROBLEM: {prob}")
+        for note in s["notes"]:
+            print(f"  note: {note}")
+    sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
 
 
 def cmd_agent_register(args):
@@ -447,6 +527,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--exclude", action="append", help="glob of files to skip (repeatable)")
     r.add_argument("--no-default-excludes", action="store_true", help="also register common third-party runtimes")
     r.add_argument("--manifest", action="store_true", help="write a signed grantstamp.json into the folder")
+    r.add_argument("--unlisted", action="store_true",
+                   help="keep the stamp out of search; it still matches checks and has a page")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 
@@ -502,6 +584,35 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--json", action="store_true")
     d.set_defaults(func=cmd_show)
 
+    se = sub.add_parser("search", help="search listed stamps by title, version, kind or owner")
+    se.add_argument("query", nargs="*")
+    se.add_argument("--owner", help="only this owner's stamps (owner id)")
+    se.add_argument("--limit", type=int, default=20)
+    se.add_argument("--json", action="store_true")
+    se.set_defaults(func=cmd_search)
+
+    for name, text in (("list", "show a stamp in search"), ("unlist", "keep a stamp out of search")):
+        ls = sub.add_parser(name, help=text)
+        ls.add_argument("stamp")
+        ls.set_defaults(func=cmd_listing)
+
+    at = sub.add_parser("attest", help="add your signature to a stamp registered before 0.2")
+    at.add_argument("stamp")
+    at.set_defaults(func=cmd_attest)
+
+    qr = sub.add_parser("qr", help="save a stamp's QR code (links to its public page)")
+    qr.add_argument("stamp")
+    qr.add_argument("--out", help="file to write; .svg (default) or .png")
+    qr.set_defaults(func=cmd_qr)
+
+    au = sub.add_parser("audit", help="check the registry's log, its public witness and stamps, trusting nothing")
+    au.add_argument("stamp", nargs="*", help="stamp ids to check as well")
+    au.add_argument("--witness", help="file or URL of saved log heads (default: the public witness)")
+    au.add_argument("--no-witness", action="store_true")
+    au.add_argument("--no-dns", action="store_true", help="skip the DNS lookups")
+    au.add_argument("--json", action="store_true")
+    au.set_defaults(func=cmd_audit)
+
     ag = sub.add_parser("agent", help="agent identity").add_subparsers(dest="agent_cmd", required=True)
     agr = ag.add_parser("register")
     agr.add_argument("--name", required=True)
@@ -545,6 +656,9 @@ def build_parser() -> argparse.ArgumentParser:
     x = asub.add_parser("stamp-status")
     x.add_argument("stamp")
     x.add_argument("status", choices=["active", "conflict", "suspended", "withdrawn"])
+    x = asub.add_parser("purge-stamp", help="suspend a stamp and delete its fingerprints")
+    x.add_argument("stamp")
+    x.add_argument("--note", default="")
     x = asub.add_parser("owner-status")
     x.add_argument("owner")
     x.add_argument("status", choices=["active", "suspended"])

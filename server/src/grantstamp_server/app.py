@@ -7,8 +7,10 @@ Run with ``grantstamp serve`` or ``uvicorn --factory grantstamp_server.app:app_f
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import time
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -21,18 +23,19 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
+from grantstamp import claims
 from grantstamp import pow as pow_mod
 from grantstamp.crypto import SignatureError, jwk_to_public_key, jws_sign, thumbprint
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSES, USES, PolicyError, evaluate, normalize_policy
 from grantstamp.tokens import verify_license
-from grantstamp.util import digest_json, now
+from grantstamp.util import digest_json, now, sha256_hex
 from .config import Settings
 from .db import Database
 from .matching import BANDS, RANK, QueryError, match
 from .net import Verifier, fetch_key_directory, normalize_domain, post_webhook
-from .pages import stamp_page, dispute_form
+from .pages import badge_svg, dispute_form, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
 from .store import RECEIPT_TYP, Store
 
@@ -64,8 +67,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     ver = verifier or Verifier(dev=s.dev)
 
     app = FastAPI(title=f"{brand.BRAND} registry", version=__version__,
-                  description="Ownership registry and check API for AI agents. Spec: /spec", docs_url="/docs",
-                  redoc_url=None)
+                  description="Ownership registry and check API for AI agents. Spec: /spec",
+                  docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None)
+    started = now()
     app.state.settings = s
     app.state.store = store
     app.add_middleware(
@@ -80,7 +84,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > s.max_body:
             return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
-        return await call_next(request)
+        response = await call_next(request)
+        remaining = getattr(request.state, "ratelimit_remaining", None)
+        if remaining is not None:
+            response.headers["ratelimit-remaining"] = str(remaining)
+        return response
 
     site = _site_dir()
     if (site / "assets").exists():
@@ -88,11 +96,36 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     # ================================================================ helpers
     def client_ip(request: Request) -> str:
+        """The caller's address, for rate limits. Never trusts what the caller can write itself.
+
+        A proxy that *appends* to X-Forwarded-For leaves the caller's own entries on the left,
+        so only the entries on the right (added by our proxies) count. Where the platform sets
+        a dedicated header (Cloudflare's CF-Connecting-IP), that header wins.
+        """
         if s.trust_proxy:
-            fwd = request.headers.get("x-forwarded-for")
-            if fwd:
-                return fwd.split(",")[0].strip()
+            if s.ip_header:
+                v = (request.headers.get(s.ip_header) or "").strip()
+                try:
+                    return str(ipaddress.ip_address(v))
+                except ValueError:
+                    pass
+            parts = [x.strip() for x in (request.headers.get("x-forwarded-for") or "").split(",") if x.strip()]
+            if parts:
+                return parts[-min(s.proxy_hops, len(parts))]
         return request.client.host if request.client else "unknown"
+
+    def caller_key(request: Request) -> str:
+        """What an anonymous caller is counted by. One IPv6 customer holds a whole /64, so count that."""
+        ip = client_ip(request)
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        if addr.version == 6:
+            if addr.ipv4_mapped:
+                return str(addr.ipv4_mapped)
+            return str(ipaddress.ip_network(f"{addr}/64", strict=False).network_address) + "/64"
+        return str(addr)
 
     def authorities(request: Request) -> list[str]:
         out = []
@@ -122,7 +155,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     async def principal(request: Request, body: bytes) -> Principal:
         if "signature-input" not in request.headers:
-            return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + client_ip(request)))
+            return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
 
         def resolve(kid: str):
             return store.public_key(kid)
@@ -170,6 +203,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if ok:
                 limiter.credit(key, bucket_cls, s.pow_credit, cid)
         ok, remaining = limiter.allow(key, bucket_cls, cost)
+        request.state.ratelimit_remaining = remaining
         if not ok:
             raise HTTPException(429, detail={
                 "error": "rate limit exceeded",
@@ -205,6 +239,68 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(403, "not your stamp")
         return d
 
+    def take_claim(data: dict[str, Any], oid: str, act: str, expect: dict[str, Any]) -> tuple[str, str] | None:
+        """Check the owner's signed claim for this change, if the client sent one."""
+        token = data.get("claim")
+        if token is None:
+            return None
+        if not isinstance(token, str) or len(token) > 4096:
+            raise HTTPException(400, "claim must be a compact JWS")
+
+        def resolve(kid: str):
+            info = store.key_info(kid)
+            if info and info["ptype"] == "owner" and info["pid"] == oid:
+                return jwk_to_public_key(info["jwk"])
+            return None
+
+        try:
+            kid, _payload = claims.verify(token, resolve, act=act, expect=expect, at=now())
+        except SignatureError as exc:
+            raise HTTPException(400, f"claim rejected: {exc}") from exc
+        return kid, token
+
+    def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
+        """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
+
+        Features are what fills the database. Per-owner ceilings alone would not stop someone who
+        opens many accounts, so unverified owners also share one pool.
+        """
+        verified = store.owner_verified(oid)
+        max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
+        max_feats = s.quota_features_verified if verified else s.quota_features_unverified
+        new = sum(len(lay["h"]) for e in files or [] for k in ("chunks", "strings", "winnow", "symbols")
+                  if isinstance(lay := e.get(k), dict) and isinstance(lay.get("h"), list))
+        use = store.owner_usage(oid)
+        hint = ("ask the registry operator to raise the limit" if verified
+                else "verify a domain to raise the limit: POST /v1/owners/{id}/domains")
+        if (max_stamps and use["stamps"] + stamps > max_stamps) or (max_feats and use["features"] + new > max_feats):
+            raise HTTPException(403, detail={
+                "error": "fair-use limit reached",
+                "usage": {"stamps": use["stamps"], "features": use["features"]}, "this_upload": {"features": new},
+                "limits": {"stamps": max_stamps, "features": max_feats}, "hint": hint,
+            })
+        if not new or not (s.quota_features_total or s.quota_features_unverified_total):
+            return
+        held = store.features_stored()
+        if s.quota_features_total and held["total"] + new > s.quota_features_total:
+            raise HTTPException(507, detail={
+                "error": "this registry is full", "this_upload": {"features": new},
+                "hint": "nothing was stored; write to the registry operator"})
+        if not verified and s.quota_features_unverified_total and \
+                held["unverified"] + new > s.quota_features_unverified_total:
+            raise HTTPException(403, detail={
+                "error": "fair-use limit reached",
+                "detail": "the space shared by owners without a verified domain is full",
+                "this_upload": {"features": new}, "hint": hint})
+
+    def registration_receipt(sid: str, oid: str, claim: tuple[str, str] | None, entry: dict[str, Any]) -> str:
+        d = store.stamp(sid)
+        return jws_sign({
+            "iss": s.public_url, "iat": now(), "stamp": sid, "owner": oid, "title": d["title"],  # type: ignore[index]
+            "bundle": d["digest"], "claim": "sha256:" + sha256_hex(claim[1].encode()) if claim else None,  # type: ignore[index]
+            "log": {"seq": entry["seq"], "hash": entry["hash"]},
+        }, store.registry_key(), typ=claims.REGISTRATION_TYP)
+
     def check_id(value: str) -> str:
         if not ID_RE.match(value):
             raise HTTPException(404, "not found")
@@ -234,7 +330,43 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # ================================================================ public metadata
     @app.get("/healthz")
     def healthz():
-        return {"ok": True, "version": __version__}
+        return {"ok": True, "version": __version__, "commit": s.commit or None, "started": started}
+
+    cache: dict[str, tuple[float, Any]] = {}
+
+    def cached(name: str, seconds: float, make):
+        hit = cache.get(name)
+        if hit and time.monotonic() - hit[0] < seconds:
+            return hit[1]
+        value = make()
+        cache[name] = (time.monotonic(), value)
+        return value
+
+    @app.get("/v1/status")
+    def status():
+        """What the status page shows: is the database answering, and where the log stands."""
+        def make():
+            t0 = time.perf_counter()
+            try:
+                head = store.db.one("SELECT seq, hash, ts FROM log ORDER BY seq DESC LIMIT 1")
+                db = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": store.db.dialect,
+                      "bytes": store.database_bytes()}
+                held = cached("features", 60, store.features_stored)
+                db["features"] = held["total"]
+                db["features_limit"] = s.quota_features_total or None
+            except Exception:  # noqa: BLE001
+                head, db = None, {"ok": False, "engine": store.db.dialect}
+            return {"ok": db["ok"], "version": __version__, "protocol": PROTOCOL_VERSION, "commit": s.commit or None,
+                    "started": started, "now": now(), "database": db,
+                    "log": {"seq": head["seq"], "hash": head["hash"], "ts": head["ts"]} if head else None}
+        return cached("status", 10, make)
+
+    @app.get("/v1/whoami")
+    async def whoami(request: Request):
+        """How the registry sees this caller: its class and rate limit. Handy for checking a proxy setup."""
+        p = await principal(request, b"")
+        return {"kind": p.ptype, "id": p.pid, "class": p.trust, "caller": p.hash,
+                "limit_per_minute": s.limits.get(p.trust)}
 
     @app.get(brand.WELL_KNOWN_REGISTRY)
     def descriptor():
@@ -246,7 +378,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "endpoints": {
                 "check": "/v1/check", "range": "/v1/range/{sha256-prefix-5}", "stamp": "/v1/stamps/{id}",
                 "owner": "/v1/owners/{id}", "log": "/v1/log", "log_head": "/v1/log/head", "pow": "/v1/pow",
-                "disputes": "/v1/disputes", "agents": "/v1/agents", "docs": "/docs",
+                "disputes": "/v1/disputes", "agents": "/v1/agents", "search": "/v1/stamps?q=",
+                "proof": "/v1/stamps/{id}/proof", "status": "/v1/status", "docs": "/v1/docs",
             },
             "signatures": "RFC 9421 HTTP Message Signatures, Ed25519, keyid = RFC 7638 JWK thumbprint",
         }
@@ -258,7 +391,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/v1/stats")
     def stats():
-        return store.stats()
+        return cached("stats", 30, store.stats)
 
     @app.get("/v1/pow")
     def pow_challenge():
@@ -291,7 +424,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if store.key_info(kid):
             raise HTTPException(409, "this key is already registered")
         _verify(request, body, lambda k: pub if k == kid else None)
-        p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + client_ip(request)))
+        p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
         ratelimit(request, p, cost=5)
         owner = store.create_owner(name, data.get("contact"), data.get("url"), jwk)
         return {"owner": store.owner_public(owner["id"]),
@@ -304,7 +437,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not o:
             raise HTTPException(404, "no such owner")
         o["stamps"] = [{"id": d["id"], "title": d["title"], "version": d["version"], "status": d["status"]}
-                      for d in store.stamps_for_owner(oid) if d["status"] != "withdrawn"]
+                      for d in store.stamps_for_owner(oid) if d["status"] != "withdrawn" and d["listed"]]
         return o
 
     @app.post("/v1/owners/{oid}/domains")
@@ -395,7 +528,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if store.key_info(kid):
             raise HTTPException(409, "this key is already registered")
         _verify(request, body, lambda k: pub if k == kid else None)
-        p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + client_ip(request)))
+        p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
         ratelimit(request, p, cost=5)
         agent = store.create_agent(name, data.get("url"), data.get("contact"), jwk)
         return {"agent": {k: agent[k] for k in ("id", "name", "url", "trust", "created")}, "kid": kid}
@@ -445,16 +578,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
-        sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"), policy)
-        counts = store.add_files(sid, oid, files)
-        digest = digest_json(bundle)
-        store.set_stamp_digest(sid, digest)
-        store.log_append("stamp.registered", sid, {"owner": oid, "title": title, "bundle": digest, "policy": policy})
+        listed = data.get("listed", True) is not False
+        claim = take_claim(data, oid, "register", {
+            "title": title, "version": data.get("version"), "policy": digest_json(policy),
+            "files": claims.files_digest(files), "n": len(files), "listed": listed})
+        fair_use(oid, stamps=1, files=files)
+        with store.db.transaction():
+            sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
+                                     policy, listed)
+            counts = store.add_files(sid, oid, files)
+            digest = digest_json(bundle)
+            store.set_stamp_digest(sid, digest)
+            logged = {"owner": oid, "title": title, "bundle": digest, "policy": policy}
+            if claim:
+                logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
+                store.add_claim(sid, "register", *claim)
+            entry = store.log_append("stamp.registered", sid, logged)
         conflicts = conflict_check(sid, oid, bundle) if files else []
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": conflicts,
             "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner(oid)["name"]),  # type: ignore[index]
             "page": f"{s.public_url}/s/{sid}",
+            "receipt": registration_receipt(sid, oid, claim, entry),
         }
 
     @app.post("/v1/stamps/{sid}/files")
@@ -464,14 +609,23 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         d = own_stamp(p, sid)
         ratelimit(request, p, cost=10)
-        files = parse_json(body).get("files")
+        data = parse_json(body)
+        files = data.get("files")
         if not isinstance(files, list) or not files or len(files) > MAX_FILES_PER_UPLOAD:
             raise HTTPException(400, f"files must be a non-empty list of at most {MAX_FILES_PER_UPLOAD}")
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
-        counts = store.add_files(sid, d["owner_id"], files)
-        store.log_append("stamp.files", sid, {"files": digest_json(files)})
+        claim = take_claim(data, d["owner_id"], "files", {"stamp": sid, "files": claims.files_digest(files),
+                                                           "n": len(files)})
+        fair_use(d["owner_id"], files=files)
+        with store.db.transaction():
+            counts = store.add_files(sid, d["owner_id"], files)
+            logged = {"files": digest_json(files)}
+            if claim:
+                logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
+                store.add_claim(sid, "files", *claim)
+            store.log_append("stamp.files", sid, logged)
         conflicts = conflict_check(sid, d["owner_id"], {"files": files})
         return {"stored": counts, "conflicts": conflicts}
 
@@ -480,12 +634,52 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         check_id(sid)
         body = await request.body()
         p = await principal(request, body)
-        own_stamp(p, sid)
+        d = own_stamp(p, sid)
+        data = parse_json(body)
         try:
-            policy = normalize_policy(parse_json(body).get("policy"))
+            policy = normalize_policy(data.get("policy"))
         except PolicyError as exc:
             raise HTTPException(400, str(exc)) from exc
-        store.update_policy(sid, policy)
+        claim = take_claim(data, d["owner_id"], "policy", {"stamp": sid, "policy": digest_json(policy)})
+        with store.db.transaction():
+            store.update_policy(sid, policy)
+            if claim:
+                store.add_claim(sid, "policy", *claim)
+        return {"stamp": store.stamp_public(sid)}
+
+    @app.put("/v1/stamps/{sid}/listing")
+    async def put_listing(sid: str, request: Request):
+        """Listed stamps appear in search and on the owner's public list. Unlisted ones are reachable by link."""
+        check_id(sid)
+        body = await request.body()
+        p = await principal(request, body)
+        d = own_stamp(p, sid)
+        data = parse_json(body)
+        if not isinstance(data.get("listed"), bool):
+            raise HTTPException(400, "listed must be true or false")
+        claim = take_claim(data, d["owner_id"], "listing", {"stamp": sid, "listed": data["listed"]})
+        with store.db.transaction():
+            store.set_listed(sid, data["listed"])
+            if claim:
+                store.add_claim(sid, "listing", *claim)
+        return {"stamp": store.stamp_public(sid)}
+
+    @app.post("/v1/stamps/{sid}/attest")
+    async def attest(sid: str, request: Request):
+        """Add the owner's signature to a stamp that was registered before claims existed."""
+        check_id(sid)
+        body = await request.body()
+        p = await principal(request, body)
+        d = own_stamp(p, sid)
+        data = parse_json(body)
+        claim = take_claim(data, d["owner_id"], "attest", {
+            "stamp": sid, "title": d["title"], "version": d["version"],
+            "policy": digest_json(d["policy"]), "n": d["files"]})
+        if not claim:
+            raise HTTPException(400, "claim is required")
+        with store.db.transaction():
+            store.add_claim(sid, "attest", *claim)
+            store.log_append("stamp.attested", sid, {"claim": "sha256:" + sha256_hex(claim[1].encode())})
         return {"stamp": store.stamp_public(sid)}
 
     @app.post("/v1/stamps/{sid}/withdraw")
@@ -493,9 +687,63 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         check_id(sid)
         body = await request.body()
         p = await principal(request, body)
-        own_stamp(p, sid)
-        store.set_stamp_status(sid, "withdrawn")
+        d = own_stamp(p, sid)
+        claim = take_claim(parse_json(body), d["owner_id"], "withdraw", {"stamp": sid})
+        with store.db.transaction():
+            store.set_stamp_status(sid, "withdrawn")
+            store.purge_files(sid)  # the fingerprints go; the record and its log entries stay
+            if claim:
+                store.add_claim(sid, "withdraw", *claim)
         return {"stamp": store.stamp_public(sid)}
+
+    @app.get("/v1/stamps")
+    async def search_stamps(request: Request, q: str = "", owner: str | None = None, before: int | None = None,
+                            limit: int = 20):
+        """Search listed stamps by title, version, kind or owner name. A full stamp id finds that stamp."""
+        p = await principal(request, b"")
+        ratelimit(request, p, cost=0.5)
+        q = q.strip()[:100]
+        limit = max(1, min(limit, 50))
+        if owner is not None:
+            check_id(owner)
+        if ID_RE.match(q) and q.startswith(brand.ID_STAMP + "_"):
+            d = store.stamp_public(q)
+            results = [{"id": d["id"], "title": d["title"], "version": d["version"], "kind": d["kind"],
+                        "files": d["files"], "created": d["created"],
+                        "owner": {"id": d["owner"]["id"], "name": d["owner"]["name"],
+                                  "verified": d["owner"]["verified"]}}] if d and d["status"] == "active" else []
+        else:
+            results = store.search_stamps(q, owner, before, limit)
+        for r in results:
+            r["page"] = f"{s.public_url}/s/{r['id']}"
+        return {"query": q, "results": results,
+                "next": results[-1]["created"] if len(results) == limit else None}
+
+    @app.get("/v1/stamps/{sid}/proof")
+    def stamp_proof(sid: str):
+        """Everything needed to check a stamp without trusting the registry: the owner's signed claims,
+        the owner's keys and DNS records, and the log entries that cover the stamp."""
+        check_id(sid)
+        d = store.stamp(sid)
+        if not d:
+            raise HTTPException(404, "no such stamp")
+        owner = store.owner_public(d["owner_id"]) or {}
+        owner["domains"] = [
+            {"domain": x["domain"], "method": x["method"], "verified_at": x["verified_at"],
+             "dns": {"type": "TXT", "name": f"{brand.DNS_LABEL}.{x['domain']}", "value": x["challenge"]},
+             "https": {"url": f"https://{x['domain']}{brand.WELL_KNOWN_VERIFY}", "content": x["challenge"]}}
+            for x in store.owner_domains(d["owner_id"])]
+        return {
+            "registry": s.public_url,
+            "stamp": {"id": sid, "title": d["title"], "version": d["version"], "status": d["status"],
+                      "listed": bool(d["listed"]), "files": d["files"], "bundle": d["digest"],
+                      "policy": digest_json(d["policy"]), "created": d["created"]},
+            "owner": owner,
+            "owner_signed": store.owner_signed(sid),
+            "claims": store.claims_for(sid),
+            "log": store.log_for(sid),
+            "owner_log": store.log_for(d["owner_id"]),
+        }
 
     @app.get("/v1/stamps/{sid}")
     def get_stamp(sid: str):
@@ -511,7 +759,32 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        return HTMLResponse(stamp_page(d, s.public_url))
+        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)))
+
+    def _stamp_or_404(sid: str) -> dict[str, Any]:
+        check_id(sid)
+        d = store.stamp_public(sid)
+        if not d:
+            raise HTTPException(404, "no such stamp")
+        return d
+
+    @app.get("/s/{sid}/qr.svg", include_in_schema=False)
+    def stamp_qr_svg(sid: str):
+        _stamp_or_404(sid)
+        return Response(qr_svg(f"{s.public_url}/s/{sid}"), media_type="image/svg+xml",
+                        headers={"cache-control": "public, max-age=86400"})
+
+    @app.get("/s/{sid}/qr.png", include_in_schema=False)
+    def stamp_qr_png(sid: str):
+        _stamp_or_404(sid)
+        return Response(qr_png(f"{s.public_url}/s/{sid}"), media_type="image/png",
+                        headers={"cache-control": "public, max-age=86400",
+                                 "content-disposition": f'inline; filename="{sid}.png"'})
+
+    @app.get("/s/{sid}/badge.svg", include_in_schema=False)
+    def stamp_badge(sid: str):
+        d = _stamp_or_404(sid)
+        return Response(badge_svg(d), media_type="image/svg+xml", headers={"cache-control": "public, max-age=300"})
 
     @app.get("/v1/stamps/{sid}/snippet")
     def stamp_snippet(sid: str, lang: str = "c"):
@@ -769,26 +1042,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {k: d[k] for k in ("id", "stamp_id", "status", "resolution", "created", "resolved")}
 
     # ================================================================ site
-    def page(name: str) -> Response:
-        f = site / name
-        if not f.exists():
-            raise HTTPException(404, "not found")
-        return FileResponse(str(f))
+    # The same static site that grantstamp.io serves, so a self-hosted registry is complete on its own.
+    def add_page(path: str, file: Path) -> None:
+        app.add_api_route(path, lambda: FileResponse(str(file)), methods=["GET"], include_in_schema=False)
 
-    @app.get("/", include_in_schema=False)
-    @app.get("/index.html", include_in_schema=False)
-    def index():
-        return page("index.html")
-
-    @app.get("/check", include_in_schema=False)
-    @app.get("/check.html", include_in_schema=False)
-    def check_page():
-        return page("check.html")
-
-    @app.get("/spec", include_in_schema=False)
-    @app.get("/spec.html", include_in_schema=False)
-    def spec_page():
-        return page("spec.html")
+    if site.exists():
+        for f in sorted(site.glob("*.html")):
+            if f.stem == "index":
+                add_page("/", f)
+                add_page("/index.html", f)
+            else:
+                add_page(f"/{f.stem}", f)
+                add_page(f"/{f.stem}.html", f)
+        for d in sorted(x for x in site.iterdir() if x.is_dir() and x.name != "assets"):
+            app.mount(f"/{d.name}", StaticFiles(directory=str(d), html=True), name=f"site-{d.name}")
 
     @app.get("/robots.txt", include_in_schema=False)
     def robots():

@@ -183,13 +183,13 @@ class Store:
 
     # ------------------------------------------------------------ stamps and files
     def create_stamp(self, owner_id: str, title: str, version: str | None, kind: str | None,
-                    description: str | None, policy: dict[str, Any]) -> str:
+                    description: str | None, policy: dict[str, Any], listed: bool = True) -> str:
         sid = new_id(brand.ID_STAMP)
         t = now()
         self.db.execute(
-            "INSERT INTO stamps (id, owner_id, title, version, kind, description, policy, status, created, updated) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
-            (sid, owner_id, title, version, kind, description, json.dumps(policy), t, t),
+            "INSERT INTO stamps (id, owner_id, title, version, kind, description, policy, status, listed, "
+            "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+            (sid, owner_id, title, version, kind, description, json.dumps(policy), 1 if listed else 0, t, t),
         )
         return sid
 
@@ -213,8 +213,97 @@ class Store:
             "id": d["id"], "title": d["title"], "version": d["version"], "kind": d["kind"],
             "description": d["description"], "status": d["status"], "conflict_with": d["conflict_with"],
             "files": d["files"], "bytes": d["bytes"], "created": d["created"], "updated": d["updated"],
+            "listed": bool(d["listed"]), "owner_signed": self.owner_signed(sid),
             "policy": d["policy"], "owner": self.owner_public(d["owner_id"]),
         }
+
+    def set_listed(self, sid: str, listed: bool) -> None:
+        self.db.execute("UPDATE stamps SET listed = ?, updated = ? WHERE id = ?", (1 if listed else 0, now(), sid))
+        self.log_append("stamp.listing", sid, {"listed": listed})
+
+    def search_stamps(self, q: str = "", owner_id: str | None = None, before: int | None = None,
+                      limit: int = 20) -> list[dict[str, Any]]:
+        """Listed, active stamps, newest first. ``q`` matches the title, version, kind or owner name."""
+        where = ["s.listed = 1", "s.status = 'active'", "o.status = 'active'"]
+        params: list[Any] = []
+        for word in q.lower().split()[:6]:
+            like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(LOWER(s.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.version, '')) LIKE ? ESCAPE '\\' "
+                         "OR LOWER(COALESCE(s.kind, '')) LIKE ? ESCAPE '\\' OR LOWER(o.name) LIKE ? ESCAPE '\\')")
+            params += [like, like, like, like]
+        if owner_id:
+            where.append("s.owner_id = ?")
+            params.append(owner_id)
+        if before:
+            where.append("s.created < ?")
+            params.append(before)
+        rows = self.db.query(
+            "SELECT s.id, s.title, s.version, s.kind, s.files, s.created, s.owner_id, o.name AS owner_name "
+            "FROM stamps s JOIN owners o ON o.id = s.owner_id WHERE " + " AND ".join(where) +
+            " ORDER BY s.created DESC, s.id LIMIT ?", (*params, max(1, min(limit, 50))))
+        verified = {r["owner_id"] for r in self.db.in_batches(
+            "SELECT DISTINCT owner_id FROM domains WHERE verified_at IS NOT NULL AND owner_id IN ({IN})",
+            sorted({r["owner_id"] for r in rows}))} if rows else set()
+        return [{"id": r["id"], "title": r["title"], "version": r["version"], "kind": r["kind"],
+                 "files": r["files"], "created": r["created"],
+                 "owner": {"id": r["owner_id"], "name": r["owner_name"], "verified": r["owner_id"] in verified}}
+                for r in rows]
+
+    # ------------------------------------------------------------ owner claims and proofs
+    def add_claim(self, sid: str, act: str, kid: str, jws: str) -> None:
+        self.db.execute("INSERT INTO claims (stamp_id, act, kid, jws, ts) VALUES (?, ?, ?, ?, ?)",
+                        (sid, act, kid, jws, now()))
+
+    def claims_for(self, sid: str) -> list[dict[str, Any]]:
+        return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
+
+    def owner_signed(self, sid: str) -> bool:
+        return self.db.one("SELECT 1 AS x FROM claims WHERE stamp_id = ? AND act IN ('register', 'attest') LIMIT 1",
+                           (sid,)) is not None
+
+    def log_for(self, subject: str) -> list[dict[str, Any]]:
+        return self.db.query("SELECT * FROM log WHERE subject = ? ORDER BY seq", (subject,))
+
+    def owner_domains(self, oid: str) -> list[dict[str, Any]]:
+        return self.db.query("SELECT domain, method, challenge, verified_at FROM domains "
+                             "WHERE owner_id = ? AND verified_at IS NOT NULL ORDER BY domain", (oid,))
+
+    def owner_usage(self, oid: str) -> dict[str, int]:
+        """What an owner's live stamps hold. Features are what takes room in the database."""
+        row = self.db.one("SELECT COUNT(*) AS stamps, COALESCE(SUM(files), 0) AS files FROM stamps "
+                          "WHERE owner_id = ? AND status != 'withdrawn'", (oid,))
+        feats = self.db.one(
+            "SELECT COALESCE(SUM(COALESCE(chunks_k, 0) + COALESCE(strings_k, 0) + COALESCE(winnow_k, 0) + "
+            "COALESCE(symbols_k, 0)), 0) AS n FROM files WHERE owner_id = ?", (oid,))
+        return {"stamps": int(row["stamps"]), "files": int(row["files"]),  # type: ignore[index]
+                "features": int(feats["n"])}  # type: ignore[index]
+
+    def features_stored(self) -> dict[str, int]:
+        """Fingerprint features held by the whole registry, and by owners with no verified domain."""
+        total = "COALESCE(SUM(COALESCE(chunks_k, 0) + COALESCE(strings_k, 0) + COALESCE(winnow_k, 0) + " \
+                "COALESCE(symbols_k, 0)), 0) AS n"
+        every = self.db.one(f"SELECT {total} FROM files")
+        unverified = self.db.one(
+            f"SELECT {total} FROM files WHERE owner_id NOT IN "
+            "(SELECT owner_id FROM domains WHERE verified_at IS NOT NULL)")
+        return {"total": int(every["n"]), "unverified": int(unverified["n"])}  # type: ignore[index]
+
+    def purge_files(self, sid: str) -> None:
+        """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
+        with self.db.transaction():
+            self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
+            self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
+            self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
+
+    def database_bytes(self) -> int | None:
+        if self.db.dialect != "postgres":
+            return None
+        row = self.db.one("SELECT pg_database_size(current_database()) AS n")
+        return int(row["n"]) if row else None
+
+    def owner_verified(self, oid: str) -> bool:
+        return self.db.one("SELECT 1 AS x FROM domains WHERE owner_id = ? AND verified_at IS NOT NULL LIMIT 1",
+                           (oid,)) is not None
 
     def update_policy(self, sid: str, policy: dict[str, Any]) -> None:
         self.db.execute("UPDATE stamps SET policy = ?, updated = ? WHERE id = ?", (json.dumps(policy), now(), sid))

@@ -124,6 +124,21 @@ def fingerprint_summary(path: str) -> dict[str, Any]:
 
 
 @server.tool()
+def search_stamps(query: str, limit: int = 10) -> dict[str, Any]:
+    """Search the registry's listed stamps by title, version, kind or owner name.
+
+    Use this to find a stamp by name. To find out whether a FILE is registered, use check_ownership
+    instead: search matches names, not content, and owners may keep stamps unlisted.
+    """
+    try:
+        return _client().search(query, limit=max(1, min(limit, 50)))
+    except RegistryError as exc:
+        return {"error": f"registry error {exc.status}: {exc.detail}"}
+    except Exception as exc:  # noqa: BLE001  (network errors)
+        return {"error": f"registry unreachable: {exc}"}
+
+
+@server.tool()
 def get_stamp(stamp_id: str) -> dict[str, Any]:
     """Look up a registered stamp: title, owner, verification and the owner's policy."""
     try:

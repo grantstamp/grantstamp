@@ -75,6 +75,7 @@ erDiagram
 - **No LLM in the registry path.** Matching, policy decisions, signing and storage are deterministic. LLMs are fine for support, docs and dispute summaries, but never with access to the fingerprint store or keys.
 - **Fingerprints are write-only from outside.** No endpoint returns them. Exact hashes can be range-queried by prefix, which reveals only that some registered file has that hash.
 - **Every write is signed.** Owners sign with their key, and the registry verifies the signature, timestamp window, nonce (replay protection) and body digest.
+- **Every stamp carries its owner's claim.** The client also signs a claim over the title, version, policy and file hashes. The registry stores and publishes it, so the registry cannot create or change a stamp on its own, and anyone can check that with `grantstamp audit`.
 - **Outbound requests are SSRF-guarded.** Webhooks, domain checks and agent key directories must be https and resolve to public addresses (dev mode relaxes this).
 - **Registry key.** It signs receipts, log heads and webhooks. It is generated on first start and stored in the database, or provided as `GRANTSTAMP_REGISTRY_KEY` (PEM) so it survives database resets.
 
@@ -94,8 +95,9 @@ erDiagram
 
 | Stage | Change |
 | --- | --- |
-| Prototype (now) | 1 instance; SQLite or Postgres; in-memory rate limits |
+| Prototype (now) | 1 instance; SQLite or Postgres; in-memory rate limits. Measured with 3,000 registered files on a 2-CPU machine: 15 ms median check, about 58 checks a second, about 76 KB of database per executable ([bench/LOAD.md](../bench/LOAD.md)) |
 | Thousands of stamps | Postgres; connection pool; Redis rate limits; CDN in front of the API |
-| Millions of files | Move the `feats` index to a key-value store (e.g. ScyllaDB or RocksDB), shard by hash prefix; batch upload via object storage |
+| Millions of files | Fixed-size sketches per file in place of one index row per feature; tables partitioned by hash; batch upload via object storage |
+| Billions of files | Move the `feats` index to a key-value store (e.g. ScyllaDB or RocksDB), shard by hash prefix; the log becomes a Merkle tree served as static tiles with inclusion proofs |
 | Function-level similarity | Add an approximate-nearest-neighbour index (e.g. pgvector or FAISS) for code embeddings |
 | Speed | Port the fingerprint core to Rust (same protocol constants) and ship it as a wheel and as WebAssembly for the browser |

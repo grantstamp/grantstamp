@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Grantstamp Authors
+// Status page: asks the registry, the witness file and PyPI directly from the visitor's browser.
+(function () {
+  "use strict";
+  var G = window.Grantstamp;
+  var results = {};
+
+  function row(name, state, word, detail) {
+    results[name] = state;
+    var li = document.querySelector('[data-check="' + name + '"]');
+    li.querySelector(".state").className = "state " + state;
+    li.querySelector(".state").textContent = word;
+    if (detail) li.querySelector(".detail").textContent = detail;
+    overall();
+  }
+  function text(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
+  function ago(seconds) {
+    if (seconds < 90) return "a minute ago";
+    if (seconds < 5400) return Math.round(seconds / 60) + " minutes ago";
+    if (seconds < 129600) return Math.round(seconds / 3600) + " hours ago";
+    return Math.round(seconds / 86400) + " days ago";
+  }
+  function bytes(n) {
+    if (n == null) return "not reported";
+    return n >= 1073741824 ? (n / 1073741824).toFixed(2) + " GB" : Math.round(n / 1048576) + " MB";
+  }
+  function overall() {
+    var states = ["api", "db", "log", "witness"].map(function (k) { return results[k]; });
+    if (states.indexOf(undefined) >= 0) return;
+    var box = document.getElementById("overall");
+    var worst = states.indexOf("down") >= 0 ? "down" : states.indexOf("warn") >= 0 ? "warn" : "up";
+    box.querySelector(".dot").className = "dot " + worst;
+    box.lastElementChild.textContent = { up: "All systems operational", warn: "Working, with something to look at", down: "The registry is having trouble" }[worst];
+    text("checked", "Last checked at " + new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) + ".");
+  }
+
+  function check() {
+    results = {};
+    var t0 = performance.now();
+    G.getJSON(G.api + "/healthz", 70000).then(function (h) {
+      var ms = Math.round(performance.now() - t0);
+      row("api", ms > 5000 ? "warn" : "up", ms > 5000 ? "Slow" : "Operational", "Answered in " + ms.toLocaleString("en-GB") + " ms from your browser");
+      return G.getJSON(G.api + "/v1/status", 30000);
+    }).then(function (s) {
+      row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",
+          s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database");
+      if (s.log) row("log", "up", "Operational", "Head is entry " + s.log.seq + ", " + s.log.hash.slice(0, 16) + "…, added " + ago(s.now - s.log.ts));
+      else row("log", "up", "Empty", "No entries yet");
+      text("v-registry", s.version + (s.commit ? ", build " + s.commit.slice(0, 7) : ""));
+      text("v-registry-since", "up since " + G.day(s.started));
+      text("v-protocol", s.protocol);
+      text("n-db", bytes(s.database.bytes));
+      if (s.database.features != null) {
+        var lim = s.database.features_limit;
+        text("n-store", lim ? (100 * s.database.features / lim).toFixed(s.database.features / lim < 0.1 ? 1 : 0) + "% of this registry's ceiling"
+                            : s.database.features.toLocaleString("en-GB") + " features");
+      }
+      witness(s);
+      pypi("grantstamp", "v-client", s.version);
+      pypi("grantstamp-server", "v-server");
+    }).catch(function () {
+      row("api", "down", "Not reachable", "No answer from registry.grantstamp.io");
+      row("db", "warn", "Unknown", "Needs the API");
+      row("log", "warn", "Unknown", "Needs the API");
+      witness(null);
+    });
+    G.getJSON(G.api + "/v1/stats", 70000).then(function (s) {
+      text("n-stamps", s.stamps.toLocaleString("en-GB"));
+      text("n-owners", s.owners.toLocaleString("en-GB") + ", " + s.verified_owners.toLocaleString("en-GB") + " verified");
+      text("n-files", s.files.toLocaleString("en-GB"));
+      text("n-checks", s.checks_7d.toLocaleString("en-GB"));
+      text("n-log", s.log_entries.toLocaleString("en-GB"));
+    }).catch(function () {});
+  }
+  function witness(s) {
+    fetch(G.witnessUrl, { cache: "no-store" }).then(function (r) { return r.text(); }).then(function (t) {
+      var lines = t.trim().split("\n").filter(Boolean);
+      var last = JSON.parse(lines[lines.length - 1]);
+      var age = Date.now() / 1000 - last.at;
+      var detail = lines.length + (lines.length === 1 ? " head" : " heads") + " saved; the newest is from " + G.day(last.at) + " and covers entry " + last.seq;
+      if (s && s.log && last.seq > s.log.seq) row("witness", "down", "Mismatch", "The witness is ahead of the log: entries were removed");
+      else row("witness", age > 129600 ? "warn" : "up", age > 129600 ? "Stale" : "Operational", detail);
+    }).catch(function () { row("witness", "warn", "Unknown", "Could not read the witness file from GitHub"); });
+  }
+  function pypi(name, id, running) {
+    G.getJSON("https://pypi.org/pypi/" + name + "/json", 20000).then(function (j) {
+      text(id, j.info.version);
+      if (running && document.getElementById(id + "-state")) {
+        text(id + "-state", j.info.version === running ? "same as the registry" : "registry runs " + running);
+      }
+    }).catch(function () { text(id, "could not ask PyPI"); });
+  }
+  G.getJSON("assets/build.json", 8000).then(function (b) {
+    text("v-site", b.commit ? "Built " + G.day(Date.parse(b.built) / 1000) + " from " + b.commit.slice(0, 7) : "Local build");
+  }).catch(function () { text("v-site", "Build details not published"); });
+
+  check();
+  setInterval(check, 60000);
+})();

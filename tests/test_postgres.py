@@ -37,6 +37,24 @@ def test_postgres_flow(builds):
         assert anon.check(fingerprint(builds["stripped"]), use="port")["verdict"]["band"] in ("high", "exact")
         assert anon.verify_log()["ok"]
         assert owner.alerts()["alerts"]
+
+        # 0.2: claims, audit, search, listing, status and withdrawal on Postgres
+        sid = res["stamp"]["id"]
+        assert res["stamp"]["owner_signed"] and res["receipt"]
+        rep = anon.audit([sid], check_dns=False)
+        assert rep["ok"] and rep["stamps"][0]["owner_signed"], rep
+        assert [r["id"] for r in anon.search("starfall 100%_")["results"]] == []
+        assert [r["id"] for r in anon.search("STARFALL pg")["results"]] == [sid]
+        owner.set_listed(sid, False)
+        assert anon.search("starfall")["results"] == [] and anon.search(sid)["results"][0]["id"] == sid
+        st = anon.status()
+        assert st["database"]["engine"] == "postgres" and st["database"]["bytes"] > 0 and st["log"]["seq"] >= 2
+        store = app.state.store
+        assert store.owner_usage(res["stamp"]["owner"]["id"])["features"] > 0
+        owner.withdraw(sid)
+        assert store.owner_usage(res["stamp"]["owner"]["id"]) == {"stamps": 0, "files": 0, "features": 0}
+        assert anon.check(fingerprint(builds["release"]), use="port")["verdict"]["band"] == "none"
+        assert anon.audit([sid], check_dns=False)["ok"]
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
@@ -88,6 +106,32 @@ def test_postgres_survives_dropped_connection(builds):
             with pytest.raises(Exception):
                 db.query("SELECT * FROM no_such_table")
             assert db.one("SELECT 1 AS x")["x"] == 1
+    finally:
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_0_1_database_is_upgraded_in_place():
+    import psycopg
+
+    from grantstamp_server.db import Database
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+        conn.execute(f"""CREATE TABLE {schema}.stamps (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL,
+            version TEXT, kind TEXT, description TEXT, policy TEXT NOT NULL, status TEXT NOT NULL, conflict_with TEXT,
+            files INTEGER NOT NULL DEFAULT 0, bytes BIGINT NOT NULL DEFAULT 0, digest TEXT,
+            created BIGINT NOT NULL, updated BIGINT NOT NULL)""")
+        conn.execute(f"INSERT INTO {schema}.stamps (id, owner_id, title, policy, status, created, updated) "
+                     "VALUES ('stamp_0000000000000001', 'own_0000000000000001', 'Before', '{}', 'active', 1, 1)")
+    url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
+    try:
+        db = Database(url)
+        assert db.one("SELECT listed FROM stamps WHERE id = 'stamp_0000000000000001'") == {"listed": 1}
+        assert db.query("SELECT * FROM claims") == []
+        db.close()
+        Database(url).close()  # a second start changes nothing
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")

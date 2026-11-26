@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grantstamp"
-version = "0.1.2"
+version = "0.2.1"
 description = "Open ownership registry and check protocol for AI agents: owners publish fingerprints and policies, agents check before they touch a file."
 readme = "README.md"
 license = "Apache-2.0"
@@ -33,11 +33,11 @@ dependencies = [
 mcp = []  # kept for compatibility: the MCP SDK is a core dependency
 images = ["Pillow>=10"]
 all = ["Pillow>=10"]
-dev = ["pytest>=8", "Pillow>=10"]
+dev = ["pytest>=8", "Pillow>=10", "markdown>=3.5"]
 
 [project.urls]
 Homepage = "https://grantstamp.io"
-Documentation = "https://github.com/grantstamp/grantstamp/tree/main/docs"
+Documentation = "https://grantstamp.io/docs/"
 Source = "https://github.com/grantstamp/grantstamp"
 Issues = "https://github.com/grantstamp/grantstamp/issues"
 

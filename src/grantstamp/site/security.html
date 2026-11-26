@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en" class="js-off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security · Grantstamp</title>
+<meta name="description" content="What stops the Grantstamp registry from being cheated, flooded or forged, what is planned, and measured performance.">
+<link rel="icon" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="security" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html" aria-current="page">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a class="btn primary" href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html" aria-current="page">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a class="btn primary" href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<main id="main" class="plain">
+<div class="wrap">
+  <div class="page-head">
+    <h1>Security, and what it rests on</h1>
+    <p class="lead">Grantstamp records who claims to own what, so it has to be harder to cheat than to trust. This page says what holds today, what is planned, and what the design cannot do. It was last revised for version 0.2.</p>
+  </div>
+
+  <section id="records" aria-labelledby="records-title">
+    <h2 id="records-title">Can the registry change its own records?</h2>
+    <p class="lead">Not without being caught, and not at all for a stamp's contents. You do not need to take that on trust.</p>
+    <figure class="chain scroll-x">
+      <svg viewBox="0 0 900 232" role="img" aria-label="Chain of evidence: the owner's DNS record names the owner's key; the key signs the stamp; the registry adds it to a chained log and signs the head; a job outside the registry saves the head in public every day; that copy is timestamped on Bitcoin.">
+        <g>
+          <rect class="fl-wash ln-stamp" x="10" y="44" width="148" height="92" rx="4"/>
+          <text class="tx" x="22" y="66">Owner's DNS record</text>
+          <text class="tx-2" x="22" y="84">names the owner's key</text>
+          <text class="tx-m" x="22" y="118">_grantstamp TXT</text>
+        </g>
+        <path class="ln-ink" d="M160 90H186M179 84L186 90L179 96"/>
+        <g>
+          <rect class="fl-wash ln-stamp" x="190" y="44" width="148" height="92" rx="4"/>
+          <text class="tx" x="202" y="66">Owner's key</text>
+          <text class="tx-2" x="202" y="84">signs the title, policy</text>
+          <text class="tx-2" x="202" y="98">and list of file hashes</text>
+          <text class="tx-m" x="202" y="122">claim</text>
+        </g>
+        <path class="ln-ink" d="M340 90H366M359 84L366 90L359 96"/>
+        <g>
+          <rect class="fl-sheet ln-ink" x="370" y="44" width="170" height="92" rx="4"/>
+          <text class="tx" x="382" y="66">Registry log</text>
+          <text class="tx-2" x="382" y="84">every entry seals the last;</text>
+          <text class="tx-2" x="382" y="98">the registry signs the head</text>
+          <g class="ln-ink"><rect x="382" y="108" width="20" height="16"/><rect x="412" y="108" width="20" height="16"/><rect x="442" y="108" width="20" height="16"/><path d="M402 116H412M432 116H442"/></g>
+          <rect class="fl-ink" x="472" y="108" width="20" height="16"/><path class="ln-ink" d="M462 116H472"/>
+        </g>
+        <path class="ln-ink" d="M542 90H568M561 84L568 90L561 96"/>
+        <g>
+          <rect class="fl-sheet" x="572" y="44" width="148" height="92" rx="4" style="stroke:var(--allow);stroke-width:1.75"/>
+          <text class="tx" x="584" y="66">Public witness</text>
+          <text class="tx-2" x="584" y="84">a daily copy of the head</text>
+          <text class="tx-2" x="584" y="98">in a public Git repository</text>
+          <text class="tx-m" x="584" y="122">witness/heads.jsonl</text>
+        </g>
+        <path class="ln-ink" d="M722 90H748M741 84L748 90L741 96"/>
+        <g>
+          <rect class="fl-sheet" x="752" y="44" width="138" height="92" rx="4" style="stroke:var(--allow);stroke-width:1.75"/>
+          <text class="tx" x="764" y="66">Bitcoin timestamp</text>
+          <text class="tx-2" x="764" y="84">proves the copy existed</text>
+          <text class="tx-2" x="764" y="98">on that day</text>
+          <text class="tx-m" x="764" y="122">OpenTimestamps</text>
+        </g>
+        <g>
+          <path class="ln-stamp" d="M10 158V166H338V158"/><text class="tx-s" x="174" y="184" text-anchor="middle">held by the owner</text>
+          <path class="ln-ink" d="M370 158V166H540V158"/><text class="tx" x="455" y="184" text-anchor="middle">held by the registry</text>
+          <path d="M572 158V166H890V158" style="fill:none;stroke:var(--allow);stroke-width:1.75"/><text class="tx" x="731" y="184" text-anchor="middle" style="fill:var(--allow)">held by nobody in particular</text>
+        </g>
+        <text class="tx-2" x="450" y="218" text-anchor="middle">To forge or alter a stamp, the registry would need the owner's key. To rewrite history, it would need to change copies it does not hold.</text>
+        <text class="tx" x="10" y="24">What <tspan style="font-family:var(--mono)">grantstamp audit</tspan> checks, left to right</text>
+      </svg>
+    </figure>
+    <div class="cols" style="margin-top:1.6rem">
+      <div><h3>Stamps are signed by their owners</h3><p>The owner's client signs the title, version, policy and the list of file hashes. The registry stores that signature and publishes it. To invent or alter a stamp, the registry would need the owner's private key, which never leaves the owner's machine.</p></div>
+      <div><h3>History is chained and witnessed</h3><p>Every change is an entry in a log where each entry seals the one before. A job outside the registry saves the signed head to a public repository each day and anchors it to Bitcoin, so history cannot be rewritten afterwards.</p></div>
+      <div><h3>The owner's key is tied to their domain</h3><p>The DNS record that verifies an owner contains the id of the owner's key. Anyone can read it from DNS, which the registry does not control.</p></div>
+    </div>
+<pre style="max-width:46rem;margin-top:1.4rem"><code>pip install grantstamp
+grantstamp audit stamp_m6q21daksxa188bx</code></pre>
+    <p>That command checks all of it and exits with an error if anything is off. <a class="textlink" href="docs/latest/verification.html">What it checks, step by step</a></p>
+    <h3>What this does not cover yet</h3>
+    <ul>
+      <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
+      <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
+      <li>An owner who loses their key cannot yet rotate it themselves; the operator has to step in.</li>
+      <li>The daily witness is kept in the project's own repository. The Bitcoin timestamp and the public archives make a rewrite detectable, and anyone can keep a witness file of their own.</li>
+    </ul>
+  </section>
+
+  <section id="attacks" aria-labelledby="attacks-title">
+    <h2 id="attacks-title">Attacks we expect</h2>
+    <p class="lead">A registry like this will be probed, flooded and lied to. Here is each attack and what stands in its way.</p>
+    <div class="threats">
+    <div class="threat"><h3>Knocking the service offline</h3><p>Flooding the registry with requests so that agents cannot check.</p><ul class="defences"><li class="live"><div><b>Rate limits per caller</b> <span class="pill live">In place</span></div><p>Anonymous callers get 30 requests a minute. The limit follows the caller's real network address (a whole /64 for IPv6), which cannot be forged by adding a header.</p></li><li class="live"><div><b>Proof of work</b> <span class="pill live">In place</span></div><p>A caller who hits the limit can earn more by solving a short puzzle. Occasional users pass; bulk traffic gets expensive.</p></li><li class="live"><div><b>Agents say when they cannot check</b> <span class="pill live">In place</span></div><p>If the registry is unreachable, the MCP server tells the model that ownership could not be checked and must not be assumed absent. The hook can be set to block.</p></li><li class="planned"><div><b>A shield and more than one server</b> <span class="pill planned">Planned</span></div><p>Today the public registry is one small server with a managed database. A determined flood would take it offline until it stopped. No stamp would be lost or changed.</p></li></ul></div>
+    <div class="threat"><h3>Claiming what belongs to someone else</h3><p>Registering a popular build first, or under a false name.</p><ul class="defences"><li class="live"><div><b>Domain verification</b> <span class="pill live">In place</span></div><p>Owners prove control of a domain. Unverified owners are labelled as such and rank below verified ones.</p></li><li class="live"><div><b>Conflict detection</b> <span class="pill live">In place</span></div><p>A registration that overlaps an existing stamp at high or exact is marked as a conflict, and both owners are alerted.</p></li><li class="live"><div><b>Disputes</b> <span class="pill live">In place</span></div><p>Anyone can dispute a stamp. A person reviews it, and the decision is logged.</p></li><li class="live"><div><b>Fair-use ceilings</b> <span class="pill live">In place</span></div><p>Each owner has a ceiling on stored fingerprints, far lower before a domain is verified. Unverified owners also share one pool, so opening many accounts gains nothing.</p></li><li class="planned"><div><b>Proof by code-signing certificate</b> <span class="pill planned">Planned</span></div><p>Signing a challenge with the certificate that already signs the owner's builds, for organisations where changing DNS is slow.</p></li></ul></div>
+    <div class="threat"><h3>Probing until a copy stops matching</h3><p>Editing a file and checking again and again to find what evades detection.</p><ul class="defences"><li class="live"><div><b>Coarse answers for anonymous callers</b> <span class="pill live">In place</span></div><p>Bands only, no scores, and low bands are hidden.</p></li><li class="live"><div><b>Probing alerts</b> <span class="pill live">In place</span></div><p>Five near-misses against one stamp from one caller within an hour alerts the owner.</p></li><li class="live"><div><b>Fingerprints never leave</b> <span class="pill live">In place</span></div><p>No endpoint returns them. Exact hashes can be looked up only by a five-character prefix.</p></li><li class="planned"><div><b>Per-stamp query budgets</b> <span class="pill planned">Planned</span></div><p>A ceiling on how often any one stamp can be tested by unidentified callers.</p></li></ul></div>
+    <div class="threat"><h3>Stolen keys and forged requests</h3><p>Taking over an owner's account, or imitating the registry.</p><ul class="defences"><li class="live"><div><b>Signed requests</b> <span class="pill live">In place</span></div><p>Every change is signed with Ed25519 (RFC 9421) over the method, host, path and body, valid for five minutes, with a nonce against replay.</p></li><li class="live"><div><b>A stolen registry key cannot forge stamps</b> <span class="pill live">In place</span></div><p>It could forge receipts and log heads until rotated, but not owner signatures. The key is kept outside the database.</p></li><li class="live"><div><b>Suspension</b> <span class="pill live">In place</span></div><p>The operator can suspend an owner or a stamp. The suspension is logged.</p></li><li class="planned"><div><b>Key rotation by owners</b> <span class="pill planned">Planned</span></div><p>Several keys per owner, and revocation without the operator.</p></li></ul></div>
+    <div class="threat"><h3>Turning the registry against others</h3><p>Using it to reach internal systems, or to trick agents into refusing lawful work.</p><ul class="defences"><li class="live"><div><b>Outbound requests are fenced</b> <span class="pill live">In place</span></div><p>Webhooks and domain checks must use HTTPS, must resolve to public addresses and never follow redirects.</p></li><li class="live"><div><b>A notice alone cannot block</b> <span class="pill live">In place</span></div><p>A copied ownership notice in an unrelated file gives at most a medium match, which means ask, never deny.</p></li><li class="live"><div><b>Shared code is discounted</b> <span class="pill live">In place</span></div><p>Features held by three or more owners are ignored, and common runtimes are left out by default.</p></li><li class="live"><div><b>Lawful uses have a path</b> <span class="pill live">In place</span></div><p>Accepted purposes and licence tokens let researchers and licensees through.</p></li></ul></div>
+    <div class="threat"><h3>Tampering with releases</h3><p>Publishing a doctored client or server.</p><ul class="defences"><li class="live"><div><b>No upload tokens to steal</b> <span class="pill live">In place</span></div><p>Releases are built and published by CI through PyPI trusted publishing.</p></li><li class="live"><div><b>Dated public archives</b> <span class="pill live">In place</span></div><p>Every release is archived with a DOI and in Software Heritage, so a release can be compared with its archived copy.</p></li><li class="planned"><div><b>Signed release artefacts</b> <span class="pill planned">Planned</span></div><p>Build provenance attached to each package.</p></li></ul></div>
+    </div>
+  </section>
+
+  <section id="privacy" aria-labelledby="privacy-title">
+    <h2 id="privacy-title">What the registry holds, and what it never sees</h2>
+    <div class="cols">
+      <div><h3>It holds</h3><ul><li>Hashes of chunks, strings and code patterns from registered files</li><li>Each stamp's title, version and policy</li><li>Each owner's name, website, contact address and public key</li><li>A count of checks, with each caller reduced to a salted hash</li></ul></div>
+      <div><h3>It never sees</h3><ul><li>The files, in whole or in part</li><li>The files a person checks: only hashes are sent, and the bundle is not kept</li><li>Private keys of owners or agents</li><li>Who a caller is, unless they choose to sign their requests</li></ul></div>
+      <div><h3>It runs no AI</h3><p>Matching, policy decisions, signing and storage are ordinary deterministic code. No language model sits between a question and its answer, or has access to fingerprints or keys.</p><p>Withdrawing a stamp deletes its fingerprints. The record that it existed stays in the log.</p></div>
+    </div>
+  </section>
+
+  <section id="measured" aria-labelledby="measured-title">
+    <h2 id="measured-title">Measured, not promised</h2>
+    <p class="lead">Two benchmarks ship with the code. Anyone can rerun them. They are small, and the numbers say so.</p>
+
+    <h3>Does it catch copies without catching strangers?</h3>
+    <dl class="notes">
+      <div><dt>Variants of a registered test game: other compilers and settings, stripped, patched, half the strings rewritten, ported, decompiled</dt><dd>11 of 11<small>matched high or exact</small></dd></div>
+      <div><dt>400 unrelated programs checked against 60 registered ones</dt><dd>0<small>matched at medium or above across different source packages</small></dd></div>
+      <div><dt>The same 400, counting programs built from the same source</dt><dd>21<small>matched at medium or high; they share real code</small></dd></div>
+    </dl>
+    <p class="fine"><a href="https://github.com/grantstamp/grantstamp/blob/main/bench/RESULTS.md">Full detection results</a>. The test game is a small C program, so this shows the method works, not how it fares on a commercial title.</p>
+
+    <h3>How fast, and how big?</h3>
+    <p>On 26 November 2026, with version 0.2.1, 3,000 real executables and libraries (1.1 GB) were registered as 120 stamps on PostgreSQL 16. The registry, the database and the caller shared one 2-CPU machine. Requests were signed and sent over real HTTP.</p>
+    <div class="scroll-x">
+    <table class="policy" style="max-width:820px">
+      <thead><tr><th>Request, one caller at a time</th><th>Median</th><th>95th percentile</th><th>99th percentile</th></tr></thead>
+      <tbody>
+        <tr><td>Check a registered file</td><td>15 ms</td><td>87 ms</td><td>221 ms</td></tr>
+        <tr><td>Check an unrelated file</td><td>12 ms</td><td>63 ms</td><td>81 ms</td></tr>
+        <tr><td>Exact lookup by hash prefix</td><td>1.5 ms</td><td>2.0 ms</td><td>2.5 ms</td></tr>
+        <tr><td>Search stamps by title</td><td>2.3 ms</td><td>3.1 ms</td><td>4.0 ms</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <dl class="notes">
+      <div><dt>Fingerprinting a file before a check</dt><dd>16 ms<small>for a typical 350 KB executable; 18 MB a second on one core</small></dd></div>
+      <div><dt>Checks a second, one server process</dt><dd>58<small>falling to 44 with 16 callers at once; checks run one at a time for now</small></dd></div>
+      <div><dt>Registering</dt><dd>46 files a second<small>including the owner's signature and the conflict check</small></dd></div>
+      <div><dt>Verifying the whole log</dt><dd>0.02 s<small>for 221 entries</small></dd></div>
+    </dl>
+    <p class="fine"><a href="https://github.com/grantstamp/grantstamp/blob/main/bench/LOAD.md">Full load results and method</a>. Times are round trips on one machine; over the internet, add the network.</p>
+  </section>
+
+  <section id="scale" aria-labelledby="scale-title">
+    <h2 id="scale-title">How far it scales, plainly</h2>
+    <div class="cols">
+      <div><h3>Tested</h3><p>3,000 registered files holding 2.5 million fingerprint features, with one server process and one database connection.</p></div>
+      <div><h3>What a stamp costs to keep</h3><p>About 76 KB of database for each registered executable, or 92 bytes per feature. Art and data files cost much less per megabyte, because only their chunks are hashed: by the same arithmetic, roughly 16 MB of database per GB of content, which is an estimate and not a measurement. The <a href="status.html">status page</a> shows the live database size.</p></div>
+      <div><h3>Not tested</h3><p>Anything beyond that. The current design is one database with one index entry per feature. It will serve thousands of stamps. It will not serve billions of files without the changes below.</p></div>
+    </div>
+    <h3>The path from here</h3>
+    <ol class="steps" style="max-width:820px;margin-top:1rem">
+      <li><div><h3>More of the same</h3><p>A connection pool, more than one server, shared rate limits and a shield in front. Enough for thousands of stamps and steady traffic.</p></div></li>
+      <li><div><h3>A smaller index</h3><p>Fixed-size sketches per file in place of every feature, and tables partitioned by hash. Enough for millions of files.</p></div></li>
+      <li><div><h3>A different store</h3><p>The feature index moves to a key-value store sharded by hash prefix, and the log becomes a Merkle tree served as static files with inclusion proofs. That is the design for billions of files and beyond.</p></div></li>
+    </ol>
+    <p class="fine">Steps two and three are plans. They will be described here as results once they exist and have been measured.</p>
+  </section>
+
+  <section id="report" aria-labelledby="report-title">
+    <h2 id="report-title">Found a hole?</h2>
+    <p>Write to <a href="mailto:security@grantstamp.io">security@grantstamp.io</a>. Please give us a chance to fix it before you publish. The <a href="https://github.com/grantstamp/grantstamp/blob/main/SECURITY.md">security policy</a> says what to include and what to expect, and the <a href="docs/latest/threat-model.html">threat model</a> lists every attack considered so far.</p>
+  </section>
+</div>
+</main>
+
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="check.html">Check a file</a></li><li><a href="stamps.html">Search stamps</a></li><li><a href="pricing.html">Pricing</a></li><li><a href="status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="docs/">Documentation</a></li><li><a href="docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="security.html">Security</a></li><li><a href="docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+<!-- /chrome:footer -->
+</body>
+</html>

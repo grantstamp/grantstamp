@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The problem · Grantstamp 0.2 docs</title>
+<meta name="description" content="The problem: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem" aria-current="page">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="problem" --><!-- /chrome:banner -->
+<h1 id="the-problem">The problem<a class="anchor" href="#the-problem" title="Link to this section">#</a></h1>
+<p>AI coding agents compress the engineering work of reverse engineering and porting from months or years into hours or days. Owners have no machine-readable way to tell those agents "this is mine, and this is what I allow." So the agents either help everyone, pirates included, or fall back on blunt rules that also block the owner's own people.</p>
+<h2 id="what-happened-with-gta-vi-as-of-november-26-2026">What happened with GTA VI (as of November 26, 2026)<a class="anchor" href="#what-happened-with-gta-vi-as-of-november-26-2026" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Date (2026)</th>
+<th>Event</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Nov 25</td>
+<td>Surviving forks report menus and world loading at very low frame rates; no verified playable build (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
+</tr>
+<tr>
+<td>Nov 24</td>
+<td>GitHub processes Take-Two's DMCA notice and disables the Leonida project and its network of 3,007 repositories (<a href="https://mlq.ai/news/take-twos-dmca-notice-takes-down-gta-vi-pc-port-and-3007-github-repos/">MLQ</a>)</td>
+</tr>
+<tr>
+<td>Nov 23</td>
+<td>The leaked build's main executable appears. Within about three hours an unofficial build reaches the settings and legal screens (<a href="https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html">TweakTown</a>)</td>
+</tr>
+<tr>
+<td>Nov 21</td>
+<td>The Leonida recompilation repository opens</td>
+</tr>
+<tr>
+<td>Nov 20</td>
+<td>A leaker posts an Xbox build without its executable. Take-Two's notice later calls these stolen game files (<a href="https://www.tweaktown.com/news/114877/gta-6-pc-port-takedown-confirmed-take-two-cites-rockstars-ban-on-reverse-engineering/index.html">TweakTown</a>)</td>
+</tr>
+<tr>
+<td>Nov 19</td>
+<td>GTA VI launches on PS5 and Xbox Series X|S with no PC date</td>
+</tr>
+</tbody>
+</table>
+<p>PC Gamer described AI coding tools turning static-recompilation work that used to take months or years into hours or days (<a href="https://www.pcgamer.com/games/grand-theft-auto/gta-6-recomp-explained/">PC Gamer</a>).</p>
+<p>Three corrections keep the story honest:</p>
+<ol>
+<li><strong>The trigger was a leak of a stolen build.</strong> AI did not break console security; it sped up the engineering after the theft.</li>
+<li><strong>Nobody has shown a playable port, and no revenue loss has been measured.</strong></li>
+<li><strong>The owner did respond</strong>, three days after the repository opened, but only after the work was public and forked thousands of times.</li>
+</ol>
+<h2 id="why-speed-is-the-real-issue">Why speed is the real issue<a class="anchor" href="#why-speed-is-the-real-issue" title="Link to this section">#</a></h2>
+<p>A study of 86 Denuvo-protected Steam games found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). The money is lost in the window before an owner can respond. AI shrinks the attacker's time; nothing has shrunk the owner's.</p>
+<h2 id="why-todays-ai-safeguards-are-not-enough">Why today's AI safeguards are not enough<a class="anchor" href="#why-todays-ai-safeguards-are-not-enough" title="Link to this section">#</a></h2>
+<p>In late October 2026 Anthropic added a Claude Code rule steering the model away from recreating specific existing games. Developers then reported refusals on their own and on commissioned work (<a href="https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropic-confirms-new-claude-code-limits-to-prevent-game-cloning-users-report-opus-5-5-is-also-actively-blocking-reverse-engineering-tasks">Tom's Hardware</a>). A rule that cannot see the owner has two failures at once:</p>
+<ul>
+<li>it blocks licensees, contractors and the owner's own developers;</li>
+<li>it misses renamed or lightly disguised copies.</li>
+</ul>
+<p>Providers need precise, owner-supplied data: who owns this, what do they allow, and is this user a licensee?</p>
+<h2 id="the-gap">The gap<a class="anchor" href="#the-gap" title="Link to this section">#</a></h2>
+<p>Rights infrastructure exists for media and for AI training. Examples are ISCC (ISO 24138), C2PA content credentials, RSL licensing terms, IETF AI preferences, Liccium's TDM·AI registry and the EU's opt-out registry study. None of it lets an agent ask, at task time and about a user-supplied executable or game build, "may I work on this file?" Grantstamp fills that column:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Content type</th>
+<th>Training</th>
+<th>Inference / retrieval</th>
+<th><strong>Agent operating on user-supplied files</strong></th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Text, images, audio, video</td>
+<td>served</td>
+<td>partly</td>
+<td>not served</td>
+<td>served</td>
+</tr>
+<tr>
+<td>Source code</td>
+<td>partly</td>
+<td>partly</td>
+<td>blunt rules only</td>
+<td>partly</td>
+</tr>
+<tr>
+<td><strong>Executables, game builds, firmware</strong></td>
+<td>not served</td>
+<td>not served</td>
+<td><strong>not served (Grantstamp)</strong></td>
+<td>after-the-fact takedowns</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-grantstamp-does-and-does-not-do">What Grantstamp does and does not do<a class="anchor" href="#what-grantstamp-does-and-does-not-do" title="Link to this section">#</a></h2>
+<p>Grantstamp is not DRM and not a court. It does not stop leaks or decide what is legal. It does three things:</p>
+<ol>
+<li>Lets owners publish a signed claim and a per-use policy, without publishing content.</li>
+<li>Lets cooperating agents check quickly and privately before they act, and lets licensees through.</li>
+<li>Tells the owner within seconds when their content shows up in an agent's workflow, including someone probing for what no longer matches.</li>
+</ol>
+<p>The goal is to give the owner back the response window that AI took away.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="threat-model.html"><span>Previous</span>Threat model</a><a class="next" href="solutions.html"><span>Next</span>Design decisions</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/01-problem.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

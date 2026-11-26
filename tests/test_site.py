@@ -1,0 +1,106 @@
+"""The website: every local link resolves, the generated parts are current, the registry serves it."""
+import importlib.util
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SITE = ROOT / "src" / "grantstamp" / "site"
+
+
+def _build_site():
+    spec = importlib.util.spec_from_file_location("build_site", ROOT / "scripts" / "build_site.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["build_site"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_every_local_link_resolves():
+    broken = []
+    pages = sorted(SITE.rglob("*.html"))
+    assert len(pages) > 25
+    for page in pages:
+        text = page.read_text()
+        ids = set(re.findall(r'\bid="([^"]+)"', text))
+        for attr, url in re.findall(r'\b(href|src)="([^"]*)"', text):
+            if re.match(r"^(https?:|mailto:|data:)", url) or url.startswith("${") or "<" in url:
+                continue
+            path, _, frag = url.partition("#")
+            path = path.split("?")[0]
+            if path.startswith("/"):          # only the not-found page uses site-absolute links
+                target = SITE / path.lstrip("/")
+            else:
+                target = (page.parent / path) if path else page
+            if target.is_dir():
+                target = target / "index.html"
+            if not target.exists():
+                broken.append(f"{page.relative_to(SITE)}: {url}")
+            elif frag and not path and frag not in ids:
+                broken.append(f"{page.relative_to(SITE)}: #{frag} has no target on the page")
+            elif frag and path and target.suffix == ".html" and "http-equiv" not in target.read_text()[:600] \
+                    and f'id="{frag}"' not in target.read_text():
+                broken.append(f"{page.relative_to(SITE)}: {url} has no such section")
+    assert not broken, "\n".join(broken)
+
+
+def test_headers_footers_and_version_menus_are_current(tmp_path, monkeypatch):
+    """Running the chrome pass must change nothing: the committed pages are what the script produces."""
+    import shutil
+
+    mod = _build_site()
+    copy = tmp_path / "site"
+    shutil.copytree(SITE, copy)
+    monkeypatch.setattr(mod, "SITE", copy)
+    assert mod.stamp_chrome() == 0, "run: python scripts/build_site.py"
+
+
+def test_docs_are_versioned():
+    import json
+
+    versions = json.loads((SITE / "docs" / "versions.json").read_text())
+    assert [v["version"] for v in versions][:2] == ["0.2", "0.1"] and versions[0]["latest"] is True
+    for v in versions:
+        assert (SITE / "docs" / v["version"] / "index.html").exists()
+    new, old = (SITE / "docs" / "0.2" / "cli.html").read_text(), (SITE / "docs" / "0.1" / "cli.html").read_text()
+    assert "grantstamp audit" in new and "grantstamp audit" not in old     # each version documents its own CLI
+    assert "This is the documentation for version 0.1" in old and "old-version" not in new
+    assert "0.2/index.html" in (SITE / "docs" / "index.html").read_text()
+    assert "0.2/owners.html" in (SITE / "docs" / "latest" / "owners.html").read_text()
+
+
+def test_current_docs_match_their_sources(tmp_path, monkeypatch):
+    """The committed docs for this version are what the script builds from docs/*.md today."""
+    pytest.importorskip("markdown")
+    import shutil
+
+    from grantstamp import __version__
+
+    version = ".".join(__version__.split(".")[:2])
+    mod = _build_site()
+    built_with = re.search(r"Markdown ([0-9.]+)", (SITE / "docs" / version / "index.html").read_text())
+    if not built_with or built_with.group(1) != mod.markdown_version():
+        pytest.skip("a different Markdown release renders slightly different HTML")
+    copy = tmp_path / "site"
+    shutil.copytree(SITE, copy)
+    monkeypatch.setattr(mod, "SITE", copy)
+    mod.build_docs(version, ROOT, "main", True)
+    mod.stamp_chrome()
+    stale = [f.name for f in sorted((SITE / "docs" / version).glob("*.html"))
+             if f.name not in ("cli.html", "changelog.html") and f.read_text() != (copy / "docs" / version / f.name).read_text()]
+    assert not stale, f"run: python scripts/build_site.py  (stale: {stale})"
+
+
+def test_registry_serves_the_whole_site(registry):
+    http = registry["http"]
+    for path in ("/", "/check", "/stamps", "/security", "/pricing", "/status", "/stamps.html", "/spec",
+                 "/docs/", "/docs/0.2/index.html", "/docs/0.1/cli.html", "/docs/latest/verification.html",
+                 "/docs/versions.json", "/assets/site.js", "/assets/style.css"):
+        r = http.get(path)
+        assert r.status_code == 200, path
+    assert "Search stamps" in http.get("/stamps").text
+    assert http.get("/docs", follow_redirects=False).status_code in (301, 307, 308)
+    assert http.head("/pricing").status_code == 200
+    assert http.get("/no-such-page").status_code == 404

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Threat model · Grantstamp 0.2 docs</title>
+<meta name="description" content="Threat model: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model" aria-current="page">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="threat-model" --><!-- /chrome:banner -->
+<h1 id="threat-model">Threat model<a class="anchor" href="#threat-model" title="Link to this section">#</a></h1>
+<p>Assets:
+- the integrity of claims (who owns what);
+- owners' fingerprints, which stay server-side;
+- the privacy of people checking;
+- the registry's signing key;
+- availability.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Threat</th>
+<th>Attack</th>
+<th>Mitigation in 0.1</th>
+<th>Planned</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Oracle / probing</td>
+<td>edit a file and re-check until it stops matching</td>
+<td>coarse bands and no scores for anonymous callers; low bands hidden; rate limits; proof-of-work relief only; probing alerts after 5 near-misses per hour; fingerprints never served</td>
+<td>randomised responses near thresholds; per-stamp query budgets</td>
+</tr>
+<tr>
+<td>Fingerprint evasion</td>
+<td>rewrite strings, re-encode assets, obfuscate</td>
+<td>several independent layers; markers; benchmark tracks robustness</td>
+<td>function-level embeddings; asset perceptual hashes for audio and meshes</td>
+</tr>
+<tr>
+<td>False ownership claim</td>
+<td>register someone else's popular build</td>
+<td>conflict detection (high or exact overlap with an existing stamp gives conflict status and alerts); verified owners rank first; disputes; suspensions; transparency log; fair-use ceilings per owner</td>
+<td>code-signing and store-publisher proof; delegated keys; KYB for paid tiers</td>
+</tr>
+<tr>
+<td>Claiming third-party components</td>
+<td>register a game that bundles common runtimes</td>
+<td>default excludes; SHA-256 registered by two or more owners counts only as low; features held by three or more owners ignored; background lists</td>
+<td>engine and runtime background packs; NSRL-style known-file sets</td>
+</tr>
+<tr>
+<td>Griefing with markers</td>
+<td>paste another owner's marker into unrelated files</td>
+<td>a marker alone gives medium (which becomes ask, not deny); high needs corroborating evidence</td>
+<td>signed markers bound to build hashes</td>
+</tr>
+<tr>
+<td>Signature forgery or replay</td>
+<td>forge owner requests; replay a captured request</td>
+<td>Ed25519 RFC 9421 signatures over method, authority, path, query and body digest; 5-minute window; nonce cache</td>
+<td>key rotation API; hardware-key support</td>
+</tr>
+<tr>
+<td>Key compromise (owner)</td>
+<td>stolen <code>owner.key</code></td>
+<td>operator can suspend; transparency log shows every change</td>
+<td>key rotation and revocation endpoint; multiple keys per owner</td>
+</tr>
+<tr>
+<td>Key compromise (registry)</td>
+<td>forged receipts</td>
+<td>key held in an environment variable; JWKS published; daily witness of log heads</td>
+<td>key rotation with overlapping validity; external witnesses</td>
+</tr>
+<tr>
+<td>History rewrite</td>
+<td>operator edits past registrations</td>
+<td>hash-chained log; signed heads; daily public witness in Git, timestamped with OpenTimestamps; <code>grantstamp audit</code> compares the log with the witness</td>
+<td>Merkle tree log with inclusion proofs; third-party witnesses</td>
+</tr>
+<tr>
+<td>Operator alters or invents a stamp</td>
+<td>the registry changes a title or policy, or registers content under an owner's name</td>
+<td>owner claims: every registration and change is signed by the owner's key and published at <code>/v1/stamps/{id}/proof</code>; the DNS verification record names that key; <code>grantstamp audit</code> checks both</td>
+<td>claims required for every stamp; fingerprint-set commitments an owner can verify</td>
+</tr>
+<tr>
+<td>Storage exhaustion</td>
+<td>fill the database with junk stamps</td>
+<td>ceilings on stamps and stored features per owner, far lower before a domain is verified; one shared pool for all unverified owners, so many throwaway accounts gain nothing; a ceiling for the whole registry; withdrawing deletes fingerprints; the operator can purge a stamp</td>
+<td>paid tiers; per-registry capacity alarms</td>
+</tr>
+<tr>
+<td>SSRF via webhooks or verification</td>
+<td>point a webhook at internal addresses</td>
+<td>https only; DNS resolution must be public; no redirects</td>
+<td>egress proxy</td>
+</tr>
+<tr>
+<td>Query privacy</td>
+<td>learn what a user is working on</td>
+<td>digests only; callers stored as salted hashes; query bundles not stored; k-anonymity exact lookup</td>
+<td>private set intersection for exact hashes</td>
+</tr>
+<tr>
+<td>Denial of service</td>
+<td>flood checks</td>
+<td>per-caller token buckets keyed on an address the caller cannot forge (the edge's own header, or the right-hand end of <code>X-Forwarded-For</code>); body size limit; proof-of-work; cached status and statistics</td>
+<td>CDN and WAF in front; more than one instance; signed-agent priority lanes</td>
+</tr>
+<tr>
+<td>Abuse of guidance</td>
+<td>trick agents into refusing legitimate work</td>
+<td>policies with accepted purposes; licence tokens; medium becomes ask; owner self-check allowed</td>
+<td>provider-side appeal flows</td>
+</tr>
+</tbody>
+</table>
+<p>Out of scope: a fully offline attacker who never checks. Grantstamp raises cost and shortens the owner's response time for cooperating ecosystems; it does not make content uncrackable.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="verification.html"><span>Previous</span>Verify a stamp yourself</a><a class="next" href="problem.html"><span>Next</span>The problem</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/threat-model.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

@@ -2,7 +2,8 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["src/grantstamp/site/**", ".github/workflows/pages.yml"]
+    paths: ["src/grantstamp/site/**", "docs/**", "spec/**", "CHANGELOG.md", "scripts/build_site.py",
+            ".github/workflows/pages.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +23,13 @@ jobs:
       - name: Add custom domain file
         run: |
           if [ -n "${{ vars.SITE_DOMAIN }}" ]; then echo "${{ vars.SITE_DOMAIN }}" > src/grantstamp/site/CNAME; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the current version's docs and stamp the build details
+        run: |
+          pip install -q markdown .
+          python scripts/build_site.py --build-info
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

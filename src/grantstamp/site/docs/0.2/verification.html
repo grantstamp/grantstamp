@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verify a stamp yourself · Grantstamp 0.2 docs</title>
+<meta name="description" content="Verify a stamp yourself: Grantstamp 0.2 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a class="btn primary" href="../../check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <aside class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.2" --><label for="docs-version">Version</label><select id="docs-version" data-current="0.2"><option value="0.2" selected>0.2 (latest)</option><option value="0.1">0.1</option></select><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification" aria-current="page">Verify a stamp yourself</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul>
+    </details>
+  </aside>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="verification" --><!-- /chrome:banner -->
+<h1 id="verify-a-stamp-yourself">Verify a stamp yourself<a class="anchor" href="#verify-a-stamp-yourself" title="Link to this section">#</a></h1>
+<p>A registry that records who owns what must not be able to change its own records quietly. Grantstamp is built so that you can check a stamp, and the registry's whole history, without taking the registry's word for anything.</p>
+<h2 id="the-one-command">The one command<a class="anchor" href="#the-one-command" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">pip install grantstamp
+grantstamp audit stamp_m6q21daksxa188bx
+</code></pre>
+<pre><code>log: OK, 12 entries chain to the signed head 0645dbb439050e21…
+witness: 3 of 3 saved heads are still in the log (saved 2026-11-26 to 2026-11-28)
+stamp_m6q21daksxa188bx &quot;Grantstamp 0.1.0&quot; by The Grantstamp Authors: OK, signed by the owner (1 claims)
+  grantstamp.io: DNS record names the owner's key
+</code></pre>
+<p>The command exits with status 1 if anything fails, so it can run in CI. <code>--json</code> prints the full report.</p>
+<h2 id="what-it-checks-and-what-each-check-rules-out">What it checks, and what each check rules out<a class="anchor" href="#what-it-checks-and-what-each-check-rules-out" title="Link to this section">#</a></h2>
+<p><strong>1. The log chains.</strong> Every registration, policy change, withdrawal and dispute decision is an entry in an append-only log. Each entry includes the hash of the one before it, and the registry signs the newest hash (the <em>head</em>). The audit downloads the log and recomputes every hash.</p>
+<p><em>Rules out:</em> an entry edited or removed in the middle, unless everything after it is recomputed too.</p>
+<p><strong>2. The witness still agrees.</strong> Recomputing the chain is not hard for whoever runs the registry. So every day a job outside the registry saves the signed head to the <a href="https://github.com/grantstamp/grantstamp/tree/main/witness">public repository</a>, and OpenTimestamps anchors that file to Bitcoin. The audit checks that every saved head is still in today's log at the same position.</p>
+<p><em>Rules out:</em> rewriting or truncating history after it has been witnessed. Anyone can keep their own witness file too: <code>curl https://registry.grantstamp.io/v1/log/head &gt;&gt; my-heads.jsonl</code>, then <code>grantstamp audit --witness my-heads.jsonl</code>.</p>
+<p><strong>3. The owner signed the stamp.</strong> When an owner registers, changes a policy, lists, unlists or withdraws, the client signs a small statement called a <em>claim</em> with the owner's key. The registry stores the claims and publishes them at <code>/v1/stamps/{id}/proof</code>. The audit verifies each signature and compares the signed title, version, policy and listing with what the registry shows now.</p>
+<p><em>Rules out:</em> the registry inventing a stamp, renaming one, loosening or tightening a policy, or withdrawing a stamp on its own. It would need the owner's private key.</p>
+<p><strong>4. The key is the owner's.</strong> The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: <code>_grantstamp.example.com TXT "grantstamp-verify=own_…:&lt;key id&gt;"</code>. The audit looks the record up through two public DNS resolvers.</p>
+<p><em>Rules out:</em> the registry swapping in a key of its own for a verified owner. The record lives in the owner's DNS, which the registry does not control.</p>
+<h2 id="what-the-audit-cannot-tell-you">What the audit cannot tell you<a class="anchor" href="#what-the-audit-cannot-tell-you" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>That the owner really owns the content.</strong> A stamp is the owner's claim. Domain verification shows who is making it. Conflicts and disputes handle competing claims.</li>
+<li><strong>That fingerprints were not removed.</strong> The registry never publishes fingerprints, so nobody outside can count them. An owner can check their own stamp at any time with <code>grantstamp check</code> on their own build.</li>
+<li><strong>Anything about stamps registered before 0.2</strong>, until their owner adds a signature with <code>grantstamp attest &lt;stamp&gt;</code>. The audit says so for each one.</li>
+<li><strong>That the registry answered a check honestly.</strong> Each answer carries a receipt signed by the registry, so a wrong answer is evidence you can keep and show.</li>
+</ul>
+<h2 id="doing-it-by-hand">Doing it by hand<a class="anchor" href="#doing-it-by-hand" title="Link to this section">#</a></h2>
+<p>Everything the command uses is public.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Log entries</td>
+<td><code>GET /v1/log?after=0&amp;limit=5000</code></td>
+</tr>
+<tr>
+<td>Signed head</td>
+<td><code>GET /v1/log/head</code></td>
+</tr>
+<tr>
+<td>Registry keys</td>
+<td><code>GET /.well-known/grantstamp</code> (<code>jwks</code>)</td>
+</tr>
+<tr>
+<td>Witness</td>
+<td><a href="https://github.com/grantstamp/grantstamp/blob/main/witness/heads.jsonl"><code>witness/heads.jsonl</code></a> and <code>witness/ots/</code></td>
+</tr>
+<tr>
+<td>A stamp's claims, owner keys and DNS records</td>
+<td><code>GET /v1/stamps/{id}/proof</code></td>
+</tr>
+</tbody>
+</table>
+<p>An entry's hash is <code>SHA-256</code> of the canonical JSON of <code>{seq, ts, kind, subject, digest, prev}</code> (keys sorted, no spaces). The first entry's <code>prev</code> is 64 zeros.</p>
+<p>A claim is a compact JWS signed with EdDSA, with the header <code>{"alg": "EdDSA", "typ": "grantstamp-claim+jws", "kid": "&lt;key id&gt;"}</code>. The key id is the RFC 7638 thumbprint of the owner's public key. The payloads are:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th><code>act</code></th>
+<th>Fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>register</code></td>
+<td><code>title</code>, <code>version</code>, <code>policy</code>, <code>files</code>, <code>n</code>, <code>listed</code></td>
+</tr>
+<tr>
+<td><code>files</code></td>
+<td><code>stamp</code>, <code>files</code>, <code>n</code></td>
+</tr>
+<tr>
+<td><code>policy</code></td>
+<td><code>stamp</code>, <code>policy</code></td>
+</tr>
+<tr>
+<td><code>listing</code></td>
+<td><code>stamp</code>, <code>listed</code></td>
+</tr>
+<tr>
+<td><code>withdraw</code></td>
+<td><code>stamp</code></td>
+</tr>
+<tr>
+<td><code>attest</code></td>
+<td><code>stamp</code>, <code>title</code>, <code>version</code>, <code>policy</code>, <code>n</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>policy</code> is <code>sha256:</code> plus the SHA-256 of the canonical JSON of the policy as published. <code>files</code> is <code>sha256:</code> plus the SHA-256 of the upload's file hashes, lower-case, sorted and joined with newlines. Every payload also has <code>iat</code>.</p>
+<h2 id="for-owners">For owners<a class="anchor" href="#for-owners" title="Link to this section">#</a></h2>
+<ul>
+<li>Keep the receipt the registry returns when you register. It is saved in <code>~/.grantstamp/receipts/</code> and names the log entry for your stamp.</li>
+<li>If you registered with version 0.1, run <code>grantstamp attest &lt;stamp&gt;</code> once.</li>
+<li>If your key is lost or stolen, write to security@grantstamp.io. Key rotation by the owner is planned.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="agents.html"><span>Previous</span>Connect an agent</a><a class="next" href="threat-model.html"><span>Next</span>Threat model</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/verification.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.2, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

@@ -6,7 +6,9 @@
 
 <!-- mcp-name: io.github.grantstamp/grantstamp -->
 
-> Status: prototype 0.1. This version works end to end and is tested and benchmarked, but it is not production-hardened yet, and interfaces may change before 1.0.
+> Status: prototype 0.2. This version works end to end and is tested and benchmarked, but it is not hardened for heavy traffic yet, and interfaces may change before 1.0. Live status: [grantstamp.io/status](https://grantstamp.io/status.html). What holds and what does not: [grantstamp.io/security](https://grantstamp.io/security.html).
+
+**Website** [grantstamp.io](https://grantstamp.io) · **Docs** [grantstamp.io/docs](https://grantstamp.io/docs/) · **Search stamps** [grantstamp.io/stamps](https://grantstamp.io/stamps.html) · **Public registry** `https://registry.grantstamp.io`
 
 ## Why
 
@@ -62,6 +64,8 @@ grantstamp marker stamp_… --lang cpp                 # notice to compile into 
 grantstamp owner webhook https://hooks.slack.com/services/… --format slack
 grantstamp token issue --stamp stamp_… --to "PortCo" --uses port,modify --days 90
 grantstamp alerts
+grantstamp search starfall                           # listed stamps; add --unlisted when registering to stay out
+grantstamp qr stamp_… --out stamp.png                # QR code for the stamp's public page
 ```
 
 ### AI agents and tools
@@ -71,6 +75,14 @@ grantstamp alerts
 - **HTTP API**: `POST /v1/check`. Sign requests with RFC 9421 HTTP Message Signatures (Web Bot Auth compatible) for higher limits. See [spec/grantstamp-protocol-v0.1.md](spec/grantstamp-protocol-v0.1.md).
 - **Command line**: `grantstamp check path/to/file --use port --exit-code`.
 - **Browser**: the website's check page fingerprints a file in the browser; the file never leaves it.
+
+### Check the registry's records yourself
+
+```bash
+grantstamp audit stamp_…
+```
+
+Owners sign every stamp, the registry keeps a hash-chained public log, and a daily job saves the log head outside the registry and timestamps it. `grantstamp audit` verifies all of it and exits with an error if anything is off. See [Verify a stamp yourself](https://grantstamp.io/docs/latest/verification.html).
 
 ### Run a registry
 
@@ -82,15 +94,20 @@ grantstamp serve --host 0.0.0.0 --port 8000 --db sqlite:///grantstamp.db --publi
 
 ## Benchmark (prototype scale)
 
-The full results are in [bench/RESULTS.md](bench/RESULTS.md), reproducible with `python bench/run_bench.py`.
+Detection results are in [bench/RESULTS.md](bench/RESULTS.md) (`python bench/run_bench.py`); speed and storage are in [bench/LOAD.md](bench/LOAD.md) (`python bench/load_bench.py`).
 
 - **Detection.** A toy game was recompiled with gcc and clang at -O0 to -O3 with LTO, stripped, byte-patched, given half-rewritten strings, ported as a folder, or turned into synthetic decompiler output. Every variant matched **high** or **exact**.
 - **Cross-matches.** 400 Linux system executables were checked against 60 others registered under 60 owners. There were **0 medium-or-higher matches across different source packages**. All 21 medium or high matches were programs from the same source package, which really do share code.
 
+- **Speed and size.** With 3,000 real executables registered on PostgreSQL, on one 2-CPU machine: a check takes 15 ms at the median and 87 ms at the 95th percentile, and each registered executable costs about 76 KB of database.
+
 ## Documentation
+
+The documentation is published, by version, at [grantstamp.io/docs](https://grantstamp.io/docs/). The sources are here:
 
 | | |
 | --- | --- |
+| [Owners](docs/owners.md) · [Agents](docs/agents.md) · [Verification](docs/verification.md) | Register a stamp, connect an agent, check the registry's records |
 | [01 Problem](docs/01-problem.md) | What happened, why speed matters, where safeguards fail |
 | [02 Solutions](docs/02-solutions.md) | Each original idea, what breaks, the fix that holds |
 | [03 Architecture](docs/03-architecture.md) | Components, data flow, security boundaries |

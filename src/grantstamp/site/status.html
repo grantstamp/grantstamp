@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" class="js-off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status · Grantstamp</title>
+<meta name="description" content="Live status of the public Grantstamp registry: API, database, transparency log, witness and releases.">
+<link rel="icon" href="assets/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/config.js"></script>
+</head>
+<body class="page">
+<!-- chrome:header active="status" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
+  <nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html" aria-current="page">Status</a><a class="btn primary" href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html" aria-current="page">Status</a><a class="btn primary" href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<main id="main" class="plain">
+<div class="wrap">
+  <div class="page-head">
+    <p class="overall" id="overall" role="status" aria-live="polite"><span class="dot"></span><span>Checking the registry</span></p>
+    <h1 class="vh">Status</h1>
+    <p class="lead">These checks run from your browser against the public registry, right now, and repeat every minute. <span id="checked"></span></p>
+  </div>
+
+  <h2>Services</h2>
+  <ul class="board" id="services">
+    <li data-check="api"><span class="name">Registry API</span><span class="detail">registry.grantstamp.io</span><span class="state">Checking</span></li>
+    <li data-check="db"><span class="name">Database</span><span class="detail">&nbsp;</span><span class="state">Checking</span></li>
+    <li data-check="log"><span class="name">Transparency log</span><span class="detail">&nbsp;</span><span class="state">Checking</span></li>
+    <li data-check="witness"><span class="name">Public witness</span><span class="detail">A daily copy of the log head, kept on GitHub</span><span class="state">Checking</span></li>
+    <li data-check="site"><span class="name">Website</span><span class="detail">grantstamp.io</span><span class="state up">Operational</span></li>
+  </ul>
+
+  <section aria-labelledby="ver-title">
+    <h2 id="ver-title">Versions and builds</h2>
+    <ul class="board">
+      <li><span class="name">Registry running</span><span class="detail" id="v-registry">&nbsp;</span><span class="state" id="v-registry-since"></span></li>
+      <li><span class="name">Protocol</span><span class="detail" id="v-protocol">&nbsp;</span><span class="state"></span></li>
+      <li><span class="name">Client on PyPI</span><span class="detail" id="v-client">&nbsp;</span><span class="state" id="v-client-state"></span></li>
+      <li><span class="name">Server on PyPI</span><span class="detail" id="v-server">&nbsp;</span><span class="state"></span></li>
+      <li><span class="name">This website</span><span class="detail" id="v-site">&nbsp;</span><span class="state"></span></li>
+      <li><span class="name">Tests on the main branch</span><span class="detail"><a href="https://github.com/grantstamp/grantstamp/actions/workflows/ci.yml"><img src="https://github.com/grantstamp/grantstamp/actions/workflows/ci.yml/badge.svg" alt="Result of the latest test run" height="20" loading="lazy"></a></span><span class="state"></span></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="num-title">
+    <h2 id="num-title">The registry in numbers</h2>
+    <dl class="notes">
+      <div><dt>Stamps registered</dt><dd id="n-stamps">&nbsp;</dd></div>
+      <div><dt>Owners, and how many verified a domain</dt><dd id="n-owners">&nbsp;</dd></div>
+      <div><dt>Files fingerprinted</dt><dd id="n-files">&nbsp;</dd></div>
+      <div><dt>Checks in the last 7 days</dt><dd id="n-checks">&nbsp;</dd></div>
+      <div><dt>Log entries</dt><dd id="n-log">&nbsp;</dd></div>
+      <div><dt>Database size</dt><dd id="n-db">&nbsp;</dd></div>
+      <div><dt>Fingerprint storage in use</dt><dd id="n-store">&nbsp;</dd></div>
+    </dl>
+  </section>
+
+  <section aria-labelledby="how-title">
+    <h2 id="how-title">What this page can and cannot tell you</h2>
+    <div class="cols">
+      <div><p>It shows what your browser sees at this moment. It keeps no history, so it cannot show past outages. The registry is also watched from outside every five minutes, and incidents are noted in the <a href="docs/latest/changelog.html">changelog</a>.</p></div>
+      <div><p>The public registry runs on a small hosted server. After a restart or a quiet spell, the first request can take up to a minute. That shows here as a slow response, not an outage.</p></div>
+      <div><p>To check the registry's records, not only its uptime, run <code>grantstamp audit</code>. <a href="docs/latest/verification.html">How verification works</a>.</p></div>
+    </div>
+  </section>
+</div>
+</main>
+
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div><h2>Use it</h2><ul><li><a href="check.html">Check a file</a></li><li><a href="stamps.html">Search stamps</a></li><li><a href="pricing.html">Pricing</a></li><li><a href="status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="docs/">Documentation</a></li><li><a href="docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="security.html">Security</a></li><li><a href="docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="assets/status.js" defer></script>
+</body>
+</html>
