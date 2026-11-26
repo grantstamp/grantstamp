@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Registry: answer `HEAD` wherever `GET` is served, so uptime monitors and link checkers no longer get 405.
+
 ## 0.1.2 (2026-11-26)
 
 - Registry server: reconnects to Postgres after hosted databases (such as Neon) pause and close idle connections, and recovers after a failed statement instead of failing every later request. A new Postgres test kills the server's connection mid-run.

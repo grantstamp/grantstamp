@@ -226,3 +226,16 @@ def test_stats_count_checks(registry, owner, builds):
 def test_site_pages_served(registry):
     for path in ("/", "/check", "/spec", "/assets/style.css", "/.well-known/grantstamp", "/v1/stats"):
         assert registry["http"].get(path).status_code == 200, path
+
+
+def test_head_is_answered_wherever_get_is(registry, owner, builds):
+    """Uptime monitors send HEAD; it must not return 405."""
+    http = registry["http"]
+    sid = register_game(owner, builds)["stamp"]["id"]
+    for path in ("/healthz", "/v1/stats", f"/v1/stamps/{sid}", f"/s/{sid}", "/robots.txt"):
+        get, head = http.get(path), http.head(path)
+        assert get.status_code == 200, path
+        assert head.status_code == 200, path
+        assert head.content == b"", path
+        assert head.headers["content-type"] == get.headers["content-type"], path
+    assert http.head("/v1/check").status_code == 405  # POST-only routes stay POST-only

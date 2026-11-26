@@ -16,6 +16,7 @@ from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -792,6 +793,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/robots.txt", include_in_schema=False)
     def robots():
         return Response("User-agent: *\nAllow: /\nDisallow: /v1/\n", media_type="text/plain")
+
+    # Answer HEAD wherever GET is served, as HTTP requires (RFC 9110 §9.3.2).
+    # Uptime monitors and link checkers send HEAD; the server drops the body.
+    for route in app.routes:
+        if isinstance(route, APIRoute) and "GET" in route.methods:
+            route.methods.add("HEAD")
 
     return app
 
