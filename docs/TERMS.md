@@ -1,6 +1,6 @@
 # Terms of service (draft)
 
-*Draft for the hosted registry at registry.grantstamp.org. This is not legal advice; have counsel review it before relying on it.*
+*Draft for the hosted registry at registry.grantstamp.io. This is not legal advice; have counsel review it before relying on it.*
 
 1. **What the service is.** Grantstamp records ownership claims and usage policies that owners submit, and answers checks from anyone. It reports claims and evidence of similarity. It does not decide ownership, infringement or legality, and its answers are not legal advice.
 2. **Owners.** By registering a stamp you state that you own the content or are authorised to act for the owner, and that your policy is accurate. You will not register content you do not control, third-party components or public-domain material as your own. False or abusive claims lead to suspension and may be reported. You keep all rights in your content; you give us permission to store and process the fingerprints and metadata you submit, in order to run the service.
@@ -11,4 +11,4 @@
 7. **No warranty.** The service is provided as is, during a prototype period, without warranties. Matches are probabilistic, and absence of a match does not mean content is unowned.
 8. **Liability.** To the extent the law allows, we are not liable for decisions others make based on the service's answers.
 9. **Changes.** We may update these terms; material changes will be announced on the website and in the repository.
-10. **Contact:** legal@grantstamp.org.
+10. **Contact:** legal@grantstamp.io.

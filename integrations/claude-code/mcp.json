@@ -2,7 +2,7 @@
   "mcpServers": {
     "grantstamp": {
       "command": "grantstamp-mcp",
-      "env": { "GRANTSTAMP_REGISTRY": "https://registry.grantstamp.org" }
+      "env": { "GRANTSTAMP_REGISTRY": "https://registry.grantstamp.io" }
     }
   }
 }

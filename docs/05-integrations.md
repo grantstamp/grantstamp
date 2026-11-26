@@ -7,7 +7,7 @@ Everything needed to go live is free, except a domain. Paid services are listed 
 | Service | Why | Cost | When |
 | --- | --- | --- | --- |
 | **GitHub** (organisation + public repo) | code, issues, CI, website (Pages), Docker images (GHCR), log witness | free | today |
-| **Domain**, e.g. `grantstamp.org` | brand ownership, website, registry URL, email, owner verification | about $10–20 a year | today |
+| **Domain**, e.g. `grantstamp.io` | brand ownership, website, registry URL, email, owner verification | about $10–20 a year | today |
 | **Neon** (Postgres) | registry database that survives restarts | free plan: 1 GB per project, no card | today |
 | **Render** (web service) | runs the registry API from the Dockerfile | free plan (sleeps after 15 min idle) | today |
 | **PyPI** | `pip install grantstamp` and `pip install grantstamp-server` | free | today |
@@ -30,13 +30,13 @@ Sources for the free plans: [Render free web services](https://render.com/docs/f
    git init -b main && git add -A && git commit -m "Grantstamp 0.1.0"
    git remote add origin https://github.com/<org>/grantstamp.git && git push -u origin main
    ```
-3. Settings → Pages → Source: **GitHub Actions**. Settings → Secrets and variables → Actions → Variables: add `SITE_DOMAIN` = `grantstamp.org` and `REGISTRY_URL` = `https://registry.grantstamp.org`.
+3. Settings → Pages → Source: **GitHub Actions**. Settings → Secrets and variables → Actions → Variables: add `SITE_DOMAIN` = `grantstamp.io` and `REGISTRY_URL` = `https://registry.grantstamp.io`.
 4. Settings → Code security → enable **Private vulnerability reporting**. Settings → General → enable **Discussions** for community questions.
 5. Settings → Environments → create `pypi` (used by the release workflow).
 
 ## 5.3 Domain and DNS (20 minutes plus propagation)
 
-Buy `grantstamp.org` from any registrar (Cloudflare Registrar sells at cost; Porkbun and Namecheap also work). `.dev` sites must use HTTPS; GitHub Pages and Render handle certificates for you. Then add these records:
+Buy `grantstamp.io` from any registrar (Cloudflare Registrar sells at cost; Porkbun and Namecheap also work). `.dev` sites must use HTTPS; GitHub Pages and Render handle certificates for you. Then add these records:
 
 | Record | Name | Value | Purpose |
 | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ Buy `grantstamp.org` from any registrar (Cloudflare Registrar sells at cost; Por
 | AAAA ×4 (optional) | `@` | `2606:50c0:8000::153` … `2606:50c0:8003::153` | IPv6 for Pages |
 | CNAME | `www` | `<org>.github.io` | www redirect |
 | CNAME | `registry` | `<your-service>.onrender.com` (from Render) | the API |
-| TXT | `_grantstamp` | `grantstamp-verify=<owner id>:<key id>` (from `grantstamp owner domain grantstamp.org`) | verify yourself as owner (dogfooding) |
+| TXT | `_grantstamp` | `grantstamp-verify=<owner id>:<key id>` (from `grantstamp owner domain grantstamp.io`) | verify yourself as owner (dogfooding) |
 
 In GitHub, add the custom domain under Settings → Pages *before* you create the DNS records, as [GitHub's documentation](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) recommends. Then tick "Enforce HTTPS" once the certificate is issued.
 
@@ -63,13 +63,13 @@ The registry creates its tables on first start. The free plan's 1 GB holds rough
 1. Sign up at render.com with GitHub, then choose **New → Blueprint** and pick the repository. `render.yaml` defines a free Docker web service.
 2. Set the environment variables:
    - `GRANTSTAMP_DB`: the Neon connection string.
-   - `GRANTSTAMP_PUBLIC_URL`: `https://registry.grantstamp.org`.
+   - `GRANTSTAMP_PUBLIC_URL`: `https://registry.grantstamp.io`.
    - `GRANTSTAMP_REGISTRY_KEY`: a PEM key that keeps receipts verifiable even if the database is reset. Generate it locally:
      ```bash
      python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"
      ```
 3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `{"ok": true}`.
-4. Settings → Custom Domains → add `registry.grantstamp.org`, then create the CNAME from 5.3.
+4. Settings → Custom Domains → add `registry.grantstamp.io`, then create the CNAME from 5.3.
 
 **Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake; one service running all month stays within Render's 750 free hours. For always-on with no cold starts, move to a paid instance (about $7 a month).
 
@@ -78,7 +78,7 @@ The registry creates its tables on first start. The free plan's 1 GB holds rough
   ```bash
   cloudflared tunnel login
   cloudflared tunnel create grantstamp
-  cloudflared tunnel route dns grantstamp registry.grantstamp.org
+  cloudflared tunnel route dns grantstamp registry.grantstamp.io
   cloudflared tunnel run --url http://localhost:8000 grantstamp
   ```
   This needs the domain's DNS on Cloudflare. It is up only while your computer is on.
@@ -113,14 +113,14 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 ## 5.9 Alerts, uptime and witness
 
 - **Your alerts:** create a Slack incoming webhook or a Discord channel webhook, then run `grantstamp owner webhook <url> --format slack` (or `--format discord`).
-- **Uptime:** create a free UptimeRobot HTTP monitor on `https://registry.grantstamp.org/healthz` every 5 minutes, with email alerts.
+- **Uptime:** create a free UptimeRobot HTTP monitor on `https://registry.grantstamp.io/healthz` every 5 minutes, with email alerts.
 - **Log witness:** `.github/workflows/witness.yml` commits the signed log head daily to `witness/heads.jsonl`. It needs the `REGISTRY_URL` variable from 5.2, and you can run it manually once to test.
 
 ## 5.10 Social automation (optional)
 
 Add these repository secrets (Settings → Secrets → Actions), and `.github/workflows/announce.yml` posts each release automatically:
 
-- `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD` (Bluesky → Settings → Privacy and security → App passwords). Tip: use your domain as your handle (`@grantstamp.org`); Bluesky verifies it with a DNS TXT record.
+- `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD` (Bluesky → Settings → Privacy and security → App passwords). Tip: use your domain as your handle (`@grantstamp.io`); Bluesky verifies it with a DNS TXT record.
 - `MASTODON_INSTANCE` (e.g. `https://mastodon.social`) and `MASTODON_TOKEN` (Preferences → Development → New application, scope `write:statuses`).
 
 X/Twitter posting through the API is paid, so post there by hand. The same goes for LinkedIn, Hacker News and Reddit, which work best posted by a person anyway.

@@ -36,7 +36,7 @@ all = ["Pillow>=10"]
 dev = ["pytest>=8", "Pillow>=10"]
 
 [project.urls]
-Homepage = "https://grantstamp.org"
+Homepage = "https://grantstamp.io"
 Documentation = "https://github.com/grantstamp/grantstamp/tree/main/docs"
 Source = "https://github.com/grantstamp/grantstamp"
 Issues = "https://github.com/grantstamp/grantstamp/issues"

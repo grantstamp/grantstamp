@@ -1,5 +1,5 @@
 # Replace with your registry hostname. Caddy obtains and renews HTTPS certificates automatically.
-registry.grantstamp.org {
+registry.grantstamp.io {
 	encode gzip
 	reverse_proxy registry:8000
 }

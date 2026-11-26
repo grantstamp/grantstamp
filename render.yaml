@@ -10,6 +10,6 @@ services:
       - key: GRANTSTAMP_DB
         sync: false
       - key: GRANTSTAMP_PUBLIC_URL
-        value: https://registry.grantstamp.org
+        value: https://registry.grantstamp.io
       - key: GRANTSTAMP_REGISTRY_KEY
         sync: false

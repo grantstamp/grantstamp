@@ -15,7 +15,7 @@ jobs:
       - name: Fetch signed log head
         run: |
           mkdir -p witness
-          curl -fsS "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.org' }}/v1/log/head" >> witness/heads.jsonl
+          curl -fsS "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}/v1/log/head" >> witness/heads.jsonl
           echo >> witness/heads.jsonl
       - name: Commit
         run: |

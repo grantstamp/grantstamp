@@ -5,7 +5,7 @@ ownership before it works on a file. Runs locally over stdio, fingerprints the
 file locally, and sends only digests to the registry.
 
 Configure with environment variables:
-  GRANTSTAMP_REGISTRY   registry URL (default https://registry.grantstamp.org)
+  GRANTSTAMP_REGISTRY   registry URL (default https://registry.grantstamp.io)
   GRANTSTAMP_HOME       config directory (default ~/.grantstamp); an agent.key there signs requests
 """
 

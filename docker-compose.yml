@@ -4,7 +4,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      GRANTSTAMP_PUBLIC_URL: ${GRANTSTAMP_PUBLIC_URL:-https://registry.grantstamp.org}
+      GRANTSTAMP_PUBLIC_URL: ${GRANTSTAMP_PUBLIC_URL:-https://registry.grantstamp.io}
       GRANTSTAMP_DB: ${GRANTSTAMP_DB:-sqlite:////data/grantstamp.db}
     volumes:
       - registry-data:/data

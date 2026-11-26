@@ -12,8 +12,8 @@ BRAND = "Grantstamp"
 SLUG = "grantstamp"
 TAGLINE = "Agents ask first."
 
-SITE_URL = "https://grantstamp.org"
-DEFAULT_REGISTRY = "https://registry.grantstamp.org"
+SITE_URL = "https://grantstamp.io"
+DEFAULT_REGISTRY = "https://registry.grantstamp.io"
 
 # Environment variable prefix (GRANTSTAMP_REGISTRY, GRANTSTAMP_DB, ...)
 ENV_PREFIX = "GRANTSTAMP_"

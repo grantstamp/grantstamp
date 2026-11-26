@@ -2,7 +2,7 @@ Grantstamp
 Copyright 2026 The Grantstamp Authors
 
 This product includes software developed by the Grantstamp project
-(https://grantstamp.org).
+(https://grantstamp.io).
 
 Licensing is by directory:
 - server/ (the registry server, Python package grantstamp-server) is

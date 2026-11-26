@@ -1,6 +1,6 @@
 # Integrations for AI agents and tools
 
-Every integration fingerprints files **locally** and sends only digests to the registry. Set `GRANTSTAMP_REGISTRY` to the registry URL; the default is `https://registry.grantstamp.org`.
+Every integration fingerprints files **locally** and sends only digests to the registry. Set `GRANTSTAMP_REGISTRY` to the registry URL; the default is `https://registry.grantstamp.io`.
 
 ## Claude Code
 
@@ -8,7 +8,7 @@ Every integration fingerprints files **locally** and sends only digests to the r
 
 ```bash
 pip install grantstamp          # or use uvx, see below
-claude mcp add grantstamp -e GRANTSTAMP_REGISTRY=https://registry.grantstamp.org -- grantstamp-mcp
+claude mcp add grantstamp -e GRANTSTAMP_REGISTRY=https://registry.grantstamp.io -- grantstamp-mcp
 ```
 
 To share it with a team, copy [claude-code/mcp.json](claude-code/mcp.json) to `.mcp.json` in the project root instead.
@@ -37,7 +37,7 @@ Copy [vscode/mcp.json](vscode/mcp.json) to `.vscode/mcp.json` in the workspace.
 ```bash
 grantstamp fingerprint path/to/file --out bundle.json        # digests only
 jq -n --slurpfile b bundle.json '{bundle: $b[0], use: "port"}' > check.json
-curl -s https://registry.grantstamp.org/v1/check -H 'content-type: application/json' -d @check.json
+curl -s https://registry.grantstamp.io/v1/check -H 'content-type: application/json' -d @check.json
 ```
 
 From Python:

@@ -113,7 +113,7 @@ The check response looks like this:
 
 ```json
 {
-  "registry": "https://registry.grantstamp.org",
+  "registry": "https://registry.grantstamp.io",
   "access": "anonymous",
   "verdict": {"band": "high", "decision": "deny", "stamp": "stamp_…", "guidance": "This content is very likely derived from …"},
   "matches": [{"band": "high", "stamp": {"id": "stamp_…", "title": "…", "page": "…/d/stamp_…"},

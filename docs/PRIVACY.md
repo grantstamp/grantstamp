@@ -28,4 +28,4 @@ IP addresses are used in memory for rate limiting and are not written to the dat
 
 **Processors:** hosting (Render), database (Neon), and the DNS resolvers used for domain checks (Cloudflare and Google DNS-over-HTTPS).
 
-**Your rights:** write to privacy@grantstamp.org to access, correct or delete your owner data. Transparency-log entries are append-only digests and cannot be removed.
+**Your rights:** write to privacy@grantstamp.io to access, correct or delete your owner data. Transparency-log entries are append-only digests and cannot be removed.
