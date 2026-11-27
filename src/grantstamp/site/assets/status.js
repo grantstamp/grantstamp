@@ -15,6 +15,13 @@
     overall();
   }
   function text(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
+  // a figure: the number in display type, anything wordier as a note under it
+  function fig(id, value, note) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = value == null ? "" : value;
+    if (note) { var s = document.createElement("small"); s.textContent = note; el.appendChild(s); }
+  }
   function ago(seconds) {
     if (seconds < 90) return "a minute ago";
     if (seconds < 5400) return Math.round(seconds / 60) + " minutes ago";
@@ -50,11 +57,12 @@
       text("v-registry", s.version + (s.commit ? ", build " + s.commit.slice(0, 7) : ""));
       text("v-registry-since", "up since " + G.day(s.started));
       text("v-protocol", s.protocol);
-      text("n-db", bytes(s.database.bytes));
+      if (s.database.bytes == null) fig("n-db", null, "Not reported by this registry");
+      else fig("n-db", bytes(s.database.bytes));
       if (s.database.features != null) {
         var lim = s.database.features_limit;
-        text("n-store", lim ? (100 * s.database.features / lim).toFixed(s.database.features / lim < 0.1 ? 1 : 0) + "% of this registry's ceiling"
-                            : s.database.features.toLocaleString("en-GB") + " features");
+        if (lim) fig("n-store", (100 * s.database.features / lim).toFixed(s.database.features / lim < 0.1 ? 1 : 0) + "%", "of this registry's ceiling");
+        else fig("n-store", s.database.features.toLocaleString("en-GB"), "fingerprint features stored");
       }
       witness(s);
       pypi("grantstamp", "v-client", s.version);
@@ -67,7 +75,7 @@
     });
     G.getJSON(G.api + "/v1/stats", 70000).then(function (s) {
       text("n-stamps", s.stamps.toLocaleString("en-GB"));
-      text("n-owners", s.owners.toLocaleString("en-GB") + ", " + s.verified_owners.toLocaleString("en-GB") + " verified");
+      fig("n-owners", s.owners.toLocaleString("en-GB"), s.verified_owners.toLocaleString("en-GB") + " verified a domain");
       text("n-files", s.files.toLocaleString("en-GB"));
       text("n-checks", s.checks_7d.toLocaleString("en-GB"));
       text("n-log", s.log_entries.toLocaleString("en-GB"));

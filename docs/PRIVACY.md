@@ -1,31 +1,50 @@
-# Privacy notice (draft)
+# Privacy notice
 
-*Draft for the hosted registry. Have counsel review it before relying on it.*
+*Effective 27 November 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
 
 **What we never receive:** your files. All fingerprinting happens on your machine or in your browser.
 
 **When you check a file**, we receive:
-- digests (a SHA-256 and sampled 64-bit feature hashes);
+- digests (a SHA-256 and sampled 64-bit feature hashes), file sizes and file types;
+- for a signed executable, the publisher's name that your client read from the file's signature;
 - the intended use and purpose;
-- any licence tokens you send;
-- your IP address.
+- licence tokens you saved, but only for stamps they were issued for;
+- your IP address;
+- if your client signs its requests, the key that signed them.
+
+The client does not send the name of the folder you check or the names and paths of its files.
 
 We store:
 - a digest of the query, not the query itself;
-- for matches only, an event with the band, use, decision and a salted, non-reversible hash of the caller (IP address for anonymous callers, key ID for signed callers);
+- for matches only, an event with the band, score, use and decision, the kind of caller (anonymous, agent or owner), a digest of the query, and a caller id. The caller id is different for every owner and changes every day; the key that makes it is deleted after two days, so it cannot be traced back to an address afterwards;
 - a daily count of checks.
 
-IP addresses are used in memory for rate limiting and are not written to the database.
+IP addresses are used in memory for rate limiting. They are not written to the database or to request logs.
 
-**When you register as an owner**, we store your name, contact, URL, public key, domain verification records, stamps (fingerprints, metadata and policy) and webhook URL. Owner names, verified domains, stamps and policies are public. Fingerprints are never published.
+**When you register an agent** (`grantstamp agent register`, or by sending a `Signature-Agent` header), we store its name, website, contact and public key. The name and website are public.
+
+**When you register as an owner**, we store the name you chose, your private contact, public contact, website, public key, domain verification records (including the date the domain was registered), the version of the Terms you accepted and when, stamps (fingerprints, metadata, policy and any fingerprint procedures you publish) and webhook URL.
+
+**When you put an identity on record:**
+- *LinkedIn sign-in.* You are sent to LinkedIn and choose whether to share your name, photo and email address with Grantstamp. We read your name, whether LinkedIn has confirmed your email address, and an identifier that LinkedIn creates for Grantstamp only. We keep the name, the identifier and what was checked. Only we see them; your stamps and the public log show the level, not your name. We do not keep your email address, your photo or the access token, and we do not read your connections, posts or anything else. LinkedIn learns that you signed in to Grantstamp. A registry may instead use LinkedIn's identity verification, where LinkedIn offers it; then we also keep your profile link and which checks LinkedIn says you passed (such as identity or workplace), and the sign-in page says so.
+- *Check by the registry.* We keep the name and public link you give us and a short note of what was checked. The name is published on your stamps.
+- *Publisher certificate.* We keep the organisation named in the certificate, the name of the authority that issued it, and a hash of its public key. The organisation's name is published on your stamps. To check revocation we download the authority's public revocation list.
+
+**When you recover an owner account**, we keep the new public key, how the recovery was proven and when. The request and its outcome are logged.
+
+**When you open a case**, we store your name, contact, reason and links to your proof. The stamp's owner sees them only if we issue a notice. They are not published; the public log records only the case id, the stamp and the outcome.
+
+**What is public:** owner names as the accounts chose them, owners' websites, identity levels, names that were checked (a certificate's organisation, or a name we checked), public contacts, verified domains and their registration dates, stamps, policies, published fingerprint procedures, and the publishers named in the signatures of stamped files. These also appear in the public log as digests. Fingerprints, private contacts and names from LinkedIn are never published.
 
 **Who can see what:**
-- owners see events and alerts about their own stamps, with callers shown as salted hashes;
+- owners see events and alerts about their own stamps, with callers shown only as caller ids;
 - the public sees stamps, owners and the transparency log;
-- the operator sees the database.
+- we see the database.
 
-**Retention:** events and alerts are kept for 12 months. Registrations are kept until withdrawn; withdrawn stamps stay in the transparency log as digests.
+**Retention:** events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints; its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.
 
-**Processors:** hosting (Render), database (Neon), and the DNS resolvers used for domain checks (Cloudflare and Google DNS-over-HTTPS).
+**Processors and outside services:** hosting (Render, whose network edge is run by Cloudflare and sees every request and its IP address), database (Neon), LinkedIn (sign-in), the DNS resolvers used for domain checks (Cloudflare and Google DNS-over-HTTPS), domain registration data services (RDAP and WHOIS), and certificate authorities' revocation servers.
 
-**Your rights:** write to privacy@grantstamp.io to access, correct or delete your owner data. Transparency-log entries are append-only digests and cannot be removed.
+**Your rights:** write to privacy@grantstamp.io to get a copy of what we hold about your owner account, to correct your chosen name, website or private contact, or to delete your identity record. You can change your public contact yourself (`grantstamp owner contact`) and withdraw stamps (`grantstamp withdraw`), which deletes their fingerprints. If your identity record is deleted, your account can no longer register stamps until it goes on record again, and your live stamps say "Not on record". Stamp records and transparency-log entries are append-only and are not deleted; they hold digests, and the names that were published. Entries about people carry a random salt; when your identity record is deleted, so are the salts of its entries, and their digests can no longer be checked against a guessed name.
+
+**Children:** the service is not meant for anyone under 18, and owner accounts require that age.

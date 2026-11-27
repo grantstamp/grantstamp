@@ -119,23 +119,32 @@ def _print_check(res: dict[str, Any]) -> None:
     print(f"band: {v['band']}   decision: {v['decision']}   stamp: {v.get('stamp') or '-'}   access: {res['access']}")
     for m in res["matches"][:3]:
         own = m["owner"]
-        ver = ("verified " + ", ".join(own["verified_domains"])) if own["verified"] else "unverified"
+        level = (own.get("identity") or {}).get("label") or "not on record"
+        dom = ("domain " + ", ".join(own["verified_domains"])) if own.get("verified_domains") else "no verified domain"
         print(f"  - {m['band']:>6}  {m['stamp']['title']} {m['stamp'].get('version') or ''}  "
-              f"owner: {own['name']} ({ver})  policy for this use: {m['decision']['action']}")
+              f"decision: {m['decision']['action']}")
+        print(f"            owner: {own['name']} (name chosen by the account); {level}; {dom}; {m['stamp']['page']}")
+        if m.get("publisher_mismatch"):
+            print(f"            the file is signed by {', '.join(m['publisher_mismatch']['file_signed_by'])}, "
+                  "which this owner has not proven to be")
+        if (m["stamp"].get("case") or {}).get("status") == "under_review":
+            print("            a case about this stamp is under review")
     print()
     print(v["guidance"])
 
 
 def cmd_check(args):
-    from .fingerprint import fingerprint
+    from .fingerprint import Options, fingerprint
 
-    b = fingerprint(args.path)
+    # run the procedures owners defined, so the registry can compare like with like
+    own = () if args.no_recipes else client(args, None, required=False).recipes()
+    b = fingerprint(args.path, Options(recipes=own))
     tokens = list(args.token or [])
     tdir = home_dir() / "licenses"
     if tdir.exists():
         tokens += [p.read_text().strip() for p in sorted(tdir.glob("*.jws"))]
     role = "agent" if key_path("agent").exists() and not args.anonymous else None
-    res = client(args, role, required=False).check(b, use=args.use, purpose=args.purpose, license_tokens=tokens)
+    res = client(args, role, required=False).check_with_tokens(b, use=args.use, purpose=args.purpose, tokens=tokens)
     if args.json:
         out(res, True)
     else:
@@ -145,14 +154,114 @@ def cmd_check(args):
         sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
 
 
-def cmd_owner_create(args):
+def _terms(c) -> tuple[str | None, str]:
+    try:
+        st = c.status()
+    except Exception:  # noqa: BLE001
+        return None, ""
+    return st.get("terms_version"), st.get("terms_url") or f"{c.base}/docs/latest/terms.html"
+
+
+def _terms_version(c) -> str | None:
+    return _terms(c)[0]
+
+
+def _accept_terms_interactively(c, accept: bool) -> str | None:
+    version, url = _terms(c)
+    if not version:
+        return None
+    print(f"The registry's Terms: {url} (version {version}).\n"
+          "You state that you own, or are authorised to register, what you stamp, and you answer for your claims.")
+    if accept or (sys.stdin.isatty() and input("Do you accept the Terms? [y/N] ").strip().lower() == "y"):
+        return version
+    print("Terms not accepted: you can create the account, but not stamp until you run `grantstamp owner terms --accept`.")
+    return None
+
+
+def cmd_owner_terms(args):
     c = client(args, "owner")
-    res = c.create_owner(args.name, args.contact, args.url)
+    version, url = _terms(c)
+    if not version:
+        sys.exit("this registry does not ask owners to accept Terms")
+    if not args.accept:
+        print(f"Terms, version {version}: {url}\nTo accept: grantstamp owner terms --accept")
+        return
+    c.accept_terms(owner_id(args), version)
+    print(f"accepted the Terms, version {version}")
+
+
+def _open_in_browser(url: str) -> None:
+    """Open a link for the user. Under WSL, in the Windows browser: Linux there usually has none."""
+    import os
+    import platform
+    import subprocess
+
+    try:
+        if os.environ.get("WSL_DISTRO_NAME") or "microsoft" in platform.release().lower():
+            subprocess.Popen(["explorer.exe", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        import webbrowser
+
+        webbrowser.open(url)
+    except Exception:  # noqa: BLE001  (no browser: the link is printed above)
+        pass
+
+
+def cmd_owner_recover(args):
+    """Recover an owner account whose key was lost: a new key takes over once proven, after a waiting period."""
+    from .client import Client
+
+    cfg = load_config()
+    if args.cancel:  # run with the current key, which is evidently not lost
+        res = client(args, "owner").recovery_cancel(args.cancel)
+        print(f"recovery {res['id']} cancelled; your key stays in charge of {res['owner_id']}")
+        return
+    rid = cfg.get("recovery_id")
+    if args.status or args.domain:
+        if not rid:
+            sys.exit("no recovery started here; run `grantstamp owner recover <owner id>`")
+        c = Client(registry_url(args), load_key("owner"))
+        res = c.recovery_domain(rid, args.domain) if args.domain else c.recovery(rid)
+        when = time.strftime("%Y-%m-%d", time.gmtime(res["effective"])) if res.get("effective") else None
+        print(f"recovery {res['id']} for {res['owner_id']}: {res['status']}"
+              + (f" ({res['method']}); the new key takes over on {when} (UTC) unless the current key cancels"
+                 if res["status"] == "approved" else ""))
+        return
+    if not args.owner_id:
+        sys.exit("give the owner id of the account whose key was lost: grantstamp owner recover own_...")
+    if key_path("owner").exists():
+        sys.exit(f"{key_path('owner')} exists. If it is that account's key, you need no recovery. Otherwise move it "
+                 "somewhere safe and run this again: a new key will be written in its place.")
+    key = generate_key()
+    save_private_key(key, key_path("owner"))
+    res = Client(registry_url(args), key).recovery_request(args.owner_id)
+    cfg.update({"owner_id": args.owner_id, "recovery_id": res["recovery"]["id"]})
+    save_config(cfg)
+    print(f"new key written to {key_path('owner')}; back it up.\n"
+          f"recovery {res['recovery']['id']} opened for {args.owner_id}. Prove it one way:\n")
+    for d in res["ways"]["domain"]:
+        print(f"  - your domain {d['domain']}: add DNS TXT {d['name']} = {d['value']}\n"
+              f"    then run: grantstamp owner recover --domain {d['domain']}")
+    if res["ways"]["linkedin"]:
+        print(f"  - sign in with the LinkedIn account on record, within 15 minutes:\n    {res['ways']['linkedin']}")
+    print(f"  - or {res['ways']['operator']}.")
+    print(f"\nOnce proven, the new key takes over after {res['waiting_days']} days. The owner's current key is told "
+          "and can cancel it in that time.")
+
+
+def cmd_owner_create(args):
+    if not args.public_contact:
+        print("note: you will need a public contact before stamping; add --public-contact or run "
+              "`grantstamp owner contact <email or https link>`")
+    c = client(args, "owner")
+    accepted = _accept_terms_interactively(c, args.accept_terms)
+    res = c.create_owner(args.name, args.contact, args.url, args.public_contact, accept_terms=accepted)
     cfg = load_config()
     cfg.update({"owner_id": res["owner"]["id"], "registry": c.base})
     save_config(cfg)
     print(f"owner created: {res['owner']['id']} on {c.base}")
-    print("next: prove you control your domain with `grantstamp owner domain example.com`")
+    print("next: go on record with `grantstamp owner sign-in` (a one-time LinkedIn sign-in), then prove you "
+          "control your domain with `grantstamp owner domain example.com`")
 
 
 def cmd_owner_domain(args):
@@ -173,6 +282,8 @@ def cmd_owner_verify(args):
     try:
         res = client(args, "owner").verify_domain(owner_id(args), args.domain)
         print(f"{res['domain']} verified via {res['method']}")
+        if res.get("note"):
+            print("note: " + res["note"])
     except RegistryError as exc:
         sys.exit(f"not verified yet: {exc.detail}")
 
@@ -182,6 +293,11 @@ def cmd_owner_show(args):
     if args.json:
         return out(res, True)
     print(f"{res['name']} ({res['id']}) verified domains: {', '.join(res['verified_domains']) or 'none'}")
+    who = res.get("identity")
+    print(f"  on record: {who['label']}" + (f" ({who['name']})" if who.get("name") else "") if who
+          else "  on record: no")
+    print(f"  Terms accepted: {res.get('terms') or 'no'}")
+    print(f"  public contact: {res.get('public_contact') or 'none'}")
     for d in res.get("stamps", []):
         print(f"  {d['id']}  {d['title']} {d.get('version') or ''}  [{d['status']}]")
 
@@ -208,18 +324,68 @@ def cmd_register(args):
     from .fingerprint.bundle import DEFAULT_EXCLUDES
 
     excludes = tuple(args.exclude or ()) + (() if args.no_default_excludes else DEFAULT_EXCLUDES)
-    opts = Options(cap=REF_CAP, exclude=excludes)
+    from . import recipes as recipes_mod
+
+    try:
+        own = tuple(recipes_mod.load(r) for r in args.recipe or ())
+    except recipes_mod.RecipeError as exc:
+        sys.exit(f"recipe: {exc}")
+    opts = Options(cap=REF_CAP, exclude=excludes, recipes=own, signatures=True)
     t = time.time()
     b = fingerprint(args.path, opts)
     s = summarize(b)
     print(f"fingerprinted {s['files']} files ({human_bytes(s['bytes'])}) in {time.time() - t:.1f}s; "
           f"excluded {b['stats']['excluded']} third-party files; content stays on this machine")
-    if args.dry_run:
+    signed = sorted({e["signed_by"]["publisher"] for e in b["files"] if isinstance(e.get("signed_by"), dict)})
+    if args.dry_run and not (key_path("owner").exists() and load_config().get("owner_id")):
         print(json.dumps(s, indent=2))
         return
     c = client(args, "owner")
-    res = c.register(b, title=args.title, policy=_load_policy(args), version=args.version, kind=args.kind,
-                     description=args.description, listed=not args.unlisted)
+    from .client import RegistryError
+
+    kw = dict(title=args.title, policy=_load_policy(args), version=args.version, kind=args.kind,
+              description=args.description, listed=not args.unlisted, exclusive=not args.shared)
+    others: list[dict[str, Any]] = []
+    if c.supports("dry-run"):  # ask first: who else has stamped this content? (older registries cannot say)
+        try:
+            pre = c.register(b, dry_run=True, **kw)
+            others = pre.get("co_owners", [])
+            if pre.get("outranked"):
+                print("note: these earlier stamps cover files signed by a publisher you have proven to be, and their "
+                      "owners have not. They do not block you; agents will follow your stamp, and their owners are told.")
+                _print_owners(pre["outranked"])
+                print()
+            if pre.get("signed_by_others"):
+                print(f"note: some files are signed by {', '.join(pre['signed_by_others'])}, a publisher you have not "
+                      "proven to be. They never block other owners, and agents checking them are told to ask rather "
+                      "than follow your policy. If that publisher is you, run `grantstamp owner publisher`; if the "
+                      "files are someone else's, leave them out with --exclude.\n")
+        except RegistryError as exc:
+            if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
+                _refused(exc.detail)
+            if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
+                sys.exit(_needs_text(exc.detail))
+            raise
+    elif signed:
+        print(f"note: some files are signed by {', '.join(signed)}; register on a 0.3 registry to have it verify "
+              "who signed them.\n")
+    if args.dry_run:
+        print(json.dumps({**s, "co_owners": [x["stamp"] for x in others]}, indent=2))
+        print("dry run: nothing was registered")
+        return
+    if others:
+        print("This content is already stamped by other owners, who share it under the same policy:\n")
+        _print_owners(others)
+        if not args.yes and input("\nRegister as a co-owner? [y/N] ").strip().lower() != "y":
+            sys.exit("nothing was registered")
+    try:
+        res = c.register(b, **kw)
+    except RegistryError as exc:
+        if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
+            sys.exit(_needs_text(exc.detail))
+        if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
+            _refused(exc.detail)
+        raise
     stamp = res["stamp"]
     if res.get("receipt"):
         rdir = home_dir() / "receipts"
@@ -242,6 +408,151 @@ def cmd_register(args):
         _write_manifest(c, stamp["id"], args.title, args.version, Path(args.path))
 
 
+def _refused(detail: dict[str, Any]) -> None:
+    print(f"NOT REGISTERED: {detail.get('error') or 'your claim conflicts with an earlier stamp'}.\n")
+    _print_owners(detail["existing"])
+    sys.exit("\n" + detail.get("next", ""))
+
+
+def _needs_text(detail: dict[str, Any]) -> str:
+    return "NOT REGISTERED: before you can stamp, this owner needs\n  - " + "\n  - ".join(detail["needs"])
+
+
+def _print_owners(items: list[dict[str, Any]]) -> None:
+    from .util import iso
+
+    for x in items:
+        o = x.get("owner") or {}
+        label = (o.get("identity") or {}).get("label") or "not on record"
+        print(f"  {x['stamp']}  \"{x.get('title', '')}\" ({x.get('band', 'exact')} match), stamped "
+              f"{(iso(x.get('registered')) or '')[:10]}, {'exclusive' if x.get('exclusive', True) else 'shared'}")
+        if o:
+            print(f"    owner: {o.get('name')} (name chosen by the account); {label}; "
+                  f"contact: {o.get('public_contact') or 'none given'}; {x['page']}")
+        if x.get("matched_files"):
+            print(f"    your files that match it: {', '.join(x['matched_files'][:8])}"
+                  + (" ..." if len(x["matched_files"]) > 8 else ""))
+        for why in x.get("conflict", []):
+            print(f"    conflict: {why}")
+
+
+def cmd_owner_contact(args):
+    client(args, "owner").set_contact(owner_id(args), args.contact)
+    print(f"public contact set to {args.contact}; it is shown on every stamp you register")
+
+
+def cmd_owner_identity(args):
+    from .client import RegistryError
+
+    c = client(args, "owner")
+    oid = owner_id(args)
+    who = c.owner(oid).get("identity")
+    if who:
+        print(f"already on record: {who.get('label')}")
+        return
+    try:
+        url = c.identity_start(oid)["url"]
+    except RegistryError as exc:
+        sys.exit(f"{exc.detail.get('error') if isinstance(exc.detail, dict) else exc.detail}\n"
+                 "No LinkedIn? Write to the registry operator with who you are and how to reach you.")
+    print("Open this link in a browser within 15 minutes and sign in to LinkedIn. LinkedIn does not verify who you "
+          "are; it lets the registry know which account stands behind yours.\n\n  " + url + "\n")
+    _open_in_browser(url)
+    print("You sign in once; after that your key is all you need. Afterwards, check with: grantstamp owner show")
+
+
+def cmd_recipe(args):
+    from . import recipes as recipes_mod
+
+    if args.recipe_cmd == "list":
+        for name, doc in recipes_mod.STANDARD.items():
+            print(f"{name:14} {doc['about']}")
+        print("\nwrite your own: grantstamp recipe show lines > mine.json, edit it, then `grantstamp recipe test mine.json FILE`")
+        return
+    try:
+        doc = recipes_mod.load(args.recipe)
+    except recipes_mod.RecipeError as exc:
+        sys.exit(f"recipe: {exc}")
+    if args.recipe_cmd == "show":
+        print(json.dumps(doc, indent=2, ensure_ascii=False))
+        return
+    from .fingerprint.filetypes import detect
+
+    data = Path(args.file).read_bytes()
+    kind = detect(data[:65536], Path(args.file).name)
+    got = recipes_mod.items(doc, data)
+    uniq = list(dict.fromkeys(got))
+    print(f"recipe {doc['name']} ({recipes_mod.digest(doc)[:12]}) on {args.file} [{kind}]: "
+          f"{len(got)} items, {len(uniq)} distinct")
+    if not recipes_mod.applies(doc, kind, args.file):
+        print("warning: this recipe's `applies` does not cover this file, so it would not run on it")
+    for it in uniq[: args.show]:
+        print("  " + it.decode("utf-8", "replace")[:110])
+    if len(uniq) < 12:
+        print("warning: a match needs at least 12 items in common; this file yields too few to ever match strongly")
+
+
+def cmd_owner_publisher(args):
+    from .client import RegistryError
+
+    c = client(args, "owner")
+    oid = owner_id(args)
+    if not args.signed:
+        res = c.publisher_challenge(oid)
+        out_file = Path(args.out)
+        out_file.write_text(res["challenge"] + "\n")
+        print(f"challenge written to {out_file} (valid for 24 hours).\n"
+              "Sign it with your code-signing certificate so that the text is inside the signature.\n\n"
+              "Windows (PowerShell, nothing to install; works with certificates on a hardware token):\n\n"
+              "  Add-Type -AssemblyName System.Security\n"
+              "  $cert = Get-ChildItem Cert:\\CurrentUser\\My -CodeSigningCert | Out-GridView -PassThru\n"
+              f"  $content = New-Object Security.Cryptography.Pkcs.ContentInfo (,[IO.File]::ReadAllBytes(\"{out_file}\"))\n"
+              "  $cms = New-Object Security.Cryptography.Pkcs.SignedCms $content, $false\n"
+              "  $signer = New-Object Security.Cryptography.Pkcs.CmsSigner $cert\n"
+              "  $signer.IncludeOption = 'WholeChain'\n"
+              "  $signer.DigestAlgorithm = New-Object Security.Cryptography.Oid '2.16.840.1.101.3.4.2.1'   # SHA-256\n"
+              "  $cms.ComputeSignature($signer, $false)\n"
+              f"  [IO.File]::WriteAllBytes(\"{out_file}.p7\", $cms.Encode())\n\n"
+              "OpenSSL (certificate and key in files):\n\n"
+              f"  openssl cms -sign -binary -nodetach -md sha256 -outform DER -in {out_file} \\\n"
+              f"    -signer cert.pem -inkey key.pem -certfile chain.pem -out {out_file}.p7\n\n"
+              f"then run:   grantstamp owner publisher --signed {out_file}.p7")
+        return
+    try:
+        res = c.publisher_verify(oid, Path(args.signed).read_bytes())
+    except RegistryError as exc:
+        detail = exc.detail.get("detail") if isinstance(exc.detail, dict) else exc.detail
+        sys.exit(f"publisher not proven: {detail}")
+    who = res["owner"]["identity"]
+    print(f"publisher proven: {who['name']} (certificate issued by {who.get('issuer')}). Your stamps now say: "
+          f"{who.get('label')}")
+    print({"good": "revocation list checked: the certificate is not revoked",
+           "unknown": "note: the issuer's revocation list could not be checked"}.get(res.get("revocation"), ""))
+
+
+def cmd_case(args):
+    res = client(args, "owner" if key_path("owner").exists() else None, required=False).case(args.case)
+    if args.json:
+        return out(res, True)
+    due = (time.strftime('%Y-%m-%d', time.gmtime(res["respond_by"]))
+           if res.get("respond_by") and res["status"] == "noticed" else None)
+    print(f"case {res['id']} about stamp {res['stamp_id']}: {res['status']}" + (f", answer by {due} (UTC)" if due else ""))
+    claim = res.get("claim")
+    if claim:
+        print(f"claimant: {claim['claimant']} <{claim['contact']}>\nreason: {claim['reason']}")
+        for link in claim.get("evidence") or []:
+            print(f"  evidence: {link}")
+    elif res["status"] == "open":
+        print("A person at the registry has not reviewed it yet. You need to do nothing unless you receive a notice.")
+    if res.get("resolution"):
+        print(f"decision: {res['resolution']}")
+
+
+def cmd_respond(args):
+    res = client(args, "owner").respond(args.case, args.statement, args.evidence)
+    print(f"answer recorded for {res['id']}; the registry operator will decide and tell you")
+
+
 def _write_manifest(c, sid: str, title: str, version: str | None, directory: Path) -> None:
     from . import manifest
 
@@ -261,6 +572,14 @@ def cmd_manifest(args):
 
 def cmd_policy(args):
     res = client(args, "owner").set_policy(args.stamp, _load_policy(args))
+    if res.get("pending"):
+        print("Other owners share this content, so the policy changes for all of them together. It takes effect "
+              "when each of them asks for the same policy. Waiting for:")
+        for w in res["waiting_for"]:
+            print(f"  {w['stamp']}  {w['owner'].get('name')}  {w['owner'].get('public_contact') or ''}")
+        return
+    if res.get("changed_together"):
+        print(f"policy changed together with {', '.join(res['changed_together'])}")
     print(json.dumps(res["stamp"]["policy"], indent=2))
 
 
@@ -278,8 +597,42 @@ def cmd_alerts(args):
         print("no alerts in this window")
     for a in res["alerts"]:
         d = a["detail"]
-        print(f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(a['ts']))}  {a['kind']:<9} {a.get('stamp_id') or '-'}  "
-              f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
+        when = time.strftime('%Y-%m-%d %H:%M', time.gmtime(a['ts']))
+        head = f"{when}  {a['kind']:<9} {a.get('stamp_id') or '-'}  "
+        if a["kind"] == "notice":
+            due = time.strftime('%Y-%m-%d', time.gmtime(d["respond_by"])) if d.get("respond_by") else "?"
+            print(head + f"case {d.get('case')}: answer by {due} (UTC) or the stamp is suspended")
+            print(f"            read it:   grantstamp case {d.get('case')}")
+            print(f"            answer:    grantstamp respond {d.get('case')} --statement \"...\" --evidence <link>")
+        elif a["kind"] == "dispute":
+            print(head + f"a case was opened ({d.get('dispute')}); nothing to do unless you receive a notice")
+        elif a["kind"] == "lapsed":
+            print(head + f"case {d.get('case')}: no answer by the date; the stamp is suspended")
+        elif a["kind"] == "policy-proposed":
+            print(head + f"a co-owner ({d.get('from_stamp')}) asks to change the shared policy; it changes when "
+                         "every co-owner asks for the same one")
+        elif a["kind"] in ("recovery-requested", "recovery-approved", "key-replaced"):
+            if a["kind"] == "recovery-requested":
+                print(head + f"someone asked for a new key ({d.get('kid', '')[:12]}) to take over this account "
+                             f"(recovery {d.get('recovery')}). If it was not you: grantstamp owner recover --cancel "
+                             f"{d.get('recovery')}")
+            elif a["kind"] == "recovery-approved":
+                due = time.strftime('%Y-%m-%d', time.gmtime(d["effective"])) if d.get("effective") else "?"
+                print(head + f"recovery {d.get('recovery')} was proven ({d.get('method')}); the new key takes over on "
+                             f"{due} (UTC). If it was not you: {d.get('cancel')}")
+            else:
+                print(head + f"a recovered key ({d.get('new_kid', '')[:12]}) replaced this account's keys")
+        elif a["kind"] == "decided":
+            print(head + f"case {d.get('case')} was decided: {d.get('status')}"
+                  + (f" ({d.get('note')})" if d.get("note") else "")
+                  + (". The stamp is suspended." if d.get("status") == "upheld" else "."))
+        elif a["kind"] == "outranked":
+            print(head + f"an owner who proved they are {', '.join(d.get('signed_by') or [])} registered these files "
+                         f"({d.get('new_stamp')}); agents now follow that stamp. If they are yours, write to the operator")
+        elif a["kind"] == "co-owner":
+            print(head + f"another owner registered this content as a co-owner ({d.get('new_stamp')})")
+        else:
+            print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
     if res["summary"]:
         print("\nchecks by stamp and band:")
         for row in res["summary"]:
@@ -332,8 +685,11 @@ def cmd_show(args):
     if args.json:
         return out(res, True)
     own = res["owner"]
+    who = own.get("identity") or {}
     print(f"{res['title']} {res.get('version') or ''}  [{res['status']}]  {res['files']} files")
-    print(f"owner: {own['name']} ({own['id']}) verified: {', '.join(own['verified_domains']) or 'no'}")
+    print(f"owner: {own['name']} (name chosen by the account, {own['id']})")
+    print(f"on record: {who.get('label') or 'not on record'}" + (f" ({who['name']})" if who.get("name") else ""))
+    print(f"domain verified: {', '.join(own['verified_domains']) or 'none'}")
     print("policy: " + ", ".join(f"{u}={a}" for u, a in res["policy"]["uses"].items()))
     if "owner_signed" in res:
         print(f"signed by the owner: {'yes' if res['owner_signed'] else 'no'}; "
@@ -350,8 +706,10 @@ def cmd_search(args):
         return
     for r in res["results"]:
         own = r["owner"]
+        label = (own.get("identity") or {}).get("label") or "not on record"
         print(f"{r['id']}  {r['title']} {r.get('version') or ''}".rstrip()
-              + f"  by {own['name']}{' (verified)' if own['verified'] else ''}, {r['files']} files")
+              + f"  by {own['name']}; {'domain verified' if own['verified'] else 'no verified domain'}; "
+              + f"{label}; {r['files']} files")
 
 
 def cmd_listing(args):
@@ -429,7 +787,8 @@ def cmd_log_verify(args):
 
 def cmd_dispute(args):
     res = client(args).dispute(args.stamp, args.claimant, args.contact, args.reason, args.evidence)
-    print(f"dispute filed: {res['id']} ({res['status']})")
+    print(f"case opened: {res['id']} ({res['status']}). A person at the registry reads every case; you will be "
+          "contacted at the address you gave.")
 
 
 def _server_cli():
@@ -483,6 +842,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--purpose", choices=PURPOSES)
     c.add_argument("--token", action="append", help="licence token (repeatable); ~/.grantstamp/licenses/*.jws is read too")
     c.add_argument("--anonymous", action="store_true", help="do not sign even if an agent key exists")
+    c.add_argument("--no-recipes", dest="no_recipes", action="store_true",
+                   help="skip the fingerprint procedures that owners defined")
     c.add_argument("--exit-code", action="store_true", help="exit 2 on deny, 3 on ask")
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=cmd_check)
@@ -490,9 +851,37 @@ def build_parser() -> argparse.ArgumentParser:
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)
     oc = o.add_parser("create")
     oc.add_argument("--name", required=True)
-    oc.add_argument("--contact")
-    oc.add_argument("--url")
+    oc.add_argument("--contact", help="private contact, seen by the registry operator only")
+    oc.add_argument("--public-contact", dest="public_contact",
+                    help="email or https link shown on your stamps, so anyone can reach you")
+    oc.add_argument("--accept-terms", dest="accept_terms", action="store_true",
+                    help="accept the registry's Terms without being asked")
+    orc = o.add_parser("recover", help="lost your owner key? let a new key take over the account, once proven")
+    orc.add_argument("owner_id", nargs="?")
+    orc.add_argument("--domain", help="prove it with this verified domain (after adding the DNS record shown)")
+    orc.add_argument("--status", action="store_true")
+    orc.add_argument("--cancel", metavar="RECOVERY", help="cancel a recovery (with your current key)")
+    orc.set_defaults(func=cmd_owner_recover)
+    ot = o.add_parser("terms", help="read or accept the registry's Terms; needed before stamping")
+    ot.add_argument("--accept", action="store_true")
+    ot.add_argument("--owner")
+    ot.set_defaults(func=cmd_owner_terms)
+    oc.add_argument("--url", help="your website, shown publicly with your stamps")
     oc.set_defaults(func=cmd_owner_create)
+    octc = o.add_parser("contact", help="set the public contact shown on your stamps")
+    octc.add_argument("contact")
+    octc.add_argument("--owner")
+    octc.set_defaults(func=cmd_owner_contact)
+    oid_ = o.add_parser("sign-in", aliases=["verify-identity"],
+                        help="go on record with a one-time LinkedIn sign-in; needed before stamping")
+    oid_.add_argument("--owner")
+    oid_.set_defaults(func=cmd_owner_identity)
+    opb = o.add_parser("publisher", help="prove you are a software publisher by signing a challenge with "
+                                         "your code-signing certificate")
+    opb.add_argument("--signed", help="the signed challenge file (.p7); without it, a new challenge is written")
+    opb.add_argument("--out", default="grantstamp-challenge.txt")
+    opb.add_argument("--owner")
+    opb.set_defaults(func=cmd_owner_publisher)
     od = o.add_parser("domain", help="get a domain verification challenge")
     od.add_argument("domain")
     od.add_argument("--owner")
@@ -529,6 +918,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--manifest", action="store_true", help="write a signed grantstamp.json into the folder")
     r.add_argument("--unlisted", action="store_true",
                    help="keep the stamp out of search; it still matches checks and has a page")
+    r.add_argument("--recipe", action="append",
+                   help="also fingerprint with this procedure: a standard name (see `grantstamp recipe list`) "
+                        "or your own JSON file (repeatable)")
+    r.add_argument("--shared", action="store_true",
+                   help="share the content with other owners who use the same policy (default: exclusive)")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 
@@ -632,6 +1027,28 @@ def build_parser() -> argparse.ArgumentParser:
     ds.add_argument("--evidence", action="append")
     ds.set_defaults(func=cmd_dispute)
 
+    rc = sub.add_parser("recipe", help="fingerprint procedures you define: list, show, test")
+    rsub = rc.add_subparsers(dest="recipe_cmd", required=True)
+    rsub.add_parser("list", help="the standard procedures")
+    x = rsub.add_parser("show", help="print a procedure as JSON")
+    x.add_argument("recipe")
+    x = rsub.add_parser("test", help="run a procedure on a file and show the items it would fingerprint")
+    x.add_argument("recipe")
+    x.add_argument("file")
+    x.add_argument("--show", type=int, default=15)
+    rc.set_defaults(func=cmd_recipe)
+
+    cs = sub.add_parser("case", help="a case's status; for the stamp's owner after a notice, the claim to answer")
+    cs.add_argument("case")
+    cs.add_argument("--json", action="store_true")
+    cs.set_defaults(func=cmd_case)
+
+    rs = sub.add_parser("respond", help="answer a notice the registry operator issued on one of your stamps")
+    rs.add_argument("case")
+    rs.add_argument("--statement", required=True)
+    rs.add_argument("--evidence", action="append", help="link to supporting material (repeatable)")
+    rs.set_defaults(func=cmd_respond)
+
     sv = sub.add_parser("serve", help="run a registry server (needs: pip install grantstamp-server)")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8000)
@@ -656,18 +1073,48 @@ def build_parser() -> argparse.ArgumentParser:
     x = asub.add_parser("stamp-status")
     x.add_argument("stamp")
     x.add_argument("status", choices=["active", "conflict", "suspended", "withdrawn"])
+    x = asub.add_parser("verify-identity", help="record an identity you checked by hand")
+    x.add_argument("owner")
+    x.add_argument("--name", required=True, help="the person or organisation, as it will be published")
+    x.add_argument("--profile", help="public https profile or website")
+    x.add_argument("--note", default="reviewed by the operator")
+    x = asub.add_parser("notice", help="after judging a case has merit: ask the stamp's owner to answer")
+    x.add_argument("dispute")
+    x.add_argument("--days", type=int, help="days to answer (default: GRANTSTAMP_NOTICE_DAYS where you run this, or 14)")
+    x.add_argument("--sent-to", dest="sent_to", required=True, help="the address you send the notice to")
+    x = asub.add_parser("queue", help="what is waiting for you: new cases, notices due, answers, lapses")
+    x = asub.add_parser("export-owner", help="everything held about one owner, for an access request")
+    x.add_argument("owner")
+    x = asub.add_parser("erase-identity", help="delete an owner's identity records (deletion request)")
+    x.add_argument("owner")
+    x.add_argument("--provider", choices=["linkedin", "operator", "publisher"])
     x = asub.add_parser("purge-stamp", help="suspend a stamp and delete its fingerprints")
     x.add_argument("stamp")
     x.add_argument("--note", default="")
-    x = asub.add_parser("owner-status")
+    x = asub.add_parser("owner-status", help="suspend an owner: no more changes, out of search (stamps still match)")
     x.add_argument("owner")
     x.add_argument("status", choices=["active", "suspended"])
+    x = asub.add_parser("approve-recovery", help="after checking who asks: let a new key take over an owner account")
+    x.add_argument("recovery")
+    x.add_argument("--note", required=True, help="what you checked")
+    x.add_argument("--days", type=int, help="waiting period (default GRANTSTAMP_RECOVERY_DAYS or 7)")
+    x = asub.add_parser("agent-limit", help="give one agent its own rate limit (requests a minute; 0 = its class's)")
+    x.add_argument("agent")
+    x.add_argument("per_minute", type=int)
+    x = asub.add_parser("owner-edit", help="correct an owner's chosen name, website or private contact")
+    x.add_argument("owner")
+    x.add_argument("--name")
+    x.add_argument("--url")
+    x.add_argument("--contact", help="the private contact")
     x = asub.add_parser("disputes")
     x.add_argument("--status", default="open")
     x = asub.add_parser("resolve")
     x.add_argument("dispute")
     x.add_argument("status", choices=["upheld", "rejected", "withdrawn"])
     x.add_argument("--note", required=True)
+    x.add_argument("--without-notice", dest="without_notice", action="store_true",
+                   help="uphold without an answered or lapsed notice, for example when the owner agrees")
+    x.add_argument("--reopen", action="store_true", help="change a case that was already decided")
     asub.add_parser("stats")
     ad.set_defaults(func=cmd_admin)
     return p

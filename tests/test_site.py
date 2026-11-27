@@ -61,14 +61,17 @@ def test_docs_are_versioned():
     import json
 
     versions = json.loads((SITE / "docs" / "versions.json").read_text())
-    assert [v["version"] for v in versions][:2] == ["0.2", "0.1"] and versions[0]["latest"] is True
+    assert [v["version"] for v in versions][:3] == ["0.3", "0.2", "0.1"] and versions[0]["latest"] is True
     for v in versions:
         assert (SITE / "docs" / v["version"] / "index.html").exists()
-    new, old = (SITE / "docs" / "0.2" / "cli.html").read_text(), (SITE / "docs" / "0.1" / "cli.html").read_text()
+    docs = SITE / "docs"
+    newest, new, old = ((docs / v / "cli.html").read_text() for v in ("0.3", "0.2", "0.1"))
     assert "grantstamp audit" in new and "grantstamp audit" not in old     # each version documents its own CLI
-    assert "This is the documentation for version 0.1" in old and "old-version" not in new
-    assert "0.2/index.html" in (SITE / "docs" / "index.html").read_text()
-    assert "0.2/owners.html" in (SITE / "docs" / "latest" / "owners.html").read_text()
+    assert "grantstamp recipe" in newest and "grantstamp recipe" not in new
+    assert "This is the documentation for version 0.1" in old and "This is the documentation for version 0.2" in new
+    assert "old-version" not in newest
+    assert "0.3/index.html" in (docs / "index.html").read_text()
+    assert (docs / "0.3" / "accountability.html").exists() and (docs / "0.3" / "attestation.html").exists()
 
 
 def test_current_docs_match_their_sources(tmp_path, monkeypatch):
@@ -128,7 +131,7 @@ def test_donation_line_shows_the_addresses_and_rejects_typos(tmp_path, monkeypat
     mod.write_gift_qr()
     assert mod.stamp_chrome() > 25
     page = (copy / "docs" / "0.2" / "owners.html").read_text()
-    assert "Donations help the author cover personal expenses such as tuition, rent and groceries." in page
+    assert "Your donation helps me keep studying" in page and 'id="support"' in page and "<details class=\"gift\"" not in page
     assert BTC in page and ETH in page and f'data-copy="{BTC}"' in page
     if (copy / "assets" / "gift-bitcoin.svg").exists():      # made when segno is installed
         assert '../../assets/gift-bitcoin.svg' in page
@@ -139,3 +142,11 @@ def test_donation_line_shows_the_addresses_and_rejects_typos(tmp_path, monkeypat
             mod.check_gift_address(coin, bad)
     mod.check_gift_address("Bitcoin", "1BoatSLRHtKNngkdXEeobR76b53LETtpyT")                # legacy address
     mod.check_gift_address("Bitcoin", "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr")  # taproot
+
+
+def test_the_readme_asks_for_the_same_addresses_as_the_site():
+    mod = _build_site()
+    readme = (SITE.parents[2] / "README.md").read_text()
+    for coin, addr in mod.GIFT.items():
+        if addr.strip():
+            assert addr.strip() in readme and f"gift-{coin.lower()}.svg" in readme, coin

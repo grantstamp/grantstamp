@@ -145,6 +145,25 @@ CREATE TABLE IF NOT EXISTS log (
   hash TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS recoveries (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  kid TEXT NOT NULL,
+  jwk TEXT NOT NULL,
+  status TEXT NOT NULL,
+  method TEXT,
+  note TEXT,
+  created BIGINT NOT NULL,
+  approved BIGINT,
+  effective BIGINT
+);
+
+CREATE TABLE IF NOT EXISTS log_salts (
+  seq BIGINT PRIMARY KEY,
+  salt TEXT NOT NULL,
+  public INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS revocations (
   jti TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
@@ -157,6 +176,31 @@ CREATE TABLE IF NOT EXISTS counters (
   n BIGINT NOT NULL,
   PRIMARY KEY (day, name)
 );
+
+CREATE TABLE IF NOT EXISTS recipes (
+  digest TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  doc TEXT NOT NULL,
+  created BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stamp_recipes (
+  stamp_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  PRIMARY KEY (stamp_id, digest)
+);
+CREATE TABLE IF NOT EXISTS identities (
+  owner_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  name TEXT NOT NULL,
+  profile_url TEXT,
+  categories TEXT NOT NULL,
+  note TEXT,
+  verified_at BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, provider)
+);
+CREATE INDEX IF NOT EXISTS identities_subject ON identities (provider, subject);
 
 CREATE TABLE IF NOT EXISTS claims (
   id {AUTOID},
@@ -186,6 +230,21 @@ CREATE TABLE IF NOT EXISTS disputes (
 # so each new column is added here when it is missing: (table, column, definition).
 COLUMNS = [
     ("stamps", "listed", "INTEGER NOT NULL DEFAULT 1"),
+    ("stamps", "exclusive", "INTEGER NOT NULL DEFAULT 1"),
+    ("owners", "public_contact", "TEXT"),
+    ("domains", "registered_at", "BIGINT"),
+    ("files", "recipes", "TEXT"),
+    ("files", "publisher", "TEXT"),
+    ("stamps", "pending_policy", "TEXT"),
+    ("owners", "terms", "TEXT"),
+    ("owners", "terms_at", "BIGINT"),
+    ("disputes", "notice_sent_to", "TEXT"),
+    ("alerts", "sent", "BIGINT"),
+    ("agents", "rate_limit", "BIGINT"),
+    ("disputes", "notice_at", "BIGINT"),
+    ("disputes", "respond_by", "BIGINT"),
+    ("disputes", "response", "TEXT"),
+    ("disputes", "responded_at", "BIGINT"),
 ]
 
 AUTOID = {

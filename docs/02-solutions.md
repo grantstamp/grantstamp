@@ -58,7 +58,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 - fingerprints are stored server-side and never downloadable;
 - rate limits per caller, with proof-of-work for anonymous relief;
 - **probing alerts**: five near-miss checks against one stamp from one caller within an hour alert the owner;
-- every check is an event the owner can see, with the caller stored as a salted hash.
+- every check that matches is an event the owner can see, with the caller shown under an id that differs per owner and changes daily.
 
 ## 2.5 "Sign in with LinkedIn to prove ownership"
 
@@ -66,10 +66,12 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 
 **What holds:**
 - **Owner key pairs.** The owner's Ed25519 key is their identity, and every management request is signed with it.
-- **Domain verification.** The owner proves control of the domain that publishes the content, with a DNS TXT record or a `.well-known` file. Verified owners are shown as verified and rank first.
-- **Conflict detection.** Registering content that already matches another owner's stamp at high or exact marks the new stamp as a *conflict* and alerts both owners.
-- **Disputes** have a public form, and every decision is logged.
-- Planned: code-signing certificate challenges and store-publisher proof.
+- **An identity on record.** Nobody can stamp without a named party and a public contact behind the account. The stamp says what was checked: a LinkedIn account, a check by the registry, or a publisher's code-signing certificate.
+- **Domain verification.** The owner proves control of a domain with a DNS TXT record or a `.well-known` file. The domain's age is shown, and a domain under 90 days old does not count yet. A domain can cost nothing, so this is a supporting signal.
+- **No conflicting stamps.** Registering content that already matches another owner's stamp at high or exact is refused, with the earlier owners listed. Owners can share content only under the same policy.
+- **Publisher signatures.** The registry verifies the signatures on signed executables and shows who published them. A stamp held by someone else is marked.
+- **Cases** have a public form. A person reviews each one, only a notice from the registry starts a deadline, and every decision is logged.
+- Planned: store-publisher proof, and third-party identity verification as it becomes available.
 
 ## 2.6 "Refuse if the content is owned"
 
@@ -99,7 +101,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 ## 2.9 Privacy of the people checking
 
 - Clients send only digests computed locally. Content is never uploaded, and the website's check runs in the browser.
-- Callers are stored as salted hashes, and query bundles are not stored (only a digest).
+- Callers are stored as keyed ids that differ per owner and change daily, query bundles are not stored (only a digest), and clients send no file or folder names.
 - Exact hashes can be checked by a 5-character prefix (k-anonymity, as Have I Been Pwned does).
 
 ## 2.10 Cold start

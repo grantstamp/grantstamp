@@ -27,8 +27,9 @@ def serve(args) -> None:
         s.public_url = f"http://{'localhost' if args.host in ('0.0.0.0', '127.0.0.1') else args.host}:{args.port}"
     if args.dev:
         s.dev = True
+    # no access log: it would write every caller's address and path to the host's logs
     uvicorn.run(create_app(s), host=args.host, port=args.port, log_level="info", proxy_headers=True,
-                forwarded_allow_ips="*")
+                forwarded_allow_ips="*", access_log=False)
 
 
 def admin(args) -> None:
@@ -42,6 +43,10 @@ def admin(args) -> None:
         res = ops.trust_agent(store, args.agent, args.level)
     elif args.admin_cmd == "stamp-status":
         res = ops.set_stamp_status(store, args.stamp, args.status)
+    elif args.admin_cmd == "verify-identity":
+        res = ops.verify_identity(store, args.owner, args.name, args.profile, args.note)
+    elif args.admin_cmd == "notice":
+        res = ops.issue_notice(store, args.dispute, args.days or Settings.from_env().notice_days, args.sent_to or "")
     elif args.admin_cmd == "purge-stamp":
         res = ops.purge_stamp(store, args.stamp, args.note)
     elif args.admin_cmd == "owner-status":
@@ -49,7 +54,20 @@ def admin(args) -> None:
     elif args.admin_cmd == "disputes":
         res = ops.list_disputes(store, args.status)
     elif args.admin_cmd == "resolve":
-        res = ops.resolve_dispute(store, args.dispute, args.status, args.note)
+        res = ops.resolve_dispute(store, args.dispute, args.status, args.note,
+                                  without_notice=args.without_notice, reopen=args.reopen)
+    elif args.admin_cmd == "queue":
+        res = ops.queue(store)
+    elif args.admin_cmd == "export-owner":
+        res = ops.export_owner(store, args.owner)
+    elif args.admin_cmd == "erase-identity":
+        res = ops.erase_identity(store, args.owner, args.provider)
+    elif args.admin_cmd == "approve-recovery":
+        res = ops.approve_recovery(store, args.recovery, args.note, days=args.days)
+    elif args.admin_cmd == "agent-limit":
+        res = ops.set_agent_limit(store, args.agent, args.per_minute)
+    elif args.admin_cmd == "owner-edit":
+        res = ops.edit_owner(store, args.owner, name=args.name, url=args.url, contact=args.contact)
     else:
         res = store.stats()
     print(json.dumps(res, indent=2, sort_keys=True, default=str))

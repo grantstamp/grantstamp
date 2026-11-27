@@ -33,9 +33,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "src" / "grantstamp" / "site"
 REPO = "https://github.com/grantstamp/grantstamp"
 
+# The Grantstamp seal: two rings and a G, as on the favicon and the LinkedIn page.
 LOGO = ('<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" '
-        'stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" '
+        'stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/>'
+        '<path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" '
         'stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+SITE_URL = "https://grantstamp.io"
+# What a link to any page looks like when shared, and the icon a phone saves to its home screen.
+HEAD_EXTRAS = ('<meta property="og:image" content="https://grantstamp.io/assets/og.png">\n'
+               '<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">\n'
+               '<meta name="twitter:card" content="summary_large_image">\n'
+               '<meta name="theme-color" content="#15102e">\n')
 
 # (key, label, href relative to the site root)
 NAV = [
@@ -49,16 +57,19 @@ NAV = [
 ]
 
 FOOTER = [
-    ("Use it", [("Check a file", "check.html"), ("Search stamps", "stamps.html"), ("Pricing", "pricing.html"),
-                ("Status", "status.html")]),
+    ("Use it", [("Check a file", "check.html"), ("Search stamps", "stamps.html"),
+                ("Register a build", "docs/latest/owners.html"), ("Connect an agent", "docs/latest/agents.html"),
+                ("Pricing", "pricing.html"), ("Status", "status.html")]),
     ("Build with it", [("Documentation", "docs/"), ("Protocol", "docs/latest/protocol.html"),
                        ("API reference", "https://registry.grantstamp.io/v1/docs"), ("Source on GitHub", REPO),
-                       ("grantstamp on PyPI", "https://pypi.org/project/grantstamp/")]),
-    ("Check our work", [("Security", "security.html"), ("Verify a stamp", "docs/latest/verification.html"),
-                        ("Public log witness", f"{REPO}/tree/main/witness"),
-                        ("Archived release (DOI)", "https://doi.org/10.5281/zenodo.24640292")]),
-    ("The small print", [("Terms", f"{REPO}/blob/main/docs/TERMS.md"), ("Privacy", f"{REPO}/blob/main/docs/PRIVACY.md"),
-                         ("Disputes", f"{REPO}/blob/main/docs/DISPUTES.md"),
+                       ("grantstamp on PyPI", "https://pypi.org/project/grantstamp/"),
+                       ("Changelog", "docs/latest/changelog.html")]),
+    ("Check it yourself", [("Security", "security.html"), ("How verification works", "docs/latest/verification.html"),
+                           ("Public log witness", f"{REPO}/tree/main/witness"),
+                           ("Archived release (DOI)", "https://doi.org/10.5281/zenodo.24640292"),
+                           ("Report a vulnerability", "security.html#report")]),
+    ("The small print", [("Terms", "docs/latest/terms.html"), ("Privacy", "docs/latest/privacy.html"),
+                         ("Case policy", "docs/latest/case-policy.html"),
                          ("Trademark policy", f"{REPO}/blob/main/TRADEMARK.md"),
                          ("contact@grantstamp.io", "mailto:contact@grantstamp.io")]),
 ]
@@ -70,8 +81,9 @@ GIFT = {
     "Bitcoin": "bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn",
     "Ethereum": "0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8",
 }
-GIFT_LINE = ("Donations help the author cover personal expenses such as tuition, rent and groceries. "
-             "They are gifts: they do not pay for Grantstamp, which stays free, and nothing is given in return.")
+GIFT_TITLE = "Support my work"
+GIFT_LINE = ("I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep "
+             "making useful things for everyone online. Grantstamp stays free either way.")
 
 # Documentation pages: (section, slug, title, source). A source is a path in the repository, or
 # "cli:" for the generated command reference. Pages whose source is missing in a version are skipped.
@@ -80,6 +92,7 @@ DOCS = [
     ("Start", "owners", "Register your first stamp", "docs/owners.md"),
     ("Start", "agents", "Connect an agent", "docs/agents.md"),
     ("Trust", "verification", "Verify a stamp yourself", "docs/verification.md"),
+    ("Trust", "accountability", "Who can stamp, and conflicts", "docs/accountability.md"),
     ("Trust", "threat-model", "Threat model", "docs/threat-model.md"),
     ("Background", "problem", "The problem", "docs/01-problem.md"),
     ("Background", "solutions", "Design decisions", "docs/02-solutions.md"),
@@ -87,8 +100,12 @@ DOCS = [
     ("Reference", "implementation", "Implementation and API", "docs/04-implementation.md"),
     ("Reference", "cli", "Command reference", "cli:"),
     ("Reference", "protocol", "Protocol specification", "spec/grantstamp-protocol-v0.1.md"),
+    ("Reference", "attestation", "Attestation protocol", "spec/attestation.md"),
     ("Operate", "run-a-registry", "Run a registry", "docs/05-integrations.md"),
     ("Operate", "changelog", "Changelog", "CHANGELOG.md"),
+    ("Policies", "terms", "Terms", "docs/TERMS.md"),
+    ("Policies", "privacy", "Privacy", "docs/PRIVACY.md"),
+    ("Policies", "case-policy", "Case policy", "docs/DISPUTES.md"),
 ]
 
 
@@ -102,11 +119,11 @@ def header(root: str, active: str) -> str:
         cur = ' aria-current="page"' if key == active else ""
         links.append(f'<a href="{href(root, target)}"{cur}>{label}</a>')
     cur = ' aria-current="page"' if active == "check" else ""
-    links.append(f'<a class="btn primary" href="{href(root, "check.html")}"{cur}>Check a file</a>')
     links.append(f'<a href="{REPO}">GitHub</a>')
+    links.append(f'<a class="btn primary" href="{href(root, "check.html")}"{cur}>Check a file</a>')
     nav = "".join(links)
     return (f'<a class="skip" href="#main">Skip to content</a>\n<header class="bar">\n'
-            f'  <a class="logo" href="{root}./">{LOGO}Grantstamp</a>\n'
+            f'  <a class="logo" href="{root}./" aria-label="Grantstamp home">{LOGO}<span>Grantstamp</span></a>\n'
             f'  <nav aria-label="Main">{nav}</nav>\n'
             f'  <details class="menu"><summary>Menu</summary><nav aria-label="Main">{nav}</nav></details>\n'
             f'</header>')
@@ -160,14 +177,17 @@ def gift(root: str) -> str:
             continue
         check_gift_address(coin, addr)
         qr = SITE / "assets" / f"gift-{coin.lower()}.svg"
-        img = (f'<a class="qr" href="{root}assets/{qr.name}"><img src="{root}assets/{qr.name}" width="96" height="96" '
-               f'alt="QR code for the {coin} address" loading="lazy"></a>') if qr.exists() else ""
+        img = (f'<a class="qr" href="{root}assets/{qr.name}"><img src="{root}assets/{qr.name}" width="80" height="80" '
+               f'alt="QR code for the {coin} address"></a>') if qr.exists() else ""
         rows.append(f'<li>{img}<span><b>{coin}</b><code>{addr}</code>'
-                    f'<button type="button" data-copy="{addr}">Copy address</button></span></li>')
+                    f'<button type="button" data-copy="{addr}" aria-label="Copy address for {coin}">Copy address</button></span></li>')
     if not rows:
         return ""
-    return (f'    <details class="gift"><summary>{html.escape(GIFT_LINE)}</summary>'
-            f'<ul>{"".join(rows)}</ul></details>\n')
+    return (f'    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text">'
+            f'<h2 id="support-title">{html.escape(GIFT_TITLE)}</h2><p>{html.escape(GIFT_LINE)}</p>'
+            f'<p class="gift-check">The same addresses are in the <a href="{REPO}#support-my-work">README on GitHub</a>, '
+            'so you can check them before you send anything.</p></div>'
+            f'<ul>{"".join(rows)}</ul></section>\n')
 
 
 def write_gift_qr() -> None:
@@ -186,7 +206,7 @@ def write_gift_qr() -> None:
     for name, (coin, addr) in wanted.items():
         check_gift_address(coin, addr)
         text = f"bitcoin:{addr}" if coin == "Bitcoin" else addr
-        segno.make(text, error="m").save(str(SITE / "assets" / name), scale=4, border=3, dark="#1c2330",
+        segno.make(text, error="m").save(str(SITE / "assets" / name), scale=4, border=3, dark="#15102e",
                                          light="#ffffff", xmldecl=False, nl=False)
 
 
@@ -195,7 +215,11 @@ def footer(root: str) -> str:
     for title, links in FOOTER:
         items = "".join(f'<li><a href="{href(root, t)}">{html.escape(label)}</a></li>' for label, t in links)
         cols.append(f"<div><h2>{title}</h2><ul>{items}</ul></div>")
-    return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{"".join(cols)}</div>\n{gift(root)}'
+    brand_col = (f'<div class="foot-brand"><a class="logo" href="{root}./" aria-label="Grantstamp home">{LOGO}'
+                 '<span>Grantstamp</span></a><p>An open ownership registry for AI agents to check before they '
+                 'touch a file. Owners say what they allow; agents ask first.</p></div>')
+    return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
+            f'aria-label="Site">{"".join(cols)}</nav></div>\n{gift(root)}'
             '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source '
             'project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
             '<p class="build" data-build>registry and site versions load here</p></div>\n  </div>\n</footer>\n'
@@ -207,11 +231,18 @@ def versions() -> list[dict]:
     return json.loads(f.read_text()) if f.exists() else []
 
 
-def version_select(current: str) -> str:
-    opts = "".join(
-        f'<option value="{v["version"]}"{" selected" if v["version"] == current else ""}>'
-        f'{v["version"]}{" (latest)" if v.get("latest") else ""}</option>' for v in versions())
-    return f'<label for="docs-version">Version</label><select id="docs-version" data-current="{current}">{opts}</select>'
+def version_select(current: str, page: str = "index.html") -> str:
+    """Links to the same page in every version (or that version's first page). Links, not a menu that
+    navigates on change, so moving through the choices with the keyboard never leaves the page."""
+    links = []
+    for v in versions():
+        ver = v["version"]
+        target = page if (SITE / "docs" / ver / page).exists() else "index.html"
+        label = f'{ver}{" (latest)" if v.get("latest") else ""}'
+        cur = ' aria-current="page"' if ver == current else ""
+        links.append(f'<li><a href="../{ver}/{target}"{cur}>{label}</a></li>')
+    return (f'<div class="versions" role="group" aria-label="Documentation versions"><span>Version</span>'
+            f'<ul>{"".join(links)}</ul></div>')
 
 
 def stamp_chrome() -> int:
@@ -229,10 +260,13 @@ def stamp_chrome() -> int:
                       lambda g: f"{g.group(1)}\n{header(root, active)}\n{g.group(2)}", text, flags=re.S)
         text = re.sub(r'(<!-- chrome:footer -->).*?(<!-- /chrome:footer -->)',
                       lambda g: f"{g.group(1)}\n{footer(root)}\n{g.group(2)}", text, flags=re.S)
+        if "og:image" not in text and "</head>" in text:
+            touch = f'<link rel="apple-touch-icon" href="{root}assets/touch-icon.png">\n'
+            text = text.replace("</head>", HEAD_EXTRAS + touch + "</head>", 1)
         v = re.search(r'<!-- chrome:versions current="([0-9.]+)" -->', text)
         if v:
             text = re.sub(r'(<!-- chrome:versions[^>]*-->).*?(<!-- /chrome:versions -->)',
-                          lambda g: f"{g.group(1)}{version_select(v.group(1))}{g.group(2)}", text, flags=re.S)
+                          lambda g: f"{g.group(1)}{version_select(v.group(1), rel.name)}{g.group(2)}", text, flags=re.S)
         bn = re.search(r'<!-- chrome:banner slug="([a-z0-9-]+)" -->', text)
         if v and bn:
             newest = next((x["version"] for x in versions() if x.get("latest")), v.group(1))
@@ -359,12 +393,12 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
 <!-- chrome:header active="docs" -->
 <!-- /chrome:header -->
 <div class="docs">
-  <aside class="docs-nav" aria-label="Documentation">
+  <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="{version}" --><!-- /chrome:versions -->
     {nav}
     </details>
-  </aside>
+  </nav>
   <main id="main" class="prose">
 {banner}{body}
 {pager}
@@ -442,6 +476,12 @@ def main() -> None:
         info = {"commit": os.environ.get("GITHUB_SHA", ""), "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         (SITE / "assets" / "build.json").write_text(json.dumps(info) + "\n")
     write_gift_qr()
+    import importlib.util  # the guilloche artwork, drawn by the script next to this one
+
+    spec = importlib.util.spec_from_file_location("build_art", Path(__file__).with_name("build_art.py"))
+    art = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(art)  # type: ignore[union-attr]
+    art.write_all(SITE)
     print(f"chrome refreshed in {stamp_chrome()} pages")
 
 

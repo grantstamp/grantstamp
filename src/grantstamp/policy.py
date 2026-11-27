@@ -8,6 +8,8 @@ so a cooperating agent can follow it, ask, or point the user to a licence.
 
 from __future__ import annotations
 
+import re
+
 from typing import Any
 
 USES = ("analyze", "decompile", "modify", "port", "extract", "redistribute", "train")
@@ -105,12 +107,21 @@ def normalize_policy(policy: dict[str, Any] | None) -> dict[str, Any]:
         "uses": {u: uses.get(u, default) for u in USES},
         "accept_purposes": sorted(set(purposes)),
     }
-    for field in ("message", "contact", "license_url", "request_url", "aipref", "rsl"):
+    limits = {"message": 500, "contact": 300, "license_url": 500, "request_url": 500, "aipref": 2000, "rsl": 2000}
+    for field, most in limits.items():
         v = p.get(field)
-        if v is not None:
-            if not isinstance(v, str) or len(v) > 2000:
-                raise PolicyError(f"{field} must be a string of at most 2000 characters")
-            out[field] = v
+        if v is None:
+            continue
+        if not isinstance(v, str) or len(v) > most:
+            raise PolicyError(f"{field} must be a string of at most {most} characters")
+        if re.search(r"[\x00-\x1f\x7f]", v):
+            raise PolicyError(f"{field} must be a single line of text")
+        v = v.strip()
+        if field == "contact" and not (re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v) or v.startswith("https://")):
+            raise PolicyError("contact must be an email address or an https link")
+        if field.endswith("_url") and not v.startswith("https://"):
+            raise PolicyError(f"{field} must be an https link")
+        out[field] = v
     return out
 
 

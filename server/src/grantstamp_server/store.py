@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -21,7 +22,36 @@ from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64,
 from grantstamp.fingerprint.background import is_background
 from .db import Database
 
-LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5}
+# What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
+LEVELS = ("publisher", "identity", "operator", "account")
+LEVEL_LABEL = {
+    "publisher": "Publisher proven with a code-signing certificate",
+    "identity": "Identity verified through LinkedIn",
+    "operator": "Identity checked by the registry operator",
+    "account": "A LinkedIn sign-in stands behind this account. Identity not checked.",
+}
+PUBLIC_NAME_LEVELS = ("publisher", "operator")  # names the registry checked; LinkedIn names stay private
+
+
+# Log entries about people get a random salt, so a digest cannot be used to confirm a guess. "public": the
+# salt is published with the entry while what it covers is public; "private": the registry keeps it.
+SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.contact": "public",
+                "owner.updated": "public", "owner.key_replaced": "public", "dispute.answered": "private"}
+
+
+def salted_digest(payload: Any, salt: str | None) -> str:
+    return digest_json(payload if salt is None else {"payload": payload, "salt": salt})
+
+
+def identity_level(provider: str, categories: list[str]) -> str:
+    if provider == "publisher":
+        return "publisher"
+    if provider == "operator":
+        return "operator"
+    return "identity" if "IDENTITY" in categories else "account"
+
+
+LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5, "recipe": 6}
 SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols")
 LOG_GENESIS = "0" * 64
 LOGHEAD_TYP = "grantstamp-loghead+jws"
@@ -33,6 +63,8 @@ class Store:
         self.db = db
         self._registry_key: Ed25519PrivateKey | None = None
         self._secret: bytes | None = None
+        self._daily: tuple[str, bytes] | None = None
+        self.domain_min_age = 90 * 86400  # seconds; set from Settings.domain_min_age_days
 
     # ------------------------------------------------------------ meta / keys
     def meta_get(self, k: str) -> str | None:
@@ -67,7 +99,39 @@ class Store:
         return self._secret
 
     def principal_hash(self, text: str) -> str:
+        """A stable pseudonym for a caller, for rate limits within this process. Never stored."""
         return hmac.new(self.secret(), text.encode(), hashlib.sha256).hexdigest()[:20]
+
+    def daily_key(self) -> bytes:
+        """A random key for today. Keys older than two days are deleted, so stored caller ids cannot be linked
+        back to an address or across days once their key is gone."""
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        if self._daily and self._daily[0] == day:
+            return self._daily[1]
+        k = f"caller_key:{day}"
+        v = self.meta_get(k)
+        if v is None:
+            self.db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING", (k, secrets.token_hex(32)))
+            v = self.meta_get(k)
+        self._daily = (day, bytes.fromhex(v))  # type: ignore[arg-type]
+        return self._daily[1]
+
+    def caller_id(self, principal: str, owner_id: str) -> str:
+        """The id an owner sees for a caller: different for every owner, and changing every day."""
+        return hmac.new(self.daily_key(), f"{owner_id}|{principal}".encode(), hashlib.sha256).hexdigest()[:20]
+
+    def purge_old(self, days: int) -> dict[str, int]:
+        """Delete events and alerts older than the retention period, and caller keys older than two days."""
+        cutoff = now() - days * 86400
+        n_events = self.db.one("SELECT COUNT(*) AS n FROM events WHERE ts < ?", (cutoff,))
+        n_alerts = self.db.one("SELECT COUNT(*) AS n FROM alerts WHERE ts < ?", (cutoff,))
+        self.db.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
+        self.db.execute("DELETE FROM alerts WHERE ts < ?", (cutoff,))
+        keep_days = {time.strftime("%Y-%m-%d", time.gmtime(time.time() - d * 86400)) for d in (0, 1)}
+        for row in self.db.query("SELECT k FROM meta WHERE k LIKE ?", ("caller_key:%",)):
+            if row["k"].split(":", 1)[1] not in keep_days:
+                self.db.execute("DELETE FROM meta WHERE k = ?", (row["k"],))
+        return {"events": int(n_events["n"]) if n_events else 0, "alerts": int(n_alerts["n"]) if n_alerts else 0}
 
     def add_key(self, kid: str, ptype: str, pid: str, jwk: dict[str, Any]) -> None:
         self.db.execute(
@@ -92,12 +156,17 @@ class Store:
 
     # ------------------------------------------------------------ transparency log
     def log_append(self, kind: str, subject: str, payload: Any) -> dict[str, Any]:
+        salted = SALTED_KINDS.get(kind)
+        salt = secrets.token_hex(16) if salted is not None else None
         with self.db.transaction():
             last = self.db.one("SELECT seq, hash FROM log ORDER BY seq DESC LIMIT 1")
             seq = (last["seq"] + 1) if last else 1
             prev = last["hash"] if last else LOG_GENESIS
             entry = {"seq": seq, "ts": now(), "kind": kind, "subject": subject,
-                     "digest": digest_json(payload), "prev": prev}
+                     "digest": salted_digest(payload, salt), "prev": prev}
+            if salt:  # kept beside the log, so the digest can be checked while the data is public, then forgotten
+                self.db.execute("INSERT INTO log_salts (seq, salt, public) VALUES (?, ?, ?)",
+                                (seq, salt, 1 if salted == "public" else 0))
             entry["hash"] = sha256_hex(canonical_json(entry))
             self.db.execute(
                 "INSERT INTO log (seq, ts, kind, subject, digest, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -105,8 +174,19 @@ class Store:
             )
         return entry
 
+    _LOG_SELECT = ("SELECT l.*, CASE WHEN s.public = 1 THEN s.salt END AS salt FROM log l "
+                   "LEFT JOIN log_salts s ON s.seq = l.seq ")
+
+    @staticmethod
+    def _without_empty_salt(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for r in rows:
+            if r.get("salt") is None:
+                r.pop("salt", None)
+        return rows
+
     def log_entries(self, after: int = 0, limit: int = 500) -> list[dict[str, Any]]:
-        return self.db.query("SELECT * FROM log WHERE seq > ? ORDER BY seq LIMIT ?", (after, min(limit, 5000)))
+        return self._without_empty_salt(self.db.query(self._LOG_SELECT + "WHERE l.seq > ? ORDER BY l.seq LIMIT ?",
+                                                      (after, min(limit, 5000))))
 
     def log_head(self, public_url: str) -> dict[str, Any]:
         last = self.db.one("SELECT seq, hash, ts FROM log ORDER BY seq DESC LIMIT 1")
@@ -132,13 +212,92 @@ class Store:
         if not o:
             return None
         domains = self.db.query(
-            "SELECT domain, method, verified_at FROM domains WHERE owner_id = ? AND verified_at IS NOT NULL", (oid,))
+            "SELECT domain, method, verified_at, registered_at FROM domains WHERE owner_id = ? "
+            "AND verified_at IS NOT NULL ORDER BY verified_at", (oid,))
+        for d in domains:  # a domain registered very recently proves little: it does not count yet
+            d["new"] = d["registered_at"] is not None and d["registered_at"] > now() - self.domain_min_age
+        settled = [d["domain"] for d in domains if not d["new"]]
         return {
             "id": o["id"], "name": o["name"], "url": o["url"], "status": o["status"], "created": o["created"],
-            "verified_domains": [d["domain"] for d in domains],
-            "verified": bool(domains),
+            "domains": domains,
+            "verified_domains": settled,
+            "verified": bool(settled),
+            "identity": self.identity(oid),
+            "public_contact": o.get("public_contact"),
+            "terms": o.get("terms"),
             "keys": [{"kid": k["kid"], "jwk": k["jwk"]} for k in self.keys_for(oid)],
         }
+
+    # ------------------------------------------------------------ identity on record and contact
+    def identities(self, oid: str) -> list[dict[str, Any]]:
+        """Everything on record about who stands behind an owner account, strongest first. Operator use only:
+        it includes names that LinkedIn supplied, which are never published."""
+        rows = self.db.query("SELECT provider, subject, name, profile_url, categories, verified_at, note FROM identities "
+                             "WHERE owner_id = ? ORDER BY verified_at", (oid,))
+        for row in rows:
+            row["categories"] = json.loads(row["categories"])
+            row["level"] = identity_level(row["provider"], row["categories"])
+        rows.sort(key=lambda r: LEVELS.index(r["level"]))
+        return rows
+
+    def identity(self, oid: str) -> dict[str, Any] | None:
+        """Who stands behind an owner account, as published: what was checked, and a name only where the
+        registry checked it (an operator's check, or the organisation in a code-signing certificate)."""
+        rows = self.identities(oid)
+        if not rows:
+            return None
+        top = rows[0]
+        out: dict[str, Any] = {"provider": top["provider"], "level": top["level"], "verified_at": top["verified_at"],
+                               "name": top["name"] if top["level"] in PUBLIC_NAME_LEVELS else None,
+                               "label": LEVEL_LABEL[top["level"]]}
+        if top["level"] == "publisher":
+            out["issuer"] = top["note"]
+            out["label"] = f"{LEVEL_LABEL['publisher']} from {top['note'] or 'a certificate authority'}"
+        return out
+
+    def proven_names(self, oid: str) -> list[tuple[str, str]]:
+        """(level, name) for each name the registry has checked for this owner: certificate organisations and
+        operator-checked identities. The owner account's own name is chosen by the owner and never counts."""
+        return [(r["level"], r["name"]) for r in self.identities(oid) if r["level"] in PUBLIC_NAME_LEVELS and r["name"]]
+
+    def erase_identity(self, oid: str, provider: str | None = None) -> int:
+        """Delete identity records (all, or one provider's), for example on a deletion request."""
+        rows = [r for r in self.identities(oid) if provider in (None, r["provider"])]
+        with self.db.transaction():
+            for r in rows:
+                self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, r["provider"]))
+                self.log_append("owner.identity_erased", oid, {"provider": r["provider"]})
+            # forget the salts of the identity entries: their digests can then no longer confirm a guessed name
+            self.db.execute("DELETE FROM log_salts WHERE seq IN (SELECT seq FROM log WHERE subject = ? AND "
+                            "kind = 'owner.identity')", (oid,))
+        return len(rows)
+
+    def accept_terms(self, oid: str, version: str) -> None:
+        self.db.execute("UPDATE owners SET terms = ?, terms_at = ? WHERE id = ?", (version, now(), oid))
+        self.log_append("owner.terms", oid, {"version": version})
+
+    def identity_holder(self, provider: str, subject: str) -> str | None:
+        """The owner account a verified person already stands behind, if any."""
+        row = self.db.one("SELECT owner_id FROM identities WHERE provider = ? AND subject = ?", (provider, subject))
+        return row["owner_id"] if row else None
+
+    def set_identity(self, oid: str, provider: str, subject: str, name: str, profile_url: str | None,
+                     categories: list[str], note: str | None = None) -> None:
+        with self.db.transaction():
+            self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, provider))
+            self.db.execute(
+                "INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, verified_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (oid, provider, subject, name, profile_url, json.dumps(sorted(categories)), note, now()))
+            level = identity_level(provider, categories)
+            logged: dict[str, Any] = {"provider": provider, "level": level}
+            if level in PUBLIC_NAME_LEVELS:  # names from LinkedIn are not written to the public log, even hashed
+                logged["name"] = name
+            self.log_append("owner.identity", oid, logged)
+
+    def set_public_contact(self, oid: str, contact: str) -> None:
+        self.db.execute("UPDATE owners SET public_contact = ? WHERE id = ?", (contact, oid))
+        self.log_append("owner.contact", oid, {"public_contact": contact})
 
     def set_webhook(self, oid: str, url: str | None, fmt: str) -> None:
         self.db.execute("UPDATE owners SET webhook_url = ?, webhook_format = ? WHERE id = ?", (url, fmt, oid))
@@ -152,10 +311,13 @@ class Store:
                         (oid, domain, challenge, now()))
         return self.db.one("SELECT * FROM domains WHERE owner_id = ? AND domain = ?", (oid, domain))  # type: ignore
 
-    def mark_domain_verified(self, oid: str, domain: str, method: str) -> None:
-        self.db.execute("UPDATE domains SET verified_at = ?, method = ? WHERE owner_id = ? AND domain = ?",
-                        (now(), method, oid, domain))
-        self.log_append("domain.verified", oid, {"domain": domain, "method": method})
+    def mark_domain_verified(self, oid: str, domain: str, method: str, registered_at: int | None = None) -> None:
+        self.db.execute("UPDATE domains SET verified_at = ?, method = ?, registered_at = ? "
+                        "WHERE owner_id = ? AND domain = ?", (now(), method, registered_at, oid, domain))
+        logged: dict[str, Any] = {"domain": domain, "method": method}
+        if registered_at is not None:
+            logged["registered"] = registered_at
+        self.log_append("domain.verified", oid, logged)
 
     def domain_owners(self, domain: str) -> list[str]:
         rows = self.db.query("SELECT owner_id FROM domains WHERE domain = ? AND verified_at IS NOT NULL", (domain,))
@@ -177,19 +339,78 @@ class Store:
     def agent_by_url(self, url: str) -> dict[str, Any] | None:
         return self.db.one("SELECT * FROM agents WHERE url = ?", (url,))
 
+    # ------------------------------------------------------------ lost-key recovery
+    def create_recovery(self, oid: str, kid: str, jwk: dict[str, Any]) -> dict[str, Any]:
+        rid = new_id("rcv")
+        self.db.execute("INSERT INTO recoveries (id, owner_id, kid, jwk, status, created) VALUES (?, ?, ?, ?, ?, ?)",
+                        (rid, oid, kid, json.dumps(jwk), "pending", now()))
+        self.log_append("owner.recovery_requested", oid, {"recovery": rid, "kid": kid})
+        self.create_alert(oid, None, "recovery-requested", {"recovery": rid, "kid": kid})
+        return self.recovery(rid)  # type: ignore[return-value]
+
+    def recovery(self, rid: str) -> dict[str, Any] | None:
+        row = self.db.one("SELECT * FROM recoveries WHERE id = ?", (rid,))
+        if row:
+            row["jwk"] = json.loads(row["jwk"])
+        return row
+
+    def open_recoveries(self, oid: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT id, owner_id, kid, status, method, created, effective FROM recoveries WHERE status IN ('pending', 'approved')"
+        return self.db.query(sql + (" AND owner_id = ?" if oid else "") + " ORDER BY created", (oid,) if oid else ())
+
+    def approve_recovery(self, rid: str, method: str, days: int, note: str | None = None) -> dict[str, Any]:
+        t = now()
+        rec = self.recovery(rid) or {}
+        self.db.execute("UPDATE recoveries SET status = 'approved', method = ?, note = ?, approved = ?, effective = ? "
+                        "WHERE id = ?", (method, note, t, t + days * 86400, rid))
+        self.log_append("owner.recovery_approved", rec["owner_id"], {"recovery": rid, "method": method})
+        self.create_alert(rec["owner_id"], None, "recovery-approved",
+                          {"recovery": rid, "method": method, "effective": t + days * 86400,
+                           "cancel": f"grantstamp owner recover --cancel {rid}"})
+        return self.recovery(rid)  # type: ignore[return-value]
+
+    def cancel_recovery(self, rid: str, by: str) -> None:
+        rec = self.recovery(rid) or {}
+        self.db.execute("UPDATE recoveries SET status = 'cancelled', note = ? WHERE id = ?", (by, rid))
+        self.log_append("owner.recovery_cancelled", rec["owner_id"], {"recovery": rid, "by": by})
+
+    def apply_due_recoveries(self) -> list[str]:
+        """Replace the owner's keys with the recovered key once the waiting period has passed."""
+        done = []
+        for r in self.db.query("SELECT id FROM recoveries WHERE status = 'approved' AND effective <= ?", (now(),)):
+            rec = self.recovery(r["id"]) or {}
+            oid = rec["owner_id"]
+            with self.db.transaction():
+                old = [k["kid"] for k in self.keys_for(oid)]
+                self.db.execute("UPDATE keys SET revoked = ? WHERE pid = ? AND revoked IS NULL", (now(), oid))
+                self.add_key(rec["kid"], "owner", oid, rec["jwk"])
+                self.db.execute("UPDATE recoveries SET status = 'done' WHERE id = ?", (rec["id"],))
+                self.db.execute("UPDATE recoveries SET status = 'cancelled', note = 'superseded' WHERE owner_id = ? "
+                                "AND status IN ('pending', 'approved') AND id <> ?", (oid, rec["id"]))
+                self.log_append("owner.key_replaced", oid, {"jwk": rec["jwk"]})
+                self.create_alert(oid, None, "key-replaced", {"recovery": rec["id"], "new_kid": rec["kid"], "old": old})
+            done.append(rec["id"])
+        return done
+
+    def set_agent_limit(self, aid: str, per_minute: int | None) -> None:
+        self.db.execute("UPDATE agents SET rate_limit = ? WHERE id = ?", (per_minute or None, aid))
+        self.log_append("agent.limit", aid, {"per_minute": per_minute or None})
+
     def set_agent_trust(self, aid: str, trust: str) -> None:
         self.db.execute("UPDATE agents SET trust = ? WHERE id = ?", (trust, aid))
         self.log_append("agent.trust", aid, {"trust": trust})
 
     # ------------------------------------------------------------ stamps and files
     def create_stamp(self, owner_id: str, title: str, version: str | None, kind: str | None,
-                    description: str | None, policy: dict[str, Any], listed: bool = True) -> str:
+                    description: str | None, policy: dict[str, Any], listed: bool = True,
+                    exclusive: bool = True) -> str:
         sid = new_id(brand.ID_STAMP)
         t = now()
         self.db.execute(
             "INSERT INTO stamps (id, owner_id, title, version, kind, description, policy, status, listed, "
-            "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
-            (sid, owner_id, title, version, kind, description, json.dumps(policy), 1 if listed else 0, t, t),
+            "exclusive, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+            (sid, owner_id, title, version, kind, description, json.dumps(policy), 1 if listed else 0,
+             1 if exclusive else 0, t, t),
         )
         return sid
 
@@ -213,9 +434,82 @@ class Store:
             "id": d["id"], "title": d["title"], "version": d["version"], "kind": d["kind"],
             "description": d["description"], "status": d["status"], "conflict_with": d["conflict_with"],
             "files": d["files"], "bytes": d["bytes"], "created": d["created"], "updated": d["updated"],
-            "listed": bool(d["listed"]), "owner_signed": self.owner_signed(sid),
+            "listed": bool(d["listed"]), "exclusive": bool(d["exclusive"]), "owner_signed": self.owner_signed(sid),
             "policy": d["policy"], "owner": self.owner_public(d["owner_id"]),
+            "recipes": self.stamp_recipes(sid),
+            **self.stamp_publishers(sid, d["owner_id"]),
+            "case": self.case_for_stamp(sid),
         }
+
+    # ------------------------------------------------------------ publisher signatures
+    def publisher_proof(self, oid: str, publisher: str) -> str | None:
+        """How the registry knows this owner is the named publisher: "publisher" (they signed a challenge with
+        that certificate), "operator" (the operator checked that name), or None (not proven)."""
+        from grantstamp.publisher import same_party
+
+        return next((level for level, name in self.proven_names(oid) if same_party(publisher, name)), None)
+
+    def stamp_publishers(self, sid: str, oid: str) -> dict[str, Any]:
+        """Who signed the stamp's executables (verified by the registry), and whether the owner has proven
+        to be that publisher."""
+        rows = self.db.query("SELECT publisher, COUNT(*) AS n FROM files WHERE stamp_id = ? AND publisher IS NOT NULL "
+                             "GROUP BY publisher ORDER BY n DESC LIMIT 20", (sid,))
+        if not rows:
+            return {}
+        signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows]
+        for s_ in signed:
+            s_["proven_by"] = self.publisher_proof(oid, s_["publisher"])
+            s_["is_owner"] = s_["proven_by"] is not None
+        return {"signed_by": signed, "publisher_mismatch": any(not s_["is_owner"] for s_ in signed),
+                "signed_by_owner": any(s_["proven_by"] == "publisher" for s_ in signed)}
+
+    def case_for_stamp(self, sid: str) -> dict[str, Any] | None:
+        """The case that currently affects a stamp: one under review after a notice, or the one that ended
+        in its suspension."""
+        row = self.db.one("SELECT id, status, respond_by, notice_at, resolved FROM disputes WHERE stamp_id = ? "
+                          "AND status IN ('noticed', 'answered') ORDER BY notice_at DESC LIMIT 1", (sid,))
+        if row:
+            return {"id": row["id"], "status": "under_review", "respond_by": row["respond_by"],
+                    "answered": row["status"] == "answered"}
+        row = self.db.one("SELECT id, status, resolved FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed') "
+                          "ORDER BY resolved DESC LIMIT 1", (sid,))
+        if row:
+            return {"id": row["id"], "status": row["status"], "resolved": row["resolved"]}
+        return None
+
+    def set_pending_policy(self, sid: str, pending: dict[str, Any] | None) -> None:
+        self.db.execute("UPDATE stamps SET pending_policy = ? WHERE id = ?",
+                        (json.dumps(pending) if pending is not None else None, sid))
+
+    # ------------------------------------------------------------ owner-defined fingerprint procedures
+    def recipe(self, rid: str) -> dict[str, Any] | None:
+        row = self.db.one("SELECT * FROM recipes WHERE digest = ?", (rid,))
+        return {"digest": rid, **json.loads(row["doc"]), "published_by": row["owner_id"], "published": row["created"]} \
+            if row else None
+
+    def publish_recipe(self, oid: str, rid: str, doc: dict[str, Any]) -> None:
+        if self.db.one("SELECT 1 AS x FROM recipes WHERE digest = ?", (rid,)):
+            return
+        self.db.execute("INSERT INTO recipes (digest, owner_id, name, doc, created) VALUES (?, ?, ?, ?, ?)",
+                        (rid, oid, doc["name"], json.dumps(doc, sort_keys=True), now()))
+        self.log_append("recipe.published", oid, {"digest": rid, "name": doc["name"]})
+
+    def owner_recipes(self, oid: str) -> int:
+        row = self.db.one("SELECT COUNT(*) AS n FROM recipes WHERE owner_id = ?", (oid,))
+        return int(row["n"]) if row else 0
+
+    def stamp_recipes(self, sid: str) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT r.digest, r.name, r.doc FROM stamp_recipes sr JOIN recipes r ON r.digest = sr.digest "
+                             "WHERE sr.stamp_id = ? ORDER BY r.name", (sid,))
+        return [{"digest": r["digest"], "name": r["name"], "about": json.loads(r["doc"]).get("about", "")} for r in rows]
+
+    def active_recipes(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Recipes used by at least one live stamp, most used first: what an agent should run."""
+        rows = self.db.query(
+            "SELECT r.digest, r.doc, COUNT(DISTINCT s.owner_id) AS n FROM stamp_recipes sr JOIN stamps s ON s.id = sr.stamp_id "
+            "JOIN recipes r ON r.digest = sr.digest WHERE s.status = 'active' "
+            "GROUP BY r.digest, r.doc, r.created ORDER BY n DESC, r.created LIMIT ?", (limit,))
+        return [{"digest": r["digest"], **json.loads(r["doc"])} for r in rows]
 
     def set_listed(self, sid: str, listed: bool) -> None:
         self.db.execute("UPDATE stamps SET listed = ?, updated = ? WHERE id = ?", (1 if listed else 0, now(), sid))
@@ -241,12 +535,17 @@ class Store:
             "SELECT s.id, s.title, s.version, s.kind, s.files, s.created, s.owner_id, o.name AS owner_name "
             "FROM stamps s JOIN owners o ON o.id = s.owner_id WHERE " + " AND ".join(where) +
             " ORDER BY s.created DESC, s.id LIMIT ?", (*params, max(1, min(limit, 50))))
-        verified = {r["owner_id"] for r in self.db.in_batches(
-            "SELECT DISTINCT owner_id FROM domains WHERE verified_at IS NOT NULL AND owner_id IN ({IN})",
-            sorted({r["owner_id"] for r in rows}))} if rows else set()
+        # the same rules as the stamp page: a new domain does not count, and the level says what was checked
+        owners = {oid: self.owner_public(oid) or {} for oid in {r["owner_id"] for r in rows}}
+
+        def who(oid: str) -> dict[str, Any] | None:
+            ident = owners[oid].get("identity")
+            return {"level": ident["level"], "label": ident["label"]} if ident else None
+
         return [{"id": r["id"], "title": r["title"], "version": r["version"], "kind": r["kind"],
                  "files": r["files"], "created": r["created"],
-                 "owner": {"id": r["owner_id"], "name": r["owner_name"], "verified": r["owner_id"] in verified}}
+                 "owner": {"id": r["owner_id"], "name": r["owner_name"],
+                           "verified": bool(owners[r["owner_id"]].get("verified")), "identity": who(r["owner_id"])}}
                 for r in rows]
 
     # ------------------------------------------------------------ owner claims and proofs
@@ -262,7 +561,12 @@ class Store:
                            (sid,)) is not None
 
     def log_for(self, subject: str) -> list[dict[str, Any]]:
-        return self.db.query("SELECT * FROM log WHERE subject = ? ORDER BY seq", (subject,))
+        """Log entries about a subject; for a stamp, also the entries of cases about it."""
+        cases = [r["id"] for r in self.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (subject,))]
+        subjects = [subject, *cases]
+        marks = ",".join("?" for _ in subjects)
+        return self._without_empty_salt(self.db.query(self._LOG_SELECT + f"WHERE l.subject IN ({marks}) ORDER BY l.seq",
+                                                      tuple(subjects)))
 
     def owner_domains(self, oid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT domain, method, challenge, verified_at FROM domains "
@@ -302,8 +606,9 @@ class Store:
         return int(row["n"]) if row else None
 
     def owner_verified(self, oid: str) -> bool:
-        return self.db.one("SELECT 1 AS x FROM domains WHERE owner_id = ? AND verified_at IS NOT NULL LIMIT 1",
-                           (oid,)) is not None
+        return self.db.one("SELECT 1 AS x FROM domains WHERE owner_id = ? AND verified_at IS NOT NULL "
+                           "AND (registered_at IS NULL OR registered_at <= ?) LIMIT 1",
+                           (oid, now() - self.domain_min_age)) is not None
 
     def update_policy(self, sid: str, policy: dict[str, Any]) -> None:
         self.db.execute("UPDATE stamps SET policy = ?, updated = ? WHERE id = ?", (json.dumps(policy), now(), sid))
@@ -323,15 +628,22 @@ class Store:
                 lay = {k: e.get(k) for k in SIM_LAYER_NAMES}
                 fid = self.db.insert_returning_id(
                     "INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, chunks_s, chunks_k, "
-                    "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash, recipes, publisher) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (sid, owner_id, str(e.get("path", ""))[:1024], int(e.get("size", 0)), e.get("kind"),
                      str(e["sha256"]).lower(),
                      *(x for k in SIM_LAYER_NAMES
                        for x in ((lay[k]["s"], len(lay[k]["h"])) if lay[k] else (None, None))),
-                     e.get("dhash")),
+                     e.get("dhash"),
+                     json.dumps({rid: [int(lay_["s"]), len(lay_["h"])] for rid, lay_ in sorted(own.items())})
+                     if (own := e.get("recipes") or {}) else None,
+                     json.dumps(e["publisher_verified"]) if e.get("publisher_verified") else None),
                 )
                 rows = []
+                for rid, lay_ in own.items():  # features are salted with the recipe's digest by whoever computed them
+                    rows.extend((LAYER_IDS["recipe"], u64_to_i64(hex_to_u64(hx)), fid) for hx in lay_["h"])
+                    self.db.execute("INSERT INTO stamp_recipes (stamp_id, digest) VALUES (?, ?) "
+                                    "ON CONFLICT (stamp_id, digest) DO NOTHING", (sid, rid))
                 for name in SIM_LAYER_NAMES:
                     if not lay[name]:
                         continue
@@ -392,6 +704,21 @@ class Store:
                         (aid, t, owner_id, stamp_id, kind, json.dumps(detail)))
         return {"id": aid, "ts": t, "owner_id": owner_id, "stamp_id": stamp_id, "kind": kind, "detail": detail}
 
+    def undelivered_alerts(self, since: int, limit: int = 200) -> list[dict[str, Any]]:
+        """Alerts not yet offered to a webhook, such as those the operator's commands or the sweep created."""
+        if not self.meta_get("alerts_sent_v1"):  # alerts from before 0.3 were delivered when they were made
+            self.db.execute("UPDATE alerts SET sent = ts WHERE sent IS NULL")
+            self.meta_set("alerts_sent_v1", "1")
+        rows = self.db.query("SELECT * FROM alerts WHERE sent IS NULL AND ts >= ? ORDER BY ts LIMIT ?", (since, limit))
+        for r in rows:
+            r["detail"] = json.loads(r["detail"])
+        return rows
+
+    def mark_alerts_sent(self, ids: list[str]) -> None:
+        t = now()
+        for aid in ids:
+            self.db.execute("UPDATE alerts SET sent = ? WHERE id = ?", (t, aid))
+
     def alerts_for(self, owner_id: str, since: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM alerts WHERE owner_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
                              (owner_id, since, min(limit, 1000)))
@@ -420,7 +747,7 @@ class Store:
             "INSERT INTO disputes (id, stamp_id, claimant, contact, reason, evidence, status, created) "
             "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
             (did, stamp_id, claimant, contact, reason, json.dumps(evidence), now()))
-        self.log_append("dispute.opened", did, {"stamp": stamp_id, "claimant": claimant})
+        self.log_append("dispute.opened", did, {"stamp": stamp_id})  # the claimant is not in the public log
         return self.dispute(did)  # type: ignore[return-value]
 
     def dispute(self, did: str) -> dict[str, Any] | None:
@@ -429,10 +756,46 @@ class Store:
             row["evidence"] = json.loads(row["evidence"] or "[]")
         return row
 
-    def resolve_dispute(self, did: str, status: str, resolution: str) -> None:
+    def issue_notice(self, did: str, days: int, sent_to: str) -> dict[str, Any]:
+        """The operator found merit in a case and formally asks the stamp's owner to answer by a date.
+        ``sent_to`` records where the operator sent the notice; a notice nobody was sent never lapses."""
+        t = now()
+        self.db.execute("UPDATE disputes SET status = 'noticed', notice_at = ?, respond_by = ?, notice_sent_to = ? "
+                        "WHERE id = ?", (t, t + days * 86400, sent_to, did))
+        d = self.dispute(did)
+        self.log_append("dispute.notice", did, {"stamp": d["stamp_id"], "respond_by": d["respond_by"]})  # type: ignore[index]
+        return d  # type: ignore[return-value]
+
+    def record_response(self, did: str, statement: str, evidence: list[str]) -> None:
+        self.db.execute("UPDATE disputes SET status = 'answered', response = ?, responded_at = ? WHERE id = ?",
+                        (json.dumps({"statement": statement, "evidence": evidence}), now(), did))
+        self.log_append("dispute.answered", did, {"statement": digest_json(statement)})
+
+    def lapse_overdue_notices(self) -> list[dict[str, Any]]:
+        """Suspend stamps whose owners let an operator notice pass unanswered. Returns the lapsed cases."""
+        rows = self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
+                             "AND notice_sent_to IS NOT NULL", (now(),))
+        for d in rows:
+            with self.db.transaction():
+                self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",
+                                ("no answer to the notice by the date given", now(), d["id"]))
+                self.set_stamp_status(d["stamp_id"], "suspended")
+                self.log_append("dispute.lapsed", d["id"], {"stamp": d["stamp_id"]})
+                stamp = self.stamp(d["stamp_id"])
+                if stamp:
+                    self.create_alert(stamp["owner_id"], d["stamp_id"], "lapsed",
+                                      {"case": d["id"], "detail": "no answer to the notice by the date given; "
+                                                                  "the stamp is suspended"})
+        return rows
+
+    def resolve_dispute(self, did: str, status: str, resolution: str, *, reopened: bool = False,
+                        without_notice: bool = False) -> None:
         self.db.execute("UPDATE disputes SET status = ?, resolution = ?, resolved = ? WHERE id = ?",
                         (status, resolution, now(), did))
-        self.log_append("dispute.resolved", did, {"status": status, "resolution": resolution})
+        logged: dict[str, Any] = {"status": status, "resolution": resolution}
+        if without_notice:
+            logged["without_notice"] = True
+        self.log_append("dispute.reopened" if reopened else "dispute.resolved", did, logged)
 
     # ------------------------------------------------------------ stats
     def stats(self) -> dict[str, int]:

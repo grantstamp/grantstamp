@@ -16,16 +16,19 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  // the Grantstamp seal appears only where something was checked: a verified domain
   function seal(verified) {
-    return '<svg class="seal-s" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="45" class="stamp-ink" stroke-width="4"/>' +
-      '<circle cx="50" cy="50" r="34" class="stamp-ink" stroke-width="1.5"/>' +
-      (verified ? '<path d="M34 51l11 11 21-24" class="stamp-ink" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>' : "") + "</svg>";
+    if (!verified) return "";
+    return '<svg class="seal-s" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="21" class="seal-disc"/>' +
+      '<circle cx="32" cy="32" r="29" class="stamp-ink" stroke-width="3.5"/><circle cx="32" cy="32" r="21" class="stamp-ink" stroke-width="1.6"/>' +
+      '<path d="M40.5 23.5A12 12 0 1 0 44 32H33" class="stamp-ink" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function card(r) {
     var page = (G.api || location.origin) + "/s/" + r.id;
     return '<li><a class="card" href="' + esc(page) + '">' +
       "<h3>" + esc(r.title) + (r.version ? " <small>" + esc(r.version) + "</small>" : "") + "</h3>" + seal(r.owner.verified) +
-      '<span class="by">' + esc(r.owner.name) + (r.owner.verified ? ' <span class="badge ok">verified</span>' : ' <span class="badge warn">not verified</span>') + "</span>" +
+      '<span class="by">' + esc(r.owner.name) + (r.owner.verified ? ' <span class="badge ok">domain verified</span>' : ' <span class="badge none">no verified domain</span>') + "</span>" +
+      '<span class="meta">' + esc(r.owner.identity ? r.owner.identity.label : "Not on record") + "</span>" +
       '<span class="meta">' + esc(r.kind || "software") + ", " + r.files.toLocaleString("en-GB") + (r.files === 1 ? " file" : " files") +
       ", registered " + G.day(r.created) + "</span>" +
       '<span class="sid">' + esc(r.id) + "</span></a></li>";

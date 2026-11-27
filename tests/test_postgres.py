@@ -25,7 +25,7 @@ def test_postgres_flow(builds):
         conn.execute(f"CREATE SCHEMA {schema}")
     url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
     try:
-        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True))
+        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False))
         http = TestClient(app)
         owner = Client("http://testserver", generate_key(), http=http)
         owner.create_owner("PG Studio")
@@ -83,7 +83,7 @@ def test_postgres_survives_dropped_connection(builds):
                           "WHERE datname = current_database() AND pid <> pg_backend_pid()")
 
     try:
-        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True))
+        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False))
         http = TestClient(app)
         assert http.get("/v1/stats").status_code == 200
         db = app.state.store.db if hasattr(app.state, "store") else None

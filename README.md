@@ -6,7 +6,7 @@
 
 <!-- mcp-name: io.github.grantstamp/grantstamp -->
 
-> Status: prototype 0.2. This version works end to end and is tested and benchmarked, but it is not hardened for heavy traffic yet, and interfaces may change before 1.0. Live status: [grantstamp.io/status](https://grantstamp.io/status.html). What holds and what does not: [grantstamp.io/security](https://grantstamp.io/security.html).
+> Status: prototype 0.3. This version works end to end and is tested and benchmarked, but it is not hardened for heavy traffic yet, and interfaces may change before 1.0. Live status: [grantstamp.io/status](https://grantstamp.io/status.html). What holds and what does not: [grantstamp.io/security](https://grantstamp.io/security.html).
 
 **Website** [grantstamp.io](https://grantstamp.io) · **Docs** [grantstamp.io/docs](https://grantstamp.io/docs/) · **Search stamps** [grantstamp.io/stamps](https://grantstamp.io/stamps.html) · **Public registry** `https://registry.grantstamp.io`
 
@@ -26,7 +26,7 @@ sequenceDiagram
     A->>A: fingerprint the user's file locally
     A->>R: POST /v1/check {digests, use: "port", licence tokens?}
     R-->>A: owner, policy decision, band, guidance, signed receipt
-    R-->>O: alert (match / probing / conflict) via webhook
+    R-->>O: alert (match, probing, case, notice, decision) via webhook
 ```
 
 Every file gets a **layered identity**. No single fingerprint survives everything, so Grantstamp combines several:
@@ -40,6 +40,9 @@ Every file gets a **layered identity**. No single fingerprint survives everythin
 | `winnow`, normalised code k-grams | reformatting and renaming in source code |
 | `dhash`, perceptual image hash | re-encoding and resizing of textures and art |
 | `markers`, embedded notice or signed `grantstamp.json` | anything that keeps strings; also visible to agents reading the file |
+| `recipes`, a procedure the owner defines for text and data | whatever the owner's procedure ignores, such as layout, order and markup |
+
+Signed Windows executables also carry their publisher's signature. The registry verifies it and shows who published the files.
 
 Matches are graded **exact > high > medium > low**. Only high and exact can produce a hard *deny*. A medium-confidence match turns the owner's *deny* into *ask*.
 
@@ -53,9 +56,13 @@ python examples/demo.py          # the whole story, locally, in ~10 seconds (nee
 
 ### Owners
 
+Every owner is on record before they stamp, and the registry never holds two stamps that disagree: whoever registers first holds the content until they withdraw or a case is decided. See [Who can stamp, and conflicts](docs/accountability.md).
+
 ```bash
-grantstamp keygen                                   # your identity: ~/.grantstamp/owner.key
-grantstamp owner create --name "Starfall Studio" --url https://starfall.example
+grantstamp keygen                                   # your key: ~/.grantstamp/owner.key (back it up)
+grantstamp owner create --name "Starfall Studio" --url https://starfall.example \
+    --public-contact legal@starfall.example --accept-terms
+grantstamp owner sign-in                            # one-time LinkedIn sign-in; needed before you can stamp
 grantstamp owner domain starfall.example            # prints a DNS TXT record / .well-known file
 grantstamp owner verify starfall.example
 grantstamp register ./build --title "Starfall Courier" --version 0.9.4 \
@@ -98,8 +105,7 @@ Detection results are in [bench/RESULTS.md](bench/RESULTS.md) (`python bench/run
 
 - **Detection.** A toy game was recompiled with gcc and clang at -O0 to -O3 with LTO, stripped, byte-patched, given half-rewritten strings, ported as a folder, or turned into synthetic decompiler output. Every variant matched **high** or **exact**.
 - **Cross-matches.** 400 Linux system executables were checked against 60 others registered under 60 owners. There were **0 medium-or-higher matches across different source packages**. All 21 medium or high matches were programs from the same source package, which really do share code.
-
-- **Speed and size.** With 3,000 real executables registered on PostgreSQL, on one 2-CPU machine: a check takes 15 ms at the median and 87 ms at the 95th percentile, and each registered executable costs about 76 KB of database.
+- **Speed and size.** With 3,000 real executables registered on PostgreSQL, on one 2-CPU machine: a check takes 12 ms at the median and 66 ms at the 95th percentile, and each registered executable costs about 76 KB of database.
 
 ## Documentation
 
@@ -108,12 +114,13 @@ The documentation is published, by version, at [grantstamp.io/docs](https://gran
 | | |
 | --- | --- |
 | [Owners](docs/owners.md) · [Agents](docs/agents.md) · [Verification](docs/verification.md) | Register a stamp, connect an agent, check the registry's records |
+| [Who can stamp, and conflicts](docs/accountability.md) | Identity levels, first come first served, cases and notices |
 | [01 Problem](docs/01-problem.md) | What happened, why speed matters, where safeguards fail |
 | [02 Solutions](docs/02-solutions.md) | Each original idea, what breaks, the fix that holds |
 | [03 Architecture](docs/03-architecture.md) | Components, data flow, security boundaries |
 | [04 Implementation](docs/04-implementation.md) | Algorithms, scoring, API and CLI reference |
 | [05 Integrations](docs/05-integrations.md) | Every account and service needed, step by step |
-| [Threat model](docs/threat-model.md) · [Spec](spec/grantstamp-protocol-v0.1.md) | Attacks and mitigations; the protocol |
+| [Threat model](docs/threat-model.md) · [Spec](spec/grantstamp-protocol-v0.1.md) · [Attestation](spec/attestation.md) | Attacks and mitigations; the protocol; what owners attest |
 
 ## What Grantstamp is not
 
@@ -128,3 +135,12 @@ Each release is archived on Zenodo with a DOI (badge above) and in Software Heri
 The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)): anyone who runs a modified copy for others must publish their changes. Agents and tools that only check the registry need only the Apache-2.0 client. The protocol specification is CC BY 4.0.
 
 Copyright 2026 The Grantstamp Authors. "Grantstamp" and the Grantstamp seal are trademarks of the project owner; neither licence grants trademark rights. See [TRADEMARK.md](TRADEMARK.md).
+
+## Support my work
+
+I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.
+
+| Bitcoin | Ethereum |
+| --- | --- |
+| <img src="src/grantstamp/site/assets/gift-bitcoin.svg" width="120" alt="QR code for the Bitcoin address"> | <img src="src/grantstamp/site/assets/gift-ethereum.svg" width="120" alt="QR code for the Ethereum address"> |
+| `bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn` | `0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8` |

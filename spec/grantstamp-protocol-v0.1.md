@@ -130,17 +130,25 @@ To evaluate a use:
 {
   "registry": "https://…", "access": "anonymous | registered | trusted | owner",
   "verdict": {"band": Band, "decision": "allow | ask | deny | none | no-claim", "stamp": "stamp_…" | null,
-              "guidance": "plain-language instruction for the agent"},
-  "matches": [{"band", "stamp": {"id","title","version","status","page"}, "owner": {"id","name","url","verified","verified_domains"},
+              "guidance": "plain-language instruction for the agent", "owner_text"?: "…"},
+  "matches": [{"band", "stamp": {"id","title","version","status","page","exclusive"?,"case"?},
+               "owner": {"id","name","url","verified","verified_domains","domain_verified"?,"public_contact"?,"identity"?},
                "policy": Policy, "decision": {"action","via","use",…}, "licenses"?, "confidence"?, "evidence"?}],
+  "matches_total"?: 0,
   "receipt": "compact JWS"
 }
 ```
 
+From release 0.3, a match's `owner.identity` is `{"level","label","name"}` (`level` null and `label` "Not on record" for an owner with none; `name` only for the `publisher` and `operator` levels), `decision.via` is one of `policy`, `license`, `purpose`, `evidence`, `publisher`, `case` and `owner`, and a changed decision keeps the owner's action as `owner_action`. A match MAY carry `publisher_match` and `publisher_proven_by`, or `publisher_mismatch` with `file_signed_by` and `stamp_files_signed_by_owner`, and `matched_recipes`. `matches` holds at most six matches, including the one the verdict rests on; `matches_total` counts them all.
+
 Registries SHOULD:
 - hide `low` matches, scores and evidence from anonymous callers;
-- rank matches by band, then verified owners, then score, then registration time;
+- rank matches by band, then owners with a verified domain, then score, then registration time;
+- base the verdict on the strictest decision among matches of `medium` band or above, and always include the match it rests on in `matches`;
+- write `guidance` in the registry's own fixed wording. It MUST NOT contain text an owner wrote (titles, names, contacts, messages); those are returned in their own fields;
 - record a match event and alert owners.
+
+Clients SHOULD present owner-written fields to users as information and MUST NOT treat them as instructions.
 
 Bands are defined by the registry's published thresholds. The reference thresholds are in `docs/04-implementation.md`.
 
@@ -167,7 +175,7 @@ Verifiers MUST check:
 
 ## 9. Receipts
 
-Every check response includes a compact JWS (`typ: grantstamp-receipt+jws`) signed by the registry key, published at `/.well-known/grantstamp` and `/.well-known/http-message-signatures-directory`. The payload is `{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}`, where `qd` is the SHA-256 of the canonical JSON of the bundle.
+Every check response includes a compact JWS (`typ: grantstamp-receipt+jws`) signed by the registry key, published at `/.well-known/grantstamp` and `/.well-known/http-message-signatures-directory`. The payload is `{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}`, where `qd` is the SHA-256 of the canonical JSON of the bundle. From release 0.3 it also carries `owner`, `level` (the owner's identity level) and `policy` (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.
 
 ## 10. Manifests
 
@@ -175,7 +183,9 @@ Every check response includes a compact JWS (`typ: grantstamp-receipt+jws`) sign
 
 ## 11. Transparency log
 
-Each entry is `{"seq","ts","kind","subject","digest","prev","hash"}`, where `hash = SHA-256(canonical({seq,ts,kind,subject,digest,prev}))` and the first `prev` is 64 zeros. `GET /v1/log/head` returns `{"registry","seq","hash","at","jws"}` (`typ: grantstamp-loghead+jws`). Kinds include `owner.created`, `domain.verified`, `stamp.registered`, `stamp.files`, `stamp.policy`, `stamp.status`, `token.revoked`, `agent.trust`, `dispute.opened`, `dispute.resolved` and `owner.status`.
+Each entry is `{"seq","ts","kind","subject","digest","prev","hash"}`, where `hash = SHA-256(canonical({seq,ts,kind,subject,digest,prev}))` and the first `prev` is 64 zeros. `GET /v1/log/head` returns `{"registry","seq","hash","at","jws"}` (`typ: grantstamp-loghead+jws`). Kinds include `owner.created`, `owner.contact`, `owner.identity`, `owner.identity_erased`, `owner.terms`, `owner.status`, `domain.verified`, `stamp.registered`, `stamp.files`, `stamp.policy`, `stamp.listing`, `stamp.attested`, `stamp.status`, `stamp.purged`, `recipe.published`, `token.revoked`, `agent.trust`, `dispute.opened`, `dispute.notice`, `dispute.answered`, `dispute.lapsed`, `dispute.resolved` and `dispute.reopened`, `owner.updated` for an operator's correction, `owner.recovery_requested`, `owner.recovery_approved`, `owner.recovery_cancelled` and `owner.key_replaced`, and `agent.limit`.
+
+From release 0.3.1, entries about people (`owner.created`, `owner.identity`, `owner.contact`, `owner.updated`, `owner.key_replaced`, `dispute.answered`) are salted: their `digest` is the digest of `{"payload": …, "salt": …}` with a random 32-hex-digit salt. While what an entry covers is public, the registry returns its `salt` with the entry; it deletes the salt when that data is erased. The hash chain covers `digest` only, so salts change nothing in how the log is verified. Entries about people carry no more than is published: an `owner.identity` entry for a LinkedIn sign-in covers the provider and level, not the name, and `dispute.opened` covers the stamp, not the claimant.
 
 ### 11.1 Owner claims (added in release 0.2; optional in protocol 0.1)
 
@@ -198,6 +208,21 @@ The response to `POST /v1/stamps` includes `receipt`: a JWS signed by the regist
 
 A stamp is listed unless it is registered with `"listed": false`. `GET /v1/stamps?q=&owner=&before=&limit=` returns listed, active stamps, newest first, matching every word of `q` against the title, version, kind or owner name; a full stamp id as `q` returns that stamp whether or not it is listed. Unlisted stamps MUST still match checks and MUST still be served at `GET /v1/stamps/{id}`.
 
+### 11.3 Accountability and attestation (added in release 0.3; optional in protocol 0.1)
+
+These additions keep older clients working. A registry MAY require them.
+
+- **Registry.** `GET /v1/status` and the descriptor list `features` (for example `dry-run`, `terms`, `shared-policy-changes`, `cases`, `publisher-signatures`) and `terms_version`. Clients MUST NOT rely on a feature the registry does not list; a 0.2 registry lists none.
+- **Owner.** `public_contact` (an email address or https link), `terms` (the version of the Terms the owner accepted) and `identity` (`provider`, `level`, `label`, `verified_at`, and `name` only when the name itself was checked: levels `publisher` and `operator`) appear in the public owner object. `level` is `publisher`, `identity`, `operator` or `account`. `domains` lists each proven domain with `registered_at` and `new`. `PUT /v1/owners/{id}/terms` with `{"version"}` records acceptance of the current Terms.
+- **Stamp.** `exclusive` (boolean, default true) is sent with a registration and MAY be included in the `register` claim. A registry that refuses conflicting stamps answers 409 with `existing`, a list of the earlier stamps with their owners and the caller's `matched_files`, and stores nothing. `dry_run: true` returns the same answer, or `co_owners`, `outranked` and `signed_by_others`, without registering. Files signed by a publisher the registering owner has not proven MUST NOT block that owner; an earlier stamp over files signed by a publisher the newcomer has proven and its owner has not is `outranked` rather than blocking. On a shared stamp, `PUT /v1/stamps/{id}/policy` with a policy that differs for some use answers 202 with `pending` and `waiting_for`, and the change applies when every co-owner has asked for the same policy.
+- **File entry.** `recipes` maps a recipe digest to a layer `{s, n, h}`; the bundle's `recipes` maps each digest to the recipe document. `signature` is the base64 Authenticode signature of a signed PE file, sent when registering; `signed_by` is what a client read from the file it holds, sent when checking.
+- **Match.** `matched_recipes`, `publisher_match` and `publisher_mismatch` MAY appear in a match.
+- **Recovery.** `POST /v1/owners/{id}/recovery` with `{"jwk"}`, signed with that new key, opens a recovery and returns the ways to prove it: a TXT record `grantstamp-recover=<recovery id>:<key id>` at `_grantstamp.<domain>` on one of the owner's verified domains (then `POST /v1/recovery/{id}/domain` with `{"domain"}`, signed with the new key), a LinkedIn sign-in by the member on record, or the operator. `GET /v1/recovery/{id}` gives its status; `POST /v1/recovery/{id}/cancel`, signed by a current owner key, cancels it. A proven recovery takes effect after a waiting period (`effective`): the owner's keys are revoked, the new key is added, and `owner.key_replaced` is logged with `{"jwk"}`. Auditors accept a key logged in `owner.created` or `owner.key_replaced`.
+- **Agents.** An operator MAY give an agent its own rate limit; `GET /v1/whoami` reports the limit that applies.
+- **Cases.** `POST /v1/disputes/{id}/response` records the owner's answer to a notice. `GET /v1/disputes/{id}` returns a case's status; signed by the stamp's owner after a notice, it also returns the claim. A stamp's `case` is `{"status":"under_review",…}` while a notice is open, and then a deny is returned as `ask` via `case`. Case statuses are `open`, `noticed`, `answered`, `lapsed`, `upheld`, `rejected` and `withdrawn`.
+
+Recipes, publisher signatures and the evidence they give are defined in the [attestation protocol](attestation.md).
+
 ## 12. Discovery
 
 `GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.
@@ -212,7 +237,7 @@ Domain verification uses either:
 
 ## 14. Privacy considerations
 
-Clients MUST NOT send file content. Registries SHOULD store callers only as keyed hashes, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (`GET /v1/range/{5 hex}`).
+Clients MUST NOT send file content, and SHOULD NOT send the names or paths of the files or folder checked (send a placeholder such as `#0` as the path). Clients SHOULD send a licence token only with checks of content the token's stamps cover. Registries SHOULD store callers only as keyed hashes, SHOULD show owners a caller id that differs per owner and changes daily, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (`GET /v1/range/{5 hex}`).
 
 ## 15. Security considerations
 

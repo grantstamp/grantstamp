@@ -13,6 +13,12 @@ services:
         value: https://registry.grantstamp.io
       - key: GRANTSTAMP_REGISTRY_KEY
         sync: false
+      # One-time LinkedIn sign-in for owners (Sign In with LinkedIn using OpenID Connect). In the LinkedIn app,
+      # add <public URL>/v1/identity/linkedin/callback as a redirect URL. Without these, owners are checked by hand.
+      - key: GRANTSTAMP_LINKEDIN_CLIENT_ID
+        sync: false
+      - key: GRANTSTAMP_LINKEDIN_CLIENT_SECRET
+        sync: false
       # Render sits behind Cloudflare, which sets this header itself. The registry picks it up on Render
       # without this line; it is here so the setting is visible.
       - key: GRANTSTAMP_IP_HEADER

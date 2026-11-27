@@ -77,10 +77,18 @@ def build_variants(work: Path) -> dict[str, Path]:
     # an attacker who also rewrites half of the strings
     edited = work / "strings_half_rewritten.c"
     src = GAME_C.read_text()
-    lits = re.findall(r'"([^"\\\n]{12,})"', src)
-    for i, lit in enumerate(lits):
-        if i % 2 == 0:
-            src = src.replace(f'"{lit}"', f'"{lit[::-1]}"', 1)
+    # walk the real string literals in order, so that code between two literals is never mistaken for one
+    count = 0
+
+    def rewrite(m: re.Match) -> str:
+        nonlocal count
+        body = m.group(1)
+        if len(body) < 12 or "\\" in body:
+            return m.group(0)
+        count += 1
+        return f'"{body[::-1]}"' if count % 2 == 1 else m.group(0)
+
+    src = re.sub(r'"((?:[^"\\\n]|\\.)*)"', rewrite, src)
     edited.write_text(src)
     out = work / "strings_half_rewritten"
     sh(["gcc", "-O2", "-o", str(out), str(edited), "-lm"])
@@ -197,7 +205,7 @@ def main() -> None:
     ap.add_argument("--fp-query", type=int, default=400)
     args = ap.parse_args()
     work = Path(tempfile.mkdtemp(prefix="dmbench-"))
-    s = Settings(db_url=f"sqlite:///{work}/bench.db", public_url="http://bench", dev=True)
+    s = Settings(db_url=f"sqlite:///{work}/bench.db", public_url="http://bench", dev=True, require_identity=False)
     s.limits.update({"anonymous": 10**9, "registered": 10**9, "trusted": 10**9, "owner": 10**9})
     http = TestClient(create_app(s))
     owner = Client("http://bench", generate_key(), http=http)
@@ -206,7 +214,7 @@ def main() -> None:
     agent.create_agent("bench agent")
 
     lines = ["# Grantstamp benchmark results", "", f"Run {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}, "
-             f"grantstamp 0.1.0, Python {sys.version.split()[0]}.", ""]
+             f"grantstamp {__import__('grantstamp').__version__}, Python {sys.version.split()[0]}.", ""]
 
     # ---------------------------------------------------------------- detection
     variants = build_variants(work)
@@ -234,7 +242,7 @@ def main() -> None:
     for i, p in enumerate(refs):
         o = Client("http://bench", generate_key(), http=http)
         o.create_owner(f"Owner {i}")
-        o.register(fingerprint(p, Options(cap=REF_CAP)), title=p.name, policy={"preset": "standard"})
+        o.register(fingerprint(p, Options(cap=REF_CAP)), title=p.name, policy={"preset": "standard"}, exclusive=False)
     ref_by_title = {p.name: p for p in refs}
     bands: Counter[str] = Counter()
     related: Counter[str] = Counter()

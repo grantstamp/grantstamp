@@ -34,11 +34,11 @@ The command exits with status 1 if anything fails, so it can run in CI. `--json`
 
 **4. The key is the owner's.** The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: `_grantstamp.example.com TXT "grantstamp-verify=own_…:<key id>"`. The audit looks the record up through two public DNS resolvers.
 
-*Rules out:* the registry swapping in a key of its own for a verified owner. The record lives in the owner's DNS, which the registry does not control.
+*Rules out:* the registry swapping in a key of its own for an owner with a verified domain. The record lives in the owner's DNS, which the registry does not control.
 
 ## What the audit cannot tell you
 
-- **That the owner really owns the content.** A stamp is the owner's claim. Domain verification shows who is making it. Conflicts and disputes handle competing claims.
+- **That the owner really owns the content.** A stamp is the owner's claim. The identity on record, the domain and any publisher signature show who is making it. The registry refuses conflicting stamps, and a case decides between competing claimants. See [Who can stamp, and conflicts](accountability.md).
 - **That fingerprints were not removed.** The registry never publishes fingerprints, so nobody outside can count them. An owner can check their own stamp at any time with `grantstamp check` on their own build.
 - **Anything about stamps registered before 0.2**, until their owner adds a signature with `grantstamp attest <stamp>`. The audit says so for each one.
 - **That the registry answered a check honestly.** Each answer carries a receipt signed by the registry, so a wrong answer is evidence you can keep and show.
@@ -74,4 +74,4 @@ A claim is a compact JWS signed with EdDSA, with the header `{"alg": "EdDSA", "t
 
 - Keep the receipt the registry returns when you register. It is saved in `~/.grantstamp/receipts/` and names the log entry for your stamp.
 - If you registered with version 0.1, run `grantstamp attest <stamp>` once.
-- If your key is lost or stolen, write to security@grantstamp.io. Key rotation by the owner is planned.
+- If your key is lost, recover the account with `grantstamp owner recover` (see the owner guide). If it was stolen, write to security@grantstamp.io as well, so the operator can watch for misuse during the waiting period.

@@ -48,7 +48,7 @@ Buy `grantstamp.io` from any registrar (Cloudflare Registrar sells at cost; Pork
 
 In GitHub, add the custom domain under Settings → Pages *before* you create the DNS records, as [GitHub's documentation](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) recommends. Then tick "Enforce HTTPS" once the certificate is issued.
 
-**Email:** turn on your registrar's free forwarding (Cloudflare Email Routing, Porkbun or Namecheap) for `contact@`, `security@` and `legal@`, pointing at your inbox.
+**Email:** turn on your registrar's free forwarding (Cloudflare Email Routing, Porkbun or Namecheap) for `contact@`, `security@`, `legal@` and `privacy@`, pointing at your inbox. The Terms, the privacy notice and the case policy name these addresses.
 
 ## 5.4 Neon Postgres (5 minutes)
 
@@ -56,7 +56,7 @@ In GitHub, add the custom domain under Settings → Pages *before* you create th
 2. Copy the connection string. It looks like `postgresql://user:password@ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require`.
 3. Keep it secret. It goes into Render as `GRANTSTAMP_DB`.
 
-The registry creates its tables on first start, and adds new columns itself when you upgrade. Storage is what fills first: measured at about 76 KB of database per registered executable and about 16 MB per GB of art or data files ([bench/LOAD.md](../bench/LOAD.md)). A 0.5 GB free plan therefore holds about 6,000 executables or about 30 GB of game assets. `GET /v1/status` reports the database size, and the fair-use ceilings in 5.12 stop one owner from filling it.
+The registry creates its tables on first start, and adds new columns itself when you upgrade. Storage is what fills first: measured at about 76 KB of database per registered executable and about 16 MB per GB of art or data files ([bench/LOAD.md](../bench/LOAD.md)). Neon's free plan gives 1 GB per project, which holds about 12,000 executables or about 60 GB of game assets. `GET /v1/status` reports the database size, and the fair-use ceilings in 5.12 stop one owner from filling it.
 
 ## 5.5 Render web service (10 minutes)
 
@@ -68,6 +68,9 @@ The registry creates its tables on first start, and adds new columns itself when
      ```bash
      python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"
      ```
+   - `GRANTSTAMP_LINKEDIN_CLIENT_ID` and `GRANTSTAMP_LINKEDIN_CLIENT_SECRET`: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and `https://registry.grantstamp.io/v1/identity/linkedin/callback` listed under Auth → Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.
+
+   Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.
 3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `"ok": true` and the version you expect. `GET /v1/whoami` shows how the registry sees you; the `caller` value must stay the same when you add a made-up `X-Forwarded-For` header (on Render the registry reads `CF-Connecting-IP` for this without any setting).
 4. Settings → Custom Domains → add `registry.grantstamp.io`, then create the CNAME from 5.3.
 
@@ -136,8 +139,13 @@ See [../integrations/README.md](../integrations/README.md): Claude Code (MCP and
 | --- | --- |
 | verify an owner's domain by hand (e.g. after an email check) | `grantstamp admin --db "$GRANTSTAMP_DB" verify-domain own_… example.com --note "emailed legal@"` |
 | trust an AI provider's agent (full evidence) | `grantstamp admin --db … trust-agent agt_…` |
-| list and resolve disputes | `grantstamp admin --db … disputes` · `grantstamp admin --db … resolve dsp_… upheld --note "…"` |
-| suspend an abusive owner or stamp | `grantstamp admin --db … owner-status own_… suspended` · `stamp-status stamp_… suspended` |
+| give a provider's agent its own rate limit | `grantstamp admin --db … agent-limit agt_… 20000` (requests a minute; `0` returns it to its class's) |
+| let a new key take over an owner account, after checking who asks | `grantstamp admin --db … approve-recovery rcv_… --note "what you checked"` (takes effect after `GRANTSTAMP_RECOVERY_DAYS`, 7 by default; owners can also prove it themselves through a domain or LinkedIn) |
+| what is waiting for you | `grantstamp admin --db … queue` (new cases, notices and their dates, answers to read, recent lapses) |
+| list and decide cases | `grantstamp admin --db … disputes` · `grantstamp admin --db … resolve dsp_… upheld --note "…"` |
+| answer an access or deletion request | `grantstamp admin --db … export-owner own_…` · `grantstamp admin --db … erase-identity own_… [--provider linkedin]` |
+| suspend an abusive owner or stamp | `grantstamp admin --db … owner-status own_… suspended` stops the owner registering or changing stamps and takes their stamps out of search; their stamps keep matching until you also run `stamp-status stamp_… suspended` for each |
+| correct an owner's name, website or private contact | `grantstamp admin --db … owner-edit own_… --name "…" --url https://… --contact …` (logged, without the private contact) |
 | free the space a junk stamp took | `grantstamp admin --db … purge-stamp stamp_… --note "…"` (suspends it and deletes its fingerprints) |
 | stats | `grantstamp admin --db … stats` or `GET /v1/stats` |
 
@@ -149,12 +157,23 @@ Run these from your own machine with the Neon connection string. Each one is wri
 | --- | --- | --- |
 | `GRANTSTAMP_IP_HEADER` | `cf-connecting-ip` on Render, otherwise empty | The header your edge sets with the caller's address. Use it behind Cloudflare. |
 | `GRANTSTAMP_PROXY_HOPS` | `1` | Without the header above: which entry of `X-Forwarded-For` to trust, counted from the right. Set it to the number of your own proxies. Entries further left come from the caller and are ignored. |
+| `GRANTSTAMP_REQUIRE_IDENTITY` | `1` | Owners need an identity on record and a public contact before they can stamp. `0` turns this off, for a private registry. |
+| `GRANTSTAMP_LINKEDIN_CLIENT_ID` / `_CLIENT_SECRET` | empty | Credentials of your LinkedIn developer app, for the one-time sign-in. Add `<public URL>/v1/identity/linkedin/callback` as a redirect URL in the app. Without them, owners are told to write to you. |
+| `GRANTSTAMP_LINKEDIN_PRODUCT` | `signin` | `signin` uses Sign In with LinkedIn using OpenID Connect, which ties the owner account to a LinkedIn account; LinkedIn does not verify identities with it. `verified` uses Verified on LinkedIn (an identity check), if your app has that product. |
+| `GRANTSTAMP_DOMAIN_MIN_AGE_DAYS` | 90 | A proven domain younger than this is shown as new and does not count as verified. |
+| `GRANTSTAMP_CODESIGN_ROOTS` | empty | A PEM or DER file of code-signing roots to trust in place of the roots Microsoft trusts. For testing and private registries. |
 | `GRANTSTAMP_QUOTA_STAMPS_UNVERIFIED` / `_VERIFIED` | 25 / 5,000 | Stamps one owner may hold. 0 means no ceiling. |
 | `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED` / `_VERIFIED` | 250,000 / 2,000,000 | Fingerprint features one owner may store (about 92 bytes each). |
 | `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL` | 1,000,000 | Features all unverified owners may store between them, so throwaway accounts cannot fill the registry. |
-| `GRANTSTAMP_QUOTA_FEATURES_TOTAL` | 4,000,000 | Features the whole registry may store. The default suits a 0.5 GB database; raise it when you buy more. `GET /v1/status` shows how much is used. |
+| `GRANTSTAMP_QUOTA_FEATURES_TOTAL` | 4,000,000 | Features the whole registry may store. The default stays well inside a 1 GB database; raise it when you have more room. `GET /v1/status` shows how much is used. |
 | `GRANTSTAMP_LIMIT_ANONYMOUS` and the other `LIMIT_*` | 30, 600, 6,000 a minute | Rate limits per caller class. |
 | `GRANTSTAMP_OPEN_REGISTRATION` | `1` | Set to `0` to stop new owner accounts. |
+| `GRANTSTAMP_TERMS_VERSION` | `2026-11-27` | The version of the Terms owners must accept before stamping. Change it when you change the Terms; owners are then asked to accept again. `none` turns acceptance off. |
+| `GRANTSTAMP_TERMS_URL` / `GRANTSTAMP_PRIVACY_URL` / `GRANTSTAMP_CASE_POLICY_URL` | the site's own pages | Where your Terms, privacy notice and case policy are. The pages that ship with the package are the hosted registry's: on a registry of your own, publish yours and point these at them. Set `GRANTSTAMP_CASE_POLICY_URL` where you run `admin notice` too, so the notice email links it. |
+| `GRANTSTAMP_RETENTION_DAYS` | 365 | Events and alerts older than this are deleted, hourly. |
+| `GRANTSTAMP_RECOVERY_DAYS` | 7 | Days between proving a lost-key recovery and the new key taking over. The current key can cancel in that time. |
+| `GRANTSTAMP_MAX_SIGNATURES` | 500 | Publisher signatures verified per upload; files beyond this are stored without a verified publisher. |
+| `GRANTSTAMP_REVOCATION_BUDGET` | 10 | Seconds one upload may spend fetching revocation lists. After that, revocation is recorded as not checked. A list that could not be fetched is not tried again for 15 minutes. |
 
 **Before you announce the registry**, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:
 
@@ -162,3 +181,28 @@ Run these from your own machine with the Neon connection string. Each one is wri
 2. Switch the `registry` DNS record from "DNS only" to "Proxied".
 3. Add one rate-limiting rule for paths starting with `/v1/` (the free plan includes one).
 4. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor is sharing one rate-limit bucket: switch the record back to "DNS only" and check `GRANTSTAMP_IP_HEADER`.
+
+### Owners and cases
+
+```bash
+grantstamp admin queue                         # what is waiting for you
+grantstamp admin verify-identity <owner> --name "Name as published" --profile https://… --note "what you checked"
+grantstamp admin disputes                      # open cases; --status noticed, answered, lapsed
+grantstamp admin notice <case> --days 14 --sent-to legal@owner.example   # only after you judged that it has merit
+grantstamp admin resolve <case> upheld --note "only the claimant showed proof"     # suspends the stamp
+grantstamp admin resolve <case> rejected --note "the owner showed a dated source history"
+```
+
+`verify-identity` is the route for owners who cannot or will not use LinkedIn; the name you record is published on their stamps. `notice` gives the owner 14 days unless you pass `--days`, or set `GRANTSTAMP_NOTICE_DAYS` where you run it. Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request, within about a minute. `notice` prints the owner's contacts and an email ready to send; send it to the address you gave as `--sent-to`. Only a notice with a recorded address can lapse: one that passes its date unanswered suspends the stamp on its own and tells the owner. `resolve … upheld` needs an answered or lapsed notice first (`--without-notice` when the owner agrees), and a decided case changes only with `--reopen`. The rules are in [Who can stamp, and conflicts](accountability.md) and the [case policy](DISPUTES.md).
+
+### Backups and rolling back
+
+- **Before an upgrade,** take a Neon snapshot or branch of the database (Neon console → Branches → Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database.
+- **To roll back,** redeploy the previous image or commit on Render. If the new version wrote data the old one cannot read, restore the branch you made.
+- **Keep `GRANTSTAMP_REGISTRY_KEY` somewhere safe** off Render. Without it, receipts and log heads issued so far cannot be verified against a new key.
+
+### Releasing a new version
+
+1. Merge the release branch into `main`. Render redeploys the registry.
+2. Wait until `GET https://registry.grantstamp.io/v1/status` reports the new version, and check the stamp page and a check.
+3. Then tag it: `git tag v0.3.1 && git push origin v0.3.1`. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it.

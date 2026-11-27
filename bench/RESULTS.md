@@ -1,6 +1,6 @@
 # Grantstamp benchmark results
 
-Run 2026-11-26 11:59 UTC, grantstamp 0.1.0, Python 3.13.18.
+Run 2026-11-27 20:32 UTC, grantstamp 0.3.1, Python 3.13.18.
 
 ## Detection against the registered release build
 
@@ -44,8 +44,8 @@ Examples of medium-or-higher cross-matches:
 - hrz.so (imagemagick) matched meta.so (imagemagick): medium
 - aai.so (imagemagick) matched meta.so (imagemagick): medium
 
-Mean check round-trip (fingerprint + registry, local): 32 ms per file.
+Mean check round-trip (fingerprint + registry, local): 27 ms per file.
 
 ## Local fingerprinting throughput
 
-256 MiB random file, all layers: 21 MiB/s on this machine (single core, numpy CDC).
+256 MiB random file, all layers: 24 MiB/s on this machine (single core, numpy CDC).

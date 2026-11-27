@@ -12,7 +12,7 @@ Files never leave the machine they are on. Only hashes travel.
 | Someone connecting an AI agent or tool | [Connect an agent](agents.md) |
 | Checking whether a stamp can be trusted | [Verify a stamp yourself](verification.md) |
 | Running your own registry | [Run a registry](05-integrations.md) |
-| Implementing the protocol in another language | [Protocol specification](protocol.md) |
+| Implementing the protocol in another language | [Protocol specification](../spec/grantstamp-protocol-v0.1.md) |
 
 ## The parts
 
@@ -30,15 +30,22 @@ Files never leave the machine they are on. Only hashes travel.
 - **Claim**: a statement the owner signs about a stamp. The registry stores it so that anyone can check the stamp without trusting the registry.
 - **Receipt**: the registry's signed record of a check or a registration.
 
-## What is new in 0.2
+## What is new in 0.3
+
+- Owners are on record before they can stamp: an identity and a public contact, and they accept the Terms. The stamp shows the contact and what was checked about the identity. See [Who can stamp, and conflicts](accountability.md).
+- The registry no longer holds conflicting stamps. A registration that conflicts with an earlier one is refused, and owners can share content under the same policy.
+- A case against a stamp starts no clock by itself; only a notice from the registry does.
+- Owners can add a fingerprint procedure of their own, and the registry verifies publisher signatures on signed executables. See the [attestation protocol](../spec/attestation.md).
+
+## What was new in 0.2
 
 - Owners sign every registration and change, and the registry publishes those signatures. See [Verify a stamp yourself](verification.md).
 - `grantstamp audit` checks the log, its public witness and any stamp.
 - Stamps can be searched, kept unlisted, and shared as a link or QR code.
 - Fair-use limits per owner, and rate limits that a caller cannot dodge with a forged header.
 
-The full list is in the [changelog](changelog.md).
+The full list is in the [changelog](../CHANGELOG.md).
 
 ## Status
 
-Version 0.2 is a working prototype: tested, benchmarked and running in public, but not yet hardened for heavy traffic. Interfaces may change before 1.0. The [security page](https://grantstamp.io/security.html) says what holds today and what does not.
+Version 0.3 is a working prototype: tested, benchmarked and running in public, but not yet hardened for heavy traffic. Interfaces may change before 1.0. The [security page](https://grantstamp.io/security.html) says what holds today and what does not.

@@ -22,8 +22,9 @@ class RateLimiter:
         self._used_pow: dict[str, float] = {}
         self._lock = threading.Lock()
 
-    def _bucket(self, key: str, cls: str) -> Bucket:
-        cap = float(self.limits.get(cls, 30))
+    def _bucket(self, key: str, cls: str, cap: float | None = None) -> Bucket:
+        explicit = bool(cap)
+        cap = float(cap if cap else self.limits.get(cls, 30))
         b = self._buckets.get(key)
         t = time.monotonic()
         if b is None:
@@ -33,13 +34,16 @@ class RateLimiter:
             refilled = min(cap, b.tokens + (t - b.updated) * cap / 60.0)
             b.tokens = max(b.tokens, refilled)  # proof-of-work credit may exceed the cap
             b.updated = t
+        if explicit:  # an agent's own limit applies at once, also when it is lower than its class's
+            b.tokens = min(b.tokens, cap)
         return b
 
-    def allow(self, key: str, cls: str, cost: float = 1.0) -> tuple[bool, int]:
+    def allow(self, key: str, cls: str, cost: float = 1.0, cap: float | None = None) -> tuple[bool, int]:
+        """``cap`` replaces the class's limit for this caller, for an agent the operator gave its own limit."""
         with self._lock:
             if len(self._buckets) > 100_000:
                 self._buckets.clear()
-            b = self._bucket(key, cls)
+            b = self._bucket(key, cls, cap)
             if b.tokens >= cost:
                 b.tokens -= cost
                 return True, int(b.tokens)
