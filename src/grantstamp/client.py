@@ -336,7 +336,7 @@ class Client:
                                "owner": pub["owner"]["name"], "owner_signed": False, "claims": 0,
                                "domains": [], "problems": [], "notes": []}
         owner_keys = {}
-        for k in proof["owner"].get("keys", []):
+        for k in proof["owner"].get("keys", []) + proof.get("former_keys", []):   # former: replaced by a recovery
             if thumbprint(k["jwk"]) != k["kid"]:
                 res["problems"].append("an owner key id does not match its key")
                 continue

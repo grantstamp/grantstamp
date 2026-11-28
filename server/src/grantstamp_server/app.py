@@ -13,6 +13,7 @@ import ipaddress
 import json
 import logging
 import re
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs
@@ -42,6 +43,7 @@ from grantstamp.util import digest_json, now, sha256_hex
 from .config import Settings
 from .db import Database
 from .logtree import LogTree
+from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, MapService, epoch_of, tokens_for
 from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
@@ -56,7 +58,7 @@ CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
-            "cases", "recipes", "publisher-signatures", "tiled-log")
+            "cases", "recipes", "publisher-signatures", "tiled-log", "check-map")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -143,6 +145,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.registry_key(s.registry_key_pem)
     store.secret()
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
+    map_dir = Path(s.map_dir) if s.map_dir else \
+        Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
+    maps = MapService(store, map_dir)
     limiter = RateLimiter(s.limits)
     agent_limits: dict[str, tuple[float, int | None]] = {}
     nonces = NonceCache()
@@ -157,11 +162,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     terms_link = s.terms_url or f"{s.public_url}/docs/latest/terms.html"
     privacy_link = s.privacy_url or f"{s.public_url}/docs/latest/privacy.html"
     case_policy_link = s.case_policy_url or f"{s.public_url}/docs/latest/case-policy.html"
-    features = [f for f in FEATURES if f != "terms" or s.terms_version]
+    features = [f for f in FEATURES if (f != "terms" or s.terms_version) and (f != "check-map" or s.map_enabled)]
     app.state.settings = s
     app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery; also run every minute by requests
     app.state.store = store
     app.state.log_tree = tree
+    app.state.maps = maps
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"],
         allow_headers=["content-type", "signature", "signature-input", "content-digest", "signature-agent",
@@ -196,6 +202,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         deliver(store.undelivered_alerts(now() - 2 * 86400), None)  # notices, lapses, co-owners, decisions
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
             threading.Thread(target=tree.push, daemon=True).start()
+        if s.map_enabled:  # a new generation of the check map when stamps changed
+            threading.Thread(target=maps.refresh, daemon=True).start()
         return lapsed
 
     # ================================================================ helpers
@@ -698,6 +706,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             },
             "signatures": "RFC 9421 HTTP Message Signatures, Ed25519, keyid = RFC 7638 JWK thumbprint",
             "log": tree.describe(),
+            **({"map": {"tokens": "/v1/tokens", "prefix": "/map", "latest": "/map/latest.json",
+                        "epoch_seconds": EPOCH_SECONDS, "grace_seconds": GRACE_SECONDS}} if s.map_enabled else {}),
         }
 
     @app.get("/.well-known/http-message-signatures-directory")
@@ -761,6 +771,55 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         return {"stored": stored}
+
+    # ---------------------------------------------------------------- the check map (experimental)
+    @app.post("/v1/tokens")
+    async def tokens(request: Request):
+        """Blinded tokens for fingerprint features, for checking against the map on any host.
+
+        The rate limit counts features, not calls: every feature is a question to the registry.
+        """
+        if not s.map_enabled:
+            raise HTTPException(404, "this registry does not publish a check map")
+        body = await request.body()
+        p = await principal(request, body)
+        data = parse_json(body)
+        def count(layer: str) -> int:
+            v = data.get(layer)
+            return len(v) if isinstance(v, list) else 0
+        exact = count("exact")
+        other = sum(count(layer) for layer in ("chunks", "strings", "winnow", "symbols"))
+        # an exact hash costs what a file costs in /v1/check; a typical file's other features cost about 3 checks
+        ratelimit(request, p, cost=1 + exact / 50 + other / 1000)
+        current = epoch_of()
+        epoch = data.get("epoch", current)
+        late = epoch == current - 1 and time.time() < current * EPOCH_SECONDS + GRACE_SECONDS
+        if not isinstance(epoch, int) or not (epoch == current or late):
+            raise HTTPException(400, f"epoch must be {current}" + (f" or {current - 1}" if late else ""))
+        try:
+            out = await run_in_threadpool(tokens_for, maps.key, epoch, data)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        current = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can
+        return {"epoch": epoch, "key_id": maps.key.key_id(), "tokens": out,  # refuse a host serving an old one
+                "generation": current.get("generation"), "made": current.get("made")}
+
+    @app.get("/map/latest.json")
+    def map_latest():
+        if not s.map_enabled:
+            raise HTTPException(404, "this registry does not publish a check map")
+        latest = maps.latest()
+        if not latest or not latest["notice"]:
+            raise HTTPException(503, "the first map is still being built")
+        return JSONResponse({"generation": latest["notice"]["generation"], "seq": latest["seq"], "digest": latest["digest"]},
+                            headers={"cache-control": "public, max-age=30", "access-control-allow-origin": "*"})
+
+    @app.get("/map/{generation}/{path:path}")
+    def map_file(generation: int, path: str):
+        f = maps.file(generation, path) if s.map_enabled else None
+        if f is None:
+            raise HTTPException(404, "no such map file")
+        return FileResponse(f, headers=immutable)
 
     @app.get("/v1/log/proof/{seq}")
     def log_proof(seq: int, size: int | None = None):
@@ -1471,8 +1530,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "owner": owner,
             "owner_signed": store.owner_signed(sid),
             "claims": store.claims_for(sid),
-            "log": store.log_for(sid),
+            "log": (log := store.log_for(sid)),
+            "openings": store.openings_for([e["seq"] for e in log]),
             "owner_log": store.log_for(d["owner_id"]),
+            "former_keys": store.former_keys(d["owner_id"]),
         }
 
     @app.get("/v1/stamps/{sid}")

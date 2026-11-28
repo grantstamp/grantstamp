@@ -253,14 +253,14 @@ def parse_tile_path(path: str) -> tuple[str | int, int, int]:
         raise ValueError("not a tile path")
     level: str | int = parts[1]
     if level != "entries":
-        if not level.isdigit() or (len(level) > 1 and level[0] == "0") or int(level) > 63:
+        if not level.isascii() or not level.isdigit() or (len(level) > 1 and level[0] == "0") or int(level) > 63:
             raise ValueError("bad tile level")
         level = int(level)
     rest = parts[2:]
     width = TILE_WIDTH
     if len(rest) >= 2 and rest[-2].endswith(".p"):
         w = rest[-1]
-        if not w.isdigit() or w[0] == "0" or not 1 <= int(w) < TILE_WIDTH:
+        if not w.isascii() or not w.isdigit() or w[0] == "0" or not 1 <= int(w) < TILE_WIDTH:
             raise ValueError("bad partial width")
         width = int(w)
         rest = rest[:-2] + [rest[-2][:-2]]
@@ -302,28 +302,72 @@ def decode_bundle(data: bytes) -> list[bytes]:
 
 
 class TileTree:
-    """A subtree oracle that reads tiles through a fetch function: fetch(path) -> bytes.
+    """A subtree oracle over tiles fetched from an untrusted source: fetch(path) -> bytes.
 
-    Use it on data from an untrusted source. Every hash it returns is only as good as the tile it
-    came from, so always check the tree's root against a signed checkpoint before trusting a proof.
+    Nothing is trusted before it is tied to the signed root. On first use, the partial tile at each
+    level (the tree's right edge) is fetched, and the root computed from them must equal the signed
+    root. Every full tile fetched after that must hash to its entry in its parent tile, which is
+    checked the same way, up to the edge. (The Go reference does the same: sumdb/tlog, ReadHashes.)
     """
 
-    def __init__(self, size: int, fetch: Callable[[str], bytes]):
+    def __init__(self, size: int, fetch: Callable[[str], bytes], root: bytes):
         self.size = size
         self.fetch = fetch
-        self._tiles: dict[tuple[int, int], list[bytes]] = {}
+        self.root_hash = root
+        self._tiles: dict[tuple[int, int], list[bytes]] = {}   # authenticated tiles only
+        self._edge_checked = False
+
+    def _raw(self, level: int, index: int) -> list[bytes]:
+        width = tile_width(level, index, self.size)
+        if width == 0:
+            raise ValueError("tile does not exist at this size")
+        data = self.fetch(tile_path(level, index, width))
+        if len(data) != width * HASH_SIZE:
+            raise ValueError(f"tile {tile_path(level, index, width)} has the wrong length")
+        return [data[i:i + HASH_SIZE] for i in range(0, len(data), HASH_SIZE)]
+
+    @staticmethod
+    def _reduce(hashes: list[bytes]) -> bytes:
+        while len(hashes) > 1:
+            hashes = [node_hash(hashes[i], hashes[i + 1]) for i in range(0, len(hashes), 2)]
+        return hashes[0]
+
+    def _check_edge(self) -> None:
+        if self._edge_checked:
+            return
+        if self.size == 0:
+            if self.root_hash != EMPTY_ROOT:
+                raise ValueError("an empty tree has the empty root")
+            self._edge_checked = True
+            return
+        edge = {(lv, i): self._raw(lv, i) for lv, i, w in tile_paths(self.size) if w < TILE_WIDTH}
+
+        def from_edge(level: int, index: int) -> bytes:
+            tl, r = divmod(level, TILE_HEIGHT)
+            first = index << r
+            tile = edge.get((tl, first // TILE_WIDTH))
+            if tile is None:
+                raise ValueError("the root needs a hash outside the edge tiles")  # cannot happen for a valid size
+            return self._reduce(tile[first % TILE_WIDTH:first % TILE_WIDTH + (1 << r)])
+
+        if Tree(self.size, from_edge).root() != self.root_hash:
+            raise ValueError("the tiles do not add up to the signed root")
+        self._tiles.update(edge)
+        self._edge_checked = True
 
     def _tile(self, level: int, index: int) -> list[bytes]:
+        self._check_edge()
         key = (level, index)
-        if key not in self._tiles:
-            width = tile_width(level, index, self.size)
-            if width == 0:
-                raise ValueError("tile does not exist at this size")
-            data = self.fetch(tile_path(level, index, width))
-            if len(data) != width * HASH_SIZE:
-                raise ValueError(f"tile {tile_path(level, index, width)} has the wrong length")
-            self._tiles[key] = [data[i:i + HASH_SIZE] for i in range(0, len(data), HASH_SIZE)]
-        return self._tiles[key]
+        if key in self._tiles:
+            return self._tiles[key]
+        if tile_width(level, index, self.size) != TILE_WIDTH:
+            raise ValueError("tile does not exist at this size")   # every partial tile is on the edge
+        hashes = self._raw(level, index)
+        parent = self._tile(level + 1, index // TILE_WIDTH)
+        if self._reduce(hashes) != parent[index % TILE_WIDTH]:
+            raise ValueError(f"tile {tile_path(level, index, TILE_WIDTH)} does not match its parent")
+        self._tiles[key] = hashes
+        return hashes
 
     def subtree(self, level: int, index: int) -> bytes:
         tile_level, r = divmod(level, TILE_HEIGHT)
@@ -332,9 +376,8 @@ class TileTree:
         hashes = tile[first % TILE_WIDTH:first % TILE_WIDTH + (1 << r)]
         if len(hashes) != 1 << r:
             raise ValueError("subtree is not complete in this tile")
-        while len(hashes) > 1:
-            hashes = [node_hash(hashes[i], hashes[i + 1]) for i in range(0, len(hashes), 2)]
-        return hashes[0]
+        return self._reduce(hashes)
 
     def tree(self) -> Tree:
+        self._check_edge()
         return Tree(self.size, self.subtree)

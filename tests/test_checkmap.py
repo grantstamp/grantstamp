@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""Checks answered by untrusted hosts from the blinded check map.
+
+The registry's own answer is the reference. A host that changes, hides, adds or replays anything
+must be caught, and the map must hold nothing a host could use to recognise a file by itself.
+"""
+
+import json
+import shutil
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import FakeVerifier, make_client
+from grantstamp import checkmap, mirror, note, tlog
+from grantstamp.crypto import generate_key
+from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+
+try:
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.nodecheck import check as node_check
+except ImportError:  # pragma: no cover
+    create_app = None
+
+pytestmark = pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+POLICY = {"preset": "standard", "contact": "licensing@starfall.example"}   # public: agents are told where to ask
+
+
+@pytest.fixture()
+def reg(tmp_path):
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                        require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps"))
+    app = create_app(settings, verifier=FakeVerifier())
+    http = TestClient(app)
+    r = {"app": app, "http": http, "verifier": app.state.settings, "maps": app.state.maps, "tmp": tmp_path}
+    key = generate_key()
+    c = make_client(r, key)
+    oid = c.create_owner("Starfall Studio", "legal@starfall.example", "https://starfall.example")["owner"]["id"]
+    r.update(owner={"client": c, "id": oid})
+    return r
+
+
+def policy_of(r):
+    return note.Policy.parse(r["http"].get("/v1/log/policy").text)
+
+
+def via_hosts(r, bundle, use="port", hosts=None, log=None, **kw):
+    http = r["http"]
+    return node_check(bundle, use, registry="http://testserver", log=log or mirror.Source("http://testserver/log", http=http),
+                      hosts=hosts or mirror.Source("http://testserver", http=http), policy=policy_of(r), http=http, **kw)
+
+
+def register(r, builds, name="release", title="Starfall Courier", listed=True, full=False):
+    b = fingerprint(builds[name], Options() if full else Options(cap=REF_CAP))
+    return r["owner"]["client"].register(b, title=title, version="0.9.4", policy=POLICY, listed=listed)["stamp"]
+
+
+def test_hosts_answer_as_the_registry_does(reg, builds):
+    sid = register(reg, builds)["id"]
+    reg["maps"].refresh(force=True)
+    anon = make_client(reg)
+    for name in ("release", "debug_O0", "size_Os", "stripped"):
+        b = fingerprint(builds[name])
+        want = anon.check(b, use="port")["verdict"]
+        got = via_hosts(reg, b)
+        assert (got["verdict"]["decision"], got["verdict"]["band"], got["verdict"]["stamp"]) == \
+               (want["decision"], want["band"], want["stamp"]), name
+    assert via_hosts(reg, fingerprint(builds["release"]), use="analyze")["verdict"]["decision"] == "allow"
+    unrelated = {"files": [{"path": "#0", "sha256": "ab" * 32, "strings": {"s": 0, "h": ["%016x" % i for i in range(50)]}}]}
+    assert via_hosts(reg, unrelated)["verdict"] == {"decision": "no-claim", "band": "none", "stamp": None}
+    assert sid
+
+
+def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
+    register(reg, builds)
+    register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
+    notice = reg["maps"].refresh(force=True)
+    blob = b"".join(p.read_bytes() for p in (reg["tmp"] / "maps").rglob("*") if p.is_file())
+    b = fingerprint(builds["release"], Options(cap=REF_CAP))
+    raw = [b["files"][0]["sha256"], *b["files"][0]["strings"]["h"][:200], *b["files"][0]["chunks"]["h"][:50]]
+    assert not any(x.encode() in blob for x in raw)                     # no hash of the file, in any form
+    stamps = json.loads((reg["tmp"] / "maps" / str(notice["generation"]) / "stamps.json").read_text())
+    hidden = [k for k in stamps if k.startswith("unlisted_")]
+    assert len(hidden) == 1 and "title" not in stamps[hidden[0]] and b"Unlisted Build" not in blob
+    assert b"Starfall Studio" not in blob and b"legal@starfall.example" not in blob   # no owner names or contacts
+    # the unlisted stamp still matches, under its alias
+    got = via_hosts(reg, fingerprint(builds["debug_O0"]))
+    assert any(m["stamp"]["id"] == hidden[0] and m["band"] == "exact" for m in got["matches"])
+
+
+def test_a_mirror_is_a_host(reg, builds, tmp_path):
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=reg["http"]), dest, policy_of(reg),
+                      registry="http://testserver", audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and rep["map_files_written"] > 0 and (dest / "map" / "latest.json").is_file()
+    got = via_hosts(reg, fingerprint(builds["release"]), hosts=mirror.Source(str(dest)))
+    assert got["verdict"]["decision"] == "deny" and got["verdict"]["band"] == "exact"
+
+
+def _copy_host(reg, tmp_path, name):
+    """A host folder holding the registry's current map, for tampering with."""
+    d = tmp_path / name
+    gen = json.loads(reg["http"].get("/map/latest.json").text)["generation"]
+    shutil.copytree(reg["tmp"] / "maps" / str(gen), d / "map" / str(gen))
+    (d / "map" / "latest.json").write_text(json.dumps({"generation": gen}))
+    return d, gen
+
+
+def test_a_host_cannot_change_hide_or_replay_anything(reg, builds, tmp_path):
+    sid = register(reg, builds)["id"]
+    reg["maps"].refresh(force=True)
+    b = fingerprint(builds["release"])
+
+    # a changed policy in stamps.json
+    d, gen = _copy_host(reg, tmp_path, "policy")
+    f = d / "map" / str(gen) / "stamps.json"
+    doc = json.loads(f.read_text())
+    doc[sid]["policy"]["uses"]["port"] = "allow"
+    f.write_text(json.dumps(doc))
+    with pytest.raises(checkmap.MapError, match="stamps.json"):
+        via_hosts(reg, b, hosts=mirror.Source(str(d)))
+
+    # a hidden match: a leaf removed from its bundle
+    d, gen = _copy_host(reg, tmp_path, "hide")
+    size = json.loads((d / "map" / str(gen) / "notice.json").read_text())["map"]["size"]
+    bundle = d / "map" / str(gen) / tlog.tile_path("entries", 0, tlog.tile_width(0, 0, size))
+    leaves = tlog.decode_bundle(bundle.read_bytes())
+    bundle.write_bytes(tlog.encode_bundle(leaves[:-1]))
+    with pytest.raises(checkmap.MapError):
+        via_hosts(reg, b, hosts=mirror.Source(str(d)))
+
+    # an added match: a leaf's file list changed
+    d, gen = _copy_host(reg, tmp_path, "add")
+    size = json.loads((d / "map" / str(gen) / "notice.json").read_text())["map"]["size"]
+    bundle = d / "map" / str(gen) / tlog.tile_path("entries", 0, tlog.tile_width(0, 0, size))
+    leaves = tlog.decode_bundle(bundle.read_bytes())
+    tok, refs = json.loads(leaves[0])
+    leaves[0] = json.dumps([tok, refs + [0]], separators=(",", ":")).encode()
+    bundle.write_bytes(tlog.encode_bundle(leaves))
+    with pytest.raises(checkmap.MapError, match="logged root"):
+        via_hosts(reg, b, hosts=mirror.Source(str(d)))
+
+    # a replayed map: after the stamp is withdrawn, an old copy is no longer the one the log names
+    old, _ = _copy_host(reg, tmp_path, "old")
+    reg["owner"]["client"].withdraw(sid)
+    reg["maps"]._last_try = 0
+    reg["maps"].refresh()
+    with pytest.raises(checkmap.MapError, match="not the one the log names"):
+        via_hosts(reg, b, hosts=mirror.Source(str(old)))
+    assert via_hosts(reg, b)["verdict"]["decision"] == "no-claim"      # the current map no longer has it
+
+
+def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg, builds, tmp_path):
+    sid = register(reg, builds)["id"]
+    reg["maps"].refresh(force=True)
+    kept, gen = _copy_host(reg, tmp_path, "kept")
+    reg["owner"]["client"].withdraw(sid)
+    maps = reg["maps"]
+    maps.key.rotate()
+    maps.refresh(force=True)
+    # a client with fresh tokens, pointed at the copy a host kept: nothing in it matches any more
+    b = fingerprint(builds["release"])
+    epoch = json.loads((kept / "map" / str(gen) / "notice.json").read_text())["epoch"]
+    feats = checkmap.features(b)
+    toks = checkmap.get_tokens("http://testserver", epoch, feats, reg["http"])
+    stale = mirror.Source(str(kept))
+    old_notice = json.loads(stale.get(f"map/{gen}/notice.json"))
+    view = checkmap.MapView(gen, old_notice, json.loads(stale.get(f"map/{gen}/files.json")), {}, {},
+                            json.loads(stale.get(f"map/{gen}/index.json")), stale,
+                            tlog.TileTree(old_notice["map"]["size"], lambda p: stale.get(f"map/{gen}/{p}"),
+                                          __import__("base64").b64decode(old_notice["map"]["root"])))
+    assert view.lookup({t for layer in toks.values() for t in layer}) == {}
+
+
+def test_the_token_service_counts_features(reg, builds):
+    http = reg["http"]
+    many = {"strings": ["%016x" % i for i in range(9000)]}
+    codes = [http.post("/v1/tokens", json=many).status_code for _ in range(4)]
+    assert codes[0] == 200 and 429 in codes                              # 30 a minute, 9,000 features cost 10
+    assert http.post("/v1/tokens", json={"epoch": 1, "strings": []}).status_code == 400
+    assert http.post("/v1/tokens", json={"exact": ["zz"]}).status_code in (400, 429)
+
+
+def test_presence_and_absence_are_right_at_every_bundle_boundary(reg, builds):
+    import random
+    rng = random.Random(3)
+    big = fingerprint(builds["release"], Options(cap=REF_CAP))
+    big["files"][0]["strings"]["h"] += ["%016x" % rng.getrandbits(64) for _ in range(1500)]   # a bigger build
+    reg["owner"]["client"].register(big, title="Big Build", policy=POLICY)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    opened = mirror.open_log(mirror.Source("http://testserver/log", http=http), policy_of(reg))
+    view = checkmap.open_map(opened, mirror.Source("http://testserver", http=http))
+    size = view.notice["map"]["size"]
+    assert size > 2 * tlog.TILE_WIDTH                                     # several bundles
+    truth = {}
+    for i in range(len(view.index)):
+        truth.update(dict(view._bundle(i)))
+    keys = sorted(truth)
+
+    def near(tok, d):   # the token d steps away, as 32 hex digits
+        return "%032x" % max(0, min(2 ** 128 - 1, int(tok, 16) + d))
+    probes = set(keys[:3] + keys[-3:]) | {"0" * 32, "f" * 32}
+    for first in view.index:
+        probes |= {first, near(first, -1), near(first, 1)}
+    probes |= {"%032x" % rng.getrandbits(128) for _ in range(300)} | set(rng.sample(keys, 50))
+    got = view.lookup(probes)
+    assert got == {t: truth[t] for t in probes if t in truth}
+
+
+# ---------------------------------------------------------------- freshness, rollback, key changes, paths
+def _full_copy(reg, dest):
+    """A host with its own copy of the log and the map, as a mirror holds them."""
+    http = reg["http"]
+    mirror.pull(mirror.Source("http://testserver/log", http=http), dest, policy_of(reg), registry="http://testserver",
+                audit_record=mirror.record_problems)
+    return mirror.Source(str(dest), http=http)
+
+
+def test_a_host_may_lag_a_little_but_never_hide_a_change_for_long_or_go_back(reg, builds, tmp_path):
+    from grantstamp_server.nodecheck import check_any
+
+    sid = register(reg, builds)["id"]
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    host = _full_copy(reg, tmp_path / "host")
+    b = fingerprint(builds["release"])
+    gen = json.loads(host.get("map/latest.json"))["generation"]
+    made = json.loads(host.get(f"map/{gen}/notice.json"))["made"]
+    assert via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)["verdict"]["decision"] == "deny"
+
+    reg["owner"]["client"].withdraw(sid)       # the registry moves on, the host keeps its copy
+    reg["maps"]._last_try = 0
+    reg["maps"].refresh()
+    # within max_age of the host's map, its answer is still taken: the bound is max_age
+    assert via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)["verdict"]["decision"] == "deny"
+    # past it, the host is refused, and the next host in line (here the registry) answers
+    later = made + 7200 + 1
+    with pytest.raises(checkmap.MapError, match="registry is at map"):
+        via_hosts(reg, b, hosts=host, log=host, use_last_seen=False, now=later)
+    registry_pair = (mirror.Source("http://testserver/log", http=http), mirror.Source("http://testserver", http=http))
+    res = check_any(b, "port", registry="http://testserver", candidates=[(host, host), registry_pair],
+                    policy=policy_of(reg), http=http, now=later, use_last_seen=False)
+    assert res["verdict"]["decision"] == "no-claim" and res["host"] == "http://testserver"
+    assert len(res["skipped"]) == 1 and "registry is at map" in res["skipped"][0]
+
+    # once this computer has seen the newer log, the host's older copy is refused outright
+    assert via_hosts(reg, b)["verdict"]["decision"] == "no-claim"
+    with pytest.raises(mirror.LogError, match="behind"):
+        via_hosts(reg, b, hosts=host, log=host)
+
+
+def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
+    from grantstamp_server import admin
+
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    b = fingerprint(builds["release"])
+    host = _full_copy(reg, tmp_path / "host")
+    assert via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)["verdict"]["decision"] == "deny"
+    # the operator rotates the key from the command line, while the web server keeps running
+    app = reg["app"]
+    admin.map_command(app.state.store, app.state.settings, "rotate-map-key", out=str(reg["tmp"] / "maps"))
+    assert via_hosts(reg, b)["verdict"]["decision"] == "deny"           # no stale key in the web server
+    with pytest.raises(checkmap.MapError, match="rotated"):
+        via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)     # a copy made with the old key
+
+
+def test_the_map_route_serves_map_files_and_nothing_else(reg, builds, tmp_path):
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    gen = json.loads(http.get("/map/latest.json").text)["generation"]
+    notice = json.loads(http.get(f"/map/{gen}/notice.json").text)
+    size = notice["map"]["size"]
+    assert http.get(f"/map/{gen}/" + tlog.tile_path(0, 0, tlog.tile_width(0, 0, size))).status_code == 200
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not a map file")
+    for path in (f"/map/{gen}/{secret}", f"/map/{gen}//etc/passwd", f"/map/{gen}/%2e%2e/r.db",
+                 f"/map/{gen}/tile/00/000", f"/map/{gen}/tile/0/000.p/0", "/map/0/notice.json",
+                 f"/map/{gen}/notice.json.bak", f"/map/{gen}/tile/\u0661/000"):
+        r = http.get(path)
+        assert r.status_code == 404 and b"not a map file" not in r.content, path
+
+
+def test_a_mirror_copies_only_the_bytes_it_checked_under_the_right_number(reg, builds, tmp_path):
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    seen = {}
+
+    class Flip(mirror.Source):          # honest the first time, other bytes after that
+        def get(self, path, *, first_only=False):
+            data = super().get(path, first_only=first_only)
+            seen[path] = seen.get(path, 0) + 1
+            if seen[path] > 1 and path.endswith("stamps.json"):
+                return b'{"stamp_x":{}}'
+            return data
+    opened = mirror.open_log(mirror.Source("http://testserver/log", http=http), policy_of(reg))
+    view = checkmap.open_map(opened, Flip("http://testserver", http=http))
+    dest = tmp_path / "copy"
+    checkmap.copy_generation(view, dest)
+    gen = view.generation
+    assert (dest / "map" / str(gen) / "stamps.json").read_bytes() == http.get(f"/map/{gen}/stamps.json").content
+    # a host that serves the current map under another number is refused
+    d, gen = _copy_host(reg, tmp_path, "renumbered")
+    shutil.move(str(d / "map" / str(gen)), str(d / "map" / str(gen + 5)))
+    (d / "map" / "latest.json").write_text(json.dumps({"generation": gen + 5}))
+    with pytest.raises(checkmap.MapError, match="generation number"):
+        via_hosts(reg, fingerprint(builds["release"]), hosts=mirror.Source(str(d)))
+
+
+def test_exact_hashes_cost_what_a_check_costs_and_the_answer_names_the_current_map(reg, builds):
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    gen = json.loads(http.get("/map/latest.json").text)["generation"]
+    ans = http.post("/v1/tokens", json={"strings": ["%016x" % 1]}).json()
+    assert ans["generation"] == gen and ans["key_id"] == json.loads(http.get(f"/map/{gen}/notice.json").text)["key_id"]
+    assert http.post("/v1/tokens", json={"exact": ["%064x" % i for i in range(2500)]}).status_code == 429
+
+
+def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_keeps_two(reg, builds):
+    from grantstamp_server.nodemap import MapService
+
+    register(reg, builds)
+    small = MapService(reg["app"].state.store, reg["tmp"] / "small", limit=10)
+    with pytest.raises(RuntimeError, match="more than 10"):
+        small.refresh(force=True)
+    for _ in range(3):
+        reg["maps"].refresh(force=True)
+    kept = sorted(int(p.name) for p in (reg["tmp"] / "maps").iterdir() if p.name.isdigit())
+    assert len(kept) == 2 and kept[1] == kept[0] + 1

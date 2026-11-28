@@ -147,6 +147,7 @@ def test_audit_catches_a_rewritten_log(registry, owner, builds, tmp_path):
     # The operator rewrites history consistently: drop the last entry and re-chain a different one.
     last = store.db.one("SELECT seq FROM log ORDER BY seq DESC LIMIT 1")["seq"]
     store.db.execute("DELETE FROM log WHERE seq = ?", (last,))
+    store.db.execute("DELETE FROM log_openings WHERE seq = ?", (last,))
     store.log_append("stamp.registered", "stamp_0000000000000000", {"forged": True})
     c = make_client(registry)
     assert c.verify_log()["ok"]  # the chain alone still looks fine...

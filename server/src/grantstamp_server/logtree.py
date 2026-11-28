@@ -143,6 +143,8 @@ class LogTree:
         if cp.origin != self.origin or cp.size > n or cp.root != self.root(cp.size):
             raise ValueError("that checkpoint is not one of this log's")
         lines = note.collect_cosignatures(cosigned_note, cp, list(self.policy.witnesses.values()))
+        soon = int(time.time()) + 300
+        lines = {k: v for k, v in lines.items() if v[0] <= soon}   # a cosignature dated in the future is not kept
         root = base64.b64encode(cp.root).decode()
         for vkey, (ts, line) in lines.items():
             self.store.db.execute(

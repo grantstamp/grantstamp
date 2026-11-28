@@ -58,6 +58,8 @@ def admin(args) -> None:
                                   without_notice=args.without_notice, reopen=args.reopen)
     elif args.admin_cmd == "queue":
         res = ops.queue(store)
+    elif args.admin_cmd in ("build-map", "rotate-map-key"):
+        res = ops.map_command(store, Settings.from_env(), args.admin_cmd, getattr(args, "out", None))
     elif args.admin_cmd == "log-key":
         res = ops.log_key(store, Settings.from_env())
     elif args.admin_cmd == "export-owner":

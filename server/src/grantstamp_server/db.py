@@ -164,6 +164,12 @@ CREATE TABLE IF NOT EXISTS log_salts (
   public INTEGER NOT NULL DEFAULT 1
 );
 
+-- the exact payload behind each stamp entry of the log, so anyone can check it against the logged digest
+CREATE TABLE IF NOT EXISTS log_openings (
+  seq BIGINT PRIMARY KEY,
+  payload TEXT NOT NULL
+);
+
 -- witness cosignatures on checkpoints of the tiled log (c2sp.org/tlog-cosignature), the newest per size
 CREATE TABLE IF NOT EXISTS log_cosigs (
   witness TEXT NOT NULL,

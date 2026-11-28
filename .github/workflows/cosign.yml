@@ -3,8 +3,11 @@
 # showed a different history, this job fails instead of cosigning, and the failure is public.
 #
 # The key lives in GitHub, not on the registry's host, so a compromised registry server cannot sign
-# for this witness. It is still the project's own witness: independent witnesses are listed in
-# docs/run-a-registry.md and in the registry's witness policy.
+# for this witness. It is still the project's own witness. Independent witnesses are described in
+# docs/05-integrations.md (the "Run a registry" page) and listed in the registry's witness policy.
+#
+# A cosignature never leaves this job before the new state is saved. Otherwise a failed save would
+# let a later run cosign a different history, starting again from the old state.
 #
 # Setup, once:
 #   grantstamp witness keygen github.com/grantstamp/grantstamp/witness --out witness.key
@@ -38,12 +41,14 @@ jobs:
           git fetch -q origin witness-state
           git worktree add -q --detach .state FETCH_HEAD
       - run: pip install -q .
-      - name: Check and cosign
+      # The order matters. The cosignature must not leave this job before the new state is saved,
+      # or a failed save would let the next run cosign a different history from the old state.
+      - name: Check and cosign (not handed in yet)
         env:
           GRANTSTAMP_WITNESS_KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
         run: |
           grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
-            --state .state/state.json --log "${{ vars.LOG_VKEY }}"
+            --state .state/state.json --log "${{ vars.LOG_VKEY }}" --no-submit --save "$RUNNER_TEMP/cosigned.txt"
       - name: Save the state when the log grew
         run: |
           cd .state
@@ -54,3 +59,5 @@ jobs:
             git commit -qm "witness: cosigned up to $(python3 -c 'import json; print(max(v["size"] for v in json.load(open("state.json")).values()))') entries"
             git push -q origin HEAD:witness-state
           fi
+      - name: Hand the cosignature to the registry
+        run: grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"

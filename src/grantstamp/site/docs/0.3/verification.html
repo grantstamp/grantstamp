@@ -45,6 +45,24 @@ stamp_m6q21daksxa188bx &quot;Grantstamp 0.1.0&quot; by The Grantstamp Authors: O
   grantstamp.io: DNS record names the owner's key
 </code></pre>
 <p>The command exits with status 1 if anything fails, so it can run in CI. <code>--json</code> prints the full report.</p>
+<h2 id="from-any-mirror">From any mirror<a class="anchor" href="#from-any-mirror" title="Link to this section">#</a></h2>
+<p>From version 0.4, the log is also a Merkle tree in the standard transparency-log format (<a href="https://c2sp.org/tlog-tiles">C2SP tlog-tiles</a>). Any web host can serve a copy. You do not have to trust the copy, because the audit checks it:</p>
+<pre><code class="language-bash">grantstamp log pin                      # once: remember the registry's log key and witnesses
+grantstamp audit --from https://grantstamp.io/registry stamp_m6q21daksxa188bx
+</code></pre>
+<p>The audit then checks four things:</p>
+<ol>
+<li>The checkpoint (the tree size and root) carries the pinned key's signature.</li>
+<li>Enough witnesses have cosigned it. Each witness cosigns only a history that extends the one it saw before.</li>
+<li>Every tile and entry adds up to that root.</li>
+<li>The history extends the one this computer saw last time. A copy that is behind, or that tells a different story, fails.</li>
+</ol>
+<p>Each stamp's record must then match the log. It must list exactly the log's entries for the stamp and its owner. Its owner, title, policy, status and listing must be what the latest entries say. Every key that signed a claim must be one the log recorded for the owner. The registry itself is never asked.</p>
+<p><code>--max-age 7200</code> also refuses a checkpoint that no witness quorum has cosigned in the last two hours. That stops a copy from showing an old view. It needs witnesses: with a policy that has none, the audit says so instead of pretending to check.</p>
+<p>To keep a copy of your own:</p>
+<pre><code class="language-bash">grantstamp mirror https://registry.grantstamp.io/log ./grantstamp-mirror
+</code></pre>
+<p>Run it again to update. It fetches only what is new, and checks everything before it writes. Serve the folder with any static host. To run a witness, see <a href="run-a-registry.html#witnesses-and-mirrors">Run a registry</a>.</p>
 <h2 id="what-it-checks-and-what-each-check-rules-out">What it checks, and what each check rules out<a class="anchor" href="#what-it-checks-and-what-each-check-rules-out" title="Link to this section">#</a></h2>
 <p><strong>1. The log chains.</strong> Every registration, policy change, withdrawal and dispute decision is an entry in an append-only log. Each entry includes the hash of the one before it, and the registry signs the newest hash (the <em>head</em>). The audit downloads the log and recomputes every hash.</p>
 <p><em>Rules out:</em> an entry edited or removed in the middle, unless everything after it is recomputed too.</p>

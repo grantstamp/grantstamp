@@ -278,3 +278,305 @@ def test_a_new_mirror_starts_from_the_published_copy_and_fetches_only_what_is_ne
     assert rep["before"] < rep["size"] and (fresh / "records" / f"{sid}.json").is_file()
     assert not any("/v1/stamps/" in p for p in asked)               # unchanged records came from the copy
     assert "/log/checkpoint" in asked
+
+
+# ---------------------------------------------------------------- every record is tied to the verified log
+def _pull(registry, dest, **kw):
+    return mirror.pull(source(registry), dest, policy_of(registry), registry="http://testserver",
+                       audit_record=mirror.record_problems, **kw)
+
+
+def _audit(dest, policy, sid):
+    return mirror.audit(mirror.Source(str(dest)), policy, [sid], use_last_seen=False)["stamps"][0]
+
+
+def test_a_host_cannot_serve_an_old_swapped_or_re_signed_record(registry, owner, builds, tmp_path):
+    from grantstamp import claims
+    from grantstamp.crypto import public_jwk, thumbprint
+    from grantstamp.util import digest_json
+
+    c = owner["client"]
+    sid = c.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="Starfall Courier", version="0.9.4",
+                     policy={"preset": "open"})["stamp"]["id"]
+    other = c.register(fingerprint(builds["debug_O0"], Options(cap=REF_CAP)), title="Other Build", version="1",
+                       policy=POLICY)["stamp"]["id"]
+    policy = policy_of(registry)
+    dest = tmp_path / "m"
+    path = dest / "records" / f"{sid}.json"
+    assert _pull(registry, dest)["problems"] == []
+    first = path.read_text()
+    assert _audit(dest, policy, sid)["problems"] == []
+
+    # a policy change: the fresh record passes, the record from before does not
+    c.set_policy(sid, POLICY)
+    assert _pull(registry, dest)["problems"] == [] and _audit(dest, policy, sid)["problems"] == []
+    path.write_text(first)
+    assert any("policy" in p for p in _audit(dest, policy, sid)["problems"])
+
+    # a withdrawal: the same
+    c.withdraw(sid)
+    assert _pull(registry, dest)["problems"] == []
+    now = json.loads(path.read_text())
+    assert now["stamp"]["status"] == "withdrawn" and _audit(dest, policy, sid)["problems"] == []
+    path.write_text(first)
+    assert any("status" in p for p in _audit(dest, policy, sid)["problems"])
+
+    # another stamp's record under this id
+    shutil.copy(dest / "records" / f"{other}.json", path)
+    assert _audit(dest, policy, sid)["problems"] == ["the record is for another stamp"]
+
+    # a record re-signed with a key the host made up, and a rewritten digest in a copied log entry
+    rec = json.loads((dest / "records" / f"{other}.json").read_text())
+    k = generate_key()
+    jwk = public_jwk(k.public_key())
+    rec["stamp"]["title"] = "Anything"
+    rec["stamp"]["policy"] = {"preset": "open"}
+    rec["proof"]["owner"]["keys"] = [{"kid": thumbprint(jwk), "jwk": jwk}]
+    rec["proof"]["claims"] = [{"jws": claims.sign(k, "register", title="Anything", version="1",
+                                                  policy=digest_json(rec["stamp"]["policy"]))}]
+    rec["proof"]["openings"] = {}
+    for e in rec["proof"]["owner_log"]:
+        if e["kind"] == "owner.created":
+            e.pop("salt", None)
+            e["digest"] = digest_json({"name": rec["proof"]["owner"]["name"], "jwk": jwk})
+    forged = dest / "records" / f"{other}.json"
+    forged.write_text(json.dumps(rec))
+    problems = _audit(dest, policy, other)["problems"]
+    assert any("entries for its owner" in p for p in problems)
+    assert any("never recorded" in p for p in problems)
+    assert any("owner, title or policy" in p for p in problems)
+
+    # a pull never keeps a record that fails, and removes the copy it had
+    assert _pull(registry, dest)["problems"] == []          # nothing changed at the registry: nothing refetched
+    forged.write_text(json.dumps(rec))
+    assert mirror.record_problems(other, rec, list(mirror.open_log(source(registry), policy).entries()))
+
+
+def test_the_owner_and_their_name_are_tied_to_the_log_too(registry, owner, builds, tmp_path):
+    from grantstamp_server import admin
+
+    c = owner["client"]
+    sid = register(owner, builds)["id"]
+    policy = policy_of(registry)
+    dest = tmp_path / "m"
+    assert _pull(registry, dest)["problems"] == []
+    path = dest / "records" / f"{sid}.json"
+    honest = json.loads(path.read_text())
+
+    # a famous name put on the owner
+    rec = json.loads(json.dumps(honest))
+    rec["stamp"]["owner"]["name"] = rec["proof"]["owner"]["name"] = "A Famous Company"
+    path.write_text(json.dumps(rec))
+    assert any("owner's name" in p for p in _audit(dest, policy, sid)["problems"])
+
+    # an identity the owner never had
+    rec = json.loads(json.dumps(honest))
+    rec["stamp"]["owner"]["identity"] = rec["proof"]["owner"]["identity"] = {
+        "provider": "operator", "level": "operator", "name": "A Famous Company", "label": "checked by the operator"}
+    path.write_text(json.dumps(rec))
+    assert any("identity" in p for p in _audit(dest, policy, sid)["problems"])
+
+    # another owner put on the stamp
+    c2 = make_client(registry, generate_key())
+    oid2 = c2.create_owner("Someone Else", "else@example.org", None)["owner"]["id"]
+    rec = json.loads(json.dumps(honest))
+    rec["stamp"]["owner"]["id"] = rec["proof"]["owner"]["id"] = oid2
+    path.write_text(json.dumps(rec))
+    assert _audit(dest, policy, sid)["problems"]
+
+    # the honest changes all pass: an operator renames the owner and records an identity
+    store = registry["app"].state.store
+    admin.edit_owner(store, owner["id"], name="Starfall Games", url="https://games.starfall.example")
+    admin.verify_identity(store, owner["id"], "Starfall Games Ltd")
+    c.set_policy(sid, {"preset": "open"})
+    assert _pull(registry, dest)["problems"] == []
+    rec = json.loads(path.read_text())
+    assert rec["stamp"]["owner"]["name"] == "Starfall Games" and rec["stamp"]["owner"]["identity"]["level"] == "operator"
+    assert _audit(dest, policy, sid)["problems"] == []
+
+
+def test_a_stamp_logged_before_payloads_were_kept_is_still_tied(registry, owner, builds, tmp_path):
+    """Before 0.4 the registry kept no payloads. A record is then tied by recomputing the digests from
+    what it says now. When that is not possible, the owner's attestation ties it again."""
+    c = owner["client"]
+    sid = register(owner, builds)["id"]
+    store = registry["app"].state.store
+    store.db.execute("DELETE FROM log_openings")
+    policy = policy_of(registry)
+    dest = tmp_path / "m"
+    assert _pull(registry, dest)["problems"] == [] and _audit(dest, policy, sid)["problems"] == []
+    # the policy changed back then, and the registration's payload is lost
+    store.update_policy(sid, {"preset": "open"})
+    store.db.execute("DELETE FROM log_openings")
+    rep = _pull(registry, dest)
+    assert any("cannot be tied" in p for p in rep["problems"]) and not (dest / "records" / f"{sid}.json").exists()
+    c.attest(sid)
+    assert _pull(registry, dest)["problems"] == [] and _audit(dest, policy, sid)["problems"] == []
+
+
+def test_a_seed_copy_cannot_write_outside_the_folder_or_plant_stale_records(registry, owner, builds, tmp_path):
+    c = owner["client"]
+    sid = register(owner, builds)["id"]
+    seed = tmp_path / "seed"
+    assert _pull(registry, seed)["problems"] == []
+    old = (seed / "records" / f"{sid}.json").read_text()
+    c.set_policy(sid, {"preset": "open"})
+    assert _pull(registry, seed)["problems"] == []
+    (seed / "records" / f"{sid}.json").write_text(old)            # the published copy is stale
+    index = json.loads((seed / "records" / "index.json").read_text())
+    index["stamps"] += [{"id": "../../outside/pwned"}, {"id": "stamp_aaaaaaaaaaaaaaaa"}, {"id": 7}]
+    (seed / "records" / "index.json").write_text(json.dumps(index))
+    (tmp_path / "outside").mkdir()
+    dest = tmp_path / "new" / "mirror"                              # records/../../outside is tmp_path/new/outside
+    rep = _pull(registry, dest, also=(str(seed),))
+    assert rep["problems"] == []
+    assert not (tmp_path / "new" / "outside").exists() and not list((tmp_path / "outside").iterdir())
+    assert not (dest / "records" / "stamp_aaaaaaaaaaaaaaaa.json").exists()
+    current = registry["http"].get(f"/v1/stamps/{sid}").json()["policy"]
+    assert json.loads((dest / "records" / f"{sid}.json").read_text())["stamp"]["policy"] == current
+    assert json.loads(old)["stamp"]["policy"] != current
+
+
+# ---------------------------------------------------------------- witnesses and the view a computer saw
+def test_the_scheduled_witness_saves_its_state_before_any_cosignature_leaves(tmp_path):
+    """cosign.yml cosigns without handing in, saves the state, then hands in. If the hand-in fails after
+    the registry kept the cosignature, the saved state already covers it: no other history gets one."""
+    import sqlite3
+
+    pem = private_key_to_pem(generate_key()).decode()
+    w_text, w_vkey = witness.new_key("github.com/x/witness")
+    w = witness.load_signer(w_text)
+
+    def app_for(db):
+        s = Settings(db_url=f"sqlite:///{db}", public_url="http://testserver", dev=True, require_identity=False,
+                     registry_key_pem=pem, witness_policy=f"witness G {w_vkey}; quorum G")
+        return {"http": TestClient(create_app(s, verifier=FakeVerifier()))}
+
+    if create_app is None:
+        pytest.skip("grantstamp-server not installed")
+    real = app_for(tmp_path / "real.db")
+    branch = tmp_path / "branch.json"
+    branch.write_text("{}")
+    logs = note.Policy.parse(real["http"].get("/v1/log/policy").text).logs
+
+    def run(reg, fail_hand_in=False):
+        work = tmp_path / "work.json"
+        shutil.copy(branch, work)
+
+        def transport(request):
+            if request.method == "POST":
+                assert not fail_hand_in or request.url.path == "/v1/log/cosign"
+            r = reg["http"].request(request.method, str(request.url), content=request.content)
+            if fail_hand_in and request.method == "POST":
+                return httpx.Response(500)                          # kept by the registry, but the step fails
+            return httpx.Response(r.status_code, content=r.content, headers=dict(r.headers))
+        http = httpx.Client(transport=httpx.MockTransport(transport))
+        res = witness.cosign_once("http://testserver", logs, witness.State(work), w, submit=False, http=http)
+        shutil.copy(work, branch)                                   # "Save the state", before the hand-in
+        try:
+            witness.submit_cosigned("http://testserver", res["cosigned"], http)
+        except httpx.HTTPStatusError:
+            pass
+        return res
+
+    make_client(real, generate_key()).create_owner("A", "a@example.org", None)
+    run(real)
+    src, dst = sqlite3.connect(tmp_path / "real.db"), sqlite3.connect(tmp_path / "fork.db")
+    src.backup(dst)
+    src.close(), dst.close()
+    make_client(real, generate_key()).create_owner("B", "b@example.org", None)
+    second = run(real, fail_hand_in=True)
+    assert json.loads(branch.read_text())["testserver/log"]["size"] == second["size"]
+    fork = app_for(tmp_path / "fork.db")
+    make_client(fork, generate_key()).create_owner("Not B", "c@example.org", None)
+    with pytest.raises(ValueError):
+        run(fork)                                                    # a different history: refused
+
+
+def test_the_witness_server_refuses_a_body_without_a_sane_length(tmp_path):
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    log = note.Signer("example.com/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    w = witness.load_signer(witness.new_key("witness.example/w")[0])
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), witness.handler_for([log.verifier], witness.State(tmp_path / "s.json"), w))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for length in (b"-1", b"", b"1e9", b"999999999"):
+            s = socket.create_connection(srv.server_address)
+            s.sendall(b"POST /add-checkpoint HTTP/1.1\r\nHost: x\r\n"
+                      + (b"Content-Length: " + length + b"\r\n" if length else b"") + b"\r\n")
+            resp = s.recv(64)
+            s.close()
+            assert resp.split(b" ")[1] in (b"411", b"413"), (length, resp)
+    finally:
+        srv.shutdown()
+
+
+def test_a_change_of_witnesses_keeps_the_floor_against_rollbacks(tmp_path):
+    log = note.Signer("example.com/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    w1 = note.Signer("w1.example", note.SIG_COSIGNATURE, Ed25519PrivateKey.generate())
+    w2 = note.Signer("w2.example", note.SIG_COSIGNATURE, Ed25519PrivateKey.generate())
+    p1 = note.Policy.parse(f"log {log.verifier.vkey}\nwitness W1 {w1.verifier.vkey}\nquorum W1\n")
+    p2 = note.Policy.parse(f"log {log.verifier.vkey}\nwitness W1 {w1.verifier.vkey}\nwitness W2 {w2.verifier.vkey}\n"
+                           "group g all W1 W2\nquorum g\n")
+    data = [b'{"n":%d}' % i for i in range(20)]
+    mem = tlog.MemoryTree([tlog.leaf_hash(x) for x in data])
+
+    def folder(d, n, *ws):
+        for lv, i, wd in tlog.tile_paths(n):
+            (d / tlog.tile_path(lv, i, wd)).parent.mkdir(parents=True, exist_ok=True)
+            (d / tlog.tile_path(lv, i, wd)).write_bytes(mem.tile(lv, i, n))
+        (d / tlog.tile_path("entries", 0, n)).parent.mkdir(parents=True, exist_ok=True)
+        (d / tlog.tile_path("entries", 0, n)).write_bytes(tlog.encode_bundle(data[:n]))
+        cp = note.Checkpoint(log.name, n, mem.at(n).root())
+        import time as _t
+        (d / "checkpoint").write_text(note.sign_note(cp.text, log) + "".join(note.cosign(cp, x, int(_t.time())) for x in ws))
+    folder(tmp_path / "new", 20, w1)
+    folder(tmp_path / "old", 10, w1, w2)
+    mirror.remember(mirror.open_log(mirror.Source(str(tmp_path / "new")), p1))
+    assert mirror.last_seen("example.com/log", p2).size == 20            # still there with the new policy
+    with pytest.raises(mirror.LogError, match="behind"):
+        mirror.open_log(mirror.Source(str(tmp_path / "old")), p2, last=mirror.last_seen("example.com/log", p2))
+
+
+def test_a_genuine_payload_cannot_vouch_for_a_changed_record(registry, owner, builds, tmp_path):
+    """Payloads in a record are read for what they say. A host that keeps them but changes the record
+    around them is caught."""
+    from grantstamp import claims
+    from grantstamp.crypto import public_jwk, thumbprint
+
+    c = owner["client"]
+    sid = register(owner, builds)["id"]
+    c.attest(sid)
+    c.withdraw(sid)
+    policy = policy_of(registry)
+    dest = tmp_path / "m"
+    assert _pull(registry, dest)["problems"] == []
+    path = dest / "records" / f"{sid}.json"
+    honest = json.loads(path.read_text())
+    assert len(honest["proof"]["openings"]) == len([e for e in honest["proof"]["log"] if e["subject"] == sid])
+
+    def problems_with(change):
+        rec = json.loads(json.dumps(honest))
+        change(rec)
+        path.write_text(json.dumps(rec))
+        return _audit(dest, policy, sid)["problems"]
+
+    def active(rec):
+        rec["stamp"]["status"] = "active"
+    assert any("status" in p for p in problems_with(active))
+
+    def open_policy(rec):
+        rec["stamp"]["policy"] = {**rec["stamp"]["policy"], "uses": {u: "allow" for u in rec["stamp"]["policy"]["uses"]}}
+    assert any("policy" in p for p in problems_with(open_policy))
+
+    def swapped_attestation(rec):
+        k = generate_key()
+        jwk = public_jwk(k.public_key())
+        rec["proof"]["owner"]["keys"].append({"kid": thumbprint(jwk), "jwk": jwk})
+        rec["proof"]["claims"] = [x for x in rec["proof"]["claims"] if x["act"] != "attest"] + [
+            {"act": "attest", "jws": claims.sign(k, "attest", stamp=sid, title="Anything")}]
+    got = problems_with(swapped_attestation)
+    assert any("attestation" in p for p in got) and any("never recorded" in p for p in got)

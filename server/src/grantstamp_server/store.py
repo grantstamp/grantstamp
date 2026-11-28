@@ -45,6 +45,12 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
                 "owner.updated": "public", "owner.key_replaced": "public", "dispute.answered": "private"}
 
 
+# stamp entries whose payload is kept beside the log (log_openings). The payloads hold nothing that is
+# not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
+OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
+                          "stamp.listing"})
+
+
 def salted_digest(payload: Any, salt: str | None) -> str:
     return digest_json(payload if salt is None else {"payload": payload, "salt": salt})
 
@@ -156,6 +162,13 @@ class Store:
         info = self.key_info(kid)
         return jwk_to_public_key(info["jwk"]) if info else None
 
+    def former_keys(self, pid: str) -> list[dict[str, Any]]:
+        """Keys replaced by a recovery. Claims they signed before that still count."""
+        rows = self.db.query("SELECT kid, jwk, created, revoked FROM keys WHERE pid = ? AND revoked IS NOT NULL "
+                             "ORDER BY created", (pid,))
+        return [{"kid": r["kid"], "jwk": json.loads(r["jwk"]), "created": r["created"], "revoked": r["revoked"]}
+                for r in rows]
+
     def keys_for(self, pid: str) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT kid, jwk, created FROM keys WHERE pid = ? AND revoked IS NULL", (pid,))
         return [{"kid": r["kid"], "jwk": json.loads(r["jwk"]), "created": r["created"]} for r in rows]
@@ -177,6 +190,9 @@ class Store:
             if salt:  # kept beside the log, so the digest can be checked while the data is public, then forgotten
                 self.db.execute("INSERT INTO log_salts (seq, salt, public) VALUES (?, ?, ?)",
                                 (seq, salt, 1 if salted == "public" else 0))
+            if kind in OPENED_KINDS:
+                self.db.execute("INSERT INTO log_openings (seq, payload) VALUES (?, ?)",
+                                (seq, canonical_json(payload).decode()))
             entry["hash"] = sha256_hex(canonical_json(entry))
             self.db.execute(
                 "INSERT INTO log (seq, ts, kind, subject, digest, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -570,6 +586,24 @@ class Store:
         return self.db.one("SELECT 1 AS x FROM claims WHERE stamp_id = ? AND act IN ('register', 'attest') LIMIT 1",
                            (sid,)) is not None
 
+    def openings_for(self, seqs: list[int]) -> dict[str, Any]:
+        """seq -> the payload behind that entry, for the entries that keep one."""
+        out: dict[str, Any] = {}
+        for r in self.db.in_batches("SELECT seq, payload FROM log_openings WHERE seq IN ({IN})", sorted(seqs)):
+            out[str(r["seq"])] = json.loads(r["payload"])
+        return out
+
+    def keep_opening(self, entry: dict[str, Any], candidates: list[Any]) -> None:
+        """Before a value changes, keep the payload behind the entry that set it, if it was logged before
+        payloads were kept. Only a candidate whose digest is the logged one is kept."""
+        if self.db.one("SELECT 1 AS x FROM log_openings WHERE seq = ?", (entry["seq"],)):
+            return
+        for c in candidates:
+            if digest_json(c) == entry["digest"]:
+                self.db.execute("INSERT INTO log_openings (seq, payload) VALUES (?, ?) ON CONFLICT (seq) DO NOTHING",
+                                (entry["seq"], canonical_json(c).decode()))
+                return
+
     def log_for(self, subject: str) -> list[dict[str, Any]]:
         """Log entries about a subject; for a stamp, also the entries of cases about it."""
         cases = [r["id"] for r in self.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (subject,))]
@@ -621,6 +655,16 @@ class Store:
                            (oid, now() - self.domain_min_age)) is not None
 
     def update_policy(self, sid: str, policy: dict[str, Any]) -> None:
+        d = self.stamp(sid)
+        setters = [e for e in self.log_for(sid) if e["kind"] in ("stamp.registered", "stamp.policy")]
+        if d and setters:   # the entry that set the policy being replaced: keep what it committed to
+            e = setters[-1]
+            if e["kind"] == "stamp.policy":
+                self.keep_opening(e, [d["policy"]])
+            else:
+                base = {"owner": d["owner_id"], "title": d["title"], "bundle": d["digest"], "policy": d["policy"]}
+                self.keep_opening(e, [base] + [{**base, "claim": "sha256:" + sha256_hex(c["jws"].encode())}
+                                               for c in self.claims_for(sid) if c["act"] == "register"])
         self.db.execute("UPDATE stamps SET policy = ?, updated = ? WHERE id = ?", (json.dumps(policy), now(), sid))
         self.log_append("stamp.policy", sid, policy)
 

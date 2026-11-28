@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 SIG_ED25519 = 0x01
 SIG_COSIGNATURE = 0x04
-DASH = "—"
+DASH = "\u2014"
 MAX_SIGNATURES = 64
 _NAME_RE = re.compile(r"^[^\s+\x00-\x1f]{1,255}$")
 
@@ -46,10 +46,21 @@ def _b64(data: bytes) -> str:
 
 
 def _unb64(text: str) -> bytes:
+    """Standard base64, padded and in its one canonical spelling (signed-note requires that)."""
     try:
-        return base64.b64decode(text, validate=True)
+        raw = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("bad base64") from exc
+    if base64.b64encode(raw).decode() != text:
+        raise ValueError("base64 not in canonical form")
+    return raw
+
+
+def _decimal(text: str) -> int:
+    """An ASCII decimal with no leading zeros (other digit characters are refused)."""
+    if not text or not text.isascii() or not text.isdigit() or (len(text) > 1 and text[0] == "0"):
+        raise ValueError(f"not a decimal: {text!r}")
+    return int(text)
 
 
 @dataclass(frozen=True)
@@ -111,7 +122,7 @@ def split_note(note: str) -> tuple[str, list[tuple[str, bytes]]]:
         raise ValueError("no blank line between the text and the signatures")
     text, sig_block = note[:cut + 1], note[cut + 2:]
     sigs = []
-    for line in sig_block.splitlines():
+    for line in sig_block.split("\n")[:-1]:   # newline is the only line separator
         if not line.startswith(DASH + " "):
             raise ValueError("malformed signature line")
         parts = line[2:].split(" ")
@@ -183,17 +194,16 @@ class Checkpoint:
         origin, size, root = lines[0], lines[1], lines[2]
         if not _NAME_RE.match(origin):
             raise ValueError("bad checkpoint origin")
-        if not size.isdigit() or (len(size) > 1 and size[0] == "0"):
-            raise ValueError("bad tree size")
+        n = _decimal(size)
         raw = _unb64(root)
         if len(raw) != 32:
             raise ValueError("bad root hash")
-        return cls(origin, int(size), raw, tuple(lines[3:-1]))
+        return cls(origin, n, raw, tuple(lines[3:-1]))
 
 
 def cosignature_message(cp: Checkpoint, timestamp: int) -> bytes:
-    body = f"{cp.origin}\n{cp.size}\n{_b64(cp.root)}\n"
-    return f"cosignature/v1\ntime {timestamp}\n{body}".encode()
+    """What an Ed25519 cosignature signs: the checkpoint, extension lines included, after two header lines."""
+    return f"cosignature/v1\ntime {timestamp}\n{cp.text}".encode()
 
 
 def cosign(cp: Checkpoint, signer: Signer, timestamp: int | None = None) -> str:
@@ -249,14 +259,27 @@ class Policy:
     def parse(cls, text: str) -> "Policy":
         p = cls()
         names: set[str] = set()
+        members_used: set[str] = set()
+        raw_keys: set[bytes] = set()
         quorum_seen = False
-        for n, raw_line in enumerate(text.splitlines(), 1):
-            line = raw_line.split("#", 1)[0].strip()
-            if not line:
+        for n, raw_line in enumerate(text.split("\n"), 1):
+            line = raw_line.strip(" \t")
+            if not line or line.startswith("#"):   # comments are whole lines
                 continue
-            word, *args = line.split()
+            if any(ord(c) < 0x20 and c != "\t" for c in line):
+                raise ValueError(f"line {n}: control character")
+            word, *args = [w for w in line.replace("\t", " ").split(" ") if w]   # space and tab only
+
+            def unique_key(v: "Verifier") -> "Verifier":
+                raw = _raw(v.public)
+                if raw in raw_keys:
+                    raise ValueError(f"line {n}: the same public key appears twice")
+                raw_keys.add(raw)
+                return v
             if word == "log" and len(args) in (1, 2):
-                v = Verifier.from_vkey(args[0])
+                v = unique_key(Verifier.from_vkey(args[0]))
+                if v.sig_type != SIG_ED25519:
+                    raise ValueError(f"line {n}: a log key is an Ed25519 note key")
                 p.logs.append(v)
                 if len(args) == 2:
                     p.log_urls[v.name] = args[1]
@@ -264,6 +287,7 @@ class Policy:
                 name, v = args[0], Verifier.from_vkey(args[1])
                 if name in names or name == "none" or v.sig_type != SIG_COSIGNATURE:
                     raise ValueError(f"line {n}: bad or duplicate witness {name}")
+                unique_key(v)
                 names.add(name)
                 p.witnesses[name] = v
                 if len(args) == 3:
@@ -272,7 +296,11 @@ class Policy:
                 name, k, members = args[0], args[1], args[2:]
                 if name in names or name == "none" or any(m not in names for m in members):
                     raise ValueError(f"line {n}: bad group {name}")
-                need = len(members) if k == "all" else 1 if k == "any" else int(k) if k.isdigit() else -1
+                if len(set(members)) != len(members) or members_used & set(members):
+                    raise ValueError(f"line {n}: a name may be a group member only once in a policy")
+                members_used.update(members)
+                need = len(members) if k == "all" else 1 if k == "any" else \
+                    int(k) if (k.isascii() and k.isdigit()) else -1
                 if not 1 <= need <= len(members):
                     raise ValueError(f"line {n}: bad threshold for group {name}")
                 names.add(name)
@@ -319,15 +347,18 @@ def verify_checkpoint(note: str, policy: Policy, *, now: int | None = None,
     With max_age, only cosignatures made in the last max_age seconds count towards the quorum, which
     bounds how stale a view an untrusted mirror can show.
     """
-    text, _names = verify_note(note, policy.logs)
+    text, _sigs = split_note(note)
     cp = Checkpoint.parse(text)
-    if not any(v.name == cp.origin for v in policy.logs):
+    keys = [v for v in policy.logs if v.name == cp.origin]   # only the key named by the origin may sign it
+    if not keys:
         raise ValueError("the checkpoint origin is not one of the policy's logs")
+    verify_note(note, keys)
+    if max_age is not None and policy.quorum == "none":
+        raise ValueError("a freshness limit needs witnesses: this policy has none")
     times = verify_cosignatures(note, cp, list(policy.witnesses.values()))
-    by_name = {n: times[v.vkey] for n, v in policy.witnesses.items() if v.vkey in times}
     now = int(time.time()) if now is None else now
-    if any(t > now + 300 for t in by_name.values()):
-        raise ValueError("a cosignature is dated in the future")
+    # a cosignature dated in the future is ignored, so one bad witness cannot spoil the checkpoint for everyone
+    by_name = {n: times[v.vkey] for n, v in policy.witnesses.items() if v.vkey in times and times[v.vkey] <= now + 300}
     usable = {n for n, t in by_name.items() if max_age is None or t >= now - max_age}
     if not policy.satisfied(usable):
         raise ValueError("not enough witnesses have cosigned this checkpoint recently"

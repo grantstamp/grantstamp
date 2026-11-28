@@ -134,8 +134,69 @@ def _print_check(res: dict[str, Any]) -> None:
     print(v["guidance"])
 
 
+def cmd_check_nodes(args):
+    """Experimental: answer the check from the check map on untrusted hosts, verifying everything."""
+    try:
+        from grantstamp_server.nodecheck import MapError, check_any
+    except ImportError:
+        sys.exit("checking through hosts runs the registry's matching code: pip install grantstamp-server")
+    import httpx
+
+    from . import mirror
+    from .fingerprint import Options, fingerprint
+
+    if args.token:
+        sys.exit("licence tokens are checked by the registry only: drop --via-hosts to use them")
+    import random
+
+    registry = (args.registry or default_registry()).rstrip("/")
+    policy = _log_policy(args)
+    b = fingerprint(args.path, Options())
+    listed = []
+    if not args.host:  # the registry's published mirrors, in a random order each time, the registry last
+        try:
+            prefixes = client(args, None, required=False).descriptor().get("log", {}).get("prefixes", [])
+            listed = [x.rstrip("/") for x in prefixes if not x.rstrip("/").endswith("/log")]
+        except Exception:  # noqa: BLE001  (no list: the registry alone)
+            listed = []
+        random.shuffle(listed)
+    # each host serves its own copy of the log and the map, checked together. The registry is the last resort.
+    candidates = [(mirror.Source(h), mirror.Source(h)) for h in (args.host or listed)]
+    candidates.append((mirror.Source(registry + "/log"), mirror.Source(registry)))
+    try:
+        res = check_any(b, args.use, purpose=args.purpose, registry=registry, candidates=candidates,
+                        policy=policy, max_age=args.max_age)
+    except (MapError, mirror.LogError) as exc:
+        sys.exit(f"FAILED: {exc}")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            sys.exit("the token service is rate limiting this connection: try again in a minute, or register an agent key")
+        sys.exit(f"the token service answered {exc.response.status_code}")
+    if args.json:
+        out(res, True)
+    else:
+        v = res["verdict"]
+        print(f"decision: {v['decision']}  band: {v['band']}  stamp: {v['stamp'] or '-'}")
+        for m in res["matches"]:
+            s, o = m["stamp"], m["owner"]
+            title = s["title"] or "(unlisted stamp)"
+            print(f"  {m['band']:6} {m['decision']['action']:5} {title} {s['version'] or ''} by {o['id']}"
+                  + (" (domain verified)" if o["verified"] else ""))
+        print(f"answered by {res['host']} from check map {res['generation']}, verified against {res['log_size']} "
+              "log entries" + (f" cosigned by {', '.join(res['cosigned_by'])}" if res["cosigned_by"] else ""))
+        for why in res.get("skipped", []):
+            print(f"  skipped {why}")
+        print("not covered this way: " + ", ".join(res["not_covered"]))
+    if args.exit_code:
+        d = res["verdict"]["decision"]
+        sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
+
+
 def cmd_check(args):
     from .fingerprint import Options, fingerprint
+
+    if args.via_hosts:
+        return cmd_check_nodes(args)
 
     # run the procedures owners defined, so the registry can compare like with like
     own = () if args.no_recipes else client(args, None, required=False).recipes()
@@ -909,8 +970,17 @@ def cmd_witness_cosign(args):
         res = witness.cosign_once(args.registry_url, logs, state, signer, submit=not args.no_submit)
     except ValueError as exc:
         sys.exit(f"NOT COSIGNED: {exc}")
+    if args.save:
+        Path(args.save).write_text(res["cosigned"])
     print(f"cosigned {res['origin']} at {res['size']} entries (from {res['from']})"
           + (", handed to the registry" if res["submitted"] else ""))
+
+
+def cmd_witness_submit(args):
+    from . import witness
+
+    kept = witness.submit_cosigned(args.registry_url, Path(args.file).read_text())
+    print("the registry kept the cosignature" if kept else "the registry did not keep it (is this witness in its policy?)")
 
 
 def cmd_agent_register(args):
@@ -990,6 +1060,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip the fingerprint procedures that owners defined")
     c.add_argument("--exit-code", action="store_true", help="exit 2 on deny, 3 on ask")
     c.add_argument("--json", action="store_true")
+    c.add_argument("--via-hosts", action="store_true",
+                   help="experimental: answer from the check map on mirrors, verifying everything (needs grantstamp-server)")
+    c.add_argument("--host", action="append", help="a mirror to read the check map from (repeatable; the registry is the fallback)")
+    c.add_argument("--policy", help="log policy file (default: the pinned one)")
+    c.add_argument("--max-age", type=int, default=7200, help="with --via-hosts: oldest witnessed checkpoint accepted, in seconds")
     c.set_defaults(func=cmd_check)
 
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)
@@ -1181,6 +1256,10 @@ def build_parser() -> argparse.ArgumentParser:
     mi.set_defaults(func=cmd_mirror)
 
     wi = sub.add_parser("witness", help="run a witness that cosigns the log").add_subparsers(dest="witness_cmd", required=True)
+    ws_ = wi.add_parser("submit", help="hand a saved cosigned checkpoint to the registry")
+    ws_.add_argument("registry_url")
+    ws_.add_argument("file")
+    ws_.set_defaults(func=cmd_witness_submit)
     wk = wi.add_parser("keygen", help="make a cosigning key")
     wk.add_argument("name", help="the witness's name, for example example.org/witness")
     wk.add_argument("--out", default="witness.key")
@@ -1190,7 +1269,9 @@ def build_parser() -> argparse.ArgumentParser:
         w = wi.add_parser(name, help=helptext)
         if name == "cosign":
             w.add_argument("registry_url")
-            w.add_argument("--no-submit", action="store_true")
+            w.add_argument("--no-submit", action="store_true",
+                           help="do not hand the cosignature in (save the state elsewhere first, then: witness submit)")
+            w.add_argument("--save", help="also write the cosigned checkpoint to this file")
         else:
             w.add_argument("--host", default="127.0.0.1")
             w.add_argument("--port", type=int, default=8087)
@@ -1256,6 +1337,10 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("domain")
     x.add_argument("--note", default="manual review")
     asub.add_parser("log-key", help="print the log's verifier key from the stored registry key (compare before pinning)")
+    x = asub.add_parser("build-map", help="write and log a new generation of the check map now")
+    x.add_argument("--out", help="folder for the map files (default: GRANTSTAMP_MAP_DIR)")
+    x = asub.add_parser("rotate-map-key", help="change the token key: copies of older maps stop matching")
+    x.add_argument("--out", help="folder for the map files (default: GRANTSTAMP_MAP_DIR)")
     x = asub.add_parser("trust-agent")
     x.add_argument("agent")
     x.add_argument("--level", default="trusted", choices=["registered", "trusted", "blocked"])

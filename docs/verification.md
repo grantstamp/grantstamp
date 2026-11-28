@@ -34,9 +34,9 @@ The audit then checks four things:
 3. Every tile and entry adds up to that root.
 4. The history extends the one this computer saw last time. A copy that is behind, or that tells a different story, fails.
 
-Each stamp's record must then carry its owner's signatures and match the log. The registry itself is never asked.
+Each stamp's record must then match the log. It must list exactly the log's entries for the stamp and its owner. Its owner, title, policy, status and listing must be what the latest entries say. Every key that signed a claim must be one the log recorded for the owner. The registry itself is never asked.
 
-`--max-age 7200` also refuses a checkpoint that no witness quorum has cosigned in the last two hours. That stops a copy from showing an old view.
+`--max-age 7200` also refuses a checkpoint that no witness quorum has cosigned in the last two hours. That stops a copy from showing an old view. It needs witnesses: with a policy that has none, the audit says so instead of pretending to check.
 
 To keep a copy of your own:
 

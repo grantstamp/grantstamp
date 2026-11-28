@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from typing import Any, Iterator
 import httpx
 
 from . import note, tlog
-from .util import canonical_json, home_dir, sha256_hex
+from .util import canonical_json, digest_json, home_dir, sha256_hex
 
 GENESIS = "0" * 64
 
@@ -124,16 +125,22 @@ def _last_seen_path(origin: str) -> Path:
 
 
 def last_seen(origin: str, policy: note.Policy) -> note.Checkpoint | None:
+    """The newest checkpoint this computer accepted for the log. Only the log's signature is checked
+    again: a change to the witness policy must not erase the floor that stops rollbacks."""
     f = _last_seen_path(origin)
     if not f.is_file():
         return None
     try:
-        return note.verify_checkpoint(f.read_text(), policy).checkpoint
+        text, _ = note.split_note(f.read_text())
+        cp = note.Checkpoint.parse(text)
+        note.verify_note(f.read_text(), [v for v in policy.logs if v.name == cp.origin])
+        return cp
     except ValueError:
         return None
 
 
 def remember(opened: "OpenedLog") -> None:
+    """Keep the checkpoint as the new floor. open_log has already proven it extends the old one."""
     f = _last_seen_path(opened.checkpoint.origin)
     f.parent.mkdir(parents=True, exist_ok=True)
     old = last_seen(opened.checkpoint.origin, opened.policy)
@@ -198,10 +205,9 @@ def open_log(source: Source, policy: note.Policy, *, max_age: int | None = None,
     except ValueError as exc:
         raise LogError(f"checkpoint: {exc}") from exc
     cp = verified.checkpoint
-    tiles = tlog.TileTree(cp.size, lambda p: source.get(p))
+    tiles = tlog.TileTree(cp.size, lambda p: source.get(p), cp.root)
     try:
-        if tiles.tree().root() != cp.root:
-            raise LogError("the tiles do not add up to the signed root")
+        tiles.tree()                      # the edge must add up to the signed root
         if last is not None and last.origin == cp.origin:
             if cp.size < last.size:
                 raise LogError(f"this source shows {cp.size} entries, but {last.size} were seen before: it is behind")
@@ -257,6 +263,165 @@ def private_subject(sid: str) -> str:
     return "sha256:" + sha256_hex(sid.encode())
 
 
+STAMP_ID = re.compile(r"^stamp_[0-9a-z]{16}$")
+LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
+
+
+def _leaf(e: dict[str, Any]) -> dict[str, Any]:
+    return {k: e.get(k) for k in LEAF_FIELDS}
+
+
+def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
+    """Tie a stamp's record to the verified log, so no host can serve a stale, swapped or re-signed one.
+
+    The record must list exactly the log's entries for the stamp and for its owner. What the record
+    says now (owner, title, policy, status, listing, the owner's name and identity) must be what the
+    log's own digests commit to. Every key that signed a claim must be one the log recorded for the
+    owner. The record may carry the payload behind an entry ("openings"). A payload counts only when
+    its digest is the logged one, so a host gains nothing by making one up.
+    """
+    from .crypto import jws_decode_unverified
+
+    pub, proof = rec.get("stamp") or {}, rec.get("proof") or {}
+    if pub.get("id") != sid or (proof.get("stamp") or {}).get("id") != sid:
+        return ["the record is for another stamp"]
+    names = {sid, private_subject(sid)}
+    mine = [e for e in entries if e["subject"] in names]
+    if not mine:
+        return ["the verified log has no entry for this stamp"]
+    problems: list[str] = []
+    if [_leaf(e) for e in proof.get("log", []) if e.get("subject") in names] != [_leaf(e) for e in mine]:
+        problems.append("the record does not list exactly the log's entries for this stamp "
+                        "(a record newer than the log is retried on the next update)")
+    owner = proof.get("owner") or {}
+    owner_id = (pub.get("owner") or {}).get("id")
+    if not isinstance(owner_id, str) or owner.get("id") != owner_id:
+        return problems + ["the record names two different owners"]
+    owner_entries = [e for e in entries if e["subject"] == owner_id]
+    if [_leaf(e) for e in proof.get("owner_log", [])] != [_leaf(e) for e in owner_entries]:
+        problems.append("the record does not list exactly the log's entries for its owner")
+
+    openings = proof.get("openings") if isinstance(proof.get("openings"), dict) else {}
+
+    def opened(e: dict[str, Any], candidates: list[Any] = ()) -> Any:   # the payload behind an entry, or None
+        for c in ([openings[str(e["seq"])]] if str(e["seq"]) in openings else []) + list(candidates):
+            if digest_json(c) == e["digest"]:
+                return c
+        return None
+
+    salts = {e.get("seq"): e.get("salt") for e in proof.get("owner_log", []) if isinstance(e, dict)}
+
+    def opens_salted(e: dict[str, Any], payload: Any) -> bool:
+        s = salts.get(e["seq"])
+        return digest_json(payload if not s else {"payload": payload, "salt": s}) == e["digest"]
+
+    claims: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for c in proof.get("claims", []):
+        try:
+            h, payload = jws_decode_unverified(c["jws"])
+            claims.append((c["jws"], h, payload))
+        except (KeyError, ValueError, TypeError):
+            problems.append("a claim cannot be read")
+    by_hash = {"sha256:" + sha256_hex(j.encode()): (h, payload) for j, h, payload in claims}
+    bound: set[str] = set()          # claims the log commits to
+
+    # the registration: who owns the stamp, its title and bundle, and the owner's first claim
+    reg = [e for e in mine if e["kind"] == "stamp.registered"]
+    if len(reg) != 1:
+        return problems + ["the log does not have exactly one registration for this stamp"]
+    setters = [e for e in mine if e["kind"] in ("stamp.registered", "stamp.policy")]
+    base = {"owner": owner_id, "title": pub.get("title"), "bundle": (proof.get("stamp") or {}).get("bundle"),
+            "policy": pub.get("policy")}
+    # Payloads are read for what they say, never assumed to equal a candidate: a host may add a genuine
+    # payload of some other entry, and only its digest decides which entry it belongs to.
+    registration = opened(reg[0], [base] + [{**base, "claim": h} for h, (_hd, p) in by_hash.items()
+                                            if p.get("act") == "register"])
+    owner_tied = False
+    if registration is None:
+        # without its payload, a registration whose policy changed since cannot be recomputed. The owner
+        # is then tied by a claim the log commits to (an attestation), and the title by that claim.
+        if setters[-1]["kind"] == "stamp.registered":
+            problems.append("the owner, title or policy differs from what the log records")
+    else:
+        if registration.get("owner") != owner_id:
+            problems.append("the log records another owner for this stamp")
+        else:
+            owner_tied = True
+        if registration.get("title") != pub.get("title") or registration.get("bundle") != base["bundle"]:
+            problems.append("the title or files differ from what the log records")
+        if "claim" in registration:
+            if registration["claim"] in by_hash:
+                bound.add(registration["claim"])
+            else:
+                problems.append("the owner's registration claim is missing")
+    for e in mine:
+        if e["kind"] == "stamp.attested":
+            payload = opened(e, [{"claim": h} for h in by_hash])
+            if payload is None or payload.get("claim") not in by_hash:
+                problems.append("an attestation the log records is missing")
+            else:
+                bound.add(payload["claim"])
+        elif e["kind"] == "stamp.files":
+            claim = (opened(e) or {}).get("claim")
+            if claim in by_hash:
+                bound.add(claim)
+
+    # what the record says now must be what the latest entries say
+    if setters[-1]["kind"] == "stamp.policy":
+        if setters[-1]["digest"] != digest_json(pub.get("policy")):
+            problems.append("the policy differs from the one the log records")
+    elif registration is not None and registration.get("policy") != pub.get("policy"):
+        problems.append("the policy differs from the one the log records")
+    st = [e for e in mine if e["kind"] == "stamp.status"]
+    if st:
+        payload = opened(st[-1], [{"status": pub.get("status"), "conflict_with": c}
+                                  for c in (None, pub.get("conflict_with"))])
+        if payload is None or payload.get("status") != pub.get("status"):
+            problems.append("the status differs from the one the log records")
+    elif pub.get("status") != "active":
+        problems.append("the status differs from the one the log records")
+    li = [e for e in mine if e["kind"] == "stamp.listing"]
+    listed = (opened(li[-1], [{"listed": True}, {"listed": False}]) or {}).get("listed") if li \
+        else reg[0]["subject"] == sid
+    if listed is None or listed != bool(pub.get("listed", True)):
+        problems.append("the listing differs from what the log records")
+
+    # the owner's keys (current and replaced ones), name and identity
+    keys = {k.get("kid"): k.get("jwk") for k in owner.get("keys", []) + proof.get("former_keys", [])
+            if isinstance(k, dict)}
+    name = owner.get("name")
+    logged = {kid for kid, jwk in keys.items() if jwk is not None and any(
+        (e["kind"] == "owner.created" and opens_salted(e, {"name": name, "jwk": jwk}))
+        or (e["kind"] == "owner.key_replaced" and opens_salted(e, {"jwk": jwk})) for e in owner_entries)}
+    # a claim the log commits to proves the key that signed it (its signature is checked with the record's
+    # keys, and a key id is the key's own thumbprint). Signed by a key logged for this owner, it ties the owner.
+    signed_bound = {str(by_hash[h][0].get("kid")) for h in bound}
+    if signed_bound & {str(k) for k in logged}:
+        owner_tied = True
+    tied = {str(k) for k in logged} | signed_bound
+    for kid in sorted({str(h.get("kid")) for _j, h, _p in claims} - tied):
+        problems.append(f"key {kid[:12]} signed claims but the log never recorded it for this owner")
+    if not owner_tied:
+        problems.append("the stamp's owner cannot be tied to the log (the owner can fix this with `grantstamp attest`)")
+    name_tied = any((e["kind"] == "owner.created" and any(opens_salted(e, {"name": name, "jwk": j})
+                                                            for j in keys.values()))
+                    or (e["kind"] == "owner.updated" and (opens_salted(e, {"name": name})
+                                                          or opens_salted(e, {"name": name, "url": owner.get("url")})))
+                    for e in owner_entries)
+    if not name_tied:
+        problems.append("the owner's name differs from what the log records")
+    ident = owner.get("identity") or (pub.get("owner") or {}).get("identity")
+    if isinstance(ident, dict):
+        want = {"provider": ident.get("provider"), "level": ident.get("level")}
+        cands = [want, {**want, "name": ident.get("name")}]
+        hits = [e["seq"] for e in owner_entries if e["kind"] == "owner.identity" and any(opens_salted(e, c) for c in cands)]
+        erased = [e["seq"] for e in owner_entries if e["kind"] == "owner.identity_erased"
+                  and e["digest"] == digest_json({"provider": ident.get("provider")})]
+        if not hits or (erased and max(erased) > max(hits)):
+            problems.append("the owner's identity differs from what the log records")
+    return problems
+
+
 def summary(rec: dict[str, Any]) -> dict[str, Any]:
     s, o = rec["stamp"], rec["stamp"].get("owner") or {}
     return {"id": s["id"], "title": s.get("title"), "version": s.get("version"), "kind": s.get("kind"),
@@ -281,7 +446,8 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     copy), and only then from source, so an update fetches little more than what is new.
 
     registry: the registry's URL, to fetch records that changed. Without it, records are copied from
-    the source (another mirror). audit_record(sid, record, hash_at) returns a list of problems.
+    the source (another mirror). audit_record(sid, record, entries) returns a list of problems: use
+    record_problems, which ties each record to the verified entries.
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -312,7 +478,7 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     if mem.at(cp.size).root() != cp.root:
         raise LogError("the entries do not add up to the signed root")
     entries = [json.loads(r) for r in raw_entries]
-    hash_at = check_chain(entries)
+    check_chain(entries)                 # each entry's hash covers its fields, and names the one before
     for level, index, width in tlog.tile_paths(cp.size):
         report["tiles_written"] += _write_once(dest / tlog.tile_path(level, index, width), mem.tile(level, index, cp.size))
     for index in range((cp.size + tlog.TILE_WIDTH - 1) // tlog.TILE_WIDTH):
@@ -324,21 +490,28 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     # records of listed stamps: refresh the ones the new entries touch
     rec_dir = dest / "records"
     rec_dir.mkdir(exist_ok=True)
-    held = {p.stem: json.loads(p.read_text()) for p in rec_dir.glob("stamp_*.json")}
+    held = {p.stem: json.loads(p.read_text()) for p in rec_dir.glob("stamp_*.json") if STAMP_ID.match(p.stem)}
+    in_log = {e["subject"] for e in entries}
+    refetch: set[str] = set()
     if baseline is not None and baseline is not local:   # start from the published copy's records
         idx = baseline.maybe("records/index.json")
         for s in (json.loads(idx).get("stamps", []) if idx else []):
-            raw = baseline.maybe(f"records/{s['id']}.json")
-            if raw and s["id"] not in held:
-                rec = json.loads(raw)
-                if not (audit_record(s["id"], rec, hash_at) if audit_record else []):
-                    _write_atomic(rec_dir / f"{s['id']}.json", json.dumps(rec, sort_keys=True).encode())
-                    held[s["id"]] = rec
+            sid = s.get("id") if isinstance(s, dict) else None
+            if not isinstance(sid, str) or not STAMP_ID.match(sid) or sid not in in_log or sid in held:
+                continue                                   # only well-formed ids that the verified log names
+            raw = baseline.maybe(f"records/{sid}.json")
+            rec = json.loads(raw) if raw else None
+            if rec is not None and not (audit_record(sid, rec, entries) if audit_record else []):
+                _write_atomic(rec_dir / f"{sid}.json", json.dumps(rec, sort_keys=True).encode())
+                held[sid] = rec
+            else:
+                refetch.add(sid)                           # stale or wrong in the copy: fetch it again
     fresh = entries[(before.size if before else 0):]
     changed = {e["subject"] for e in fresh}
     wanted = {sid for sid, r in held.items()
               if sid in changed or private_subject(sid) in changed or (r["stamp"].get("owner") or {}).get("id") in changed}
     wanted |= {s for s in changed if s.startswith("stamp_")}   # new or newly listed; unlisted ones are skipped below
+    wanted = {s for s in wanted | refetch if STAMP_ID.match(s)}
     for sid in sorted(wanted):
         rec = _fetch_record(source, registry, sid)
         if rec is None or rec["stamp"].get("listed") is False:
@@ -347,9 +520,13 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
                 report["records_removed"] += 1
             held.pop(sid, None)
             continue
-        problems = audit_record(sid, rec, hash_at) if audit_record else []
+        problems = audit_record(sid, rec, entries) if audit_record else []
         if problems:
-            report["problems"].append(f"{sid}: " + "; ".join(problems))
+            report["problems"].append(f"{sid}: " + ". ".join(problems))
+            if (rec_dir / f"{sid}.json").exists():          # no copy is better than a stale one
+                (rec_dir / f"{sid}.json").unlink()
+                report["records_removed"] += 1
+            held.pop(sid, None)
             continue
         _write_atomic(rec_dir / f"{sid}.json", json.dumps(rec, sort_keys=True).encode())
         held[sid] = rec
@@ -358,6 +535,16 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     index_doc = {"origin": cp.origin, "size": cp.size, "updated": int(time.time()),
                  "stamps": sorted((summary(r) for r in held.values()), key=lambda x: -(x["created"] or 0))}
     _write_atomic(rec_dir / "index.json", json.dumps(index_doc, sort_keys=True).encode())
+    if any(e["kind"] == "map.generation" for e in entries):   # the check map: every mirror can serve checks
+        from .checkmap import copy_generation, open_map
+
+        roots = [w[:-4] if w.endswith("/log") else w for w in source.where]
+        try:
+            view = open_map(opened, Source(*roots, *also, str(dest), http=source.http))
+            report["map_files_written"] = copy_generation(view, dest)
+            report["map_generation"] = view.generation
+        except (LogError, FileNotFoundError, httpx.HTTPError) as exc:
+            report["problems"].append(f"check map not copied: {exc}")
     _write_atomic(dest / "policy", policy.text().encode())
     _write_atomic(dest / "checkpoint", opened.note.encode())   # last, so it never names tiles not yet written
     return report
@@ -405,6 +592,8 @@ def audit(source: Source, policy: note.Policy, stamps: list[str] | tuple[str, ..
     }
     checker = Client("https://mirror.invalid", http=source.http)   # never contacted: records come from the mirror
     for sid in stamps:
+        if not STAMP_ID.match(sid):
+            raise LogError(f"not a stamp id: {sid!r}")
         raw = source.maybe(f"records/{sid}.json")
         if raw is None:
             report["stamps"].append({"stamp": sid, "title": None, "status": None, "owner": None, "owner_signed": False,
@@ -412,17 +601,31 @@ def audit(source: Source, policy: note.Policy, stamps: list[str] | tuple[str, ..
                                      "problems": ["this mirror has no record of the stamp (unlisted, or not copied yet)"]})
             continue
         rec = json.loads(raw)
-        report["stamps"].append(checker._audit_stamp(sid, hash_at, dns_lookup, check_dns,
-                                                      proof=rec["proof"], pub=rec["stamp"]))
+        tied = tie_problems(sid, rec, entries)
+        try:
+            res = checker._audit_stamp(sid, hash_at, dns_lookup, check_dns, proof=rec["proof"], pub=rec["stamp"])
+        except (KeyError, TypeError, ValueError) as exc:
+            res = {"stamp": sid, "title": None, "status": None, "owner": None, "owner_signed": False, "claims": 0,
+                   "domains": [], "notes": [], "problems": [f"the record cannot be read: {exc}"]}
+        res["problems"] = tied + res["problems"]
+        report["stamps"].append(res)
     report["ok"] = not any(s["problems"] for s in report["stamps"])
     if use_last_seen:
         remember(opened)
     return report
 
 
-def record_problems(sid: str, rec: dict[str, Any], hash_at: dict[int, str]) -> list[str]:
-    """The checks a mirror runs on a record before copying it."""
+def record_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
+    """The checks a mirror runs on a record before copying it: tied to the verified log, and signed."""
     from .client import Client
 
-    res = Client("https://mirror.invalid")._audit_stamp(sid, hash_at, None, False, proof=rec["proof"], pub=rec["stamp"])
+    tied = tie_problems(sid, rec, entries)
+    if tied:
+        return tied
+    hash_at = {e["seq"]: e["hash"] for e in entries}
+    try:
+        res = Client("https://mirror.invalid")._audit_stamp(sid, hash_at, None, False,
+                                                            proof=rec["proof"], pub=rec["stamp"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return [f"the record cannot be read: {exc}"]
     return res["problems"]

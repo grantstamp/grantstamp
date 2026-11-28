@@ -18,18 +18,21 @@ Keys use the Go and C2SP private key text: PRIVATE+KEY+<name>+<key id>+<base64(t
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import json
 import os
+import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
 from . import note, tlog
-from .mirror import Source, _write_atomic
+from .mirror import Source
 
 
 # ---------------------------------------------------------------- keys
@@ -60,11 +63,25 @@ def load_signer(text: str) -> note.Signer:
 
 # ---------------------------------------------------------------- state
 class State:
-    """origin -> newest cosigned (size, root), kept in a JSON file. Updated under a lock, written atomically."""
+    """origin -> newest cosigned (size, root), kept in a JSON file.
+
+    Check-and-update happens under a lock held across threads and processes (a lock file), and the
+    new state reaches the disk (fsync) before any cosignature is made or handed out.
+    """
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.lock = threading.Lock()
+        self._thread_lock = threading.Lock()
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator["State"]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._thread_lock, open(str(self.path) + ".lock", "a+") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                yield self
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
 
     def read(self) -> dict[str, dict[str, Any]]:
         return json.loads(self.path.read_text()) if self.path.is_file() else {}
@@ -76,7 +93,23 @@ class State:
     def put(self, origin: str, size: int, root: bytes) -> None:
         doc = self.read()
         doc[origin] = {"size": size, "root": base64.b64encode(root).decode()}   # changes only when the log grows
-        _write_atomic(self.path, json.dumps(doc, sort_keys=True, indent=1).encode())
+        data = json.dumps(doc, sort_keys=True, indent=1).encode()
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+            dfd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
 
 # ---------------------------------------------------------------- add-checkpoint (c2sp.org/tlog-witness)
@@ -88,10 +121,7 @@ def add_checkpoint(body: str, logs: list[note.Verifier], state: State, signer: n
         head, _, rest = body.partition("\n")
         if not head.startswith("old "):
             return 400, plain, "the first line must be: old <size>\n"
-        old_text = head[4:]
-        if not old_text.isdigit() or (len(old_text) > 1 and old_text[0] == "0"):
-            return 400, plain, "bad old size\n"
-        old = int(old_text)
+        old = note._decimal(head[4:])
         proof: list[bytes] = []
         while True:
             line, _, rest = rest.partition("\n")
@@ -99,7 +129,7 @@ def add_checkpoint(body: str, logs: list[note.Verifier], state: State, signer: n
                 break
             if len(proof) >= 63:
                 return 400, plain, "too many proof lines\n"
-            proof.append(base64.b64decode(line, validate=True))
+            proof.append(note._unb64(line))
         checkpoint_note = rest
         text, _sigs = note.split_note(checkpoint_note)
         cp = note.Checkpoint.parse(text)
@@ -114,7 +144,7 @@ def add_checkpoint(body: str, logs: list[note.Verifier], state: State, signer: n
         return 403, plain, "the checkpoint is not signed by the log\n"
     if old > cp.size:
         return 400, plain, "old size is larger than the checkpoint\n"
-    with state.lock:
+    with state.locked():
         have_size, have_root = state.get(cp.origin)
         if old != have_size:
             return 409, "text/x.tlog.size", f"{have_size}\n"
@@ -127,20 +157,32 @@ def add_checkpoint(body: str, logs: list[note.Verifier], state: State, signer: n
         if not tlog.verify_consistency(old, cp.size, have_root, cp.root, proof):
             return 422, plain, "the consistency proof does not verify\n"
         state.put(cp.origin, cp.size, cp.root)
-    return 200, plain, note.cosign(cp, signer, now)
+        line = note.cosign(cp, signer, now)       # made inside the lock, after the state is on disk
+    return 200, plain, line
 
 
 def serve(host: str, port: int, logs: list[note.Verifier], state: State, signer: note.Signer) -> None:
     """Run a witness over HTTP until stopped."""
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import ThreadingHTTPServer
+
+    ThreadingHTTPServer((host, port), handler_for(logs, state, signer)).serve_forever()
+
+
+def handler_for(logs: list[note.Verifier], state: State, signer: note.Signer) -> type:
+    """The HTTP request handler of a witness (c2sp.org/tlog-witness add-checkpoint)."""
+    from http.server import BaseHTTPRequestHandler
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
             if self.path.rstrip("/").split("/")[-1] != "add-checkpoint":
                 self.send_error(404)
                 return
-            n = int(self.headers.get("content-length") or 0)
-            if n > 64 * 1024:
+            try:
+                n = int(self.headers.get("content-length") or "")
+            except ValueError:
+                self.send_error(411)
+                return
+            if not 0 <= n <= 64 * 1024:
                 self.send_error(413)
                 return
             status, ctype, text = add_checkpoint(self.rfile.read(n).decode("utf-8", "replace"), logs, state, signer)
@@ -154,41 +196,52 @@ def serve(host: str, port: int, logs: list[note.Verifier], state: State, signer:
         def log_message(self, fmt, *args):  # one line per request on stderr
             print(f"{self.address_string()} {fmt % args}", flush=True)
 
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    return Handler
 
 
 # ---------------------------------------------------------------- one pass, for a scheduled job
 def cosign_once(registry: str, logs: list[note.Verifier], state: State, signer: note.Signer, *,
                 submit: bool = True, http: httpx.Client | None = None) -> dict[str, Any]:
-    """Fetch the registry's newest checkpoint, check it extends the last one cosigned, cosign it, and
-    (with submit) hand the cosignature to the registry. Raises ValueError on anything suspicious."""
+    """Fetch the registry's newest checkpoint, check it extends the last one cosigned, save the new
+    state, then cosign. With submit, hand the cosignature to the registry. A scheduled job whose state
+    lives somewhere else (a git branch) must not submit here: it saves the state first, then calls
+    submit(). Raises ValueError on anything suspicious."""
     base = registry.rstrip("/")
     h = http or httpx.Client(timeout=60, follow_redirects=True)
     r = h.get(base + "/v1/log/checkpoint/latest")
     r.raise_for_status()
     signed = r.text
-    text, _ = note.verify_note(signed, logs)
+    text, _ = note.split_note(signed)
     cp = note.Checkpoint.parse(text)
-    with state.lock:
+    keys = [v for v in logs if v.name == cp.origin]
+    if not keys:
+        raise ValueError(f"this witness does not witness {cp.origin}")
+    note.verify_note(signed, keys)
+    with state.locked():
         old, old_root = state.get(cp.origin)
         if cp.size < old:
             raise ValueError(f"the log shows {cp.size} entries, fewer than the {old} cosigned before")
         src = Source(base + "/log", http=h)
-        tiles = tlog.TileTree(cp.size, src.get).tree()
-        if tiles.root() != cp.root:
-            raise ValueError("the log's tiles do not add up to its signed root")
+        tiles = tlog.TileTree(cp.size, src.get, cp.root).tree()   # raises unless the tiles add up to the root
         proof = tiles.consistency_proof(old)
         if not tlog.verify_consistency(old, cp.size, old_root, cp.root, proof):
             raise ValueError("the log rewrote history since the last cosignature: NOT cosigning")
         state.put(cp.origin, cp.size, cp.root)
-    line = note.cosign(cp, signer)
-    out: dict[str, Any] = {"origin": cp.origin, "size": cp.size, "from": old, "submitted": False}
+        line = note.cosign(cp, signer)
+    out: dict[str, Any] = {"origin": cp.origin, "size": cp.size, "from": old, "submitted": False,
+                           "cosigned": signed + line}
     if submit:
-        s = h.post(base + "/v1/log/cosign", content=(signed + line).encode())
-        s.raise_for_status()
-        out["submitted"] = s.json().get("stored", 0) > 0
+        out["submitted"] = submit_cosigned(base, signed + line, h)
     out["cosignature"] = line
     return out
+
+
+def submit_cosigned(registry: str, cosigned: str, http: httpx.Client | None = None) -> bool:
+    """Hand a cosigned checkpoint to the registry. True when it kept the cosignature."""
+    h = http or httpx.Client(timeout=60, follow_redirects=True)
+    s = h.post(registry.rstrip("/") + "/v1/log/cosign", content=cosigned.encode())
+    s.raise_for_status()
+    return s.json().get("stored", 0) > 0
 
 
 def env_key() -> str | None:

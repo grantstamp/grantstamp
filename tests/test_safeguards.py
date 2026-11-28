@@ -289,14 +289,15 @@ def test_the_operator_can_correct_an_owner_and_suspends_only_real_ones(registry,
     out = admin.edit_owner(store, owner["id"], name="Starfall Studio Ltd", url="https://starfall.example/about",
                            contact="private@starfall.example")
     assert out["name"] == "Starfall Studio Ltd" and store.owner(owner["id"])["contact"] == "private@starfall.example"
-    entry = [e for e in make_client(registry).log() if e["kind"] == "owner.updated"][-1]
+    name_e, url_e = [e for e in make_client(registry).log() if e["kind"] == "owner.updated"][-2:]
     from grantstamp.util import digest_json
 
     from grantstamp_server.store import salted_digest
 
-    assert entry["digest"] == salted_digest({"name": "Starfall Studio Ltd", "url": "https://starfall.example/about"},
-                                            entry["salt"])
-    assert entry["digest"] != digest_json({"name": "Starfall Studio Ltd", "url": "https://starfall.example/about"})
+    # one salted entry per field (the contact is private and never logged), so each can be checked alone
+    assert name_e["digest"] == salted_digest({"name": "Starfall Studio Ltd"}, name_e["salt"])
+    assert url_e["digest"] == salted_digest({"url": "https://starfall.example/about"}, url_e["salt"])
+    assert name_e["digest"] != digest_json({"name": "Starfall Studio Ltd"})
     for bad in ({"name": "Domain verified: starfall.example"}, {"url": "http://starfall.example"}, {}):
         with pytest.raises(SystemExit):
             admin.edit_owner(store, owner["id"], **bad)

@@ -85,7 +85,7 @@ def test_proofs_from_tiles_equal_proofs_from_memory():
         ls = leaves(n)
         mem = tlog.MemoryTree(ls)
         store = {tlog.tile_path(lv, i, w): mem.tile(lv, i, n) for lv, i, w in tlog.tile_paths(n)}
-        tiles = tlog.TileTree(n, store.__getitem__).tree()
+        tiles = tlog.TileTree(n, store.__getitem__, mem.at(n).root()).tree()
         assert tiles.root() == mem.at(n).root() == reference_root(ls) if n < 2000 else tiles.root() == mem.at(n).root()
         for m in {0, n - 1, rng.randrange(n)}:
             assert tiles.inclusion_proof(m) == mem.at(n).inclusion_proof(m)
@@ -100,7 +100,27 @@ def test_a_tile_of_the_wrong_length_is_refused():
     store = {tlog.tile_path(lv, i, w): mem.tile(lv, i, 300) for lv, i, w in tlog.tile_paths(300)}
     store["tile/0/001.p/44"] = store["tile/0/001.p/44"][:-32]
     with pytest.raises(ValueError):
-        tlog.TileTree(300, store.__getitem__).tree().root()
+        tlog.TileTree(300, store.__getitem__, mem.at(300).root()).tree().root()
+
+
+def test_a_full_tile_rewritten_with_its_bundle_is_caught_by_its_parent():
+    """The root only covers the edge. A full tile must match its parent, up to the edge."""
+    for n in (256, 300, 513, 70000):
+        ls = leaves(n)
+        mem = tlog.MemoryTree(ls)
+        root = mem.at(n).root()
+        store = {tlog.tile_path(lv, i, w): mem.tile(lv, i, n) for lv, i, w in tlog.tile_paths(n)}
+        forged = tlog.MemoryTree([tlog.leaf_hash(b"forged %d" % i) for i in range(256)])
+        store["tile/0/000"] = forged.tile(0, 0, 256)           # a consistent rewrite of the first full tile
+        tiles = tlog.TileTree(n, store.__getitem__, root)
+        tiles.tree()                                            # the edge still adds up
+        with pytest.raises(ValueError, match="parent"):
+            tiles.subtree(0, 5)
+        with pytest.raises(ValueError):
+            tlog.TileTree(n, store.__getitem__, bytes(32)).tree()
+    with pytest.raises(ValueError):
+        tlog.TileTree(0, {}.__getitem__, bytes(32)).tree()
+    assert tlog.TileTree(0, {}.__getitem__, tlog.EMPTY_ROOT).tree().size == 0
 
 
 def test_entry_bundles():
@@ -176,8 +196,21 @@ def test_checkpoints_need_the_log_signature_and_a_fresh_quorum_of_witnesses():
     other = note.Checkpoint("registry.example/log", 43, bytes(range(32)))
     with pytest.raises(ValueError):
         note.verify_checkpoint(one + note.cosign(other, ws[1], 1500), policy, now=2000)
-    with pytest.raises(ValueError, match="future"):
+    # a cosignature dated in the future is ignored: it neither counts nor spoils the others
+    with pytest.raises(ValueError, match="enough witnesses"):
         note.verify_checkpoint(one + note.cosign(cp, ws[1], 9999), policy, now=2000)
+    assert note.verify_checkpoint(two + note.cosign(cp, ws[1], 9999), policy, now=2100).cosigned == {"W0": 1000, "W2": 2000}
+    # freshness cannot be asked of a policy without witnesses
+    p0 = note.Policy.parse(f"log {log.verifier.vkey}\nquorum none\n")
+    assert note.verify_checkpoint(signed, p0).checkpoint == cp
+    with pytest.raises(ValueError, match="needs witnesses"):
+        note.verify_checkpoint(signed, p0, max_age=60)
+    # cosignatures cover extension lines
+    ext = note.Checkpoint("registry.example/log", 42, bytes(range(32)), ("extra line",))
+    line = note.cosign(ext, ws[0], 1000)
+    assert note.verify_cosignatures(note.sign_note(ext.text, log) + line, ext, [ws[0].verifier])
+    with pytest.raises(ValueError):
+        note.verify_cosignatures(note.sign_note(cp.text, log) + line, cp, [ws[0].verifier])
     # a log key whose name is not the origin is not accepted
     stranger = note.Signer("someone.else/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
     p2 = note.Policy.parse(f"log {stranger.verifier.vkey}\nquorum none\n")
@@ -192,5 +225,39 @@ def test_policy_groups_nest():
     p = note.Policy.parse(text)
     assert p.satisfied({"W1", "W2", "W3"}) and not p.satisfied({"W0", "W1", "W2"})
     for bad in ("quorum nobody\n", "witness W0 " + log.verifier.vkey + "\nquorum W0\n", "group g 3 W0\nquorum g\n"):
+        with pytest.raises(ValueError):
+            note.Policy.parse(bad)
+    base = "".join(f"witness W{i} {w.verifier.vkey}\n" for i, w in enumerate(ws))
+    for bad in ("group g 2 W0 W0\nquorum g\n",                              # one witness counted twice
+                "group a any W0 W1\ngroup b any W0 W2\ngroup c all a b\nquorum c\n",   # a member in two groups
+                f"witness X {note.Verifier('other.example', note.SIG_COSIGNATURE, ws[0].key.public_key()).vkey}\n"
+                "quorum W0\n"):                                             # the same key under another name
+        with pytest.raises(ValueError):
+            note.Policy.parse(base + bad)
+    # only the key named by the checkpoint's origin may sign it
+    other = note.Signer("other.example/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    two_logs = note.Policy.parse(f"log {log.verifier.vkey}\nlog {other.verifier.vkey}\nquorum none\n")
+    cp = note.Checkpoint("registry.example/log", 1, bytes(32))
+    with pytest.raises(ValueError):
+        note.verify_checkpoint(note.sign_note(cp.text, other), two_logs)
+    for bad in ("registry.example/log\n\u0661\nAAAA\n", "registry.example/log\n01\n" + "A" * 43 + "=\n"):
+        with pytest.raises(ValueError):
+            note.Checkpoint.parse(bad)
+
+
+def test_only_the_one_canonical_spelling_of_anything_is_accepted():
+    for bad in ("tile/١/000", "tile/0/000.p/٥", "tile/0/x١٢/000", "tile/01/000"):
+        with pytest.raises(ValueError):
+            tlog.parse_tile_path(bad)
+    assert note._unb64("AA==") == b"\x00"
+    for bad in ("AB==", "AA", "A A=", "AA==\n"):
+        with pytest.raises(ValueError):
+            note._unb64(bad)
+    log = note.Signer("registry.example/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    ok = f"log {log.verifier.vkey}\n  # a comment line\n\tquorum none\n"
+    assert note.Policy.parse(ok).quorum == "none"
+    for bad in (f"log {log.verifier.vkey} # not a comment here\nquorum none\n",
+                f"log {log.verifier.vkey}\nquorum none\n",               # only space and tab separate words
+                f"log {log.verifier.vkey}\r\nquorum none\n"):
         with pytest.raises(ValueError):
             note.Policy.parse(bad)
