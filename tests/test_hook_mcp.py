@@ -55,10 +55,65 @@ def test_mcp_tools(registry, owner, builds, monkeypatch):
     monkeypatch.setattr(mcp_server, "_client", lambda: make_client(registry))
     res = mcp_server.check_ownership(str(builds["clang_O3"] if "clang_O3" in builds else builds["debug_O0"]),
                                      intended_use="port")
-    assert res["decision"] == "deny" and res["owner"]["name"] == "Starfall Studio"
+    assert res["decision"] == "deny" and res["owner_written"]["owner_name"] == "Starfall Studio"
+    assert res["stamp"]["page"].endswith(res["stamp"]["id"]) and "Starfall" not in res["guidance"]
+    assert res["accountability"]["level"] is None and res["matches"][0]["decision"] == "deny"
     assert mcp_server.check_ownership("/nonexistent/file")["error"]
     s = mcp_server.fingerprint_summary(str(builds["release"]))
     assert s["files"] == 1 and s["features"]["strings"] > 10
     tools = asyncio.run(mcp_server.server.list_tools())
     names = {t.name for t in tools}
     assert {"check_ownership", "fingerprint_summary", "get_stamp", "verify_license_token"} <= names
+
+
+def test_hook_follows_shell_chains_folders_and_scripts(tmp_path):
+    build = tmp_path / "build"
+    (build / "sub").mkdir(parents=True)
+    exe = build / "game.exe"
+    exe.write_bytes(b"MZ" + os.urandom(4000))
+    pak = build / "sub" / "data.pak"
+    pak.write_bytes(os.urandom(4000))
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "patch.py").write_text("import pefile\nopen('../build/game.exe', 'rb')\n")
+
+    def plan(cmd):
+        ev = {"tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": cmd}}
+        return [(p, use) for p, use, _m in hook.plan(ev)]
+
+    assert plan("cd build && xxd game.exe | head") == [(exe, "decompile")]
+    assert plan("cat < build/game.exe > /tmp/copy") == [(exe, "analyze")]
+    assert plan("r2 -A build/*.exe") == [(exe, "decompile")]
+    assert plan("binwalk build") == [(exe, "decompile"), (pak, "decompile")]
+    assert plan("timeout 30 python3 tools/patch.py") == [(exe, "decompile")]   # pefile: reads the binary's code
+    assert plan("FOO=1 sudo strings --encoding=l build/game.exe") == [(exe, "decompile")]
+    assert plan('echo "unterminated') == []
+
+
+def test_hook_checks_text_files_by_exact_copy_first(registry, owner, tmp_path, monkeypatch):
+    import grantstamp.client as client_mod
+
+    story = tmp_path / "story.txt"
+    story.write_text("On night one the courier crossed the river. " * 40)
+    other = tmp_path / "other.txt"
+    other.write_text("Gardening tips for July. " * 60)
+    marked = tmp_path / "level.lua"
+    marked.write_text("-- " + "x" * 600 + "\n-- GRANTSTAMP:1:stamp_0000000000000000\n")
+    owner["client"].register(fingerprint(story), title="Story", policy={"preset": "standard"})
+    real = client_mod.Client
+    monkeypatch.setattr(client_mod, "Client",
+                        lambda base, key=None, timeout=8, **kw: real("http://testserver", key, http=registry["http"]))
+    full = []
+    real_check = hook.check_target
+    monkeypatch.setattr(hook, "check_target", lambda p, use: full.append(p) or real_check(p, use))
+
+    def read(p):
+        return hook.decide({"tool_name": "Read", "cwd": str(tmp_path), "tool_input": {"file_path": str(p)}})
+
+    assert read(other) is None and full == []                                  # an unregistered text file: no check
+    assert read(story) is None and full == [story]                             # analyze is allowed, but it was checked
+    out = hook.decide({"tool_name": "Edit", "cwd": str(tmp_path), "tool_input": {"file_path": str(story)}})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert [m for _p, _u, m in hook.plan({"tool_name": "Read", "cwd": str(tmp_path),
+                                          "tool_input": {"file_path": str(marked)}})] == ["full"]
+    monkeypatch.setenv("GRANTSTAMP_HOOK_TEXT", "0")
+    assert hook.plan({"tool_name": "Read", "cwd": str(tmp_path), "tool_input": {"file_path": str(other)}}) == []

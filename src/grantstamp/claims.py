@@ -13,7 +13,7 @@ names the action (``act``) and the facts it covers:
 ==========  =================================================================
 ``act``     payload fields
 ==========  =================================================================
-register    title, version, policy, files, n, listed
+register    title, version, policy, files, n, listed, exclusive
 files       stamp, files, n
 policy      stamp, policy
 listing     stamp, listed

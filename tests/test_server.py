@@ -78,18 +78,16 @@ def test_owner_checking_own_content_is_allowed(registry, owner, builds):
     assert "evidence" in res["matches"][0]
 
 
-def test_conflicting_claim_is_flagged(registry, owner, builds):
+def test_conflicting_claim_is_rejected_at_the_door(registry, owner, builds):
     register_game(owner, builds)
     squatter = make_client(registry, generate_key())
     squatter.create_owner("Totally Real Studio")
-    res = squatter.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="My Game")
-    assert res["conflicts"] and res["stamp"]["status"] == "conflict"
-    alerts = owner["client"].alerts()["alerts"]
-    assert any(a["kind"] == "conflict" for a in alerts)
-    # the verified, earlier owner still comes first
+    with pytest.raises(RegistryError) as e:
+        squatter.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="My Game")
+    assert e.value.status == 409 and e.value.detail["existing"][0]["owner"]["name"] == "Starfall Studio"
+    assert registry["http"].get("/v1/stats").json()["stamps"] == 1          # nothing conflicting was stored
     top = make_client(registry).check(fingerprint(builds["release"]), use="port")["matches"][0]
     assert top["owner"]["name"] == "Starfall Studio"
-
 
 def test_alerts_and_probing(registry, owner, builds):
     sid = register_game(owner, builds)["stamp"]["id"]
@@ -190,7 +188,7 @@ def test_disputes_and_stamp_page(registry, owner, builds):
     res = anon.dispute(sid, "Someone", "someone@example.com", "I think this is mine", ["https://example.com/proof"])
     assert res["status"] == "open"
     page = registry["http"].get(f"/s/{sid}")
-    assert page.status_code == 200 and "Starfall Courier" in page.text and "Verified owner" in page.text
+    assert page.status_code == 200 and "Starfall Courier" in page.text and "Domain verified" in page.text
     assert registry["http"].get("/s/notanid").status_code == 404
     assert any(a["kind"] == "dispute" for a in owner["client"].alerts()["alerts"])
 

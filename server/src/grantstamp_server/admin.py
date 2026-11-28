@@ -37,6 +37,34 @@ def trust_agent(store: Store, agent_id: str, trust: str = "trusted") -> dict[str
     return store.agent(agent_id) or {}
 
 
+def approve_recovery(store: Store, recovery_id: str, note: str, *, days: int | None = None) -> dict[str, Any]:
+    """After checking by hand that the person asking is the owner: let the new key take over the account.
+    It takes effect after the waiting period (GRANTSTAMP_RECOVERY_DAYS, or ``days``; 0 = at the next sweep)."""
+    import os
+
+    rec = store.recovery(recovery_id)
+    if not rec:
+        raise SystemExit(f"no such recovery {recovery_id}")
+    if rec["status"] != "pending":
+        raise SystemExit(f"recovery {recovery_id} is {rec['status']}")
+    if not note.strip():
+        raise SystemExit("say what you checked: --note \"...\"")
+    wait = days if days is not None else int(os.environ.get("GRANTSTAMP_RECOVERY_DAYS") or 7)
+    out = store.approve_recovery(recovery_id, "operator", max(0, wait), note.strip())
+    return {k: v for k, v in out.items() if k != "jwk"}
+
+
+def set_agent_limit(store: Store, agent_id: str, per_minute: int) -> dict[str, Any]:
+    """Give one agent (an AI provider, say) its own rate limit, in requests a minute. 0 returns it to its class's.
+    Running servers pick the change up within a minute."""
+    if not store.agent(agent_id):
+        raise SystemExit(f"no such agent {agent_id}")
+    if per_minute < 0 or per_minute > 1_000_000:
+        raise SystemExit("the limit must be between 0 and 1,000,000 requests a minute")
+    store.set_agent_limit(agent_id, per_minute)
+    return store.agent(agent_id) or {}
+
+
 def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]:
     if status not in ("active", "conflict", "suspended", "withdrawn"):
         raise SystemExit("status must be active, conflict, suspended or withdrawn")
@@ -58,22 +86,185 @@ def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:
     return store.stamp_public(stamp_id) or {}
 
 
+def verify_identity(store: Store, owner_id: str, name: str, profile_url: str | None = None,
+                    note: str = "reviewed by the operator") -> dict[str, Any]:
+    """Record an identity the operator checked by hand, for owners who cannot verify through a provider."""
+    if not store.owner(owner_id):
+        raise SystemExit(f"no such owner {owner_id}")
+    store.set_identity(owner_id, "operator", owner_id, name, profile_url, ["IDENTITY"], note)
+    return store.owner_public(owner_id) or {}
+
+
+def case_policy_url() -> str:
+    """The registry's case policy: GRANTSTAMP_CASE_POLICY_URL, or the page its own site serves."""
+    import os
+
+    own = os.environ.get("GRANTSTAMP_CASE_POLICY_URL")
+    base = (os.environ.get("GRANTSTAMP_PUBLIC_URL") or "https://registry.grantstamp.io").rstrip("/")
+    return own or f"{base}/docs/latest/case-policy.html"
+
+
+def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "") -> dict[str, Any]:
+    """After judging that a case has merit: formally ask the stamp's owner to answer within ``days``.
+
+    ``sent_to`` is where you sent (or will now send) the notice. It is required: a notice the owner was
+    never sent must not be able to suspend their stamp. The result includes an email ready to send."""
+    from grantstamp.util import iso
+
+    d = store.dispute(dispute_id)
+    if not d:
+        raise SystemExit(f"no such case {dispute_id}")
+    if d["status"] not in ("open", "answered"):
+        raise SystemExit(f"case is {d['status']}; only open or answered cases can be noticed")
+    if not sent_to.strip():
+        raise SystemExit("say where you send the notice: --sent-to <the owner's address>")
+    stamp = store.stamp(d["stamp_id"]) or {}
+    d = store.issue_notice(dispute_id, days, sent_to.strip())
+    store.create_alert(stamp["owner_id"], d["stamp_id"], "notice",
+                       {"case": dispute_id, "respond_by": d["respond_by"],
+                        "read": f"grantstamp case {dispute_id}",
+                        "answer": f"grantstamp respond {dispute_id} --statement \"...\" --evidence <link>"})
+    owner = store.owner(stamp["owner_id"]) or {}
+    due = (iso(d["respond_by"]) or "")[:10]
+    email = (f"Subject: Notice about your Grantstamp stamp {d['stamp_id']} (case {dispute_id})\n\n"
+             f"The registry has received a case about your stamp \"{stamp.get('title')}\" ({d['stamp_id']}) and judged "
+             f"that it needs your answer.\n\nRead the claim with:   grantstamp case {dispute_id}\n"
+             f"Answer it with:       grantstamp respond {dispute_id} --statement \"...\" --evidence <link>\n\n"
+             f"Please answer by {due} (UTC). If there is no answer by then, the stamp is suspended. If you answer, "
+             "a person reads both sides: the stamp is suspended only if the claimant has shown proof and you have "
+             f"not. Until then your stamp shows \"Under review\".\n\nCase policy: {case_policy_url()}\n")
+    return {"case": dispute_id, "stamp": d["stamp_id"], "respond_by": d["respond_by"], "sent_to": sent_to.strip(),
+            "owner_contacts": {"public_contact": owner.get("public_contact"), "contact": owner.get("contact")},
+            "email": email}
+
+
 def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]:
+    """A suspended owner cannot register or change stamps, and their stamps leave search. Their stamps keep
+    matching until each is suspended with `stamp-status`."""
     if status not in ("active", "suspended"):
         raise SystemExit("status must be active or suspended")
+    if not store.owner(owner_id):
+        raise SystemExit(f"no such owner {owner_id}")
     store.db.execute("UPDATE owners SET status = ? WHERE id = ?", (status, owner_id))
     store.log_append("owner.status", owner_id, {"status": status})
     return store.owner_public(owner_id) or {}
 
 
-def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str) -> dict[str, Any]:
+def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str, *,
+                    without_notice: bool = False, reopen: bool = False) -> dict[str, Any]:
+    """Decide a case. Upholding suspends the stamp; it needs an answered or lapsed notice first, unless
+    ``without_notice`` (for example when the owner agrees). A decided case changes only with ``reopen``."""
     if status not in ("upheld", "rejected", "withdrawn"):
         raise SystemExit("status must be upheld, rejected or withdrawn")
-    if not store.dispute(dispute_id):
-        raise SystemExit(f"no such dispute {dispute_id}")
-    store.resolve_dispute(dispute_id, status, resolution)
+    d = store.dispute(dispute_id) or {}
+    if not d:
+        raise SystemExit(f"no such case {dispute_id}")
+    if d["status"] in ("upheld", "rejected", "withdrawn") and not reopen:
+        raise SystemExit(f"case {dispute_id} was already decided ({d['status']}); add --reopen to change it")
+    if status == "upheld" and d["status"] not in ("answered", "lapsed") and not without_notice:
+        raise SystemExit(f"case {dispute_id} is {d['status']}: issue a notice and wait for the answer or the date "
+                         "before upholding it, or add --without-notice")
+    if status == "rejected" and d["status"] == "lapsed":
+        print("note: the stamp stays suspended. Restore it with `grantstamp admin stamp-status "
+              f"{d['stamp_id']} active` after checking that nobody else has registered the content since.")
+    reopened = d["status"] in ("upheld", "rejected", "withdrawn")
+    stamp = store.stamp(d["stamp_id"]) or {}
+    with store.db.transaction():
+        store.resolve_dispute(dispute_id, status, resolution, reopened=reopened,
+                              without_notice=status == "upheld" and not d.get("notice_at"))
+        if status == "upheld":  # the claimant showed proof and the stamp's owner did not: the stamp stops matching
+            store.set_stamp_status(d["stamp_id"], "suspended")
+        if stamp:
+            store.create_alert(stamp["owner_id"], d["stamp_id"], "decided",
+                               {"case": dispute_id, "status": status, "note": resolution})
     return store.dispute(dispute_id) or {}
 
 
 def list_disputes(store: Store, status: str = "open") -> list[dict[str, Any]]:
     return store.db.query("SELECT * FROM disputes WHERE status = ? ORDER BY created", (status,))
+
+
+def queue(store: Store) -> dict[str, Any]:
+    """What is waiting for the operator: new cases, notices and their dates, answers to read, recent lapses,
+    and stamps that 0.2 marked as conflicting."""
+    from grantstamp.util import now
+
+    def cases(sql: str, *params: Any) -> list[dict[str, Any]]:
+        return [{k: r[k] for k in ("id", "stamp_id", "status", "created", "respond_by", "responded_at", "resolved")}
+                for r in store.db.query(sql, params)]
+
+    return {
+        "new_cases": cases("SELECT * FROM disputes WHERE status = 'open' ORDER BY created"),
+        "notices_due": cases("SELECT * FROM disputes WHERE status = 'noticed' ORDER BY respond_by"),
+        "answers_to_decide": cases("SELECT * FROM disputes WHERE status = 'answered' ORDER BY responded_at"),
+        "lapsed_last_30_days": cases("SELECT * FROM disputes WHERE status = 'lapsed' AND resolved >= ? ORDER BY resolved",
+                                     now() - 30 * 86400),
+        "key_recoveries": store.open_recoveries(),
+        "conflict_stamps_from_0_2": [{"id": r["id"], "owner_id": r["owner_id"], "conflict_with": r["conflict_with"]}
+                                     for r in store.db.query("SELECT id, owner_id, conflict_with FROM stamps "
+                                                             "WHERE status = 'conflict' ORDER BY created")],
+    }
+
+
+def _case_for_owner(d: dict[str, Any] | None) -> dict[str, Any] | None:
+    if d and not d.get("notice_at"):  # the claim is the claimant's, until a notice asks the owner to answer it
+        return {**{k: v for k, v in d.items() if k not in ("claimant", "contact", "reason", "evidence")},
+                "claim": "withheld: shown to the owner only once a notice is issued"}
+    return d
+
+
+def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
+    """Everything the registry holds about one owner, for an access request."""
+    o = store.owner(owner_id)
+    if not o:
+        raise SystemExit(f"no such owner {owner_id}")
+    sids = [d["id"] for d in store.stamps_for_owner(owner_id)]
+    return {
+        "owner": {k: v for k, v in o.items() if k != "webhook_secret"},
+        "identities": store.identities(owner_id),
+        "domains": store.db.query("SELECT domain, method, verified_at, registered_at FROM domains WHERE owner_id = ?",
+                                  (owner_id,)),
+        "stamps": [store.stamp_public(sid) for sid in sids],
+        # the claimant's name and address are someone else's data: the owner sees them only once a notice is issued
+        "cases_about_their_stamps": [_case_for_owner(store.dispute(r["id"])) for sid in sids
+                                     for r in store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))],
+        "keys": store.db.query("SELECT kid, created, revoked FROM keys WHERE pid = ?", (owner_id,)),
+        "claims": {sid: store.claims_for(sid) for sid in sids},
+        "alerts": store.alerts_for(owner_id, limit=1000),
+    }
+
+
+def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str | None = None,
+               contact: str | None = None) -> dict[str, Any]:
+    """Correct an owner's chosen name, website or private contact, for example on a correction request.
+    The public contact is the owner's own to change (`grantstamp owner contact`)."""
+    from .app import looks_like_a_check
+
+    if not store.owner(owner_id):
+        raise SystemExit(f"no such owner {owner_id}")
+    changes: dict[str, str] = {}
+    for field, value, most in (("name", name, 100), ("url", url, 500), ("contact", contact, 300)):
+        if value is None:
+            continue
+        v = " ".join(str(value).split())
+        if not v or len(v) > most:
+            raise SystemExit(f"{field} must be 1 to {most} characters")
+        changes[field] = v
+    if "name" in changes and looks_like_a_check(changes["name"]):
+        raise SystemExit("an owner name cannot claim to be verified or read like the registry's own labels")
+    if "url" in changes and not changes["url"].startswith("https://"):
+        raise SystemExit("url must be an https link")
+    if not changes:
+        raise SystemExit("nothing to change: give --name, --url or --contact")
+    for field, v in changes.items():
+        store.db.execute(f"UPDATE owners SET {field} = ? WHERE id = ?", (v, owner_id))
+    store.log_append("owner.updated", owner_id, {k: v for k, v in changes.items() if k != "contact"})
+    return store.owner_public(owner_id) or {}
+
+
+def erase_identity(store: Store, owner_id: str, provider: str | None = None) -> dict[str, Any]:
+    """Delete the identity records of an owner (or one provider's), for example on a deletion request. Until the
+    owner goes on record again, they cannot register stamps."""
+    if not store.owner(owner_id):
+        raise SystemExit(f"no such owner {owner_id}")
+    return {"erased": store.erase_identity(owner_id, provider), "owner": store.owner_public(owner_id)}

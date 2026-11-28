@@ -18,6 +18,6 @@ Licensing is by directory:
 the project owner. See TRADEMARK.md. None of the licences above grants
 trademark rights.
 
-Bundled fonts (src/grantstamp/site/assets/fonts) are licensed under the
-SIL Open Font License 1.1: Public Sans (The Public Sans Project Authors)
-and Libre Caslon Text (Pablo Impallari). License texts are included there.
+The bundled font (src/grantstamp/site/assets/fonts) is Archivo (The Archivo
+Project Authors), licensed under the SIL Open Font License 1.1. The licence
+text is included there.

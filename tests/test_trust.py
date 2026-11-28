@@ -177,7 +177,7 @@ def test_search_finds_listed_stamps_only(registry, owner, builds):
     assert [r["id"] for r in c.search(b)["results"]] == [b]                  # but the full id still finds it
     assert c.search("100%_no such thing")["results"] == []                   # LIKE wildcards are literal
     hit = c.search("")["results"][0]
-    assert hit["owner"] == {"id": owner["id"], "name": "Starfall Studio", "verified": True}
+    assert hit["owner"] == {"id": owner["id"], "name": "Starfall Studio", "verified": True, "identity": None}
     assert hit["page"].endswith(f"/s/{a}")
     assert [d["id"] for d in c.owner(owner["id"])["stamps"]] == [a]         # public owner list hides unlisted
 
@@ -218,7 +218,7 @@ def test_stamp_page_has_a_qr_code_and_badge(registry, owner, builds):
     png = http.get(f"/s/{sid}/qr.png")
     assert png.content.startswith(b"\x89PNG")
     badge = http.get(f"/s/{sid}/badge.svg")
-    assert "stamped, owner verified" in badge.text
+    assert "stamped" in badge.text and "verified" not in badge.text             # a domain alone is not "verified"
     assert http.get("/s/stamp_0000000000000000/qr.svg").status_code == 404
     assert make_client(registry).qr(sid, "png") == png.content
 
@@ -241,7 +241,7 @@ def test_qr_code_decodes_to_the_stamp_page(registry, owner, builds):
 
 # ---------------------------------------------------------------- fair use
 def test_fair_use_limits(tmp_path, builds):
-    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True, require_identity=False,
                         quota_stamps_unverified=2)
     reg = {"http": TestClient(create_app(settings))}
     c = make_client(reg, generate_key())
@@ -260,7 +260,7 @@ def test_fair_use_limits(tmp_path, builds):
 def test_fair_use_counts_fingerprint_features_and_withdrawal_frees_them(tmp_path, builds):
     b = fingerprint(builds["release"], Options(cap=REF_CAP))
     n = sum(len(b["files"][0][k]["h"]) for k in ("chunks", "strings", "winnow", "symbols") if b["files"][0].get(k))
-    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True, require_identity=False,
                         quota_features_unverified=int(n * 1.5))
     app = create_app(settings)
     c = make_client({"http": TestClient(app)}, generate_key())
@@ -287,7 +287,7 @@ def test_throwaway_accounts_share_one_pool_and_the_registry_has_a_ceiling(tmp_pa
         def verify(self, domain, challenge):
             return "dns"
 
-    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True, require_identity=False,
                         quota_features_unverified_total=int(n * 2.5), quota_features_total=int(n * 3.5))
     app = create_app(settings, verifier=AnyDomain())
     reg = {"http": TestClient(app)}
@@ -297,18 +297,18 @@ def test_throwaway_accounts_share_one_pool_and_the_registry_has_a_ceiling(tmp_pa
         return c, c.create_owner(name)["owner"]["id"]
 
     for i in range(2):                                   # two throwaway accounts fit in the shared pool
-        new_owner(f"Throwaway {i}")[0].register(b, title=f"Junk {i}", policy=POLICY)
+        new_owner(f"Throwaway {i}")[0].register(b, title=f"Junk {i}", policy=POLICY, exclusive=False)
     third, _ = new_owner("Throwaway 2")
     with pytest.raises(RegistryError) as e:              # the third does not, although it is a fresh account
-        third.register(b, title="Junk 2", policy=POLICY)
+        third.register(b, title="Junk 2", policy=POLICY, exclusive=False)
     assert e.value.status == 403 and "shared by owners without a verified domain" in e.value.detail["detail"]
 
     real, oid = new_owner("Real Studio")                 # a verified owner is not held back by that pool
     real.add_domain(oid, "real.example")
     real.verify_domain(oid, "real.example")
-    sid = real.register(b, title="Real Game", policy=POLICY)["stamp"]["id"]
+    sid = real.register(b, title="Real Game", policy=POLICY, exclusive=False)["stamp"]["id"]
     with pytest.raises(RegistryError) as e:              # until the whole registry is full
-        real.register(b, title="Real Game 2", policy=POLICY)
+        real.register(b, title="Real Game 2", policy=POLICY, exclusive=False)
     assert e.value.status == 507 and e.value.detail["error"] == "this registry is full"
     st = reg["http"].get("/v1/status").json()["database"]
     assert st["features"] == 3 * n and st["features_limit"] == int(n * 3.5)
@@ -325,7 +325,7 @@ def test_throwaway_accounts_share_one_pool_and_the_registry_has_a_ceiling(tmp_pa
 def test_a_caller_cannot_pick_its_own_rate_limit_bucket(tmp_path):
     def app(**kw):
         return TestClient(create_app(Settings(db_url=f"sqlite:///{tmp_path}/{len(kw)}{kw.get('proxy_hops', 0)}.db",
-                                              public_url="http://testserver", dev=True, **kw)))
+                                              public_url="http://testserver", dev=True, require_identity=False, **kw)))
 
     def caller(http, **headers):
         return http.get("/v1/whoami", headers=headers).json()["caller"]
@@ -350,7 +350,7 @@ def test_a_caller_cannot_pick_its_own_rate_limit_bucket(tmp_path):
 
 
 def test_ipv6_callers_are_counted_per_64(tmp_path):
-    http = TestClient(create_app(Settings(db_url=f"sqlite:///{tmp_path}/v6.db", public_url="http://testserver", dev=True)))
+    http = TestClient(create_app(Settings(db_url=f"sqlite:///{tmp_path}/v6.db", public_url="http://testserver", dev=True, require_identity=False)))
 
     def caller(ip):
         return http.get("/v1/whoami", headers={"x-forwarded-for": ip}).json()["caller"]

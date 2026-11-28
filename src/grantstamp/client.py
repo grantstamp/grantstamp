@@ -30,6 +30,37 @@ class RegistryError(Exception):
         self.detail = detail
 
 
+def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
+    """What a check sends: hashes, sizes, file types, embedded markers and the publisher named in a verified
+    signature. Not the folder's name and not file names or paths, which are often the most revealing part."""
+    out = {k: v for k, v in bundle.items() if k in ("format", "generator", "kind")}
+    files = []
+    for i, e in enumerate(bundle.get("files", [])):
+        e2 = {k: v for k, v in e.items() if k not in ("path", "manifest", "manifest_hint", "signature", "signed_by")}
+        e2["path"] = f"#{i}"
+        if isinstance(e.get("signed_by"), dict) and e["signed_by"].get("publisher"):
+            e2["signed_by"] = {"publisher": e["signed_by"]["publisher"]}
+        hint = e.get("manifest_hint") or ({"stamp": e["manifest"].get("stamp"), "owner": e["manifest"].get("owner")}
+                                          if isinstance(e.get("manifest"), dict) else None)
+        if hint:
+            e2["manifest_hint"] = hint
+        files.append(e2)
+    out["files"] = files
+    return out
+
+
+def token_covers(token: str, stamp_id: str, owner_id: str) -> bool:
+    """Whether a saved licence token was issued by this stamp's owner for this stamp (or all of theirs)."""
+    from .tokens import peek
+
+    try:
+        p = peek(token)
+    except Exception:  # noqa: BLE001  (not a token)
+        return False
+    stamps = p.get("stamps") or []
+    return p.get("iss") == owner_id and (stamp_id in stamps or "*" in stamps)
+
+
 class Client:
     def __init__(self, registry: str | None = None, key: Ed25519PrivateKey | None = None, *,
                  signature_agent: str | None = None, http: httpx.Client | None = None,
@@ -110,14 +141,72 @@ class Client:
     def owner(self, owner_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/owners/{owner_id}", sign=False)
 
+    def features(self) -> set[str]:
+        """What the registry implements beyond protocol 0.1 (empty for registries older than 0.3)."""
+        if getattr(self, "_features", None) is None:
+            try:
+                self._features = set(self.status().get("features") or [])
+            except Exception:  # noqa: BLE001
+                self._features = set()
+        return self._features
+
+    def supports(self, feature: str) -> bool:
+        return feature in self.features()
+
     def check(self, bundle: dict[str, Any], *, use: str = "analyze", purpose: str | None = None,
               license_tokens: list[str] | None = None, sign: bool | None = None) -> dict[str, Any]:
-        body: dict[str, Any] = {"bundle": bundle, "use": use}
+        body: dict[str, Any] = {"bundle": private_bundle(bundle), "use": use}
         if purpose:
             body["purpose"] = purpose
         if license_tokens:
             body["license_tokens"] = license_tokens
         return self._request("POST", "/v1/check", body, sign=sign)
+
+    def recipes(self, max_age: int = 3600) -> tuple[dict[str, Any], ...]:
+        """The fingerprint procedures owners of live stamps defined, to pass as ``Options(recipes=...)``
+        before a check. Cached on disk for an hour; an unreachable registry gives the last copy, or none."""
+        import hashlib
+        import time
+
+        from . import recipes as recipes_mod
+        from .util import home_dir
+
+        cache = home_dir() / "recipes" / (hashlib.sha256(self.base.encode()).hexdigest()[:16] + ".json")
+        docs: list[Any] | None = None
+        try:
+            if time.time() - cache.stat().st_mtime < max_age:
+                docs = json.loads(cache.read_text())
+        except (OSError, ValueError):
+            pass
+        if docs is None:
+            try:
+                docs = self._request("GET", "/v1/recipes", sign=False).get("recipes", [])
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(docs))
+            except Exception:  # noqa: BLE001  (a check must still work without them)
+                try:
+                    docs = json.loads(cache.read_text())
+                except (OSError, ValueError):
+                    docs = []
+        out = []
+        for d in docs[:16]:
+            try:  # never run a procedure this client has not validated itself
+                out.append(recipes_mod.validate({k: v for k, v in d.items() if k != "digest"}))
+            except (recipes_mod.RecipeError, AttributeError):
+                continue
+        return tuple(out)
+
+    def check_with_tokens(self, bundle: dict[str, Any], *, use: str = "analyze", purpose: str | None = None,
+                          tokens: list[str] | None = None, sign: bool | None = None) -> dict[str, Any]:
+        """Check, then send saved licence tokens only to stamps they were issued for. Tokens name their
+        licensee, so they are not sent with every check."""
+        res = self.check(bundle, use=use, purpose=purpose, sign=sign)
+        hits = [(m["stamp"]["id"], m["owner"]["id"]) for m in res.get("matches", [])]
+        relevant = [t for t in tokens or [] if any(token_covers(t, sid, oid) for sid, oid in hits)]
+        if relevant:
+            res = self.check(bundle, use=use, purpose=purpose, license_tokens=relevant[:8], sign=sign)
+        res["license_tokens"] = {"sent": len(relevant[:8]), "kept_back": len(tokens or []) - len(relevant[:8])}
+        return res
 
     def exact_range(self, sha256: str) -> bool:
         """k-anonymity lookup: sends only the first 5 hex chars of the hash."""
@@ -292,10 +381,19 @@ class Client:
                 res["problems"].append(f"log entry {e['seq']} for this stamp is not in the verified log")
         if not any(e["kind"] == "stamp.registered" for e in proof["log"]):
             res["problems"].append("the log has no registration entry for this stamp")
-        logged = {e["digest"] for e in proof.get("owner_log", []) if e["kind"] == "owner.created"}
+
+        def salted(payload: Any, e: dict[str, Any]) -> str:
+            return digest_json(payload if not e.get("salt") else {"payload": payload, "salt": e["salt"]})
+
+        owner_log = proof.get("owner_log", [])
         for k in proof["owner"].get("keys", []):
-            if k["kid"] in (signing_kids or owner_keys) and \
-                    digest_json({"name": proof["owner"]["name"], "jwk": k["jwk"]}) not in logged:
+            if k["kid"] not in (signing_kids or owner_keys):
+                continue
+            created = any(e["kind"] == "owner.created"
+                          and e["digest"] == salted({"name": proof["owner"]["name"], "jwk": k["jwk"]}, e) for e in owner_log)
+            replaced = any(e["kind"] == "owner.key_replaced" and e["digest"] == salted({"jwk": k["jwk"]}, e)
+                           for e in owner_log)
+            if not (created or replaced):
                 res["notes"].append(f"key {k['kid'][:12]} is not the key logged when the owner was created")
         if check_dns:
             lookup = dns_lookup or _doh_txt
@@ -317,10 +415,60 @@ class Client:
         return res
 
     # ------------------------------------------------------------ owners
-    def create_owner(self, name: str, contact: str | None = None, url: str | None = None) -> dict[str, Any]:
+    def create_owner(self, name: str, contact: str | None = None, url: str | None = None,
+                     public_contact: str | None = None, accept_terms: str | None = None) -> dict[str, Any]:
         assert self.key is not None, "an owner key is required"
-        return self._request("POST", "/v1/owners", {"name": name, "contact": contact, "url": url,
-                                                    "jwk": public_jwk(self.key)}, sign=True)
+        body = {"name": name, "contact": contact, "url": url, "public_contact": public_contact,
+                "jwk": public_jwk(self.key)}
+        if accept_terms:
+            body["accept_terms"] = accept_terms
+        return self._request("POST", "/v1/owners", body, sign=True)
+
+    # lost-key recovery: this client's key is the NEW key, except for cancel(), which the current key signs
+    def recovery_request(self, owner_id: str) -> dict[str, Any]:
+        assert self.key is not None, "the new owner key is required"
+        return self._request("POST", f"/v1/owners/{owner_id}/recovery", {"jwk": public_jwk(self.key)}, sign=True)
+
+    def recovery(self, recovery_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/recovery/{recovery_id}", sign=False)
+
+    def recovery_domain(self, recovery_id: str, domain: str) -> dict[str, Any]:
+        return self._request("POST", f"/v1/recovery/{recovery_id}/domain", {"domain": domain}, sign=True)
+
+    def recovery_cancel(self, recovery_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/v1/recovery/{recovery_id}/cancel", {}, sign=True)
+
+    def accept_terms(self, owner_id: str, version: str) -> dict[str, Any]:
+        """Accept the registry's Terms (the version from status()["terms_version"])."""
+        return self._request("PUT", f"/v1/owners/{owner_id}/terms", {"accept": version}, sign=True)
+
+    def case(self, case_id: str) -> dict[str, Any]:
+        """A case's status; signed by the stamp's owner after a notice, also the claim to answer."""
+        return self._request("GET", f"/v1/disputes/{case_id}", sign=self.key is not None)
+
+    def set_contact(self, owner_id: str, public_contact: str) -> dict[str, Any]:
+        """The contact shown on every stamp: an email address or an https link."""
+        return self._request("PUT", f"/v1/owners/{owner_id}/contact", {"public_contact": public_contact}, sign=True)
+
+    def identity_start(self, owner_id: str) -> dict[str, Any]:
+        """A link to open in a browser to verify the owner's identity with LinkedIn."""
+        return self._request("POST", f"/v1/owners/{owner_id}/identity/linkedin", {}, sign=True)
+
+    def publisher_challenge(self, owner_id: str) -> dict[str, Any]:
+        """Text to sign with a code-signing certificate, to prove the owner is that publisher."""
+        return self._request("POST", f"/v1/owners/{owner_id}/identity/publisher", {}, sign=True)
+
+    def publisher_verify(self, owner_id: str, signature: bytes) -> dict[str, Any]:
+        """Send the signed challenge (a CMS / PKCS #7 file that includes the text)."""
+        import base64
+
+        return self._request("POST", f"/v1/owners/{owner_id}/identity/publisher/verify",
+                             {"signature": base64.b64encode(signature).decode()}, sign=True)
+
+    def respond(self, case_id: str, statement: str, evidence: list[str] | None = None) -> dict[str, Any]:
+        """Answer a notice the registry operator issued on one of your stamps."""
+        return self._request("POST", f"/v1/disputes/{case_id}/response",
+                             {"statement": statement, "evidence": evidence or []}, sign=True)
 
     def add_domain(self, owner_id: str, domain: str) -> dict[str, Any]:
         return self._request("POST", f"/v1/owners/{owner_id}/domains", {"domain": domain}, sign=True)
@@ -340,7 +488,14 @@ class Client:
 
     def register(self, bundle: dict[str, Any], *, title: str, policy: dict[str, Any] | None = None,
                  version: str | None = None, kind: str | None = None,
-                 description: str | None = None, listed: bool = True) -> dict[str, Any]:
+                 description: str | None = None, listed: bool = True, exclusive: bool = True,
+                 dry_run: bool = False) -> dict[str, Any]:
+        """Register a stamp. ``exclusive=False`` shares the content with other owners who use the same
+        policy. ``dry_run=True`` stores nothing and returns who else already stamps this content; a
+        conflicting earlier stamp raises RegistryError 409 either way."""
+        if dry_run and not self.supports("dry-run"):
+            # an older registry would ignore the flag and register for real
+            raise RegistryError(501, "this registry does not support dry runs (it runs an older version)")
         files = bundle["files"]
         parts: list[list[dict[str, Any]]] = []
         cur: list[dict[str, Any]] = []
@@ -356,14 +511,18 @@ class Client:
             parts.append(cur)
         first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
         claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
-                            files=claims.files_digest(parts[0]), n=len(parts[0]), listed=listed)
+                            files=claims.files_digest(parts[0]), n=len(parts[0]), listed=listed,
+                            exclusive=exclusive)
         res = self._request("POST", "/v1/stamps", {"title": title, "policy": policy, "version": version,
                                                   "kind": kind, "description": description, "bundle": first,
-                                                  "listed": listed, "claim": claim}, sign=True)
+                                                  "listed": listed, "exclusive": exclusive, "claim": claim,
+                                                  "dry_run": dry_run}, sign=True)
+        if dry_run:
+            return res
         sid = res["stamp"]["id"]
         for part in parts[1:]:
             more = self._request("POST", f"/v1/stamps/{sid}/files", {
-                "files": part,
+                "files": part, "recipes": bundle.get("recipes"),
                 "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part)),
             }, sign=True)
             res["stored"]["files"] += more["stored"]["files"]

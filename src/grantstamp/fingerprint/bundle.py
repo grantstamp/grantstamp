@@ -13,6 +13,7 @@ Layers per file:
   symbols  identifier-like strings (API and symbol names; weaker evidence, stricter thresholds)
   winnow   normalised code k-grams (survives reformatting and renaming in source)
   dhash    perceptual image hash (survives re-encoding and resizing)
+  recipes  features from fingerprint procedures the owner defined (see grantstamp.recipes)
   markers  embedded Grantstamp marker ids (owner-inserted, cheap, strippable)
   manifest a signed grantstamp.json sidecar, if present
 """
@@ -31,6 +32,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import __version__, brand
+from .. import publisher as publisher_mod
+from .. import recipes as recipes_mod
 from .. import manifest as manifest_mod
 from ..markers import find_markers
 from . import cdc, strings, winnow
@@ -59,6 +62,10 @@ class Options:
     progress: Callable[[str], None] | None = None
     exclude: tuple[str, ...] = ()
     workers: int = 0  # 0 = auto (parallel for big folders), 1 = no parallelism
+    signatures: bool = False  # attach the publisher's signature blob of signed executables (for registering)
+    recipe_budget: float = 5.0  # seconds spent on owners' procedures in one fingerprint, at most
+    recipe_spent: float = field(default=0.0)
+    recipes: tuple[dict[str, Any], ...] = ()  # owner-defined procedures to run on files they apply to
     excluded: int = field(default=0)
     skipped: int = field(default=0)
     truncated: int = field(default=0)
@@ -101,6 +108,30 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         found = find_markers(view)
         if found:
             entry["markers"] = found
+    if kind == "pe" and n == size:
+        try:
+            who = publisher_mod.read_pe(data)
+        except Exception:  # noqa: BLE001  (never let an odd file stop a fingerprint)
+            who = None
+        if who:
+            entry["signed_by"] = {k: who[k] for k in ("publisher", "issuer", "expired")}
+            if opts.signatures:
+                import base64
+
+                entry["signature"] = base64.b64encode(publisher_mod.pe_signature(data) or b"").decode()
+    for doc in opts.recipes:
+        if opts.recipe_spent >= opts.recipe_budget:
+            entry["recipes_skipped"] = True
+            break
+        if n <= recipes_mod.MAX_INPUT and recipes_mod.applies(doc, kind, name):
+            import time as _time
+
+            t0 = _time.monotonic()
+            rid = recipes_mod.digest(doc)
+            lay = _layer(recipes_mod.hashes(doc, bytes(view), rid), opts.cap)
+            opts.recipe_spent += _time.monotonic() - t0
+            if lay:
+                entry.setdefault("recipes", {})[rid] = lay
     if isinstance(view, memoryview):
         view.release()
 
@@ -227,6 +258,12 @@ DEFAULT_EXCLUDES = (
     "sdl2*.dll", "libsdl2*", "libcef*", "chrome_elf.dll", "icudtl.dat", "unityplayer.dll", "unitycrashhandler*",
     "mono-2.0-*.dll", "monobleedingedge/*", "nvngx_*.dll", "amd_fidelityfx*.dll", "bink2*.dll", "oo2core_*.dll",
     "libgcc_s*", "libstdc++*", "libwinpthread*", "qt5*.dll", "qt6*.dll", "libcrypto*", "libssl*", "zlib1.dll",
+    "vcomp*.dll", "vccorlib*.dll", "vcamp*.dll", "mfc1*.dll", "msvcp_*.dll", "d3dx9_*.dll", "d3dx10_*.dll",
+    "d3dx11_*.dll", "xaudio2_*.dll", "x3daudio*.dll", "fmod*.dll", "libfmod*", "physx*.dll", "nvphysx*",
+    "phonon*.dll", "sdl3*.dll", "libsdl3*", "sdl2_*.dll", "glew32*.dll", "freetype*.dll", "libfreetype*",
+    "libpng*.dll", "libjpeg*.dll", "libogg*.dll", "libvorbis*.dll", "ogg.dll", "vorbis*.dll", "bass*.dll",
+    "lua5*.dll", "lua51.dll", "libcurl*.dll", "libiconv*", "libintl*", "steamclient*", "tier0*.dll",
+    "gameoverlayrenderer*", "nvtt*.dll", "embree*.dll", "tbb*.dll", "oodle*.dll", "granny2*.dll",
 )
 
 
@@ -275,7 +312,9 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                     opts.progress(rel)
                 files.extend(entry_from_file(p, rel, opts))
     files.sort(key=lambda e: e["path"])
+    used = {rid for e in files for rid in e.get("recipes", {})}
     return {
+        **({"recipes": {recipes_mod.digest(d): d for d in opts.recipes if recipes_mod.digest(d) in used}} if used else {}),
         "format": FORMAT,
         "generator": f"grantstamp-py/{__version__}",
         "root": root.name,
@@ -303,7 +342,7 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
 
     cfg = {"cap": opts.cap, "layers": opts.layers, "max_similarity_bytes": opts.max_similarity_bytes,
            "archives": opts.archives, "max_archive_members": opts.max_archive_members,
-           "max_member_bytes": opts.max_member_bytes}
+           "max_member_bytes": opts.max_member_bytes, "recipes": opts.recipes, "signatures": opts.signatures}
     out: list[dict[str, Any]] = []
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for (p, rel), (entries, skipped, truncated) in zip(
@@ -317,8 +356,9 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
 
 
 def summarize(bundle: dict[str, Any]) -> dict[str, Any]:
-    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "dhash": 0, "markers": 0}
+    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "dhash": 0, "markers": 0, "recipes": 0}
     for e in bundle["files"]:
+        layers["recipes"] += sum(len(lay["h"]) for lay in e.get("recipes", {}).values())
         for k in ("chunks", "strings", "symbols", "winnow"):
             if k in e:
                 layers[k] += len(e[k]["h"])

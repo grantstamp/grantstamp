@@ -73,7 +73,7 @@ Per stamp:
 - three or more query files at medium upgrade the stamp to **high**;
 - a marker or signed manifest naming the stamp makes it **medium**, or **high** if any other evidence agrees.
 
-Results are ordered by band, then verified owners, then score, then earliest registration.
+Results are ordered by band, then owners with a verified domain, then score, then earliest registration. The verdict is the strictest decision among matches of medium band or above.
 
 Policy is applied at medium and above. **Medium turns deny into ask**, so only high and exact can produce a hard deny. Anonymous callers do not see low matches or any scores. Registered agents see low matches and match counts. Trusted agents and the owner see full evidence and scores.
 
@@ -103,7 +103,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/owners/{id}/domains/{domain}/verify` | owner | checks DNS TXT `_grantstamp.<domain>` or `https://<domain>/.well-known/grantstamp-verify.txt` |
 | `PUT /v1/owners/{id}/webhook` | owner | `{url, format: json\|slack\|discord}` |
 | `GET /v1/alerts?since=` | owner | alerts and per-stamp event summary |
-| `POST /v1/stamps` | owner | `{title, version?, kind?, description?, policy?, bundle, listed?, claim?}` → stamp, conflicts, marker, notice, receipt |
+| `POST /v1/stamps` | owner | `{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}` → stamp, co_owners, marker, notice, receipt; 409 with the earlier stamps if the registration conflicts |
 | `POST /v1/stamps/{id}/files` | owner | append more files (the CLI splits large builds); `{files, claim?}` |
 | `PUT /v1/stamps/{id}/policy` | owner | replace the policy; `{policy, claim?}` |
 | `PUT /v1/stamps/{id}/listing` | owner | show the stamp in search or keep it out; `{listed, claim?}` |
@@ -116,7 +116,12 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `GET /v1/stamps/{id}/snippet?lang=` | none | marker source snippet |
 | `POST /v1/tokens/verify` · `POST /v1/tokens/revoke` | none · owner | licence tokens |
 | `POST /v1/agents` | signed by the new key | register an agent key |
-| `POST /v1/disputes` · `GET /v1/disputes/{id}` · `GET /v1/disputes/new?stamp=` | none | disputes (form included) |
+| `POST /v1/disputes` · `GET /v1/disputes/{id}` · `GET /v1/disputes/new?stamp=` | none | cases against a stamp (form included) |
+| `POST /v1/disputes/{id}/response` | owner | answer a notice the registry issued; `{statement, evidence?}` |
+| `PUT /v1/owners/{id}/contact` | owner | set the public contact shown on stamps |
+| `POST /v1/owners/{id}/identity/linkedin` | owner | start the one-time LinkedIn sign-in; returns a link |
+| `POST /v1/owners/{id}/identity/publisher` · `…/publisher/verify` | owner | get a challenge; send it back signed with a code-signing certificate |
+| `GET /v1/recipes` · `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log` · `GET /v1/log/head` | none | transparency log |
 | `GET /v1/pow` · `GET /v1/stats` · `GET /healthz` | none | utilities |
 | `GET /v1/status` | none | version, build commit, database health and size, log head (cached for 10 seconds) |
@@ -143,7 +148,7 @@ The check response looks like this:
 | Command | What it does |
 | --- | --- |
 | `grantstamp keygen [--role owner\|agent]` | create `~/.grantstamp/<role>.key` |
-| `grantstamp owner create --name … [--url --contact]` | create the owner and save the id in `~/.grantstamp/config.json` |
+| `grantstamp owner create --name … [--url --contact --public-contact]` | create the owner and save the id in `~/.grantstamp/config.json` |
 | `grantstamp owner domain <domain>` / `verify <domain>` | domain challenge, then verification |
 | `grantstamp owner webhook <url> --format slack` | alerts to Slack, Discord or JSON |
 | `grantstamp register <path> --title … [--preset --policy --contact --manifest --exclude --unlisted]` | fingerprint locally, sign a claim and register a stamp; saves the receipt |
@@ -153,7 +158,11 @@ The check response looks like this:
 | `grantstamp qr <stamp> [--out file.png]` | save the QR code for a stamp's page |
 | `grantstamp attest <stamp>` | sign a stamp that was registered with 0.1 |
 | `grantstamp audit [<stamp> …] [--witness --no-dns --json]` | verify the log, the public witness and stamps; exits 1 on any problem |
-| `grantstamp alerts [--hours 24]` | matches, probing, conflicts, disputes |
+| `grantstamp alerts [--hours 24]` | matches, probing, co-owners, notices |
+| `grantstamp owner contact <email or link>` · `owner sign-in` · `owner publisher` · `owner terms --accept` | put yourself on record |
+| `grantstamp case <case>` · `grantstamp respond <case> --statement … --evidence …` | read and answer a notice |
+| `grantstamp recipe list` · `show <name>` · `test <recipe> <file>` | fingerprint procedures you define |
+| `grantstamp respond <case> --statement …` | answer a notice from the registry |
 | `grantstamp token issue --stamp … --to … --uses port,modify [--days]` · `verify` · `revoke` | licence tokens |
 | `grantstamp marker <stamp> --lang cpp` · `manifest <stamp> --dir build/` | embedded notice and signed sidecar |
 | `grantstamp check <path> --use port [--purpose --token --exit-code]` | check before working; exits 2 on deny and 3 on ask |
@@ -161,7 +170,7 @@ The check response looks like this:
 | `grantstamp agent register --name … [--url]` | sign agent requests from now on |
 | `grantstamp log verify` · `show <id>` · `dispute <stamp> …` | auditing and public actions |
 | `grantstamp serve [--db --public-url --dev]` · `grantstamp mcp` | run the registry or the MCP server |
-| `grantstamp admin --db … verify-domain\|trust-agent\|stamp-status\|owner-status\|disputes\|resolve\|stats` | operator actions (logged) |
+| `grantstamp admin --db … verify-domain\|verify-identity\|trust-agent\|stamp-status\|owner-status\|queue\|disputes\|notice\|resolve\|export-owner\|erase-identity\|stats` | operator actions (logged) |
 
 Environment variables: `GRANTSTAMP_REGISTRY`, `GRANTSTAMP_HOME`, `GRANTSTAMP_DB` (or `DATABASE_URL`), `GRANTSTAMP_PUBLIC_URL`, `GRANTSTAMP_REGISTRY_KEY`, `GRANTSTAMP_DEV`, `GRANTSTAMP_POW_BITS`, `GRANTSTAMP_LIMIT_ANONYMOUS` (and the other `LIMIT_*` variables), `GRANTSTAMP_IP_HEADER`, `GRANTSTAMP_PROXY_HOPS`, `GRANTSTAMP_QUOTA_STAMPS_UNVERIFIED`, `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED`, `GRANTSTAMP_QUOTA_STAMPS_VERIFIED`, `GRANTSTAMP_QUOTA_FEATURES_VERIFIED`, `GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL`, `GRANTSTAMP_QUOTA_FEATURES_TOTAL`, `GRANTSTAMP_COMMIT`, `GRANTSTAMP_COMMON_OWNERS`, `GRANTSTAMP_OPEN_REGISTRATION`, `GRANTSTAMP_HOOK_FAIL_CLOSED`.
 
@@ -192,5 +201,5 @@ python bench/load_bench.py --db postgresql://…   # speed and storage with 3,00
 Benchmark summary (prototype scale; see [bench/RESULTS.md](../bench/RESULTS.md)):
 - **Detection.** Recompiled toy-game variants all matched high, and the exact copy matched exact. The variants covered gcc and clang at -O0, -O2, -O3, -Os and -O3 with LTO, plus stripped, 50 bytes flipped and half the strings rewritten. The ported folder matched exact (copied assets) and synthetic decompiler output matched high.
 - **Cross-matches.** 400 Linux executables were checked against 60 others registered under 60 owners, with 0 medium-or-higher matches across different Debian source packages. All 21 medium or high matches were within the same source package (real shared code).
-- **Speed.** About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 15 ms at the median and 87 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 58 checks a second ([bench/LOAD.md](../bench/LOAD.md)).
+- **Speed.** About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 12 ms at the median and 66 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 65 checks a second ([bench/LOAD.md](../bench/LOAD.md)).
 - **Size.** About 76 KB of database per registered executable (842 features at 92 bytes each, indexes included).

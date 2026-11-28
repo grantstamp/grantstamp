@@ -65,7 +65,7 @@ def main() -> None:
         sys.exit("this demo needs a C compiler (gcc or clang)")
     other_cc = shutil.which("clang") if "gcc" in cc else shutil.which("gcc")
     work = Path(tempfile.mkdtemp(prefix="grantstamp-demo-"))
-    settings = Settings(db_url=f"sqlite:///{work}/registry.db", public_url="http://demo.local", dev=True)
+    settings = Settings(db_url=f"sqlite:///{work}/registry.db", public_url="http://demo.local", dev=True, require_identity=False)
     http = TestClient(create_app(settings))
 
     say("1. The studio creates its owner identity",

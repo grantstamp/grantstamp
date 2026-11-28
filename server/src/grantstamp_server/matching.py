@@ -19,6 +19,8 @@ background features never count.
 
 from __future__ import annotations
 
+import json
+
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,7 +43,10 @@ THRESHOLDS = {
     "winnow": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
     # identifier-like strings: shared by everything that links the same library
     "symbols": {"high": (60, 0.7), "medium": (25, 0.45), "low": (20, 0.15)},
+    # features from a procedure the owner defined: the owner chose what counts, so ask for more of it
+    "recipe": {"high": (12, 0.6), "medium": (8, 0.35), "low": (8, 0.1)},
 }
+MAX_QUERY_RECIPES = 64
 
 
 class QueryError(ValueError):
@@ -57,6 +62,7 @@ class QFile:
     dhash: str | None = None
     markers: list[str] = field(default_factory=list)
     manifest_stamp: str | None = None
+    recipes: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
 
 
 def parse_query(bundle: dict[str, Any]) -> list[QFile]:
@@ -82,6 +88,16 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
             hs = filter_layer(name, hs)
             if hs:
                 q.layers[name] = (max(0, min(63, s)), sorted(set(hs)))
+        own = e.get("recipes")
+        if isinstance(own, dict):
+            for rid, lay in list(own.items())[:MAX_QUERY_RECIPES]:
+                try:
+                    s = int(lay.get("s", 0))
+                    hs = sorted({hex_to_u64(x) for x in lay.get("h", [])[:262_144]})
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise QueryError(f"file {i}: bad recipes layer") from exc
+                if hs and isinstance(rid, str):
+                    q.recipes[rid] = (max(0, min(63, s)), hs)
         d = e.get("dhash")
         if isinstance(d, str) and len(d) == 16:
             q.dhash = d.lower()
@@ -122,11 +138,25 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
     # ------------------------------------------------------------ exact
     shas = sorted({q.sha256 for q in qfiles})
-    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256 FROM files WHERE sha256 IN ({IN})", shas)
+    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE sha256 IN ({IN})", shas)
     by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in exact_rows:
         by_sha[r["sha256"]].append(r)
-    shared_sha = {sha for sha, rows in by_sha.items() if len({r["owner_id"] for r in rows}) >= 2}
+    # A file that several owners hold is weak evidence for any one of them (a bundled runtime, say),
+    # unless they are declared co-owners: live stamps that all share the content rather than claim it
+    # exclusively. Suspended and withdrawn stamps never weaken anyone else's match.
+    meta = {r["id"]: r for r in db.in_batches("SELECT id, exclusive, status FROM stamps WHERE id IN ({IN})",
+                                              sorted({r["stamp_id"] for r in exact_rows}))}
+    shared_sha = set()
+    for sha, rows in by_sha.items():
+        live = [r for r in rows if meta.get(r["stamp_id"], {}).get("status") in statuses]
+        signer = next((json.loads(r["publisher"]).get("publisher") for r in live if r.get("publisher")), None)
+        if signer and len({r["owner_id"] for r in live}) >= 2:
+            # an owner who proved they are the file's signer is not contested by owners who did not
+            proven = [r for r in live if store.publisher_proof(r["owner_id"], signer)]
+            live = proven or live
+        if len({r["owner_id"] for r in live}) >= 2 and any(meta[r["stamp_id"]]["exclusive"] for r in live):
+            shared_sha.add(sha)
 
     # ------------------------------------------------------------ feature lookups
     hits_by_layer: dict[str, dict[int, list[int]]] = {}
@@ -142,6 +172,14 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             m[i64_to_u64(r["h"])].append(int(r["file_id"]))
             candidate_fids.add(int(r["file_id"]))
         hits_by_layer[name] = m
+    recipe_h = sorted({h for q in qfiles for _s, hs in q.recipes.values() for h in hs})
+    if recipe_h:
+        m = defaultdict(list)
+        for r in db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
+                               [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):
+            m[i64_to_u64(r["h"])].append(int(r["file_id"]))
+            candidate_fids.add(int(r["file_id"]))
+        hits_by_layer["recipe"] = m
 
     dhash_cands: dict[int, set[int]] = defaultdict(set)  # q.idx -> fids
     band_vals = sorted({b for q in qfiles if q.dhash for b in dhash_bands(q.dhash)})
@@ -164,7 +202,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     if candidate_fids:
         for r in db.in_batches(
                 "SELECT id, stamp_id, owner_id, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
-                "symbols_s, symbols_k, dhash "
+                "symbols_s, symbols_k, dhash, recipes "
                 "FROM files WHERE id IN ({IN})", sorted(candidate_fids)):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
@@ -218,6 +256,29 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 c = max(c_q, c_r)
                 ev = evidence[(q.idx, f)]
                 ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}
+        for rid, (sq, hs) in q.recipes.items():  # the same procedure on both sides, or nothing
+            m = hits_by_layer.get("recipe") or {}
+            per_file = defaultdict(list)
+            for h in hs:
+                for f in m.get(h, ()):
+                    per_file[f].append(h)
+            for f, matched in per_file.items():
+                fm = meta.get(f)
+                ref = json.loads(fm["recipes"] or "{}").get(rid) if fm and fm["stamp_id"] in stamps else None
+                if not ref:
+                    continue
+                sf, kf = int(ref[0]), int(ref[1])
+                s = max(sq, sf)
+                qn = sum(1 for h in hs if keep(h, s))
+                hits = sum(1 for h in matched if keep(h, s))
+                if not hits or not qn:
+                    continue
+                rn = kf / (2 ** (s - sf)) if kf else 0
+                c_q, c_r = hits / qn, (min(1.0, hits / rn) if rn else 0.0)
+                best = evidence[(q.idx, f)].get("recipe")
+                if not best or max(c_q, c_r) > best["c"]:
+                    evidence[(q.idx, f)]["recipe"] = {"hits": hits, "c": round(max(c_q, c_r), 4), "c_query": round(c_q, 4),
+                                                      "c_ref": round(c_r, 4), "recipe": rid}
         if q.dhash:
             for f in dhash_cands.get(q.idx, ()):
                 fm = meta.get(f)
@@ -241,7 +302,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         band, best_c = "none", 0.0
         if ev.get("exact"):
             band, best_c = ("low", 1.0) if ev.get("shared") else ("exact", 1.0)
-        for name in SIM_LAYERS:
+        for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
                 if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
@@ -282,9 +343,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             continue
         layers: dict[str, Any] = {}
         for p in pairs:
-            for name in SIM_LAYERS:
+            for name in (*SIM_LAYERS, "recipe"):
                 if name in p["ev"]:
                     layers[name] = max(layers.get(name, 0.0), p["ev"][name]["c"])
+            if "recipe" in p["ev"]:
+                slot.setdefault("recipes", set()).add(p["ev"]["recipe"]["recipe"])
             if "dhash" in p["ev"]:
                 layers["dhash_bits"] = min(layers.get("dhash_bits", 64), p["ev"]["dhash"])
         c = best["c"] if best else 0.5
@@ -297,6 +360,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             "score": _score(band, c),
             "evidence": {
                 "query_files": len(qfiles),
+                "query_idx": sorted({p["q"] for p in pairs})[:200],
                 "files_matched": len({p["q"] for p in pairs}),
                 "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact") and not p["ev"].get("shared")}),
                 "shared_exact_files": len({p["q"] for p in pairs if p["ev"].get("shared")}),
@@ -304,6 +368,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 "layers": layers,
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
+                **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
             },
         })
     results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"]))

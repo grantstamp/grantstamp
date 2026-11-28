@@ -5,3 +5,6 @@
 window.GRANTSTAMP_API = window.GRANTSTAMP_API || (
   /(\.github\.io|(^|\.)grantstamp\.io)$/.test(location.hostname) ? "https://registry.grantstamp.io" : ""
 );
+
+// Scripts run: lets the stylesheet start the hero's entrance before the first paint, not after it.
+document.documentElement.classList.add("js");

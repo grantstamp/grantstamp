@@ -61,18 +61,18 @@ erDiagram
 
 - **owners**: name, contact, URL, status, webhook.
 - **keys**: Ed25519 JWKs by RFC 7638 thumbprint (`kid`), each belonging to an owner or an agent.
-- **domains**: challenge, method (dns or https) and verification time.
+- **domains**: challenge, method (dns or https), verification time and the date the domain was registered. **identities**: who stands behind an owner, the level at which it was checked, and when.
 - **agents**: name, URL, trust (registered, trusted or blocked).
-- **stamps**: title, version, kind, policy (JSON), status (active, conflict, suspended or withdrawn), file count and bundle digest.
-- **files**: path, size, kind, SHA-256, per-layer sampling rate and kept count, dHash.
+- **stamps**: title, version, kind, policy (JSON), status (active, suspended or withdrawn; conflict in stamps from before 0.3), whether the stamp is exclusive or shared, file count and bundle digest.
+- **files**: path, size, kind, SHA-256, per-layer sampling rate and kept count, dHash, the verified publisher of a signed executable. **recipes**: fingerprint procedures that owners published.
 - **feats**: an inverted index `(layer, h, file_id)`, with hashes stored as signed 64-bit integers.
-- **events**: every match, with the caller as a salted hash. **alerts**: match, probing, conflict, dispute and domain-shared alerts.
-- **log**: the hash-chained transparency log. **revocations**: revoked licence-token IDs. **disputes**.
+- **events**: every match, with the caller as an id that differs per owner and changes daily; deleted after 12 months. **alerts**: match, probing, co-owner, policy-proposed, outranked, dispute, notice and lapsed alerts; deleted after 12 months.
+- **log**: the hash-chained transparency log. **revocations**: revoked licence-token IDs. **disputes**: cases, notices and answers.
 
 ## Security boundaries
 
 - **Content never crosses the network.** Only digests do.
-- **No LLM in the registry path.** Matching, policy decisions, signing and storage are deterministic. LLMs are fine for support, docs and dispute summaries, but never with access to the fingerprint store or keys.
+- **No LLM in the registry path.** Matching, policy decisions, signing and storage are deterministic. LLMs may help with support and documentation. They never read or decide cases, and never get access to the fingerprint store or keys.
 - **Fingerprints are write-only from outside.** No endpoint returns them. Exact hashes can be range-queried by prefix, which reveals only that some registered file has that hash.
 - **Every write is signed.** Owners sign with their key, and the registry verifies the signature, timestamp window, nonce (replay protection) and body digest.
 - **Every stamp carries its owner's claim.** The client also signs a claim over the title, version, policy and file hashes. The registry stores and publishes it, so the registry cannot create or change a stamp on its own, and anyone can check that with `grantstamp audit`.
@@ -95,7 +95,7 @@ erDiagram
 
 | Stage | Change |
 | --- | --- |
-| Prototype (now) | 1 instance; SQLite or Postgres; in-memory rate limits. Measured with 3,000 registered files on a 2-CPU machine: 15 ms median check, about 58 checks a second, about 76 KB of database per executable ([bench/LOAD.md](../bench/LOAD.md)) |
+| Prototype (now) | 1 instance; SQLite or Postgres; in-memory rate limits. Measured with 3,000 registered files on a 2-CPU machine: 12 ms median check, about 65 checks a second, about 76 KB of database per executable ([bench/LOAD.md](../bench/LOAD.md)) |
 | Thousands of stamps | Postgres; connection pool; Redis rate limits; CDN in front of the API |
 | Millions of files | Fixed-size sketches per file in place of one index row per feature; tables partitioned by hash; batch upload via object storage |
 | Billions of files | Move the `feats` index to a key-value store (e.g. ScyllaDB or RocksDB), shard by hash prefix; the log becomes a Merkle tree served as static tiles with inclusion proofs |

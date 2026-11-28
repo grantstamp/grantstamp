@@ -28,33 +28,56 @@
   }
   window.Grantstamp = { api: api, getJSON: getJSON, day: day, witnessUrl: WITNESS };
 
+  // ---- parallax: the hero rosette's three inks drift at different speeds as the page scrolls (style.css)
+  var hero = document.querySelector(".hero-sec");
+  var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (hero && !still) {
+    var ticking = false;
+    var paint = function () {
+      ticking = false;
+      hero.style.setProperty("--py", Math.min(window.scrollY, 1600).toFixed(1));
+    };
+    window.addEventListener("scroll", function () {
+      if (!ticking) { ticking = true; window.requestAnimationFrame(paint); }
+    }, { passive: true });
+    paint();
+  }
+
   // ---- live facts (home page title block, footer line)
   var wantsLive = document.querySelector("[data-live], [data-build]");
   if (wantsLive) {
-    var status = getJSON(api + "/v1/status");
-    status.then(function (s) {
+    // The hosted registry sleeps when nobody has called it for a while and can take up to a minute to wake,
+    // so wait that long, say so while waiting, and never leave a cell blank.
+    var state = function (dot, words) {
       document.querySelectorAll('[data-live="state"]').forEach(function (el) {
-        el.innerHTML = '<span class="dot ' + (s.ok ? "up" : "down") + '"></span>' + (s.ok ? "Operational" : "Database trouble");
+        el.innerHTML = '<span class="dot ' + dot + '"></span>' + words;
       });
+    };
+    var waking = setTimeout(function () { state("warn", "Waking up"); }, 4000);
+    var status = getJSON(api + "/v1/status", 70000);
+    status.then(function (s) {
+      clearTimeout(waking);
+      state(s.ok ? "up" : "down", s.ok ? "Operational" : "Database trouble");
       set("version", s.version, s.commit ? "Build " + s.commit.slice(0, 7) : "");
       if (s.log) set("log", "#" + s.log.seq + " " + s.log.hash.slice(0, 10) + "…", "Entry " + s.log.seq + ", hash " + s.log.hash);
+      else set("log", "empty");
     }).catch(function () {
-      document.querySelectorAll('[data-live="state"]').forEach(function (el) {
-        el.innerHTML = '<span class="dot warn"></span>Not reachable from here';
-      });
+      clearTimeout(waking);
+      state("warn", "Not answering");
+      set("log", "—");
     });
     if (document.querySelector('[data-live="stamps"]')) {
-      getJSON(api + "/v1/stats").then(function (s) {
+      getJSON(api + "/v1/stats", 70000).then(function (s) {
         set("stamps", s.stamps.toLocaleString("en-GB"));
-        set("owners", s.verified_owners.toLocaleString("en-GB") + " of " + s.owners.toLocaleString("en-GB"));
-      }).catch(function () {});
+        set("owners", s.verified_owners.toLocaleString("en-GB") + " of " + s.owners.toLocaleString("en-GB") + " owners");
+      }).catch(function () { set("stamps", "—"); set("owners", "—"); });
     }
     if (document.querySelector('[data-live="witness"]')) {
       fetch(WITNESS).then(function (r) { return r.text(); }).then(function (t) {
         var lines = t.trim().split("\n").filter(Boolean);
         var last = JSON.parse(lines[lines.length - 1]);
         set("witness", day(last.at), lines.length + " heads saved; the newest covers entry " + last.seq);
-      }).catch(function () {});
+      }).catch(function () { set("witness", "—"); });
     }
     var line = document.querySelector("[data-build]");
     if (line) {
@@ -100,14 +123,29 @@
     show(want >= 0 ? want : 0);
   });
 
+  // ---- the phone menu closes when a link in it is used (in-page links do not reload), on Escape,
+  // when keyboard focus moves out of it, and on a click elsewhere, so it never covers what has focus
+  document.querySelectorAll("details.menu").forEach(function (m) {
+    m.addEventListener("click", function (e) { if (e.target.closest("a")) m.open = false; });
+    m.addEventListener("focusout", function (e) { if (m.open && e.relatedTarget && !m.contains(e.relatedTarget)) m.open = false; });
+    document.addEventListener("click", function (e) { if (m.open && !m.contains(e.target)) m.open = false; });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && m.open) { m.open = false; m.querySelector("summary").focus(); }
+    });
+  });
+
   // ---- copy buttons: <button data-copy="text">
+  var said = document.createElement("p");
+  said.className = "vh"; said.setAttribute("role", "status");
+  document.body.appendChild(said);
   document.addEventListener("click", function (e) {
     var b = e.target.closest("[data-copy]");
     if (!b || !navigator.clipboard) return;
     navigator.clipboard.writeText(b.dataset.copy).then(function () {
       var old = b.textContent;
       b.textContent = "Copied";
-      setTimeout(function () { b.textContent = old; }, 1600);
+      said.textContent = "Copied to the clipboard";
+      setTimeout(function () { b.textContent = old; said.textContent = ""; }, 1600);
     });
   });
 })();

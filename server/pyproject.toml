@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grantstamp-server"
-version = "0.2.1"
+version = "0.3.1"
 description = "The Grantstamp registry server: stores owners' stamps and answers AI agents' ownership checks."
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -22,10 +22,11 @@ classifiers = [
   "Topic :: Security",
 ]
 dependencies = [
-  "grantstamp==0.2.1",
+  "grantstamp==0.3.1",
   "fastapi>=0.110",
   "uvicorn[standard]>=0.29",
   "segno>=1.5",
+  "tldextract>=5",
 ]
 
 [project.optional-dependencies]

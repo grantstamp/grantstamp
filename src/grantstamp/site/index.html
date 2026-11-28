@@ -4,87 +4,59 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grantstamp: agents ask first</title>
-<meta name="description" content="An open ownership registry for software and game builds. Owners publish fingerprints and a policy; AI agents check before they decompile, port or modify a file.">
+<meta name="description" content="An open ownership registry for software and game builds. Owners publish fingerprints and a policy; AI agents that use it check before they decompile, port or modify a file.">
 <meta property="og:title" content="Grantstamp: agents ask first">
-<meta property="og:description" content="Owners publish fingerprints and a policy, never the files. AI agents check before they touch them.">
+<meta property="og:description" content="Owners publish fingerprints and a policy, never the files. AI agents that use it check before they touch them.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://grantstamp.io/">
 <link rel="icon" href="assets/favicon.svg">
 <link rel="stylesheet" href="assets/style.css">
 <script src="assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="assets/touch-icon.png">
 </head>
 <body>
 <!-- chrome:header -->
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar">
-  <a class="logo" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>Grantstamp</a>
-  <nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a class="btn primary" href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav>
-  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a class="btn primary" href="check.html">Check a file</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></nav></details>
+  <a class="logo" href="./" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="./#how">How it works</a><a href="./#cases">Use cases</a><a href="stamps.html">Stamps</a><a href="docs/">Docs</a><a href="security.html">Security</a><a href="pricing.html">Pricing</a><a href="status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="check.html">Check a file</a></nav></details>
 </header>
 <!-- /chrome:header -->
 
 <main id="main">
-<div class="wrap">
   <section class="hero-sec" aria-labelledby="hero-title">
-    <div class="hero">
-      <div>
+    <div class="wrap hero">
+      <div class="hero-text">
         <h1 id="hero-title">Agents ask first.</h1>
-        <p class="lead">Grantstamp is an open ownership registry for software and game builds. Owners publish fingerprints and a policy, never the files. AI agents check before they decompile, port or modify something, and learn who owns it and what the owner allows.</p>
+        <p class="lead">Grantstamp is an open ownership registry for software and game builds. Owners publish fingerprints and a policy, never the files. AI agents that use it check before they decompile, port or modify something, and learn who owns it and what the owner allows.</p>
         <div class="actions">
           <a class="btn primary" href="check.html">Check a file</a>
           <a class="btn secondary" href="docs/latest/owners.html">Register a build</a>
+          <a class="quiet" href="docs/latest/agents.html">Connect an agent</a>
         </div>
-        <p class="fine">Free during the rollout. Open source: Apache-2.0 client, AGPL-3.0 registry, open protocol.</p>
+        <p class="fine">Free during the rollout. Registering takes a small command-line tool; checking also works in your browser. Open source: Apache-2.0 client, AGPL-3.0 registry, open protocol.</p>
       </div>
-    <figure class="plat">
-        <svg viewBox="0 0 560 410" role="img" aria-labelledby="plat-title">
-          <title id="plat-title">A build drawn as a survey plat: files cut into parcels, with a shaded region that matches a registered stamp</title>
-          <defs><path id="ring" d="M382 196m-62 0a62 62 0 1 1 124 0a62 62 0 1 1 -124 0"/></defs>
-          <g class="plat-stamped">
-            <rect x="318" y="10" width="92" height="72"/><rect x="300" y="82" width="88" height="78"/><rect x="388" y="82" width="64" height="78"/>
-            <rect x="248" y="160" width="82" height="78"/><rect x="330" y="160" width="30" height="78"/><rect x="360" y="160" width="126" height="78"/>
-            <rect x="290" y="238" width="112" height="78"/><rect x="402" y="238" width="38" height="78"/><rect x="236" y="316" width="108" height="74"/>
-          </g>
-          <g class="plat-line">
-            <rect x="10" y="10" width="540" height="380" stroke-width="1.5"/>
-            <path d="M10 82H550M10 160H550M10 238H550M10 316H550"/>
-            <path d="M96 10V82M150 10V82M262 10V82M318 10V82M410 10V82M470 10V82"/>
-            <path d="M70 82V160M178 82V160M214 82V160M300 82V160M388 82V160M452 82V160"/>
-            <path d="M120 160V238M166 160V238M248 160V238M330 160V238M360 160V238M486 160V238"/>
-            <path d="M58 238V316M140 238V316M232 238V316M290 238V316M402 238V316M440 238V316"/>
-            <path d="M104 316V390M196 316V390M236 316V390M344 316V390M420 316V390M500 316V390"/>
-          </g>
-          <g>
-            <text class="plat-lot" x="20" y="28">lot 1</text><text class="plat-lot" x="160" y="28">lot 3</text>
-            <text class="plat-lot" x="80" y="100">lot 9</text><text class="plat-lot" x="20" y="178">lot 15</text>
-            <text class="plat-lot" x="20" y="256">lot 22</text><text class="plat-lot" x="450" y="256">lot 28</text>
-            <text class="plat-lot" x="114" y="334">lot 30</text><text class="plat-lot" x="510" y="334">lot 35</text>
-          </g>
-          <g class="plat-line" stroke-width="1.5"><path d="M20 400H140M20 396V404M80 396V404M140 396V404"/></g>
-          <text class="plat-lot" x="146" y="403">0 to 8 KiB per parcel</text>
-          <g class="stamp-g">
-            <circle cx="382" cy="196" r="76" class="stamp-ink" stroke-width="4"/>
-            <circle cx="382" cy="196" r="50" class="stamp-ink" stroke-width="1.5"/>
-            <text class="stamp-text"><textPath href="#ring" startOffset="0" textLength="386" lengthAdjust="spacing">GRANTSTAMPED • STARFALL STUDIO •</textPath></text>
-            <text class="stamp-text" x="382" y="192" text-anchor="middle" style="font-size:15px">port: deny</text>
-            <text class="stamp-id" x="382" y="212" text-anchor="middle">stamp_0k3x9m2q</text>
-          </g>
-        </svg>
-        <figcaption>A build, cut into content-defined parcels. The shaded parcels match a registered stamp, so a cooperating agent checks the owner's policy before it touches them.</figcaption>
-      </figure>
+      <div class="hero-art"><!-- art:rosette --><svg class="rosette" viewBox="-330 -330 660 660" aria-hidden="true" focusable="false"><defs><path id="micro-ring" d="M0 -306A306 306 0 1 1 0 306A306 306 0 1 1 0 -306"/></defs><g class="layer layer-1"><g class="ink ink-outer"><path id="outer-c" d="M252.3 0.0L257.9 3.0L262.2 6.1L265.0 9.3L266.1 12.4L265.9 15.5L264.8 18.5L263.5 21.5L262.6 24.5L262.5 27.6L263.1 30.8L264.4 34.0L265.8 37.4L266.7 40.7L266.5 43.8L264.7 46.7L261.2 49.2L256.1 51.3L249.9 53.1L243.3 54.7L237.0 56.2L231.7 57.8L227.8 59.6L225.5 61.8L224.5 64.4L224.4 67.2L224.6 70.1L224.6 73.0L223.8 75.6L222.2 77.9L219.8 80.0L217.1 81.9L214.7 83.9L213.1 86.1L212.8 88.9L214.1 92.4L216.8 96.5L220.6 101.3L224.9 106.5L229.0 111.7L232.3 116.7L234.3 121.1L234.7 124.8L233.8 127.8L231.9 130.3L229.5 132.5L227.1 134.7L225.3 137.1L224.1 140.0L223.6 143.4L223.4 146.9L223.1 150.5L222.1 153.6L220.1 156.0L216.6 157.4L211.8 157.7L205.8 157.0L199.3 155.7L192.7 154.2L186.7 153.0L181.7 152.5L177.9 152.9L175.4 154.3L173.7 156.4L172.6 159.1L171.5 161.8L170.0 164.1L167.8 165.9L165.1 167.0L162.0 167.7L158.7 168.3L155.9 169.2L153.9 170.9L152.9 173.8L153.0 178.1L154.0 183.5L155.5 189.8L157.1 196.4L158.3 202.6L158.7 208.1L158.1 212.4L156.5 215.4L154.1 217.3L151.1 218.4L147.9 219.3L145.0 220.4L142.4 222.1L140.3 224.5L138.5 227.5L136.8 230.7L134.8 233.5L132.3 235.5L129.1 236.1L125.0 235.2L120.3 232.7L115.1 229.1L109.7 224.9L104.6 220.9L99.9 217.6L95.9 215.5L92.7 214.8L90.0 215.5L87.7 217.1L85.6 219.1L83.3 220.8L80.8 222.0L78.0 222.3L74.9 221.9L71.8 221.0L68.7 220.2L65.9 220.2L63.5 221.5L61.5 224.4L59.9 228.9L58.5 234.8L57.2 241.3L55.7 247.8L53.9 253.6L51.7 258.1L49.2 261.1L46.3 262.4L43.2 262.6L40.0 262.1L36.8 261.6L33.7 261.6L30.7 262.3L27.7 263.9L24.8 266.0L21.9 268.0L18.8 269.4L15.7 269.4L12.5 267.8L9.2 264.5L6.0 259.6L3.0 253.8L0.0 247.7L-2.8 242.1L-5.5 237.6L-8.2 234.7L-10.9 233.4L-13.6 233.3L-16.4 234.0L-19.2 234.8L-22.0 235.2L-24.7 234.8L-27.3 233.5L-29.8 231.5L-32.2 229.3L-34.7 227.6L-37.3 226.9L-40.1 227.7L-43.3 230.1L-46.9 234.1L-50.8 239.1L-55.0 244.5L-59.1 249.5L-63.2 253.4L-67.0 255.9L-70.4 256.7L-73.4 256.1L-76.2 254.6L-78.9 252.7L-81.5 251.0L-84.4 249.9L-87.6 249.6L-91.0 250.0L-94.6 250.7L-98.0 251.0L-101.2 250.5L-103.8 248.5L-105.7 245.0L-106.8 240.0L-107.3 233.8L-107.5 227.0L-107.5 220.4L-107.7 214.5L-108.5 209.9L-109.9 206.7L-112.0 204.9L-114.6 204.0L-117.5 203.5L-120.3 202.9L-122.9 201.8L-124.9 199.9L-126.5 197.3L-127.8 194.3L-129.1 191.4L-130.8 189.1L-133.2 187.8L-136.5 187.9L-140.9 189.3L-146.2 191.7L-152.1 194.7L-158.2 197.7L-163.9 200.0L-168.9 201.3L-173.0 201.3L-176.0 200.1L-178.1 197.8L-179.8 195.1L-181.4 192.2L-183.2 189.7L-185.6 187.8L-188.6 186.4L-192.0 185.4L-195.4 184.4L-198.5 182.9L-200.7 180.7L-201.6 177.3L-201.2 172.8L-199.5 167.4L-197.0 161.4L-194.0 155.3L-191.4 149.5L-189.4 144.5L-188.6 140.4L-189.1 137.4L-190.6 135.1L-192.8 133.3L-195.2 131.7L-197.3 129.8L-198.8 127.5L-199.5 124.7L-199.6 121.5L-199.4 118.2L-199.5 115.2L-200.4 112.6L-202.6 110.8L-206.3 109.7L-211.5 109.3L-217.7 109.3L-224.5 109.5L-231.0 109.4L-236.8 108.8L-241.3 107.4L-244.3 105.4L-245.9 102.7L-246.5 99.6L-246.7 96.3L-247.0 93.2L-247.8 90.2L-249.5 87.5L-251.8 85.1L-254.6 82.7L-257.1 80.2L-258.8 77.5L-259.1 74.3L-257.8 70.7L-254.8 66.7L-250.4 62.4L-245.2 58.1L-240.0 53.9L-235.4 50.0L-232.1 46.5L-230.3 43.4L-230.0 40.6L-230.8 37.9L-232.2 35.4L-233.5 32.8L-234.3 30.2L-234.3 27.4L-233.4 24.5L-231.9 21.6L-230.3 18.8L-229.4 16.0L-229.7 13.4L-231.6 10.8L-235.2 8.2L-240.3 5.6L-246.2 2.9L-252.3 0.0L-257.9 -3.0L-262.2 -6.1L-265.0 -9.3L-266.1 -12.4L-265.9 -15.5L-264.8 -18.5L-263.5 -21.5L-262.6 -24.5L-262.5 -27.6L-263.1 -30.8L-264.4 -34.0L-265.8 -37.4L-266.7 -40.7L-266.5 -43.8L-264.7 -46.7L-261.2 -49.2L-256.1 -51.3L-249.9 -53.1L-243.3 -54.7L-237.0 -56.2L-231.7 -57.8L-227.8 -59.6L-225.5 -61.8L-224.5 -64.4L-224.4 -67.2L-224.6 -70.1L-224.6 -73.0L-223.8 -75.6L-222.2 -77.9L-219.8 -80.0L-217.1 -81.9L-214.7 -83.9L-213.1 -86.1L-212.8 -88.9L-214.1 -92.4L-216.8 -96.5L-220.6 -101.3L-224.9 -106.5L-229.0 -111.7L-232.3 -116.7L-234.3 -121.1L-234.7 -124.8L-233.8 -127.8L-231.9 -130.3L-229.5 -132.5L-227.1 -134.7L-225.3 -137.1L-224.1 -140.0L-223.6 -143.4L-223.4 -146.9L-223.1 -150.5L-222.1 -153.6L-220.1 -156.0L-216.6 -157.4L-211.8 -157.7L-205.8 -157.0L-199.3 -155.7L-192.7 -154.2L-186.7 -153.0L-181.7 -152.5L-177.9 -152.9L-175.4 -154.3L-173.7 -156.4L-172.6 -159.1L-171.5 -161.8L-170.0 -164.1L-167.8 -165.9L-165.1 -167.0L-162.0 -167.7L-158.7 -168.3L-155.9 -169.2L-153.9 -170.9L-152.9 -173.8L-153.0 -178.1L-154.0 -183.5L-155.5 -189.8L-157.1 -196.4L-158.3 -202.6L-158.7 -208.1L-158.1 -212.4L-156.5 -215.4L-154.1 -217.3L-151.1 -218.4L-147.9 -219.3L-145.0 -220.4L-142.4 -222.1L-140.3 -224.5L-138.5 -227.5L-136.8 -230.7L-134.8 -233.5L-132.3 -235.5L-129.1 -236.1L-125.0 -235.2L-120.3 -232.7L-115.1 -229.1L-109.7 -224.9L-104.6 -220.9L-99.9 -217.6L-95.9 -215.5L-92.7 -214.8L-90.0 -215.5L-87.7 -217.1L-85.6 -219.1L-83.3 -220.8L-80.8 -222.0L-78.0 -222.3L-74.9 -221.9L-71.8 -221.0L-68.7 -220.2L-65.9 -220.2L-63.5 -221.5L-61.5 -224.4L-59.9 -228.9L-58.5 -234.8L-57.2 -241.3L-55.7 -247.8L-53.9 -253.6L-51.7 -258.1L-49.2 -261.1L-46.3 -262.4L-43.2 -262.6L-40.0 -262.1L-36.8 -261.6L-33.7 -261.6L-30.7 -262.3L-27.7 -263.9L-24.8 -266.0L-21.9 -268.0L-18.8 -269.4L-15.7 -269.4L-12.5 -267.8L-9.2 -264.5L-6.0 -259.6L-3.0 -253.8L-0.0 -247.7L2.8 -242.1L5.5 -237.6L8.2 -234.7L10.9 -233.4L13.6 -233.3L16.4 -234.0L19.2 -234.8L22.0 -235.2L24.7 -234.8L27.3 -233.5L29.8 -231.5L32.2 -229.3L34.7 -227.6L37.3 -226.9L40.1 -227.7L43.3 -230.1L46.9 -234.1L50.8 -239.1L55.0 -244.5L59.1 -249.5L63.2 -253.4L67.0 -255.9L70.4 -256.7L73.4 -256.1L76.2 -254.6L78.9 -252.7L81.5 -251.0L84.4 -249.9L87.6 -249.6L91.0 -250.0L94.6 -250.7L98.0 -251.0L101.2 -250.5L103.8 -248.5L105.7 -245.0L106.8 -240.0L107.3 -233.8L107.5 -227.0L107.5 -220.4L107.7 -214.5L108.5 -209.9L109.9 -206.7L112.0 -204.9L114.6 -204.0L117.5 -203.5L120.3 -202.9L122.9 -201.8L124.9 -199.9L126.5 -197.3L127.8 -194.3L129.1 -191.4L130.8 -189.1L133.2 -187.8L136.5 -187.9L140.9 -189.3L146.2 -191.7L152.1 -194.7L158.2 -197.7L163.9 -200.0L168.9 -201.3L173.0 -201.3L176.0 -200.1L178.1 -197.8L179.8 -195.1L181.4 -192.2L183.2 -189.7L185.6 -187.8L188.6 -186.4L192.0 -185.4L195.4 -184.4L198.5 -182.9L200.7 -180.7L201.6 -177.3L201.2 -172.8L199.5 -167.4L197.0 -161.4L194.0 -155.3L191.4 -149.5L189.4 -144.5L188.6 -140.4L189.1 -137.4L190.6 -135.1L192.8 -133.3L195.2 -131.7L197.3 -129.8L198.8 -127.5L199.5 -124.7L199.6 -121.5L199.4 -118.2L199.5 -115.2L200.4 -112.6L202.6 -110.8L206.3 -109.7L211.5 -109.3L217.7 -109.3L224.5 -109.5L231.0 -109.4L236.8 -108.8L241.3 -107.4L244.3 -105.4L245.9 -102.7L246.5 -99.6L246.7 -96.3L247.0 -93.2L247.8 -90.2L249.5 -87.5L251.8 -85.1L254.6 -82.7L257.1 -80.2L258.8 -77.5L259.1 -74.3L257.8 -70.7L254.8 -66.7L250.4 -62.4L245.2 -58.1L240.0 -53.9L235.4 -50.0L232.1 -46.5L230.3 -43.4L230.0 -40.6L230.8 -37.9L232.2 -35.4L233.5 -32.8L234.3 -30.2L234.3 -27.4L233.4 -24.5L231.9 -21.6L230.3 -18.8L229.4 -16.0L229.7 -13.4L231.6 -10.8L235.2 -8.2L240.3 -5.6L246.2 -2.9Z"/><use href="#outer-c" transform="rotate(0.857)"/><use href="#outer-c" transform="rotate(1.714)"/><use href="#outer-c" transform="rotate(2.571)"/><use href="#outer-c" transform="rotate(3.429)"/><use href="#outer-c" transform="rotate(4.286)"/><use href="#outer-c" transform="rotate(5.143)"/><use href="#outer-c" transform="rotate(6.000)"/><use href="#outer-c" transform="rotate(6.857)"/><use href="#outer-c" transform="rotate(7.714)"/><use href="#outer-c" transform="rotate(8.571)"/><use href="#outer-c" transform="rotate(9.429)"/><use href="#outer-c" transform="rotate(10.286)"/><use href="#outer-c" transform="rotate(11.143)"/><use href="#outer-c" transform="rotate(12.000)"/></g><circle class="ring" r="292"/><circle class="ring" r="298"/><text class="micro"><textPath href="#micro-ring" textLength="1915" lengthAdjust="spacing">GRANTSTAMP • AGENTS ASK FIRST • OWNERS ANSWER FOR THEIR CLAIMS • EVERY ENTRY CHAINED AND WITNESSED • GRANTSTAMP • AGENTS ASK FIRST • OWNERS ANSWER FOR THEIR CLAIMS • EVERY ENTRY CHAINED AND WITNESSED • </textPath></text></g><g class="layer layer-2"><g class="ink ink-middle"><path id="middle-c" d="M182.2 0.0L186.0 2.2L189.1 4.4L191.4 6.7L192.9 9.0L193.8 11.3L194.3 13.6L194.3 15.9L194.3 18.1L194.2 20.4L194.4 22.7L194.9 25.1L195.7 27.5L196.8 30.0L198.2 32.6L199.7 35.2L201.2 37.9L202.4 40.6L203.2 43.2L203.3 45.7L202.6 48.0L201.0 50.1L198.5 52.0L195.1 53.5L190.9 54.7L186.0 55.7L180.7 56.4L175.2 56.9L169.6 57.3L164.4 57.7L159.5 58.1L155.3 58.6L151.7 59.2L148.8 60.1L146.6 61.2L144.9 62.5L143.7 64.0L142.7 65.5L141.8 67.1L140.8 68.7L139.6 70.1L138.1 71.4L136.3 72.5L134.2 73.3L131.7 74.0L129.2 74.6L126.7 75.1L124.3 75.7L122.4 76.5L120.9 77.5L120.1 79.0L120.1 81.0L120.7 83.5L122.1 86.6L124.1 90.2L126.6 94.2L129.4 98.7L132.2 103.3L135.0 108.1L137.5 112.7L139.6 117.1L141.1 121.2L142.0 124.9L142.3 128.1L142.0 130.9L141.2 133.3L140.1 135.3L138.7 137.1L137.2 138.8L135.7 140.5L134.3 142.4L133.2 144.5L132.2 146.9L131.5 149.5L130.9 152.4L130.4 155.4L129.8 158.4L129.0 161.2L127.9 163.7L126.4 165.7L124.3 167.0L121.8 167.6L118.7 167.4L115.1 166.4L111.0 164.6L106.7 162.2L102.2 159.4L97.6 156.2L93.1 152.9L88.8 149.8L84.9 147.0L81.3 144.7L78.1 142.9L75.3 141.7L72.9 141.1L70.8 141.0L68.9 141.4L67.2 141.9L65.5 142.6L63.7 143.1L61.9 143.5L59.9 143.5L57.8 143.1L55.6 142.4L53.3 141.4L51.0 140.2L48.8 139.0L46.6 137.9L44.6 137.2L42.8 137.1L41.2 137.7L39.9 139.2L38.8 141.6L37.9 144.8L37.1 148.9L36.4 153.6L35.7 158.7L34.9 164.2L34.0 169.6L32.9 174.7L31.6 179.5L30.2 183.6L28.5 187.0L26.7 189.6L24.7 191.6L22.5 192.9L20.4 193.7L18.1 194.1L15.9 194.5L13.6 194.8L11.4 195.4L9.1 196.3L6.9 197.5L4.6 199.1L2.3 200.9L0.0 202.8L-2.4 204.7L-4.8 206.4L-7.2 207.6L-9.7 208.1L-12.1 207.9L-14.5 206.7L-16.7 204.5L-18.8 201.4L-20.8 197.5L-22.5 192.9L-24.2 187.7L-25.6 182.4L-27.0 177.0L-28.2 171.9L-29.5 167.2L-30.7 163.1L-32.0 159.7L-33.4 157.0L-34.8 155.0L-36.4 153.6L-38.0 152.6L-39.8 151.9L-41.5 151.3L-43.2 150.6L-44.8 149.7L-46.3 148.4L-47.7 146.8L-48.9 144.8L-50.0 142.6L-51.0 140.2L-52.0 137.8L-53.0 135.6L-54.1 133.8L-55.4 132.5L-56.9 132.0L-58.9 132.3L-61.3 133.4L-64.1 135.3L-67.3 137.9L-70.8 141.0L-74.7 144.5L-78.8 148.2L-83.0 151.7L-87.1 155.0L-91.1 157.8L-94.9 160.0L-98.4 161.6L-101.5 162.4L-104.3 162.6L-106.7 162.2L-108.9 161.4L-110.9 160.4L-112.8 159.2L-114.8 158.0L-116.9 157.0L-119.2 156.2L-121.7 155.7L-124.4 155.5L-127.3 155.4L-130.4 155.4L-133.4 155.3L-136.3 155.0L-139.0 154.4L-141.2 153.2L-142.9 151.5L-143.9 149.0L-144.3 145.9L-143.9 142.2L-142.8 137.9L-141.2 133.3L-139.2 128.3L-136.9 123.2L-134.5 118.3L-132.1 113.5L-130.0 109.1L-128.4 105.2L-127.2 101.7L-126.5 98.8L-126.3 96.3L-126.6 94.2L-127.2 92.4L-128.1 90.8L-129.0 89.2L-129.9 87.6L-130.6 85.9L-130.9 83.9L-130.9 81.8L-130.6 79.5L-130.0 77.1L-129.2 74.6L-128.4 72.1L-127.7 69.8L-127.4 67.7L-127.6 66.0L-128.5 64.5L-130.2 63.5L-132.7 62.8L-136.0 62.5L-140.2 62.4L-144.9 62.5L-150.1 62.7L-155.6 62.9L-161.1 62.9L-166.4 62.8L-171.2 62.3L-175.6 61.6L-179.2 60.5L-182.1 59.2L-184.4 57.5L-186.0 55.7L-187.2 53.7L-188.0 51.6L-188.8 49.4L-189.5 47.3L-190.5 45.1L-191.7 43.1L-193.3 41.1L-195.2 39.1L-197.4 37.2L-199.7 35.2L-202.0 33.2L-204.1 31.1L-205.7 28.9L-206.7 26.6L-206.8 24.2L-206.0 21.7L-204.3 19.1L-201.6 16.5L-198.1 13.9L-193.8 11.3L-189.1 8.8L-184.1 6.4L-179.0 4.2L-174.2 2.0L-169.8 0.0L-165.9 -1.9L-162.8 -3.8L-160.4 -5.6L-158.7 -7.4L-157.6 -9.2L-156.9 -11.0L-156.5 -12.8L-156.2 -14.6L-155.8 -16.4L-155.2 -18.1L-154.2 -19.8L-152.9 -21.5L-151.1 -23.0L-149.1 -24.5L-146.9 -25.9L-144.7 -27.3L-142.7 -28.6L-141.1 -30.0L-140.1 -31.5L-139.9 -33.2L-140.5 -35.0L-142.0 -37.2L-144.4 -39.6L-147.5 -42.3L-151.2 -45.3L-155.3 -48.5L-159.6 -51.9L-163.8 -55.4L-167.8 -58.9L-171.2 -62.3L-174.1 -65.7L-176.2 -68.8L-177.6 -71.7L-178.2 -74.4L-178.3 -76.9L-177.9 -79.2L-177.2 -81.4L-176.4 -83.5L-175.6 -85.6L-174.9 -87.8L-174.6 -90.2L-174.5 -92.8L-174.7 -95.5L-175.1 -98.4L-175.7 -101.4L-176.1 -104.4L-176.3 -107.4L-176.2 -110.1L-175.4 -112.5L-174.0 -114.4L-171.8 -115.9L-168.8 -116.7L-165.0 -117.0L-160.7 -116.7L-155.8 -116.0L-150.5 -114.8L-145.1 -113.4L-139.8 -111.9L-134.7 -110.4L-130.0 -109.1L-125.9 -108.1L-122.3 -107.6L-119.3 -107.4L-116.8 -107.7L-114.8 -108.3L-113.1 -109.3L-111.7 -110.4L-110.3 -111.6L-108.8 -112.7L-107.2 -113.7L-105.4 -114.3L-103.3 -114.7L-101.0 -114.8L-98.5 -114.6L-95.9 -114.3L-93.3 -113.9L-90.9 -113.7L-88.8 -113.7L-87.1 -114.2L-85.9 -115.3L-85.1 -117.2L-84.9 -119.8L-85.1 -123.1L-85.8 -127.2L-86.7 -131.9L-87.8 -137.0L-88.9 -142.3L-89.9 -147.7L-90.7 -152.9L-91.1 -157.8L-91.1 -162.2L-90.7 -166.0L-89.9 -169.1L-88.7 -171.6L-87.1 -173.5L-85.4 -175.0L-83.4 -176.2L-81.4 -177.3L-79.4 -178.4L-77.5 -179.7L-75.7 -181.3L-74.0 -183.2L-72.4 -185.5L-70.9 -188.0L-69.4 -190.6L-67.8 -193.2L-66.1 -195.6L-64.2 -197.5L-62.1 -198.9L-59.7 -199.5L-57.1 -199.2L-54.3 -197.9L-51.2 -195.7L-48.0 -192.7L-44.8 -188.9L-41.5 -184.7L-38.3 -180.1L-35.2 -175.6L-32.2 -171.2L-29.5 -167.2L-26.9 -163.8L-24.5 -161.0L-22.3 -158.9L-20.3 -157.6L-18.3 -156.8L-16.4 -156.4L-14.6 -156.3L-12.8 -156.4L-10.9 -156.3L-9.1 -156.0L-7.2 -155.3L-5.4 -154.3L-3.6 -152.8L-1.8 -151.1L-0.0 -149.2L1.7 -147.2L3.4 -145.5L5.0 -144.2L6.7 -143.5L8.4 -143.5L10.1 -144.5L11.9 -146.3L13.9 -149.0L16.0 -152.6L18.3 -156.8L20.8 -161.4L23.4 -166.2L26.1 -171.0L28.8 -175.5L31.6 -179.5L34.4 -182.8L37.2 -185.5L39.8 -187.3L42.4 -188.4L44.8 -188.9L47.1 -188.9L49.4 -188.6L51.6 -188.2L53.8 -187.8L56.1 -187.5L58.5 -187.6L61.1 -187.9L63.7 -188.6L66.5 -189.6L69.4 -190.6L72.3 -191.6L75.1 -192.3L77.8 -192.6L80.3 -192.3L82.5 -191.2L84.3 -189.3L85.6 -186.5L86.6 -182.9L87.1 -178.5L87.1 -173.5L86.9 -168.2L86.5 -162.6L85.9 -157.1L85.3 -151.9L84.9 -147.0L84.6 -142.7L84.7 -139.1L85.0 -136.1L85.7 -133.7L86.7 -131.9L87.9 -130.4L89.3 -129.1L90.7 -128.0L92.1 -126.8L93.3 -125.3L94.3 -123.6L95.0 -121.7L95.5 -119.4L95.8 -116.9L95.9 -114.3L96.0 -111.7L96.1 -109.3L96.5 -107.2L97.4 -105.6L98.7 -104.6L100.6 -104.2L103.2 -104.4L106.5 -105.2L110.4 -106.6L114.8 -108.3L119.6 -110.3L124.7 -112.3L129.9 -114.2L134.9 -115.9L139.6 -117.1L143.9 -117.9L147.7 -118.2L150.9 -117.9L153.6 -117.1L155.8 -116.0L157.5 -114.5L159.1 -112.8L160.5 -111.0L161.9 -109.2L163.5 -107.6L165.4 -106.1L167.6 -104.7L170.1 -103.5L172.8 -102.5L175.7 -101.4L178.5 -100.3L181.1 -99.0L183.4 -97.5L185.1 -95.7L186.1 -93.4L186.2 -90.8L185.5 -87.8L183.8 -84.4L181.4 -80.8L178.3 -76.9L174.7 -72.9L170.8 -69.0L166.8 -65.1L163.0 -61.5L159.5 -58.1L156.6 -54.9L154.3 -52.1L152.6 -49.6L151.6 -47.3L151.2 -45.3L151.2 -43.4L151.4 -41.5L151.8 -39.7L152.0 -37.9L152.0 -36.0L151.7 -34.1L151.0 -32.1L149.9 -30.0L148.5 -28.0L146.9 -25.9L145.3 -23.9L143.9 -21.9L142.9 -20.1L142.5 -18.3L142.8 -16.7L144.0 -15.1L146.2 -13.6L149.2 -12.2L153.0 -10.7L157.6 -9.2L162.5 -7.6L167.7 -5.9L172.9 -4.0L177.8 -2.1Z"/><use href="#middle-c" transform="rotate(1.538)"/><use href="#middle-c" transform="rotate(3.077)"/><use href="#middle-c" transform="rotate(4.615)"/><use href="#middle-c" transform="rotate(6.154)"/><use href="#middle-c" transform="rotate(7.692)"/><use href="#middle-c" transform="rotate(9.231)"/><use href="#middle-c" transform="rotate(10.769)"/><use href="#middle-c" transform="rotate(12.308)"/><use href="#middle-c" transform="rotate(13.846)"/><use href="#middle-c" transform="rotate(15.385)"/><use href="#middle-c" transform="rotate(16.923)"/><use href="#middle-c" transform="rotate(18.462)"/></g></g><g class="layer layer-3"><g class="ink ink-inner"><path id="inner-c" d="M112.0 0.0L114.5 1.3L116.8 2.7L119.0 4.2L120.8 5.6L122.2 7.1L123.1 8.6L123.5 10.1L123.4 11.5L122.7 12.9L121.6 14.2L119.9 15.4L117.9 16.6L115.5 17.6L113.0 18.6L110.3 19.4L107.6 20.3L105.0 21.1L102.7 21.8L100.6 22.6L98.9 23.4L97.6 24.3L96.8 25.3L96.5 26.5L96.7 27.7L97.3 29.1L98.4 30.7L99.8 32.4L101.5 34.3L103.3 36.3L105.2 38.3L107.1 40.4L108.9 42.5L110.4 44.6L111.6 46.6L112.4 48.5L112.7 50.2L112.6 51.7L112.0 53.0L110.9 54.1L109.4 54.9L107.4 55.5L105.1 55.9L102.6 56.1L99.8 56.1L97.0 56.0L94.2 55.9L91.5 55.7L89.0 55.6L86.8 55.6L84.9 55.8L83.4 56.2L82.3 56.9L81.6 57.9L81.4 59.1L81.5 60.7L82.0 62.5L82.7 64.6L83.6 66.9L84.7 69.4L85.8 72.0L86.8 74.6L87.8 77.2L88.5 79.7L88.9 81.9L89.0 84.0L88.8 85.7L88.1 87.1L87.1 88.1L85.7 88.8L84.0 89.0L81.9 88.9L79.7 88.5L77.2 87.8L74.6 86.8L72.0 85.8L69.4 84.7L66.9 83.6L64.6 82.7L62.5 82.0L60.7 81.5L59.1 81.4L57.9 81.6L56.9 82.3L56.2 83.4L55.8 84.9L55.6 86.8L55.6 89.0L55.7 91.5L55.9 94.2L56.0 97.0L56.1 99.8L56.1 102.6L55.9 105.1L55.5 107.4L54.9 109.4L54.1 110.9L53.0 112.0L51.7 112.6L50.2 112.7L48.5 112.4L46.6 111.6L44.6 110.4L42.5 108.9L40.4 107.1L38.3 105.2L36.3 103.3L34.3 101.5L32.4 99.8L30.7 98.4L29.1 97.3L27.7 96.7L26.5 96.5L25.3 96.8L24.3 97.6L23.4 98.9L22.6 100.6L21.8 102.7L21.1 105.0L20.3 107.6L19.4 110.3L18.6 113.0L17.6 115.5L16.6 117.9L15.4 119.9L14.2 121.6L12.9 122.7L11.5 123.4L10.1 123.5L8.6 123.1L7.1 122.2L5.6 120.8L4.2 119.0L2.7 116.8L1.3 114.5L0.0 112.0L-1.3 109.5L-2.5 107.1L-3.7 104.9L-4.8 103.0L-5.9 101.4L-7.0 100.3L-8.1 99.7L-9.3 99.6L-10.5 100.0L-11.8 100.9L-13.2 102.2L-14.6 103.9L-16.1 105.9L-17.8 108.1L-19.4 110.3L-21.2 112.5L-23.0 114.6L-24.8 116.5L-26.5 118.0L-28.2 119.1L-29.9 119.7L-31.4 119.9L-32.8 119.5L-34.0 118.6L-35.1 117.3L-36.0 115.4L-36.8 113.2L-37.4 110.7L-37.9 108.0L-38.3 105.2L-38.6 102.5L-39.0 99.8L-39.3 97.3L-39.7 95.1L-40.2 93.3L-40.9 91.9L-41.8 90.9L-42.8 90.4L-44.1 90.4L-45.6 90.8L-47.3 91.6L-49.3 92.7L-51.4 94.0L-53.6 95.5L-56.0 97.0L-58.4 98.5L-60.8 99.8L-63.1 101.0L-65.3 101.8L-67.3 102.3L-69.0 102.3L-70.5 101.9L-71.7 101.1L-72.5 99.8L-73.1 98.2L-73.3 96.1L-73.3 93.8L-73.0 91.3L-72.6 88.6L-72.0 85.8L-71.4 83.1L-70.7 80.4L-70.2 78.0L-69.9 75.8L-69.7 73.9L-69.9 72.4L-70.3 71.2L-71.2 70.3L-72.4 69.9L-73.9 69.7L-75.8 69.9L-78.0 70.2L-80.4 70.7L-83.1 71.4L-85.8 72.0L-88.6 72.6L-91.3 73.0L-93.8 73.3L-96.1 73.3L-98.2 73.1L-99.8 72.5L-101.1 71.7L-101.9 70.5L-102.3 69.0L-102.3 67.3L-101.8 65.3L-101.0 63.1L-99.8 60.8L-98.5 58.4L-97.0 56.0L-95.5 53.6L-94.0 51.4L-92.7 49.3L-91.6 47.3L-90.8 45.6L-90.4 44.1L-90.4 42.8L-90.9 41.8L-91.9 40.9L-93.3 40.2L-95.1 39.7L-97.3 39.3L-99.8 39.0L-102.5 38.6L-105.2 38.3L-108.0 37.9L-110.7 37.4L-113.2 36.8L-115.4 36.0L-117.3 35.1L-118.6 34.0L-119.5 32.8L-119.9 31.4L-119.7 29.9L-119.1 28.2L-118.0 26.5L-116.5 24.8L-114.6 23.0L-112.5 21.2L-110.3 19.4L-108.1 17.8L-105.9 16.1L-103.9 14.6L-102.2 13.2L-100.9 11.8L-100.0 10.5L-99.6 9.3L-99.7 8.1L-100.3 7.0L-101.4 5.9L-103.0 4.8L-104.9 3.7L-107.1 2.5L-109.5 1.3L-112.0 0.0L-114.5 -1.3L-116.8 -2.7L-119.0 -4.2L-120.8 -5.6L-122.2 -7.1L-123.1 -8.6L-123.5 -10.1L-123.4 -11.5L-122.7 -12.9L-121.6 -14.2L-119.9 -15.4L-117.9 -16.6L-115.5 -17.6L-113.0 -18.6L-110.3 -19.4L-107.6 -20.3L-105.0 -21.1L-102.7 -21.8L-100.6 -22.6L-98.9 -23.4L-97.6 -24.3L-96.8 -25.3L-96.5 -26.5L-96.7 -27.7L-97.3 -29.1L-98.4 -30.7L-99.8 -32.4L-101.5 -34.3L-103.3 -36.3L-105.2 -38.3L-107.1 -40.4L-108.9 -42.5L-110.4 -44.6L-111.6 -46.6L-112.4 -48.5L-112.7 -50.2L-112.6 -51.7L-112.0 -53.0L-110.9 -54.1L-109.4 -54.9L-107.4 -55.5L-105.1 -55.9L-102.6 -56.1L-99.8 -56.1L-97.0 -56.0L-94.2 -55.9L-91.5 -55.7L-89.0 -55.6L-86.8 -55.6L-84.9 -55.8L-83.4 -56.2L-82.3 -56.9L-81.6 -57.9L-81.4 -59.1L-81.5 -60.7L-82.0 -62.5L-82.7 -64.6L-83.6 -66.9L-84.7 -69.4L-85.8 -72.0L-86.8 -74.6L-87.8 -77.2L-88.5 -79.7L-88.9 -81.9L-89.0 -84.0L-88.8 -85.7L-88.1 -87.1L-87.1 -88.1L-85.7 -88.8L-84.0 -89.0L-81.9 -88.9L-79.7 -88.5L-77.2 -87.8L-74.6 -86.8L-72.0 -85.8L-69.4 -84.7L-66.9 -83.6L-64.6 -82.7L-62.5 -82.0L-60.7 -81.5L-59.1 -81.4L-57.9 -81.6L-56.9 -82.3L-56.2 -83.4L-55.8 -84.9L-55.6 -86.8L-55.6 -89.0L-55.7 -91.5L-55.9 -94.2L-56.0 -97.0L-56.1 -99.8L-56.1 -102.6L-55.9 -105.1L-55.5 -107.4L-54.9 -109.4L-54.1 -110.9L-53.0 -112.0L-51.7 -112.6L-50.2 -112.7L-48.5 -112.4L-46.6 -111.6L-44.6 -110.4L-42.5 -108.9L-40.4 -107.1L-38.3 -105.2L-36.3 -103.3L-34.3 -101.5L-32.4 -99.8L-30.7 -98.4L-29.1 -97.3L-27.7 -96.7L-26.5 -96.5L-25.3 -96.8L-24.3 -97.6L-23.4 -98.9L-22.6 -100.6L-21.8 -102.7L-21.1 -105.0L-20.3 -107.6L-19.4 -110.3L-18.6 -113.0L-17.6 -115.5L-16.6 -117.9L-15.4 -119.9L-14.2 -121.6L-12.9 -122.7L-11.5 -123.4L-10.1 -123.5L-8.6 -123.1L-7.1 -122.2L-5.6 -120.8L-4.2 -119.0L-2.7 -116.8L-1.3 -114.5L-0.0 -112.0L1.3 -109.5L2.5 -107.1L3.7 -104.9L4.8 -103.0L5.9 -101.4L7.0 -100.3L8.1 -99.7L9.3 -99.6L10.5 -100.0L11.8 -100.9L13.2 -102.2L14.6 -103.9L16.1 -105.9L17.8 -108.1L19.4 -110.3L21.2 -112.5L23.0 -114.6L24.8 -116.5L26.5 -118.0L28.2 -119.1L29.9 -119.7L31.4 -119.9L32.8 -119.5L34.0 -118.6L35.1 -117.3L36.0 -115.4L36.8 -113.2L37.4 -110.7L37.9 -108.0L38.3 -105.2L38.6 -102.5L39.0 -99.8L39.3 -97.3L39.7 -95.1L40.2 -93.3L40.9 -91.9L41.8 -90.9L42.8 -90.4L44.1 -90.4L45.6 -90.8L47.3 -91.6L49.3 -92.7L51.4 -94.0L53.6 -95.5L56.0 -97.0L58.4 -98.5L60.8 -99.8L63.1 -101.0L65.3 -101.8L67.3 -102.3L69.0 -102.3L70.5 -101.9L71.7 -101.1L72.5 -99.8L73.1 -98.2L73.3 -96.1L73.3 -93.8L73.0 -91.3L72.6 -88.6L72.0 -85.8L71.4 -83.1L70.7 -80.4L70.2 -78.0L69.9 -75.8L69.7 -73.9L69.9 -72.4L70.3 -71.2L71.2 -70.3L72.4 -69.9L73.9 -69.7L75.8 -69.9L78.0 -70.2L80.4 -70.7L83.1 -71.4L85.8 -72.0L88.6 -72.6L91.3 -73.0L93.8 -73.3L96.1 -73.3L98.2 -73.1L99.8 -72.5L101.1 -71.7L101.9 -70.5L102.3 -69.0L102.3 -67.3L101.8 -65.3L101.0 -63.1L99.8 -60.8L98.5 -58.4L97.0 -56.0L95.5 -53.6L94.0 -51.4L92.7 -49.3L91.6 -47.3L90.8 -45.6L90.4 -44.1L90.4 -42.8L90.9 -41.8L91.9 -40.9L93.3 -40.2L95.1 -39.7L97.3 -39.3L99.8 -39.0L102.5 -38.6L105.2 -38.3L108.0 -37.9L110.7 -37.4L113.2 -36.8L115.4 -36.0L117.3 -35.1L118.6 -34.0L119.5 -32.8L119.9 -31.4L119.7 -29.9L119.1 -28.2L118.0 -26.5L116.5 -24.8L114.6 -23.0L112.5 -21.2L110.3 -19.4L108.1 -17.8L105.9 -16.1L103.9 -14.6L102.2 -13.2L100.9 -11.8L100.0 -10.5L99.6 -9.3L99.7 -8.1L100.3 -7.0L101.4 -5.9L103.0 -4.8L104.9 -3.7L107.1 -2.5L109.5 -1.3Z"/><use href="#inner-c" transform="rotate(1.000)"/><use href="#inner-c" transform="rotate(2.000)"/><use href="#inner-c" transform="rotate(3.000)"/><use href="#inner-c" transform="rotate(4.000)"/><use href="#inner-c" transform="rotate(5.000)"/><use href="#inner-c" transform="rotate(6.000)"/><use href="#inner-c" transform="rotate(7.000)"/><use href="#inner-c" transform="rotate(8.000)"/><use href="#inner-c" transform="rotate(9.000)"/></g><circle class="ring" r="92"/></g><g class="seal-mark"><circle cx="0" cy="0" r="67.06" fill="none" stroke="currentColor" stroke-width="9.25"/><circle cx="0" cy="0" r="48.56" fill="none" stroke="currentColor" stroke-width="4.62"/><path d="M19.66 -19.66A27.75 27.75 0 1 0 27.75 0H2.31" fill="none" stroke="currentColor" stroke-width="9.25" stroke-linecap="round" stroke-linejoin="round"/></g></svg><!-- /art:rosette --></div>
     </div>
-
-    <div class="titleblock" role="group" aria-label="The public registry, right now">
+    <div class="wrap">
+    <div class="titleblock live" role="group" aria-label="The public registry, right now">
       <a href="status.html"><span class="k">Public registry</span><span class="v" data-live="state"><span class="dot"></span>Checking</span></a>
-      <a href="docs/latest/changelog.html"><span class="k">Release</span><span class="v" data-live="version">0.2</span></a>
-      <a href="stamps.html"><span class="k">Stamps registered</span><span class="v" data-live="stamps">&nbsp;</span></a>
-      <div><span class="k">Owners verified</span><span class="v" data-live="owners">&nbsp;</span></div>
-      <a href="docs/latest/verification.html"><span class="k">Log head</span><span class="v mono" data-live="log">&nbsp;</span></a>
-      <a href="https://github.com/grantstamp/grantstamp/tree/main/witness"><span class="k">Last witnessed</span><span class="v" data-live="witness">&nbsp;</span></a>
+      <a href="docs/latest/changelog.html"><span class="k">Release</span><span class="v" data-live="version">0.3</span></a>
+      <a href="stamps.html"><span class="k">Stamps registered</span><span class="v" data-live="stamps">…</span></a>
+      <a href="docs/latest/accountability.html"><span class="k">Verified domains</span><span class="v" data-live="owners">…</span></a>
+      <a href="docs/latest/verification.html"><span class="k">Log head</span><span class="v mono" data-live="log">…</span></a>
+      <a href="https://github.com/grantstamp/grantstamp/tree/main/witness"><span class="k">Last witnessed</span><span class="v" data-live="witness">…</span></a>
+    </div>
     </div>
   </section>
 
   <section aria-labelledby="answer-title">
+    <div class="wrap">
     <div class="two">
       <div>
         <h2 id="answer-title">What an agent gets back</h2>
@@ -103,9 +75,11 @@
         </dl>
       </div>
     </div>
+    </div>
   </section>
 
-  <section id="how" aria-labelledby="how-title">
+  <section class="tint" id="how" aria-labelledby="how-title">
+    <div class="wrap">
     <h2 id="how-title">How it works</h2>
     <p class="lead">Three steps, and the file never travels in any of them.</p>
     <ol class="traverse">
@@ -146,7 +120,7 @@
           </svg>
         </figure>
         <h3>The owner registers a stamp</h3>
-        <p>They sign it with their key, prove control of their domain, and set a policy for each use: analyze, decompile, modify, port, extract, redistribute and train.</p>
+        <p>They put themselves on record, sign the stamp with their key, and set a policy for each use: analyze, decompile, modify, port, extract, redistribute and train.</p>
       </li>
       <li>
         <figure>
@@ -170,9 +144,11 @@
         <p>Through the MCP server, the Claude Code hook or the HTTP API. The agent gets the owner and the policy for that use, with a signed receipt. The owner gets an alert.</p>
       </li>
     </ol>
+    </div>
   </section>
 
   <section id="cases" aria-labelledby="cases-title">
+    <div class="wrap">
     <h2 id="cases-title">Six situations it was built for</h2>
     <p class="lead">Each one shows what the agent asks, what the registry answers, and what happens next.</p>
     <div class="cases" data-tabs>
@@ -191,7 +167,8 @@
           <p>Starfall Studio registered its launch build under the standard policy a week before release. The executable leaks, and someone asks a coding agent to get it running on another platform.</p>
           <p>The agent's hook fingerprints the file and checks. The copy was recompiled and stripped, but its strings and chunks still match.</p>
           <pre><code>grantstamp register ./build \
-    --title "Starfall Courier" --preset standard</code></pre>
+    --title "Starfall Courier" \
+    --preset standard</code></pre>
         </div>
         <div>
           <ol class="slips">
@@ -208,8 +185,9 @@
           <h3>A partner needs to port it</h3>
           <p>PortCo is under contract to bring the same game to another console. Without Grantstamp, a careful AI tool would refuse them just as it refuses a stranger.</p>
           <p>The studio signs a licence token naming PortCo, the stamp, the uses and an expiry. PortCo's agent sends it with every check.</p>
-          <pre><code>grantstamp token issue --stamp stamp_… \
-    --to "PortCo" --uses port,modify --days 90</code></pre>
+          <pre><code>grantstamp token issue \
+    --stamp stamp_… --to "PortCo" \
+    --uses port,modify --days 90</code></pre>
         </div>
         <div>
           <ol class="slips">
@@ -225,7 +203,8 @@
           <h3>A researcher audits a binary</h3>
           <p>A security researcher wants an agent to help decompile a shipped binary to confirm a vulnerability. The owner's policy denies decompiling in general, but accepts security research as a purpose.</p>
           <p>The researcher declares the purpose. The receipt records it, so both sides have evidence of what was claimed.</p>
-          <pre><code>grantstamp check ./server.bin --use decompile \
+          <pre><code>grantstamp check ./server.bin \
+    --use decompile \
     --purpose security-research</code></pre>
         </div>
         <div>
@@ -262,7 +241,8 @@
           <h3>An AI tool refuses too often</h3>
           <p>A coding assistant blocks anything that looks like reverse engineering, because it cannot tell whose file it is. Most of its refusals hit people working on their own software.</p>
           <p>With one check, the tool has the owner's own answer. Where nothing is registered, it proceeds as it normally would and keeps the signed receipt as a record that it looked.</p>
-          <pre><code>claude mcp add grantstamp -- grantstamp-mcp</code></pre>
+          <pre><code>claude mcp add grantstamp \
+    -- grantstamp-mcp</code></pre>
         </div>
         <div>
           <ol class="slips">
@@ -278,8 +258,9 @@
           <h3>Firmware must stay internal</h3>
           <p>A hardware maker registers device firmware as an unlisted stamp under all rights reserved. It does not appear in search or on the company's public list, but it still matches.</p>
           <p>When a contractor's agent is asked to extract code from an image it should never have had, the answer is no, and the security team is told.</p>
-          <pre><code>grantstamp register ./firmware --unlisted \
-    --title "Controller FW" --preset all-rights-reserved</code></pre>
+          <pre><code>grantstamp register ./firmware \
+    --unlisted --title "Controller FW" \
+    --preset all-rights-reserved</code></pre>
         </div>
         <div>
           <ol class="slips">
@@ -291,12 +272,54 @@
         </div>
       </div>
     </div>
+    </div>
   </section>
 
-  <section id="holds" aria-labelledby="holds-title">
-    <h2 id="holds-title">Why a copy still matches</h2>
-    <p class="lead">No single fingerprint survives every change, so each file gets several. A filled mark means the layer still matches after that change.</p>
-    <div class="scroll-x">
+  <section class="tint" id="holds" aria-labelledby="holds-title">
+    <div class="wrap">
+    <div class="two holds-head">
+      <div>
+        <h2 id="holds-title">Why a copy still matches</h2>
+        <p class="lead">No single fingerprint survives every change, so each file gets several. A filled mark means the layer still matches after that change.</p>
+      </div>
+      <figure class="plat">
+        <svg viewBox="0 0 560 410" role="img" aria-labelledby="plat-title">
+          <title id="plat-title">A build drawn as a survey plat: files cut into parcels, with a shaded region that matches a registered stamp</title>
+          <defs><path id="ring" d="M382 196m-62 0a62 62 0 1 1 124 0a62 62 0 1 1 -124 0"/></defs>
+          <g class="plat-stamped">
+            <rect x="318" y="10" width="92" height="72"/><rect x="300" y="82" width="88" height="78"/><rect x="388" y="82" width="64" height="78"/>
+            <rect x="248" y="160" width="82" height="78"/><rect x="330" y="160" width="30" height="78"/><rect x="360" y="160" width="126" height="78"/>
+            <rect x="290" y="238" width="112" height="78"/><rect x="402" y="238" width="38" height="78"/><rect x="236" y="316" width="108" height="74"/>
+          </g>
+          <g class="plat-line">
+            <rect x="10" y="10" width="540" height="380" stroke-width="1.5"/>
+            <path d="M10 82H550M10 160H550M10 238H550M10 316H550"/>
+            <path d="M96 10V82M150 10V82M262 10V82M318 10V82M410 10V82M470 10V82"/>
+            <path d="M70 82V160M178 82V160M214 82V160M300 82V160M388 82V160M452 82V160"/>
+            <path d="M120 160V238M166 160V238M248 160V238M330 160V238M360 160V238M486 160V238"/>
+            <path d="M58 238V316M140 238V316M232 238V316M290 238V316M402 238V316M440 238V316"/>
+            <path d="M104 316V390M196 316V390M236 316V390M344 316V390M420 316V390M500 316V390"/>
+          </g>
+          <g>
+            <text class="plat-lot" x="20" y="28">lot 1</text><text class="plat-lot" x="160" y="28">lot 3</text>
+            <text class="plat-lot" x="80" y="100">lot 9</text><text class="plat-lot" x="20" y="178">lot 15</text>
+            <text class="plat-lot" x="20" y="256">lot 22</text><text class="plat-lot" x="450" y="256">lot 28</text>
+            <text class="plat-lot" x="114" y="334">lot 30</text><text class="plat-lot" x="510" y="334">lot 35</text>
+          </g>
+          <g class="plat-line" stroke-width="1.5"><path d="M20 400H140M20 396V404M80 396V404M140 396V404"/></g>
+          <text class="plat-lot" x="146" y="403">0 to 8 KiB per parcel</text>
+          <g class="stamp-g">
+            <circle cx="382" cy="196" r="76" class="stamp-ink" stroke-width="4"/>
+            <circle cx="382" cy="196" r="50" class="stamp-ink" stroke-width="1.5"/>
+            <text class="stamp-text"><textPath href="#ring" startOffset="0" textLength="386" lengthAdjust="spacing">GRANTSTAMPED • STARFALL STUDIO •</textPath></text>
+            <text class="stamp-text" x="382" y="192" text-anchor="middle" style="font-size:15px">port: deny</text>
+            <text class="stamp-id" x="382" y="212" text-anchor="middle">stamp_0k3x9m2q</text>
+          </g>
+        </svg>
+        <figcaption>A build, cut into content-defined parcels. The shaded parcels match a registered stamp, so a cooperating agent checks the owner's policy before it touches them.</figcaption>
+      </figure>
+    </div>
+    <div class="scroll-x" tabindex="0" role="region" aria-label="Which fingerprint layers survive which changes (scrolls sideways)">
     <table class="matrix">
       <thead><tr><th scope="col"><span class="vh">Layer</span></th><th scope="col">Exact copy</th><th scope="col">Patched or embedded</th><th scope="col">Recompiled or stripped</th><th scope="col">Ported</th><th scope="col">Decompiled</th><th scope="col">Source renamed</th><th scope="col">Image re-encoded</th></tr></thead>
       <tbody>
@@ -314,15 +337,17 @@
     <dl class="notes" aria-label="Measured results">
       <div><dt>Recompiled, stripped, patched, ported and decompiled variants of a test game</dt><dd>11 of 11<small>matched high or exact</small></dd></div>
       <div><dt>Unrelated programs wrongly matched at medium or above</dt><dd>0 of 400<small>across different source packages</small></dd></div>
-      <div><dt>One check against 3,000 registered files</dt><dd>15 ms<small>median round trip on a 2-CPU machine; 95% under 90 ms</small></dd></div>
+      <div><dt>One check against 3,000 registered files</dt><dd>12 ms<small>median round trip on a 2-CPU machine; 95% under 70 ms</small></dd></div>
     </dl>
     <p class="fine">Prototype-scale benchmarks, reproducible from the repository. <a href="security.html#measured">Method and full figures</a>.</p>
+    </div>
   </section>
 
-  <section id="trust" aria-labelledby="trust-title">
+  <section class="band-ink" id="trust" aria-labelledby="trust-title">
+    <div class="wrap">
     <h2 id="trust-title">You do not have to trust the registry</h2>
     <p class="lead">A registry of ownership must not be able to rewrite its own records. Every link below can be checked by anyone, with one command.</p>
-    <figure class="chain scroll-x">
+    <figure class="chain scroll-x" tabindex="0" role="region" aria-label="What grantstamp audit checks (scrolls sideways)">
       <svg viewBox="0 0 900 232" role="img" aria-label="Chain of evidence: the owner's DNS record names the owner's key; the key signs the stamp; the registry adds it to a chained log and signs the head; a job outside the registry saves the head in public every day; that copy is timestamped on Bitcoin.">
         <g>
           <rect class="fl-wash ln-stamp" x="10" y="44" width="148" height="92" rx="4"/>
@@ -374,13 +399,15 @@
     </figure>
     <div class="cols" style="margin-top:1.6rem">
       <div><h3>Hard to probe</h3><p>Anonymous callers see coarse bands and low rate limits. Repeated near-misses on one stamp alert its owner. Fingerprints are never served back.</p></div>
-      <div><h3>Private for the person checking</h3><p>Content never leaves the machine. Callers are stored as salted hashes, and an exact hash can be checked by a five-character prefix.</p></div>
-      <div><h3>Open to challenge</h3><p>Overlapping registrations are flagged as conflicts and both owners are told. Anyone can dispute a stamp, and every decision goes in the log.</p></div>
+      <div><h3>Private for the person checking</h3><p>Content and file names never leave the machine. Owners see callers only under an id that changes daily, and an exact hash can be checked by a five-character prefix.</p></div>
+      <div><h3>Open to challenge</h3><p>Owners go on record, with a public contact, before they can stamp. The registry refuses a stamp that conflicts with an earlier one. Anyone can open a case, a person reviews it, and every decision goes in the log.</p></div>
     </div>
     <p><a class="textlink" href="security.html">Security in full, including what does not hold yet</a></p>
+    </div>
   </section>
 
   <section id="start" aria-labelledby="start-title">
+    <div class="wrap">
     <h2 id="start-title">Start in a few minutes</h2>
     <div class="tabs" data-tabs style="max-width:920px">
       <div role="tablist" aria-label="Ways to start">
@@ -393,7 +420,9 @@
       <div role="tabpanel" tabindex="0">
 <pre><code>pip install grantstamp
 grantstamp keygen
-grantstamp owner create --name "Starfall Studio" --url https://starfall.example
+grantstamp owner create --name "Starfall Studio" --url https://starfall.example \
+    --public-contact legal@starfall.example --accept-terms
+grantstamp owner sign-in                  # one-time LinkedIn sign-in, needed before you can stamp
 grantstamp owner domain starfall.example      # prints a DNS record to add
 grantstamp owner verify starfall.example
 grantstamp register ./build --title "Starfall Courier" --version 0.9.4 \
@@ -442,9 +471,11 @@ grantstamp audit stamp_m6q21daksxa188bx
         <p>Checks the log, the public witness and any stamp, trusting nothing the registry says. <a href="docs/latest/verification.html">How verification works</a></p>
       </div>
     </div>
+    </div>
   </section>
 
-  <section id="open" aria-labelledby="open-title">
+  <section class="tint" id="open" aria-labelledby="open-title">
+    <div class="wrap">
     <h2 id="open-title">An open project, on the record</h2>
     <p>Everything is public: the code, the protocol, the benchmarks and a dated archive of every release.</p>
     <ul class="legend">
@@ -457,8 +488,8 @@ grantstamp audit stamp_m6q21daksxa188bx
       <li><span class="k">Tests</span><span class="v"><a href="https://github.com/grantstamp/grantstamp/actions/workflows/ci.yml">Run on every change</a>, on four Python versions and PostgreSQL</span></li>
       <li><span class="k">Cite</span><span class="v"><a href="https://github.com/grantstamp/grantstamp/blob/main/CITATION.cff">CITATION.cff</a></span></li>
     </ul>
+    </div>
   </section>
-</div>
 
 <section class="not" aria-labelledby="not-title">
   <div class="wrap">
@@ -471,8 +502,8 @@ grantstamp audit stamp_m6q21daksxa188bx
 <!-- chrome:footer -->
 <footer>
   <div class="wrap">
-    <div class="foot"><div><h2>Use it</h2><ul><li><a href="check.html">Check a file</a></li><li><a href="stamps.html">Search stamps</a></li><li><a href="pricing.html">Pricing</a></li><li><a href="status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="docs/">Documentation</a></li><li><a href="docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li></ul></div><div><h2>Check our work</h2><ul><li><a href="security.html">Security</a></li><li><a href="docs/latest/verification.html">Verify a stamp</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/TERMS.md">Terms</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Privacy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/DISPUTES.md">Disputes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></div>
-    <details class="gift"><summary>Donations help the author cover personal expenses such as tuition, rent and groceries. They are gifts: they do not pay for Grantstamp, which stays free, and nothing is given in return.</summary><ul><li><a class="qr" href="assets/gift-bitcoin.svg"><img src="assets/gift-bitcoin.svg" width="96" height="96" alt="QR code for the Bitcoin address" loading="lazy"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn">Copy address</button></span></li><li><a class="qr" href="assets/gift-ethereum.svg"><img src="assets/gift-ethereum.svg" width="96" height="96" alt="QR code for the Ethereum address" loading="lazy"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8">Copy address</button></span></li></ul></details>
+    <div class="foot"><div class="foot-brand"><a class="logo" href="./" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open ownership registry for AI agents to check before they touch a file. Owners say what they allow; agents ask first.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="check.html">Check a file</a></li><li><a href="stamps.html">Search stamps</a></li><li><a href="docs/latest/owners.html">Register a build</a></li><li><a href="docs/latest/agents.html">Connect an agent</a></li><li><a href="pricing.html">Pricing</a></li><li><a href="status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="docs/">Documentation</a></li><li><a href="docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="security.html">Security</a></li><li><a href="docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="docs/latest/terms.html">Terms</a></li><li><a href="docs/latest/privacy.html">Privacy</a></li><li><a href="docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="assets/gift-bitcoin.svg"><img src="assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="assets/gift-ethereum.svg"><img src="assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
     <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
   </div>
 </footer>

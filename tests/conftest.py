@@ -38,7 +38,7 @@ def registry(tmp_path):
     if create_app is None:
         pytest.skip("grantstamp-server not installed (pip install -e ./server)")
     verifier = FakeVerifier()
-    settings = Settings(db_url=f"sqlite:///{tmp_path}/registry.db", public_url="http://testserver", dev=True)
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/registry.db", public_url="http://testserver", dev=True, require_identity=False)
     app = create_app(settings, verifier=verifier)
     http = TestClient(app)
     return {"app": app, "http": http, "verifier": verifier, "settings": settings}

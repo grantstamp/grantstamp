@@ -4,6 +4,8 @@ AI coding agents compress the engineering work of reverse engineering and portin
 
 ## What happened with GTA VI (as of November 26, 2026)
 
+Dates and details are as reported by the sources linked in each row. Grantstamp is an independent open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.
+
 | Date (2026) | Event |
 | --- | --- |
 | Nov 25 | Surviving forks report menus and world loading at very low frame rates; no verified playable build ([XDA](https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/)) |

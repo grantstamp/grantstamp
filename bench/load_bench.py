@@ -136,7 +136,7 @@ def main() -> None:
     # Its own process, as in production: one uvicorn worker. Rate limits and fair-use ceilings are
     # lifted so the benchmark measures the work, not the throttle.
     env = {**os.environ, "GRANTSTAMP_DB": db_url, "GRANTSTAMP_PUBLIC_URL": BASE, "GRANTSTAMP_DEV": "1",
-           "GRANTSTAMP_TRUST_PROXY": "0", "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'server' / 'src'}",
+           "GRANTSTAMP_TRUST_PROXY": "0", "GRANTSTAMP_REQUIRE_IDENTITY": "0", "PYTHONPATH": f"{ROOT / 'src'}:{ROOT / 'server' / 'src'}",
            **{f"GRANTSTAMP_LIMIT_{k}": str(10**9) for k in ("ANONYMOUS", "REGISTERED", "TRUSTED", "OWNER")},
            **{f"GRANTSTAMP_QUOTA_{k}": "0" for k in ("STAMPS_UNVERIFIED", "FEATURES_UNVERIFIED", "FEATURES_UNVERIFIED_TOTAL",
                                                       "FEATURES_TOTAL")}}
@@ -163,6 +163,7 @@ def main() -> None:
     for i, part in enumerate(stamps):
         t1 = time.perf_counter()
         res = owners[i % len(owners)].register({"files": part}, title=f"Bench build {i:04d}", version="1.0",
+                                                 exclusive=False,  # system files overlap between owners: share them
                                                policy={"preset": "standard"})
         reg_ms.append((time.perf_counter() - t1) * 1000)
         features += res["stored"]["features"]
@@ -294,8 +295,9 @@ a mean file of {r['fingerprint']['mean_file_kib']} KiB, and the request it sends
 Bands returned for registered files: {exact_bands}. For unrelated files from the same distribution
 (which share real library code): {other_bands}.
 
-A registered file can come back below exact when the same file is also registered by another owner: files
-that several owners hold count as weak evidence for any one of them.
+The stamps in this run are shared, because system files overlap between the 40 owners; a shared file still
+matches as exact. A registered file comes back below exact only when another owner holds the same file
+under an exclusive stamp, which the registry has refused since 0.3.
 
 ## Throughput with several callers
 

@@ -40,11 +40,30 @@ class Settings:
     quota_features_unverified: int = 250_000
     quota_stamps_verified: int = 5_000
     quota_features_verified: int = 2_000_000
-    # Registry-wide ceilings, sized for a 0.5 GB database. All unverified owners share the first,
+    # Registry-wide ceilings, sized to stay well inside a 1 GB database (Neon's free plan). All unverified owners share the first,
     # so throwaway accounts cannot fill the registry between them; the second covers everyone.
     quota_features_unverified_total: int = 1_000_000
     quota_features_total: int = 4_000_000
     commit: str = ""
+    # Accountability: an owner needs a verified identity and a public contact before stamping.
+    require_identity: bool = True
+    linkedin_client_id: str = ""
+    linkedin_client_secret: str = ""
+    linkedin_version: str = "202510"
+    linkedin_product: str = "signin"  # "signin" (OpenID Connect) or "verified" (Verified on LinkedIn)
+    domain_min_age_days: int = 90
+    terms_version: str = "2026-11-27"  # owners must accept this version of the Terms before stamping; "" = none
+    terms_url: str = ""  # where the Terms are; empty = <public URL>/docs/latest/terms.html (the hosted registry's)
+    privacy_url: str = ""  # where the privacy notice is; empty = <public URL>/docs/latest/privacy.html
+    case_policy_url: str = ""  # where the case policy is; empty = <public URL>/docs/latest/case-policy.html
+    retention_days: int = 365  # events and alerts older than this are deleted
+    max_signatures: int = 500  # signed files verified per upload; the rest are stored without a publisher
+    revocation_budget: float = 10.0  # seconds per upload spent fetching revocation lists
+    codesign_roots: str = ""  # PEM file of trusted code-signing roots; empty = the roots Microsoft trusts
+    # Days an owner has to answer a notice the operator issued on a stamp, before it is suspended.
+    notice_days: int = 14
+    # Days between proving a lost-key recovery and the new key replacing the old one; the old key can cancel.
+    recovery_days: int = 7
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -72,6 +91,23 @@ class Settings:
             quota_features_unverified_total=_int("QUOTA_FEATURES_UNVERIFIED_TOTAL", 1_000_000),
             quota_features_total=_int("QUOTA_FEATURES_TOTAL", 4_000_000),
             commit=(env("COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or "")[:40],
+            require_identity=env("REQUIRE_IDENTITY", "1") == "1",
+            linkedin_client_id=env("LINKEDIN_CLIENT_ID") or "",
+            linkedin_client_secret=env("LINKEDIN_CLIENT_SECRET") or "",
+            linkedin_version=env("LINKEDIN_VERSION") or "202510",
+            linkedin_product="verified" if env("LINKEDIN_PRODUCT") == "verified" else "signin",
+            codesign_roots=env("CODESIGN_ROOTS") or "",
+            terms_version=("" if (env("TERMS_VERSION") or "").lower() in ("none", "off", "0")
+                           else env("TERMS_VERSION") or "2026-11-27"),
+            terms_url=env("TERMS_URL") or "",
+            privacy_url=env("PRIVACY_URL") or "",
+            case_policy_url=env("CASE_POLICY_URL") or "",
+            retention_days=max(1, _int("RETENTION_DAYS", 365)),
+            max_signatures=max(0, _int("MAX_SIGNATURES", 500)),
+            revocation_budget=float(env("REVOCATION_BUDGET") or 10),
+            domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),
+            notice_days=max(1, _int("NOTICE_DAYS", 14)),
+            recovery_days=max(1, _int("RECOVERY_DAYS", 7)),
         )
         for k in list(s.limits):
             s.limits[k] = _int(f"LIMIT_{k.upper()}", s.limits[k])

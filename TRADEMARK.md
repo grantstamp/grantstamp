@@ -12,4 +12,4 @@ The name Grantstamp™, the Grantstamp seal and the tagline Agents ask first™ 
 - run a modified fork under the Grantstamp name (rename forks);
 - use the seal or logo in a way that suggests endorsement.
 
-Contact: see the project website. Until the marks are registered, they are used as unregistered marks (™).
+Contact: legal@grantstamp.io. Until the marks are registered, they are used as unregistered marks (™).
