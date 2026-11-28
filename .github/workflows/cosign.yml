@@ -1,0 +1,65 @@
+# An hourly witness for the registry's log. It cosigns a checkpoint only after checking, from the
+# log's own tiles, that the new checkpoint extends the last one it cosigned. If the registry ever
+# showed a different history, this job fails instead of cosigning, and the failure is public.
+#
+# The key lives in GitHub, not on the registry's host, so a compromised registry server cannot sign
+# for this witness. It is still the project's own witness. Independent witnesses are described in
+# docs/05-integrations.md (the "Run a registry" page) and listed in the registry's witness policy.
+#
+# A cosignature never leaves this job before the new state is saved. Otherwise a failed save would
+# let a later run cosign a different history, starting again from the old state.
+#
+# Setup, once:
+#   grantstamp witness keygen github.com/grantstamp/grantstamp/witness --out witness.key
+#   put the contents of witness.key in the secret GRANTSTAMP_WITNESS_KEY, then delete the file
+#   set the variable LOG_VKEY to the "log" key from https://registry.grantstamp.io/v1/log/policy
+#   create the state branch:
+#     git switch --orphan witness-state && echo '{}' > state.json && git add state.json \
+#       && git commit -m "witness state" && git push origin witness-state && git switch main
+#   add "witness github <the printed key>" to GRANTSTAMP_WITNESS_POLICY on the registry
+name: cosign
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: cosign
+  cancel-in-progress: false
+jobs:
+  cosign:
+    if: vars.LOG_VKEY != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Load the witness state (the last checkpoint cosigned)
+        run: |
+          git fetch -q origin witness-state
+          git worktree add -q --detach .state FETCH_HEAD
+      - run: pip install -q .
+      - name: Wake the registry (a free host sleeps when idle)
+        run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}/healthz" || true
+      # The order matters. The cosignature must not leave this job before the new state is saved,
+      # or a failed save would let the next run cosign a different history from the old state.
+      - name: Check and cosign (not handed in yet)
+        env:
+          GRANTSTAMP_WITNESS_KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
+        run: |
+          grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
+            --state .state/state.json --log "${{ vars.LOG_VKEY }}" --no-submit --save "$RUNNER_TEMP/cosigned.txt"
+      - name: Save the state when the log grew
+        run: |
+          cd .state
+          git config user.name "grantstamp-witness"
+          git config user.email "witness@users.noreply.github.com"
+          git add state.json
+          if ! git diff --cached --quiet; then
+            git commit -qm "witness: cosigned up to $(python3 -c 'import json; print(max(v["size"] for v in json.load(open("state.json")).values()))') entries"
+            git push -q origin HEAD:witness-state
+          fi
+      - name: Hand the cosignature to the registry
+        run: grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"

@@ -327,14 +327,16 @@ class Client:
         return out
 
     def _audit_stamp(self, sid: str, hash_at: dict[int, str], dns_lookup: Callable[[str], list[str]] | None,
-                     check_dns: bool) -> dict[str, Any]:
-        proof = self.proof(sid)
-        pub = self.stamp(sid)
+                     check_dns: bool, proof: dict[str, Any] | None = None,
+                     pub: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Check one stamp. proof and pub come from the registry unless given (for example from a mirror)."""
+        proof = proof if proof is not None else self.proof(sid)
+        pub = pub if pub is not None else self.stamp(sid)
         res: dict[str, Any] = {"stamp": sid, "title": pub["title"], "status": pub["status"],
                                "owner": pub["owner"]["name"], "owner_signed": False, "claims": 0,
                                "domains": [], "problems": [], "notes": []}
         owner_keys = {}
-        for k in proof["owner"].get("keys", []):
+        for k in proof["owner"].get("keys", []) + proof.get("former_keys", []):   # former: replaced by a recovery
             if thumbprint(k["jwk"]) != k["kid"]:
                 res["problems"].append("an owner key id does not match its key")
                 continue

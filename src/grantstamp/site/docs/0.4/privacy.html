@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Grantstamp 0.4 docs</title>
+<meta name="description" content="Privacy: Grantstamp 0.4 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/privacy.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/privacy.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy" aria-current="page">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="privacy" --><!-- /chrome:banner -->
+<h1 id="privacy-notice">Privacy notice<a class="anchor" href="#privacy-notice" title="Link to this section">#</a></h1>
+<p><em>Effective 27 November 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.</em></p>
+<p><strong>What we never receive:</strong> your files. All fingerprinting happens on your machine or in your browser.</p>
+<p><strong>When you check a file</strong>, we receive:
+- digests (a SHA-256 and sampled 64-bit feature hashes), file sizes and file types;
+- for a signed executable, the publisher's name that your client read from the file's signature;
+- the intended use and purpose;
+- licence tokens you saved, but only for stamps they were issued for;
+- your IP address;
+- if your client signs its requests, the key that signed them.</p>
+<p>The client does not send the name of the folder you check or the names and paths of its files.</p>
+<p>We store:
+- a digest of the query, not the query itself;
+- for matches only, an event with the band, score, use and decision, the kind of caller (anonymous, agent or owner), a digest of the query, and a caller id. The caller id is different for every owner and changes every day; the key that makes it is deleted after two days, so it cannot be traced back to an address afterwards;
+- a daily count of checks.</p>
+<p>IP addresses are used in memory for rate limiting. They are not written to the database or to request logs.</p>
+<p><strong>When you register an agent</strong> (<code>grantstamp agent register</code>, or by sending a <code>Signature-Agent</code> header), we store its name, website, contact and public key. The name and website are public.</p>
+<p><strong>When you register as an owner</strong>, we store the name you chose, your private contact, public contact, website, public key, domain verification records (including the date the domain was registered), the version of the Terms you accepted and when, stamps (fingerprints, metadata, policy and any fingerprint procedures you publish) and webhook URL.</p>
+<p><strong>When you put an identity on record:</strong>
+- <em>LinkedIn sign-in.</em> You are sent to LinkedIn and choose whether to share your name, photo and email address with Grantstamp. We read your name, whether LinkedIn has confirmed your email address, and an identifier that LinkedIn creates for Grantstamp only. We keep the name, the identifier and what was checked. Only we see them; your stamps and the public log show the level, not your name. We do not keep your email address, your photo or the access token, and we do not read your connections, posts or anything else. LinkedIn learns that you signed in to Grantstamp. A registry may instead use LinkedIn's identity verification, where LinkedIn offers it; then we also keep your profile link and which checks LinkedIn says you passed (such as identity or workplace), and the sign-in page says so.
+- <em>Check by the registry.</em> We keep the name and public link you give us and a short note of what was checked. The name is published on your stamps.
+- <em>Publisher certificate.</em> We keep the organisation named in the certificate, the name of the authority that issued it, and a hash of its public key. The organisation's name is published on your stamps. To check revocation we download the authority's public revocation list.</p>
+<p><strong>When you recover an owner account</strong>, we keep the new public key, how the recovery was proven and when. The request and its outcome are logged.</p>
+<p><strong>When you open a case</strong>, we store your name, contact, reason and links to your proof. The stamp's owner sees them only if we issue a notice. They are not published; the public log records only the case id, the stamp and the outcome.</p>
+<p><strong>What is public:</strong> owner names as the accounts chose them, owners' websites, identity levels, names that were checked (a certificate's organisation, or a name we checked), public contacts, verified domains and their registration dates, stamps, policies, published fingerprint procedures, and the publishers named in the signatures of stamped files. These also appear in the public log as digests. Fingerprints, private contacts and names from LinkedIn are never published.</p>
+<p><strong>Mirrors:</strong> anyone may copy the public log and the public records of listed stamps, and the website does so every hour. A copy cannot change a record without failing the checks every client runs. A mirror that keeps an old copy after you change or withdraw a stamp shows an old view, and checks that ask for a recent one refuse it. We cannot make third parties delete copies they made. Unlisted stamps are not copied, and from version 0.4 the log names them only by a hash of their id. If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us, and each stamp's owner id, status and policy. It holds no names or contacts, and no titles of unlisted stamps.</p>
+<p><strong>Who can see what:</strong>
+- owners see events and alerts about their own stamps, with callers shown only as caller ids;
+- the public sees stamps, owners and the transparency log;
+- we see the database.</p>
+<p><strong>Retention:</strong> events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints; its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.</p>
+<p><strong>Processors and outside services:</strong> hosting (Render, whose network edge is run by Cloudflare and sees every request and its IP address), database (Neon), LinkedIn (sign-in), the DNS resolvers used for domain checks (Cloudflare and Google DNS-over-HTTPS), domain registration data services (RDAP and WHOIS), and certificate authorities' revocation servers.</p>
+<p><strong>Your rights:</strong> write to privacy@grantstamp.io to get a copy of what we hold about your owner account, to correct your chosen name, website or private contact, or to delete your identity record. You can change your public contact yourself (<code>grantstamp owner contact</code>) and withdraw stamps (<code>grantstamp withdraw</code>), which deletes their fingerprints. If your identity record is deleted, your account can no longer register stamps until it goes on record again, and your live stamps say "Not on record". Stamp records and transparency-log entries are append-only and are not deleted; they hold digests, and the names that were published. Entries about people carry a random salt; when your identity record is deleted, so are the salts of its entries, and their digests can no longer be checked against a guessed name.</p>
+<p><strong>Children:</strong> the service is not meant for anyone under 18, and owner accounts require that age.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="terms.html"><span>Previous</span>Terms</a><a class="next" href="case-policy.html"><span>Next</span>Case policy</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/PRIVACY.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open ownership registry for AI agents to check before they touch a file. Owners say what they allow; agents ask first.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Register a build</a></li><li><a href="../../docs/latest/agents.html">Connect an agent</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

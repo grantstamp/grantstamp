@@ -56,10 +56,30 @@
       }
     }).catch(function () {
       if (mine !== run) return;
-      count.textContent = "";
-      list.innerHTML = '<li class="empty" style="grid-column:1/-1">The registry did not answer. It may be waking up; try again in a minute, or see the <a href="status.html">status page</a>.</li>';
+      fromMirror(mine);
     });
   }
+  // The registry sleeps when idle. Meanwhile, show the hourly mirror of listed stamps, saying so.
+  function fromMirror(mine) {
+    G.getJSON(G.root + "registry/records/index.json", 15000).then(function (idx) {
+      if (mine !== run) return;
+      var q = query.toLowerCase();
+      var rows = (idx.stamps || []).filter(function (r) {
+        return r.status === "active" && (!q || [r.id, r.title, r.version, r.owner && r.owner.name].join(" ").toLowerCase().indexOf(q) >= 0);
+      });
+      list.innerHTML = rows.slice(0, 48).map(function (r) {
+        return card({ id: r.id, title: r.title, version: r.version, kind: r.kind, files: r.files || 0, created: r.created,
+                      owner: { name: r.owner.name, verified: r.owner.verified, identity: r.owner.identity ? { label: r.owner.identity } : null } });
+      }).join("") || '<li class="empty" style="grid-column:1/-1">No listed stamp in the mirror matches.</li>';
+      more.hidden = true;
+      count.textContent = "The registry is waking up. This list comes from the hourly mirror, updated " + G.day(idx.updated) + ".";
+    }).catch(function () {
+      if (mine !== run) return;
+      count.textContent = "";
+      list.innerHTML = '<li class="empty" style="grid-column:1/-1">The registry did not answer. It may be waking up. Try again in a minute, or see the <a href="status.html">status page</a>.</li>';
+    });
+  }
+
   function go(push) {
     query = input.value.trim();
     if (push) history.replaceState(null, "", query ? "?q=" + encodeURIComponent(query) : location.pathname);

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2 (2026-11-28)
+
+A log that anyone can serve and nobody can quietly change. See `docs/design/0.4-untrusted-nodes.md`.
+
+- **Tiled transparency log.** The registry also publishes its log as an RFC 6962 Merkle tree in the C2SP formats: signed checkpoints at `/log/checkpoint`, tiles and entry bundles at `/log/tile/`, the log key and witness policy at `/v1/log/policy`. The 0.3 hash chain and `/v1/log/head` stay.
+- **Witnesses.** The registry pushes checkpoints to C2SP witnesses (`GRANTSTAMP_WITNESS_POLICY`) and accepts cosignatures from scheduled witnesses at `/v1/log/cosign`. With a quorum set, `/log/checkpoint` serves only cosigned checkpoints. `grantstamp witness serve`, `witness cosign` and `witness submit` run a witness. A witness saves its state before any cosignature leaves it. An hourly GitHub witness is included (`.github/workflows/cosign.yml`).
+- **Mirrors.** `grantstamp mirror` copies the log and the records of listed stamps into a folder any web host can serve, checking everything and fetching only what is new. `grantstamp audit --from` and `grantstamp log show --from` check a mirror without asking the registry. The website keeps an hourly mirror at `/registry/` and falls back to it while the registry sleeps.
+- **Pinned log keys.** `grantstamp log pin` remembers a registry's log key and witnesses. A policy file in `src/grantstamp/logs/` pins it for every user of a release.
+- **Unlisted stamps are no longer named in the public log.** From now on, a log entry about an unlisted stamp names it by the SHA-256 of its id. Entries made before 0.4 still name it.
+- **Checks answered by untrusted hosts (experimental, off by default).** With `GRANTSTAMP_MAP=1` the registry publishes a check map: keyed tokens of every registered feature (exact hashes included), sorted in a Merkle tree, with small JSON files, all committed to by `map.generation` entries in the log. `POST /v1/tokens` makes tokens and counts every feature against the rate limit. Mirrors copy the current map, so every mirror can answer checks. `grantstamp check --via-hosts` verifies everything against the witnessed log and grades the evidence with the registry's own matching code. Image hashes, owners' procedures, publisher signatures and licence tokens still need the registry. `grantstamp admin build-map` and `rotate-map-key` manage it. A host's map counts only if it is the registry's current one, or was made in the last 2 hours. A client never accepts a log older than one it saw. Each host is tried on its own, and the registry is last.
+- **Mirrored records are tied to the log.** A record must list exactly the log's entries for its stamp and its owner, and say what the latest entries say. Every key that signed a claim must be one the log recorded for the owner. The registry now keeps the payload behind each stamp entry and serves it with the proof, along with keys replaced by a recovery. An operator's edit to an owner is logged one field per entry.
+
 ## 0.3.1 (2026-11-27)
 
 Accountability before ownership. See `docs/design/0.3-accountability.md`.

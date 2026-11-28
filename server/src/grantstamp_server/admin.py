@@ -213,6 +213,39 @@ def _case_for_owner(d: dict[str, Any] | None) -> dict[str, Any] | None:
     return d
 
 
+ADMIN_BUILD_LIMIT = 20_000_000   # features: run on a machine with a few GB of memory
+
+
+def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -> dict[str, Any]:
+    """build-map: write and log a new generation of the check map (for maps too large to build on the
+    web server, run this where the files can then be uploaded). rotate-map-key: a new token key, so
+    every copy of an older map stops matching new checks; a new generation is built and logged."""
+    import tempfile
+    import time
+    from pathlib import Path
+
+    from .nodemap import MapService
+
+    maps = MapService(store, Path(out or settings.map_dir or Path(tempfile.gettempdir()) / "grantstamp-map-admin"),
+                      limit=ADMIN_BUILD_LIMIT)
+    if cmd == "rotate-map-key":
+        maps.key.rotate()
+        store.log_append("map.key_rotated", "map", {"at": int(time.time())})
+    notice = maps.refresh(force=True)
+    return {"generation": notice["generation"] if notice else None, "dir": str(maps.out_dir), "notice": notice}
+
+
+def log_key(store: Store, settings: Any) -> dict[str, Any]:
+    """The log's verifier key, read from the stored registry key: compare it with /v1/log/policy before pinning."""
+    from grantstamp import note
+
+    from .logtree import origin_for
+
+    origin = settings.log_origin or origin_for(settings.public_url)
+    signer = note.Signer(origin, note.SIG_ED25519, store.registry_key(settings.registry_key_pem))
+    return {"origin": origin, "vkey": signer.verifier.vkey}
+
+
 def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
     """Everything the registry holds about one owner, for an access request."""
     o = store.owner(owner_id)
@@ -258,7 +291,8 @@ def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str
         raise SystemExit("nothing to change: give --name, --url or --contact")
     for field, v in changes.items():
         store.db.execute(f"UPDATE owners SET {field} = ? WHERE id = ?", (v, owner_id))
-    store.log_append("owner.updated", owner_id, {k: v for k, v in changes.items() if k != "contact"})
+        if field != "contact":   # one entry per field, so each can be checked against the owner's current record
+            store.log_append("owner.updated", owner_id, {field: v})
     return store.owner_public(owner_id) or {}
 
 

@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths: ["src/grantstamp/site/**", "docs/**", "spec/**", "CHANGELOG.md", "scripts/build_site.py",
             ".github/workflows/pages.yml"]
+  schedule:
+    - cron: "33 * * * *"   # refresh the registry mirror every hour, 10 minutes after cosign.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +32,20 @@ jobs:
         run: |
           pip install -q markdown segno .
           python scripts/build_site.py --build-info
+      - name: Mirror the registry's log and listed stamps into /registry/
+        # Every file is checked against the pinned log key before it is published. When the registry
+        # cannot be reached, the copy already published is carried over (also checked), so the mirror
+        # never disappears with a failed run.
+        run: |
+          origin_file=src/grantstamp/logs/registry.grantstamp.io_log.policy
+          if [ ! -f "$origin_file" ]; then echo "no pinned log policy yet: skipping the mirror"; exit 0; fi
+          registry="${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}"
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$registry/healthz" || true
+          published="https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}/registry"
+          dest=src/grantstamp/site/registry
+          grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
+            || grantstamp mirror "$published" "$dest" --policy "$origin_file" \
+            || echo "no mirror in this deploy"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

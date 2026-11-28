@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Register your first stamp · Grantstamp 0.4 docs</title>
+<meta name="description" content="Register your first stamp: Grantstamp 0.4 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/owners.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/owners.html">0.3</a></li><li><a href="../0.2/owners.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners" aria-current="page">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="owners" --><!-- /chrome:banner -->
+<h1 id="register-your-first-stamp">Register your first stamp<a class="anchor" href="#register-your-first-stamp" title="Link to this section">#</a></h1>
+<p>This takes about ten minutes. Everything runs on your machine except the last step of each command, which sends hashes to the registry.</p>
+<h2 id="1-install-the-client">1. Install the client<a class="anchor" href="#1-install-the-client" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">pip install grantstamp        # or: pipx install grantstamp
+</code></pre>
+<p>Python 3.10 or newer. On Ubuntu and Debian, use <code>pipx</code> or a virtual environment.</p>
+<h2 id="2-create-your-key-and-your-owner-account">2. Create your key and your owner account<a class="anchor" href="#2-create-your-key-and-your-owner-account" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp keygen
+grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfall.example \
+    --public-contact legal@starfall.example
+</code></pre>
+<p><code>owner create</code> shows the registry's <a href="terms.html">Terms</a> and asks you to accept them; pass <code>--accept-terms</code> to accept without being asked. You cannot stamp until you have accepted them. Read them later, or accept a new version, with <code>grantstamp owner terms</code>.</p>
+<p>The name is yours to choose. Stamps show it as "name chosen by the account", because the registry does not check it.</p>
+<p><code>keygen</code> writes <code>~/.grantstamp/owner.key</code>. That key is how the registry knows you: it signs every stamp and every change. <strong>Back it up somewhere off this machine.</strong> If you lose it, see "Lost your key?" below.</p>
+<p>The public contact is an email address or an https link. It is shown on every stamp you register, so that anyone, including the registry, can reach you. Change it with <code>grantstamp owner contact</code>.</p>
+<h2 id="3-put-yourself-on-record">3. Put yourself on record<a class="anchor" href="#3-put-yourself-on-record" title="Link to this section">#</a></h2>
+<p>A registry cannot prove who owns a file. It can make sure every claim has a reachable party behind it who answers for it. You cannot stamp until you are on record.</p>
+<pre><code class="language-bash">grantstamp owner sign-in
+</code></pre>
+<p>The command prints a LinkedIn link. Sign in once, accept the Terms and confirm on the page that the owner account is yours. After that your key is all you need; you never sign in again. Your stamps then say "A LinkedIn sign-in stands behind this account. Identity not checked", because that is what a sign-in establishes. LinkedIn does not verify who you are. Your name from LinkedIn is kept for the registry operator and is not published.</p>
+<p>Two stronger levels exist:</p>
+<ul>
+<li><strong>Checked by the registry.</strong> If you have no LinkedIn account, or want a stronger label, write to contact@grantstamp.io and say who you are and how to reach you. A person checks and records it, and your stamps show the name they checked.</li>
+<li><strong>Publisher proven.</strong> If your organisation has a code-signing certificate, run <code>grantstamp owner publisher</code>, sign the challenge it writes with that certificate, and send it back with <code>grantstamp owner publisher --signed FILE</code>. The command prints the exact signing commands. This is the strongest level and the only one that identifies an organisation: your stamps show the organisation named in the certificate.</li>
+</ul>
+<p>One LinkedIn member can stand behind one owner account.</p>
+<h2 id="4-verify-a-domain">4. Verify a domain<a class="anchor" href="#4-verify-a-domain" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp owner domain starfall.example
+</code></pre>
+<p>The command prints a DNS TXT record for <code>_grantstamp.starfall.example</code> and, as an alternative, a small file to serve at <code>https://starfall.example/.well-known/grantstamp-verify.txt</code>. Add either one, then:</p>
+<pre><code class="language-bash">grantstamp owner verify starfall.example
+</code></pre>
+<p>The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits.</p>
+<p>The registry also records when the domain was registered and shows it. A domain registered less than 90 days ago is shown as a new domain and does not count as verified until it is older. Names handed out by hosting and free-subdomain services, such as <code>github.io</code>, are not accepted.</p>
+<h2 id="5-register-a-build">5. Register a build<a class="anchor" href="#5-register-a-build" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp register ./build --title &quot;Starfall Courier&quot; --version 0.9.4 \
+    --preset standard --contact legal@starfall.example --manifest
+</code></pre>
+<p>What happens:</p>
+<ol>
+<li>Every file in <code>./build</code> is fingerprinted locally. Common third-party runtimes are skipped.</li>
+<li>The registry is asked whether anyone has stamped this content already (see "First come, first served" below). Nothing is stored at this step.</li>
+<li>You sign a claim: the title, version, policy and the list of file hashes.</li>
+<li>The registry stores the fingerprints, your policy and your signed claim, adds an entry to the public log, and returns a receipt.</li>
+</ol>
+<p>The command prints the stamp id and its public page, and saves the registry's receipt in <code>~/.grantstamp/receipts/</code>.</p>
+<p>Add <code>--unlisted</code> to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link. From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. Change it later with <code>grantstamp list &lt;stamp&gt;</code> and <code>grantstamp unlist &lt;stamp&gt;</code>.</p>
+<h3 id="first-come-first-served">First come, first served<a class="anchor" href="#first-come-first-served" title="Link to this section">#</a></h3>
+<p>The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored, and you are shown their stamps, how to reach them, and which of your files matched. If those files are someone else's, such as a library or runtime you ship, leave them out with <code>--exclude</code> and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.</p>
+<p>Several owners can stamp the same content when all of them say so and all use the same policy:</p>
+<pre><code class="language-bash">grantstamp register ./build --title &quot;Joint Game&quot; --shared
+</code></pre>
+<p>A stamp is exclusive unless you pass <code>--shared</code>. Co-owners change their policy together: <code>grantstamp policy</code> on a shared stamp proposes the change, and it takes effect when every co-owner has asked for the same policy. More in <a href="accountability.html">Who can stamp, and conflicts</a>.</p>
+<h3 id="signed-executables">Signed executables<a class="anchor" href="#signed-executables" title="Link to this section">#</a></h3>
+<p>If your build contains signed <code>.exe</code> or <code>.dll</code> files, the registry verifies each signature and shows who published the files. When that publisher is one you have proven to be (with <code>grantstamp owner publisher</code>, or the name the operator checked), it supports your claim. When it is someone else:</p>
+<ul>
+<li><code>register</code> tells you before anything is stored;</li>
+<li>the stamp page says "Includes files signed by another publisher";</li>
+<li>those files never block other owners, and agents that check them are told to ask the user rather than follow your policy.</li>
+</ul>
+<p>Leave such files out with <code>--exclude</code> unless you have the right to set their policy.</p>
+<h3 id="your-own-fingerprint-procedure">Your own fingerprint procedure<a class="anchor" href="#your-own-fingerprint-procedure" title="Link to this section">#</a></h3>
+<p>The built-in fingerprints treat every file alike. For text and structured data you can add a procedure of your own that says what identifies your content, for example the spoken lines of a script:</p>
+<pre><code class="language-bash">grantstamp recipe list                      # the standard procedures
+grantstamp recipe show lines &gt; mine.json    # start from one and edit it
+grantstamp recipe test mine.json FILE       # see what it would fingerprint
+grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.json
+</code></pre>
+<p>A procedure is a short list of fixed steps, not code, so agents can run it safely. It is published with your stamp. See the <a href="attestation.html">attestation protocol</a>.</p>
+<h2 id="6-choose-what-you-allow">6. Choose what you allow<a class="anchor" href="#6-choose-what-you-allow" title="Link to this section">#</a></h2>
+<p>A policy sets allow, ask or deny for each use.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Preset</th>
+<th>analyze</th>
+<th>decompile</th>
+<th>modify</th>
+<th>extract</th>
+<th>port</th>
+<th>redistribute</th>
+<th>train</th>
+<th>Accepted purposes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>all-rights-reserved</code></td>
+<td>ask</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>standard</code></td>
+<td>allow</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>interoperability, security research</td>
+</tr>
+<tr>
+<td><code>modding-friendly</code></td>
+<td>allow</td>
+<td>ask</td>
+<td>allow</td>
+<td>ask</td>
+<td>deny</td>
+<td>deny</td>
+<td>deny</td>
+<td>those two, plus preservation and accessibility</td>
+</tr>
+<tr>
+<td><code>open</code></td>
+<td>allow</td>
+<td>allow</td>
+<td>allow</td>
+<td>allow</td>
+<td>allow</td>
+<td>allow</td>
+<td>ask</td>
+<td>all six</td>
+</tr>
+</tbody>
+</table>
+<p>An accepted purpose lets a caller through where the use would otherwise be denied, when the caller declares that purpose. The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.</p>
+<p>Change it at any time:</p>
+<pre><code class="language-bash">grantstamp policy stamp_… --preset modding-friendly --request-url https://starfall.example/mods
+</code></pre>
+<p>Use <code>--policy policy.json</code> for a custom policy. The fields are in the <a href="protocol.html">protocol</a>.</p>
+<h2 id="7-let-your-partners-through">7. Let your partners through<a class="anchor" href="#7-let-your-partners-through" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp token issue --stamp stamp_… --to &quot;PortCo&quot; --uses port,modify --days 90
+</code></pre>
+<p>Send the token to your partner. Their agent presents it with the check and gets <em>allow (licensed)</em> instead of <em>deny</em>. Revoke it with <code>grantstamp token revoke &lt;jti&gt;</code>.</p>
+<h2 id="8-hear-about-matches">8. Hear about matches<a class="anchor" href="#8-hear-about-matches" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp owner webhook https://hooks.slack.com/services/… --format slack
+grantstamp alerts
+</code></pre>
+<p>You are alerted when a check matches your stamp at high or exact, when one caller keeps probing near-misses, when another owner registers as a co-owner of your shared content or proposes a new shared policy, and when a case about one of your stamps is opened, noticed, lapses or is decided. Every alert also goes to your webhook: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.</p>
+<h2 id="if-someone-opens-a-case">If someone opens a case<a class="anchor" href="#if-someone-opens-a-case" title="Link to this section">#</a></h2>
+<p>A case alone asks nothing of you. If the registry finds that it has merit, it emails you a notice with a date:</p>
+<pre><code class="language-bash">grantstamp case &lt;case&gt;                                   # the claim and the proof offered
+grantstamp respond &lt;case&gt; --statement &quot;…&quot; --evidence https://…
+</code></pre>
+<p>While the notice is open your stamp shows "Under review" and agents ask their users instead of refusing. If the date passes without an answer, the stamp is suspended. See the <a href="case-policy.html">case policy</a>.</p>
+<h2 id="9-share-and-embed">9. Share and embed<a class="anchor" href="#9-share-and-embed" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Link and QR code.</strong> Every stamp has a page at <code>https://registry.grantstamp.io/s/&lt;id&gt;</code>, with a QR code. <code>grantstamp qr stamp_… --out stamp.png</code> saves the code for a box, a store page or a slide.</li>
+<li><strong>Badge.</strong> <code>https://registry.grantstamp.io/s/&lt;id&gt;/badge.svg</code> is a small image for a README.</li>
+<li><strong>Notice in the build.</strong> <code>grantstamp marker stamp_… --lang cpp</code> prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.</li>
+<li><strong>Signed manifest.</strong> <code>--manifest</code> writes <code>grantstamp.json</code> into the build folder for you to ship with it.</li>
+</ul>
+<h2 id="limits-during-the-free-rollout">Limits during the free rollout<a class="anchor" href="#limits-during-the-free-rollout" title="Link to this section">#</a></h2>
+<p>Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>Features</th>
+<th>About as much as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Before you verify a domain</td>
+<td>250,000</td>
+<td>110 MB of executables, or 1.4 GB of art and data files</td>
+</tr>
+<tr>
+<td>After you verify a domain</td>
+<td>2,000,000</td>
+<td>880 MB of executables, or 11 GB of art and data files</td>
+</tr>
+</tbody>
+</table>
+<p>Executables carry many more features per megabyte than textures or audio, because their strings and symbols are fingerprinted too. <code>grantstamp register --dry-run</code> shows what a build would use. Owners who have not verified a domain also share one pool of 1,000,000 features between them, so verify early. If you need more room, write to contact@grantstamp.io.</p>
+<h2 id="lost-your-key">Lost your key?<a class="anchor" href="#lost-your-key" title="Link to this section">#</a></h2>
+<p>A new key can take over your owner account once you prove it is you:</p>
+<pre><code class="language-bash">grantstamp owner recover own_…              # writes a new key and prints the ways to prove it
+grantstamp owner recover --domain starfall.example   # after adding the DNS record it prints
+grantstamp owner recover --status
+</code></pre>
+<p>You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator. Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with <code>grantstamp owner recover --cancel &lt;recovery&gt;</code>, so a stranger who asks gains nothing while your key is in your hands.</p>
+<h2 id="withdrawing">Withdrawing<a class="anchor" href="#withdrawing" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">grantstamp withdraw stamp_…
+</code></pre>
+<p>The stamp stops matching and its fingerprints are deleted from the registry. The stamp's record and its log entries remain, because the log is append-only.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="index.html"><span>Previous</span>Overview</a><a class="next" href="agents.html"><span>Next</span>Connect an agent</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/owners.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open ownership registry for AI agents to check before they touch a file. Owners say what they allow; agents ask first.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Register a build</a></li><li><a href="../../docs/latest/agents.html">Connect an agent</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

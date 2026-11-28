@@ -61,16 +61,17 @@ def test_docs_are_versioned():
     import json
 
     versions = json.loads((SITE / "docs" / "versions.json").read_text())
-    assert [v["version"] for v in versions][:3] == ["0.3", "0.2", "0.1"] and versions[0]["latest"] is True
+    assert [v["version"] for v in versions][:4] == ["0.4", "0.3", "0.2", "0.1"] and versions[0]["latest"] is True
     for v in versions:
         assert (SITE / "docs" / v["version"] / "index.html").exists()
     docs = SITE / "docs"
-    newest, new, old = ((docs / v / "cli.html").read_text() for v in ("0.3", "0.2", "0.1"))
-    assert "grantstamp audit" in new and "grantstamp audit" not in old     # each version documents its own CLI
-    assert "grantstamp recipe" in newest and "grantstamp recipe" not in new
-    assert "This is the documentation for version 0.1" in old and "This is the documentation for version 0.2" in new
+    newest, new, old, oldest = ((docs / v / "cli.html").read_text() for v in ("0.4", "0.3", "0.2", "0.1"))
+    assert "grantstamp audit" in old and "grantstamp audit" not in oldest     # each version documents its own CLI
+    assert "grantstamp recipe" in new and "grantstamp recipe" not in old
+    assert "grantstamp witness" in newest and "grantstamp witness" not in new
+    assert "This is the documentation for version 0.2" in old and "This is the documentation for version 0.3" in new
     assert "old-version" not in newest
-    assert "0.3/index.html" in (docs / "index.html").read_text()
+    assert "0.4/index.html" in (docs / "index.html").read_text()
     assert (docs / "0.3" / "accountability.html").exists() and (docs / "0.3" / "attestation.html").exists()
 
 
