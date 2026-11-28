@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
-from grantstamp import claims
+from grantstamp import claims, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
@@ -41,6 +41,7 @@ from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, now, sha256_hex
 from .config import Settings
 from .db import Database
+from .logtree import LogTree
 from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
@@ -55,7 +56,7 @@ CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
-            "cases", "recipes", "publisher-signatures")
+            "cases", "recipes", "publisher-signatures", "tiled-log")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -141,6 +142,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.domain_min_age = s.domain_min_age_days * 86400
     store.registry_key(s.registry_key_pem)
     store.secret()
+    tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     limiter = RateLimiter(s.limits)
     agent_limits: dict[str, tuple[float, int | None]] = {}
     nonces = NonceCache()
@@ -159,6 +161,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.settings = s
     app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery; also run every minute by requests
     app.state.store = store
+    app.state.log_tree = tree
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"],
         allow_headers=["content-type", "signature", "signature-input", "content-digest", "signature-agent",
@@ -191,6 +194,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.apply_due_recoveries()
         cached("purge", 3600, lambda: store.purge_old(s.retention_days))
         deliver(store.undelivered_alerts(now() - 2 * 86400), None)  # notices, lapses, co-owners, decisions
+        if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
+            threading.Thread(target=tree.push, daemon=True).start()
         return lapsed
 
     # ================================================================ helpers
@@ -692,6 +697,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "recipes": "/v1/recipes",
             },
             "signatures": "RFC 9421 HTTP Message Signatures, Ed25519, keyid = RFC 7638 JWK thumbprint",
+            "log": tree.describe(),
         }
 
     @app.get("/.well-known/http-message-signatures-directory")
@@ -714,6 +720,55 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/v1/log/head")
     def log_head():
         return store.log_head(s.public_url)
+
+    # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
+    immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}
+
+    @app.get("/log/checkpoint")
+    def log_checkpoint():
+        """The newest checkpoint the witnesses have cosigned, signed by the registry."""
+        return Response(tree.served(), media_type="text/plain; charset=utf-8",
+                        headers={"cache-control": "public, max-age=5", "access-control-allow-origin": "*"})
+
+    @app.get("/log/tile/{path:path}")
+    def log_tile(path: str):
+        try:
+            level, index, width = tlog.parse_tile_path("tile/" + path)
+            data = tree.bundle(index, width) if level == "entries" else tree.tile(int(level), index, width)
+        except (ValueError, KeyError):
+            raise HTTPException(404, "no such tile") from None
+        return Response(data, media_type="application/octet-stream", headers=immutable)
+
+    @app.get("/v1/log/checkpoint/latest")
+    def log_checkpoint_latest():
+        """The newest checkpoint, even before witnesses have cosigned it. Witnesses start here."""
+        return Response(tree.signed(), media_type="text/plain; charset=utf-8",
+                        headers={"cache-control": "no-store"})
+
+    @app.get("/v1/log/policy")
+    def log_policy():
+        """Which key signs this log, which witnesses cosign it and how many must (c2sp.org/tlog-policy)."""
+        return Response(tree.policy_text(), media_type="text/plain; charset=utf-8")
+
+    @app.post("/v1/log/cosign")
+    async def log_cosign(request: Request):
+        """Witnesses that cannot be reached (for example a scheduled job) hand in their cosignatures here."""
+        p = await principal(request, b"")
+        ratelimit(request, p)
+        body = (await request.body()).decode("utf-8", "replace")
+        try:
+            stored = await run_in_threadpool(tree.accept, body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"stored": stored}
+
+    @app.get("/v1/log/proof/{seq}")
+    def log_proof(seq: int, size: int | None = None):
+        """An inclusion proof for one entry. Clients can also compute it themselves from the tiles."""
+        n = tree.size()
+        if not 1 <= seq <= n or (size is not None and not seq <= size <= n):
+            raise HTTPException(404, "no such entry at that size")
+        return tree.inclusion(seq, size)
 
     # ================================================================ owners
     @app.post("/v1/owners", status_code=201)

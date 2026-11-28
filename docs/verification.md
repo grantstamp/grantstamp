@@ -18,6 +18,34 @@ stamp_m6q21daksxa188bx "Grantstamp 0.1.0" by The Grantstamp Authors: OK, signed 
 
 The command exits with status 1 if anything fails, so it can run in CI. `--json` prints the full report.
 
+## From any mirror
+
+From version 0.4, the log is also a Merkle tree in the standard transparency-log format ([C2SP tlog-tiles](https://c2sp.org/tlog-tiles)). Any web host can serve a copy. You do not have to trust the copy, because the audit checks it:
+
+```bash
+grantstamp log pin                      # once: remember the registry's log key and witnesses
+grantstamp audit --from https://grantstamp.io/registry stamp_m6q21daksxa188bx
+```
+
+The audit then checks four things:
+
+1. The checkpoint (the tree size and root) carries the pinned key's signature.
+2. Enough witnesses have cosigned it. Each witness cosigns only a history that extends the one it saw before.
+3. Every tile and entry adds up to that root.
+4. The history extends the one this computer saw last time. A copy that is behind, or that tells a different story, fails.
+
+Each stamp's record must then carry its owner's signatures and match the log. The registry itself is never asked.
+
+`--max-age 7200` also refuses a checkpoint that no witness quorum has cosigned in the last two hours. That stops a copy from showing an old view.
+
+To keep a copy of your own:
+
+```bash
+grantstamp mirror https://registry.grantstamp.io/log ./grantstamp-mirror
+```
+
+Run it again to update. It fetches only what is new, and checks everything before it writes. Serve the folder with any static host. To run a witness, see [Run a registry](05-integrations.md#witnesses-and-mirrors).
+
 ## What it checks, and what each check rules out
 
 **1. The log chains.** Every registration, policy change, withdrawal and dispute decision is an entry in an append-only log. Each entry includes the hash of the one before it, and the registry signs the newest hash (the *head*). The audit downloads the log and recomputes every hash.

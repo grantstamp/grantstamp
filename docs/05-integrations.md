@@ -120,6 +120,14 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 - **Log witness:** `.github/workflows/witness.yml` commits the signed log head daily to `witness/heads.jsonl`, saves a copy under `witness/ots/` and timestamps that copy with OpenTimestamps. It needs the `REGISTRY_URL` variable from 5.2, and you can run it manually once to test. Check it with `grantstamp audit`.
 - **Status page:** `status.html` on the website asks the registry, the witness file and PyPI from the visitor's browser. It needs no setup.
 
+<a id="witnesses-and-mirrors"></a>
+**Witnesses and mirrors (0.4).** The registry serves its log as tiles at `/log/` and signs checkpoints with its own key. Its origin is the public URL's host and path plus `/log`, unless `GRANTSTAMP_LOG_ORIGIN` says otherwise.
+
+1. **Pin the log key.** After deploying, run `curl -s https://registry.grantstamp.io/v1/log/policy > src/grantstamp/logs/registry.grantstamp.io_log.policy`. In the Render shell, run `grantstamp admin log-key` and check that it prints the same key as the `log` line. Then commit the file. Every client then trusts that key, and the Pages mirror below switches on.
+2. **The GitHub witness.** Follow the setup at the top of `.github/workflows/cosign.yml`. It cosigns hourly, from a key the registry's host never sees. Then set `GRANTSTAMP_WITNESS_POLICY` on Render to `witness github <its key>; quorum github`. From then on `/log/checkpoint` serves only checkpoints the witness has cosigned.
+3. **Independent witnesses.** Ask operators of [C2SP witnesses](https://c2sp.org/tlog-witness) to witness the log, or ask someone you trust to run `grantstamp witness serve`. Add each one as `witness NAME KEY URL`. The registry pushes new checkpoints to every witness with a URL. Raise the quorum as they join, for example `group two 2 github w1 w2; quorum two`. A witness must never also run a node.
+4. **The Pages mirror.** `.github/workflows/pages.yml` copies the log and the listed stamps to `https://grantstamp.io/registry/` every hour, checking everything against the pinned key. List it in `GRANTSTAMP_LOG_MIRRORS` so clients know where else to fetch. When the registry is asleep, the website reads the mirror instead.
+
 ## 5.10 Social automation (optional)
 
 Add these repository secrets (Settings → Secrets → Actions), and `.github/workflows/announce.yml` posts each release automatically:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2 (unreleased)
+
+A log that anyone can serve and nobody can quietly change. See `docs/design/0.4-untrusted-nodes.md`.
+
+- **Tiled transparency log.** The registry also publishes its log as an RFC 6962 Merkle tree in the C2SP formats: signed checkpoints at `/log/checkpoint`, tiles and entry bundles at `/log/tile/`, the log key and witness policy at `/v1/log/policy`. The 0.3 hash chain and `/v1/log/head` stay.
+- **Witnesses.** The registry pushes checkpoints to C2SP witnesses (`GRANTSTAMP_WITNESS_POLICY`) and accepts cosignatures from scheduled witnesses at `/v1/log/cosign`. With a quorum set, `/log/checkpoint` serves only cosigned checkpoints. `grantstamp witness serve` and `grantstamp witness cosign` run a witness. An hourly GitHub witness is included (`.github/workflows/cosign.yml`).
+- **Mirrors.** `grantstamp mirror` copies the log and the records of listed stamps into a folder any web host can serve, checking everything and fetching only what is new. `grantstamp audit --from` and `grantstamp log show --from` check a mirror without asking the registry. The website keeps an hourly mirror at `/registry/` and falls back to it while the registry sleeps.
+- **Pinned log keys.** `grantstamp log pin` remembers a registry's log key and witnesses. A policy file in `src/grantstamp/logs/` pins it for every user of a release.
+- **Unlisted stamps are no longer named in the public log.** From now on, a log entry about an unlisted stamp names it by the SHA-256 of its id. Entries made before 0.4 still name it.
+
 ## 0.3.1 (2026-11-27)
 
 Accountability before ownership. See `docs/design/0.3-accountability.md`.

@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""The tiled log, mirrors and witnesses. Every mirror and every source is treated as untrusted."""
+
+import base64
+import json
+import shutil
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from conftest import FakeVerifier, make_client
+from grantstamp import mirror, note, tlog, witness
+from grantstamp.crypto import generate_key, private_key_to_pem
+from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+
+try:
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+except ImportError:  # pragma: no cover
+    create_app = None
+
+POLICY = {"preset": "standard", "contact": "legal@starfall.example"}
+
+
+def register(owner, builds, title="Starfall Courier", listed=True):
+    b = fingerprint(builds["release"], Options(cap=REF_CAP))
+    return owner["client"].register(b, title=title, version="0.9.4", policy=POLICY, listed=listed)["stamp"]
+
+
+def policy_of(registry):
+    return note.Policy.parse(registry["http"].get("/v1/log/policy").text)
+
+
+def source(registry):
+    return mirror.Source("http://testserver/log", http=registry["http"])
+
+
+def test_the_registry_serves_a_tiled_log_that_matches_its_hash_chain(registry, owner, builds):
+    register(owner, builds)
+    http = registry["http"]
+    policy = policy_of(registry)
+    assert policy.logs[0].name == "testserver/log" and policy.quorum == "none"
+    opened = mirror.open_log(source(registry), policy)
+    size = opened.checkpoint.size
+    chained = make_client(registry).log(limit=5000)
+    assert size == len(chained) >= 3
+    assert [e["hash"] for e in opened.entries()] == [e["hash"] for e in chained]
+    # an inclusion proof from the API checks out against the signed root
+    p = http.get(f"/v1/log/proof/{size}").json()
+    leaf = tlog.leaf_hash(opened.bundle((size - 1) // 256)[(size - 1) % 256])
+    assert tlog.verify_inclusion(p["index"], p["size"], leaf, [base64.b64decode(x) for x in p["proof"]],
+                                 opened.checkpoint.root)
+    # tiles and the descriptor
+    r = http.get("/log/" + tlog.tile_path(0, 0, size))
+    assert r.headers["cache-control"].endswith("immutable") and len(r.content) == 32 * size
+    assert http.get("/log/tile/0/000.p/255").status_code == 404
+    assert http.get("/log/tile/0/../../etc/passwd").status_code == 404
+    desc = make_client(registry).descriptor()
+    assert desc["log"]["vkey"] == policy.logs[0].vkey and "tiled-log" in desc["features"]
+    # the log grows, and the new view is consistent with the old one
+    make_client(registry, generate_key()).create_owner("Another Studio", "a@b.example", None)
+    grown = mirror.open_log(source(registry), policy, last=opened.checkpoint)
+    assert grown.checkpoint.size > size
+
+
+def test_a_mirror_copies_the_log_and_listed_records_and_an_audit_needs_nothing_else(registry, owner, builds, tmp_path):
+    sid = register(owner, builds)["id"]
+    policy = policy_of(registry)
+    dest = tmp_path / "mirror"
+    rep = mirror.pull(source(registry), dest, policy, registry="http://testserver",
+                      audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and rep["records"] == 1 and (dest / "records" / f"{sid}.json").is_file()
+    index = json.loads((dest / "records" / "index.json").read_text())
+    assert index["stamps"][0]["id"] == sid and index["stamps"][0]["owner"]["verified"]
+    # an audit from the folder alone: the registry is not asked anything
+    offline = mirror.Source(str(dest), http=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(599))))
+    report = mirror.audit(offline, policy, [sid])
+    assert report["ok"] and report["stamps"][0]["owner_signed"] and report["log"]["entries"] == rep["size"]
+    # pulling again copies only what is new, and refuses a source that is behind
+    owner["client"].set_policy(sid, {"preset": "open"})
+    again = mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    assert again["before"] == rep["size"] and again["size"] > rep["size"] and again["records_updated"] == 1
+    assert json.loads((dest / "records" / f"{sid}.json").read_text())["stamp"]["policy"]["uses"]["decompile"] == "allow"
+    stale = tmp_path / "stale"
+    shutil.copytree(dest, stale)
+    owner["client"].set_policy(sid, {"preset": "standard", "contact": "legal@starfall.example"})
+    mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    with pytest.raises(mirror.LogError, match="behind"):
+        mirror.pull(mirror.Source(str(stale)), dest, policy)
+
+
+def test_unlisted_stamps_are_not_named_in_the_log_and_not_mirrored(registry, owner, builds, tmp_path):
+    sid = register(owner, builds, listed=False)["id"]
+    entries = make_client(registry).log(limit=5000)
+    assert sid not in {e["subject"] for e in entries}
+    assert mirror.private_subject(sid) in {e["subject"] for e in entries}
+    proof = make_client(registry).proof(sid)
+    assert any(e["kind"] == "stamp.registered" for e in proof["log"])           # still found by its id
+    assert make_client(registry).audit([sid], check_dns=False)["ok"]
+    policy = policy_of(registry)
+    dest = tmp_path / "m"
+    mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    assert not (dest / "records" / f"{sid}.json").exists()
+    owner["client"].set_listed(sid, True)                                      # listing publishes it
+    mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    assert (dest / "records" / f"{sid}.json").exists()
+    owner["client"].set_listed(sid, False)                                     # and unlisting removes it again
+    rep = mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    assert rep["records_removed"] == 1 and not (dest / "records" / f"{sid}.json").exists()
+
+
+def test_a_dishonest_mirror_is_caught_whatever_it_changes(registry, owner, builds, tmp_path):
+    sid = register(owner, builds)["id"]
+    policy = policy_of(registry)
+    good = tmp_path / "good"
+    rep = mirror.pull(source(registry), good, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    size = rep["size"]
+
+    def copy(name):
+        d = tmp_path / name
+        shutil.copytree(good, d)
+        return d
+
+    # a changed entry
+    d = copy("entry")
+    b = d / tlog.tile_path("entries", 0, size)
+    raw = tlog.decode_bundle(b.read_bytes())
+    raw[2] = raw[2].replace(b'"ts":', b'"ts":1')
+    b.write_bytes(tlog.encode_bundle(raw))
+    with pytest.raises(mirror.LogError, match="does not match"):
+        list(mirror.open_log(mirror.Source(str(d)), policy).entries())
+    # a changed hash tile
+    d = copy("tile")
+    t = d / tlog.tile_path(0, 0, size)
+    t.write_bytes(bytes(32) + t.read_bytes()[32:])
+    with pytest.raises(mirror.LogError, match="root"):
+        mirror.open_log(mirror.Source(str(d)), policy)
+    # a checkpoint signed by some other key
+    d = copy("key")
+    forger = note.Signer("testserver/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    cp = note.Checkpoint.parse(note.split_note((d / "checkpoint").read_text())[0])
+    (d / "checkpoint").write_text(note.sign_note(cp.text, forger))
+    with pytest.raises(mirror.LogError, match="checkpoint"):
+        mirror.open_log(mirror.Source(str(d)), policy)
+    # a changed record: the owner's signature no longer fits
+    d = copy("record")
+    rec = json.loads((d / "records" / f"{sid}.json").read_text())
+    rec["stamp"]["policy"]["uses"]["port"] = "allow"
+    (d / "records" / f"{sid}.json").write_text(json.dumps(rec))
+    assert not mirror.audit(mirror.Source(str(d)), policy, [sid], use_last_seen=False)["ok"]
+    # a missing record is reported, not trusted
+    d = copy("missing")
+    (d / "records" / f"{sid}.json").unlink()
+    assert "no record" in mirror.audit(mirror.Source(str(d)), policy, [sid], use_last_seen=False)["stamps"][0]["problems"][0]
+
+
+def _registry_with(tmp_path, name, key_pem, witness_policy="", origin="testserver/log", push=None):
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/{name}.db", public_url="http://testserver", dev=True,
+                        require_identity=False, registry_key_pem=key_pem, witness_policy=witness_policy,
+                        log_origin=origin)
+    app = create_app(settings, verifier=FakeVerifier())
+    app.state.log_tree.push_client = push   # never the real network
+    return {"app": app, "http": TestClient(app), "verifier": app.state.settings, "settings": settings}
+
+
+@pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+def test_witnesses_cosign_only_a_history_that_extends_what_they_saw(tmp_path):
+    reg_key = generate_key()
+    pem = private_key_to_pem(reg_key).decode()
+    w1_text, w1_vkey = witness.new_key("w1.example/witness")
+    w2_text, w2_vkey = witness.new_key("w2.example/witness")
+    wpol = f"witness W1 {w1_vkey} http://w1.example; witness W2 {w2_vkey}; group both all W1 W2; quorum both"
+    wiring: dict = {}
+
+    def w1_transport(request):
+        if "logs" not in wiring:           # the sweep may push before the test has set the witness up
+            return httpx.Response(503)
+        status, ctype, body = witness.add_checkpoint(request.content.decode(), wiring["logs"], wiring["s1"], wiring["w1"])
+        return httpx.Response(status, text=body, headers={"content-type": ctype})
+
+    push_client = httpx.Client(transport=httpx.MockTransport(w1_transport))
+    reg = _registry_with(tmp_path, "a", pem, wpol, push=push_client)
+    tree = reg["app"].state.log_tree
+    policy = note.Policy.parse(reg["http"].get("/v1/log/policy").text)
+    assert set(policy.witnesses) == {"W1", "W2"} and policy.quorum == "both"
+    logs = policy.logs
+    s1, s2 = witness.State(tmp_path / "w1.json"), witness.State(tmp_path / "w2.json")
+    w1, w2 = witness.load_signer(w1_text), witness.load_signer(w2_text)
+    assert witness.private_text(w1) == w1_text
+    wiring.update(logs=logs, s1=s1, w1=w1)
+    make_client(reg, generate_key()).create_owner("Studio One", "one@example.org", None)
+    tree._pushed.clear()
+    assert tree.push(push_client) == {"W1": "cosigned"}                       # the log pushes to W1
+    out = witness.cosign_once("http://testserver", logs, s2, w2, http=reg["http"])  # W2 pulls on a schedule
+    assert out["submitted"] and out["from"] == 0
+    served = reg["http"].get("/log/checkpoint").text
+    v = note.verify_checkpoint(served, policy, max_age=600)
+    assert set(v.cosigned) == {"W1", "W2"} and v.checkpoint.size == tree.size()
+
+    # the log grows: until both have cosigned again, the served checkpoint stays the cosigned one
+    make_client(reg, generate_key()).create_owner("Studio Two", "two@example.org", None)
+    assert note.verify_checkpoint(reg["http"].get("/log/checkpoint").text, policy).checkpoint.size == v.checkpoint.size
+    tree._pushed.clear()
+    assert tree.push(push_client) == {"W1": "cosigned"}
+    witness.cosign_once("http://testserver", logs, s2, w2, http=reg["http"])
+    assert note.verify_checkpoint(reg["http"].get("/log/checkpoint").text, policy).checkpoint.size == tree.size()
+
+    # the same key and origin, but a different history: neither witness cosigns it
+    fork = _registry_with(tmp_path, "fork", pem, wpol, push=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503))))
+    for i in range(5):
+        make_client(fork, generate_key()).create_owner(f"Other {i}", f"o{i}@example.org", None)
+    fork_tree = fork["app"].state.log_tree
+    assert fork_tree.size() >= tree.size()
+
+    def w1_fork(request):
+        status, ctype, body = witness.add_checkpoint(request.content.decode(), logs, s1, w1)
+        return httpx.Response(status, text=body, headers={"content-type": ctype})
+    assert fork_tree.push(httpx.Client(transport=httpx.MockTransport(w1_fork))) == {"W1": "refused (422)"}
+    with pytest.raises(ValueError, match="rewrote history|NOT cosigning"):
+        witness.cosign_once("http://testserver", logs, s2, w2, http=fork["http"])
+    # and the registry does not accept cosignatures on checkpoints it never made
+    other_cp = note.Checkpoint("testserver/log", 1, bytes(32))
+    signed = note.sign_note(other_cp.text, note.Signer("testserver/log", note.SIG_ED25519, reg_key))
+    assert reg["http"].post("/v1/log/cosign", content=(signed + note.cosign(other_cp, w2)).encode()).status_code == 422
+
+
+def test_the_witness_endpoint_follows_the_spec(tmp_path):
+    log = note.Signer("example.com/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    w = witness.load_signer(witness.new_key("witness.example/w")[0])
+    state = witness.State(tmp_path / "state.json")
+    leaves = [tlog.leaf_hash(bytes([i])) for i in range(20)]
+    mem = tlog.MemoryTree(leaves)
+
+    def req(old, size, proof=None, signer=log, root=None):
+        cp = note.Checkpoint("example.com/log", size, root or mem.at(size).root())
+        pf = mem.at(size).consistency_proof(old) if proof is None else proof
+        body = f"old {old}\n" + "".join(base64.b64encode(h).decode() + "\n" for h in pf) + "\n" + note.sign_note(cp.text, signer)
+        return witness.add_checkpoint(body, [log.verifier], state, w)
+
+    assert req(0, 0, root=tlog.EMPTY_ROOT)[0] == 200
+    assert req(0, 10)[0] == 200
+    status, ctype, body = req(0, 12)
+    assert status == 409 and ctype == "text/x.tlog.size" and body == "10\n"
+    assert req(10, 12, proof=[bytes(32)])[0] == 422
+    assert req(12, 10, proof=[])[0] == 400
+    assert req(10, 10, root=bytes(32))[0] == 422
+    assert req(10, 15, signer=note.Signer("example.com/log", note.SIG_ED25519, Ed25519PrivateKey.generate()))[0] == 403
+    other = note.Signer("other.example/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    cp = note.Checkpoint("other.example/log", 1, leaves[0])
+    assert witness.add_checkpoint("old 0\n\n" + note.sign_note(cp.text, other), [log.verifier], state, w)[0] == 404
+    status, _, body = req(10, 15)
+    assert status == 200
+    cp = note.Checkpoint("example.com/log", 15, mem.at(15).root())
+    assert note.verify_cosignatures(note.sign_note(cp.text, log) + body, cp, [w.verifier])
+    assert witness.add_checkpoint("nonsense", [log.verifier], state, w)[0] == 400
+
+
+def test_a_new_mirror_starts_from_the_published_copy_and_fetches_only_what_is_new(registry, owner, builds, tmp_path):
+    sid = register(owner, builds)["id"]
+    policy = policy_of(registry)
+    published = tmp_path / "published"
+    mirror.pull(source(registry), published, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    make_client(registry, generate_key()).create_owner("New Studio", "n@example.org", None)
+    asked = []
+
+    def counting(request):
+        asked.append(request.url.path)
+        r = registry["http"].request(request.method, str(request.url), content=request.content)
+        return httpx.Response(r.status_code, content=r.content, headers={"content-type": r.headers.get("content-type", "")})
+    http = httpx.Client(transport=httpx.MockTransport(counting))
+    fresh = tmp_path / "fresh"   # an empty folder, as on every scheduled run
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), fresh, policy, also=[str(published)],
+                      registry="http://testserver", audit_record=mirror.record_problems)
+    assert rep["before"] < rep["size"] and (fresh / "records" / f"{sid}.json").is_file()
+    assert not any("/v1/stamps/" in p for p in asked)               # unchanged records came from the copy
+    assert "/log/checkpoint" in asked

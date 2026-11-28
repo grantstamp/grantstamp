@@ -58,6 +58,8 @@ def admin(args) -> None:
                                   without_notice=args.without_notice, reopen=args.reopen)
     elif args.admin_cmd == "queue":
         res = ops.queue(store)
+    elif args.admin_cmd == "log-key":
+        res = ops.log_key(store, Settings.from_env())
     elif args.admin_cmd == "export-owner":
         res = ops.export_owner(store, args.owner)
     elif args.admin_cmd == "erase-identity":

@@ -164,6 +164,16 @@ CREATE TABLE IF NOT EXISTS log_salts (
   public INTEGER NOT NULL DEFAULT 1
 );
 
+-- witness cosignatures on checkpoints of the tiled log (c2sp.org/tlog-cosignature), the newest per size
+CREATE TABLE IF NOT EXISTS log_cosigs (
+  witness TEXT NOT NULL,
+  size BIGINT NOT NULL,
+  root TEXT NOT NULL,
+  ts BIGINT NOT NULL,
+  line TEXT NOT NULL,
+  PRIMARY KEY (witness, size)
+);
+
 CREATE TABLE IF NOT EXISTS revocations (
   jti TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,

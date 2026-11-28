@@ -1,0 +1,56 @@
+# An hourly witness for the registry's log. It cosigns a checkpoint only after checking, from the
+# log's own tiles, that the new checkpoint extends the last one it cosigned. If the registry ever
+# showed a different history, this job fails instead of cosigning, and the failure is public.
+#
+# The key lives in GitHub, not on the registry's host, so a compromised registry server cannot sign
+# for this witness. It is still the project's own witness: independent witnesses are listed in
+# docs/run-a-registry.md and in the registry's witness policy.
+#
+# Setup, once:
+#   grantstamp witness keygen github.com/grantstamp/grantstamp/witness --out witness.key
+#   put the contents of witness.key in the secret GRANTSTAMP_WITNESS_KEY, then delete the file
+#   set the variable LOG_VKEY to the "log" key from https://registry.grantstamp.io/v1/log/policy
+#   create the state branch:
+#     git switch --orphan witness-state && echo '{}' > state.json && git add state.json \
+#       && git commit -m "witness state" && git push origin witness-state && git switch main
+#   add "witness github <the printed key>" to GRANTSTAMP_WITNESS_POLICY on the registry
+name: cosign
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: cosign
+  cancel-in-progress: false
+jobs:
+  cosign:
+    if: vars.LOG_VKEY != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Load the witness state (the last checkpoint cosigned)
+        run: |
+          git fetch -q origin witness-state
+          git worktree add -q --detach .state FETCH_HEAD
+      - run: pip install -q .
+      - name: Check and cosign
+        env:
+          GRANTSTAMP_WITNESS_KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
+        run: |
+          grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
+            --state .state/state.json --log "${{ vars.LOG_VKEY }}"
+      - name: Save the state when the log grew
+        run: |
+          cd .state
+          git config user.name "grantstamp-witness"
+          git config user.email "witness@users.noreply.github.com"
+          git add state.json
+          if ! git diff --cached --quiet; then
+            git commit -qm "witness: cosigned up to $(python3 -c 'import json; print(max(v["size"] for v in json.load(open("state.json")).values()))') entries"
+            git push -q origin HEAD:witness-state
+          fi

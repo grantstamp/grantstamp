@@ -213,6 +213,17 @@ def _case_for_owner(d: dict[str, Any] | None) -> dict[str, Any] | None:
     return d
 
 
+def log_key(store: Store, settings: Any) -> dict[str, Any]:
+    """The log's verifier key, read from the stored registry key: compare it with /v1/log/policy before pinning."""
+    from grantstamp import note
+
+    from .logtree import origin_for
+
+    origin = settings.log_origin or origin_for(settings.public_url)
+    signer = note.Signer(origin, note.SIG_ED25519, store.registry_key(settings.registry_key_pem))
+    return {"origin": origin, "vkey": signer.verifier.vkey}
+
+
 def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
     """Everything the registry holds about one owner, for an access request."""
     o = store.owner(owner_id)

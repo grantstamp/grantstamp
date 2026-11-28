@@ -75,7 +75,7 @@ What happens:
 
 The command prints the stamp id and its public page, and saves the registry's receipt in `~/.grantstamp/receipts/`.
 
-Add `--unlisted` to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link. Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
+Add `--unlisted` to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link. From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 ### First come, first served
 

@@ -35,6 +35,12 @@ PUBLIC_NAME_LEVELS = ("publisher", "operator")  # names the registry checked; Li
 
 # Log entries about people get a random salt, so a digest cannot be used to confirm a guess. "public": the
 # salt is published with the entry while what it covers is public; "private": the registry keeps it.
+def private_subject(subject: str) -> str:
+    """How the log names a stamp while it is unlisted: by the SHA-256 of its id. The public log then
+    cannot be used to find unlisted stamps, and anyone who has the id can still find their entries."""
+    return "sha256:" + sha256_hex(subject.encode())
+
+
 SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.contact": "public",
                 "owner.updated": "public", "owner.key_replaced": "public", "dispute.answered": "private"}
 
@@ -156,6 +162,10 @@ class Store:
 
     # ------------------------------------------------------------ transparency log
     def log_append(self, kind: str, subject: str, payload: Any) -> dict[str, Any]:
+        if subject.startswith(brand.ID_STAMP + "_"):  # an unlisted stamp is not named in the public log
+            row = self.db.one("SELECT listed FROM stamps WHERE id = ?", (subject,))
+            if row and not row["listed"]:
+                subject = private_subject(subject)
         salted = SALTED_KINDS.get(kind)
         salt = secrets.token_hex(16) if salted is not None else None
         with self.db.transaction():
@@ -563,7 +573,7 @@ class Store:
     def log_for(self, subject: str) -> list[dict[str, Any]]:
         """Log entries about a subject; for a stamp, also the entries of cases about it."""
         cases = [r["id"] for r in self.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (subject,))]
-        subjects = [subject, *cases]
+        subjects = [subject, private_subject(subject), *cases]
         marks = ",".join("?" for _ in subjects)
         return self._without_empty_salt(self.db.query(self._LOG_SELECT + f"WHERE l.subject IN ({marks}) ORDER BY l.seq",
                                                       tuple(subjects)))

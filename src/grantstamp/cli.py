@@ -15,6 +15,7 @@ import argparse
 import json
 import sys
 import time
+import os
 from pathlib import Path
 from typing import Any
 
@@ -735,6 +736,8 @@ def cmd_qr(args):
 def cmd_audit(args):
     from .util import iso
 
+    if args.source:
+        return cmd_audit_mirror(args)
     c = client(args)
     witness = args.witness or (brand.WITNESS_URL if c.base == brand.DEFAULT_REGISTRY else None)
     try:
@@ -767,6 +770,147 @@ def cmd_audit(args):
         for note in s["notes"]:
             print(f"  note: {note}")
     sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
+
+
+def _log_policy(args, origin_hint: str | None = None):
+    """The policy to check a log against: --policy FILE, else the pinned one, else pin it from the registry."""
+    from . import mirror, note
+
+    if getattr(args, "policy", None):
+        return note.Policy.parse(Path(args.policy).read_text())
+    registry = (getattr(args, "registry", None) or default_registry()).rstrip("/")
+    origin = origin_hint or (registry.split("://", 1)[-1] + "/log")
+    pinned = mirror.pinned_policy(origin)
+    if pinned:
+        return pinned
+    print(f"pinning the log key of {registry} on first use (check it against a copy you trust: "
+          f"grantstamp log pin --show)", file=sys.stderr)
+    return mirror.pin(registry)
+
+
+def cmd_log_pin(args):
+    from . import mirror
+
+    registry = (args.registry or default_registry()).rstrip("/")
+    policy = mirror.pin(registry)
+    print(policy.text(), end="")
+    print(f"pinned for {policy.logs[0].name}", file=sys.stderr)
+
+
+def cmd_log_show(args):
+    from . import mirror
+
+    policy = _log_policy(args)
+    where = args.source or ((args.registry or default_registry()).rstrip("/") + "/log")
+    opened = mirror.open_log(mirror.Source(where), policy, max_age=args.max_age,
+                             last=mirror.last_seen(policy.logs[0].name, policy))
+    mirror.remember(opened)
+    cp, v = opened.checkpoint, opened.verified
+    if args.json:
+        out({"origin": cp.origin, "size": cp.size, "root": cp.root.hex(), "cosigned_by": v.cosigned,
+             "fresh_at": v.fresh_at, "source": where}, True)
+        return
+    from .util import iso
+
+    print(f"{cp.origin}: {cp.size} entries, root {cp.root.hex()[:16]}..., checked from {where}")
+    if v.cosigned:
+        print("cosigned by " + ", ".join(f"{n} ({iso(t)})" for n, t in sorted(v.cosigned.items())))
+    else:
+        print("no witness cosignatures (the pinned policy asks for none)")
+
+
+def cmd_mirror(args):
+    from . import mirror
+
+    policy = _log_policy(args)
+    src = args.source.rstrip("/")
+    registry = args.registry_records or (None if args.no_records else (src[:-4] if src.endswith("/log") else None))
+    try:
+        rep = mirror.pull(mirror.Source(src), args.dest, policy, also=args.also or [], registry=registry,
+                          max_age=args.max_age, audit_record=mirror.record_problems)
+    except mirror.LogError as exc:
+        sys.exit(f"FAILED: {exc}")
+    if args.json:
+        out(rep, True)
+    else:
+        print(f"log: {rep['size']} entries (was {rep['before']}), {rep['tiles_written']} new files, checked "
+              f"against {policy.logs[0].name}")
+        print(f"records: {rep['records']} listed stamps ({rep['records_updated']} updated, "
+              f"{rep['records_removed']} removed)")
+        for prob in rep["problems"]:
+            print(f"  PROBLEM, not copied: {prob}")
+    sys.exit(EXIT_ERROR if rep["problems"] else EXIT_OK)
+
+
+def cmd_audit_mirror(args):
+    from . import mirror
+    from .util import iso
+
+    policy = _log_policy(args)
+    try:
+        rep = mirror.audit(mirror.Source(args.source), policy, args.stamp, max_age=args.max_age,
+                           check_dns=not args.no_dns)
+    except mirror.LogError as exc:
+        sys.exit(f"FAILED: {exc}")
+    if args.json:
+        out(rep, True)
+        sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
+    lg = rep["log"]
+    print(f"log: OK, {lg['entries']} entries add up to the checkpoint signed by {rep['origin']}")
+    if lg["cosigned_by"]:
+        print(f"witnesses: {', '.join(lg['cosigned_by'])}" + (f", fresh as of {iso(lg['fresh_at'])}" if lg["fresh_at"] else ""))
+    if lg["extends_last_seen"] is not None:
+        print(f"history: extends the {lg['extends_last_seen']} entries this computer saw before")
+    for s in rep["stamps"]:
+        verdict = "PROBLEM" if s["problems"] else ("OK, signed by the owner" if s["owner_signed"]
+                                                    else "OK, but not signed by the owner")
+        print(f"{s['stamp']} \"{s['title']}\": {verdict} ({s['claims']} claims)")
+        for prob in s["problems"]:
+            print(f"  PROBLEM: {prob}")
+        for n in s["notes"]:
+            print(f"  note: {n}")
+    sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
+
+
+def cmd_witness_keygen(args):
+    from . import witness
+
+    private, vkey = witness.new_key(args.name)
+    path = Path(args.out)
+    if path.exists():
+        sys.exit(f"{path} exists; not overwriting a key")
+    path.write_text(private + "\n")
+    path.chmod(0o600)
+    print(vkey)
+    print(f"private key written to {path}. Give the line above to the log operator.", file=sys.stderr)
+
+
+def _witness_parts(args):
+    from . import note, witness
+
+    text = os.environ.get("GRANTSTAMP_WITNESS_KEY") or Path(args.key).read_text()
+    return witness.load_signer(text), [note.Verifier.from_vkey(v) for v in args.log], witness.State(args.state)
+
+
+def cmd_witness_serve(args):
+    from . import witness
+
+    signer, logs, state = _witness_parts(args)
+    print(f"witness {signer.verifier.vkey} for {', '.join(v.name for v in logs)} on {args.host}:{args.port}",
+          file=sys.stderr)
+    witness.serve(args.host, args.port, logs, state, signer)
+
+
+def cmd_witness_cosign(args):
+    from . import witness
+
+    signer, logs, state = _witness_parts(args)
+    try:
+        res = witness.cosign_once(args.registry_url, logs, state, signer, submit=not args.no_submit)
+    except ValueError as exc:
+        sys.exit(f"NOT COSIGNED: {exc}")
+    print(f"cosigned {res['origin']} at {res['size']} entries (from {res['from']})"
+          + (", handed to the registry" if res["submitted"] else ""))
 
 
 def cmd_agent_register(args):
@@ -1008,6 +1152,53 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--json", action="store_true")
     au.set_defaults(func=cmd_audit)
 
+    au.add_argument("--from", dest="source", help="audit from a mirror (URL prefix or folder) instead of the registry")
+    au.add_argument("--policy", help="log policy file to check against (default: the pinned one)")
+    au.add_argument("--max-age", type=int, help="refuse a checkpoint the witnesses have not cosigned in this many seconds")
+
+    lg = sub.add_parser("log", help="the registry's transparency log").add_subparsers(dest="log_cmd", required=True)
+    lv = lg.add_parser("verify", help="download the whole log from the registry and check its hash chain")
+    lv.set_defaults(func=cmd_log_verify)
+    lp = lg.add_parser("pin", help="pin the registry's log key and witness policy (trust on first use)")
+    lp.set_defaults(func=cmd_log_pin)
+    ls_ = lg.add_parser("show", help="check the newest checkpoint and print it")
+    ls_.add_argument("--from", dest="source", help="URL prefix or folder that serves the log (default: the registry)")
+    ls_.add_argument("--policy")
+    ls_.add_argument("--max-age", type=int)
+    ls_.add_argument("--json", action="store_true")
+    ls_.set_defaults(func=cmd_log_show)
+
+    mi = sub.add_parser("mirror", help="copy the log and the listed stamps into a folder any web host can serve")
+    mi.add_argument("source", help="where to copy from: the registry's log (https://registry.grantstamp.io/log) or a mirror")
+    mi.add_argument("dest", help="folder to create or update")
+    mi.add_argument("--also", action="append",
+                    help="the mirror's published copy (or another mirror): files that never change are taken from it first")
+    mi.add_argument("--registry-records", help="registry URL to fetch changed stamp records from")
+    mi.add_argument("--no-records", action="store_true", help="copy only the log")
+    mi.add_argument("--policy")
+    mi.add_argument("--max-age", type=int)
+    mi.add_argument("--json", action="store_true")
+    mi.set_defaults(func=cmd_mirror)
+
+    wi = sub.add_parser("witness", help="run a witness that cosigns the log").add_subparsers(dest="witness_cmd", required=True)
+    wk = wi.add_parser("keygen", help="make a cosigning key")
+    wk.add_argument("name", help="the witness's name, for example example.org/witness")
+    wk.add_argument("--out", default="witness.key")
+    wk.set_defaults(func=cmd_witness_keygen)
+    for name, helptext, func in (("serve", "answer add-checkpoint requests over HTTP (c2sp.org/tlog-witness)", cmd_witness_serve),
+                                 ("cosign", "one pass for a scheduled job: fetch, check, cosign, hand in", cmd_witness_cosign)):
+        w = wi.add_parser(name, help=helptext)
+        if name == "cosign":
+            w.add_argument("registry_url")
+            w.add_argument("--no-submit", action="store_true")
+        else:
+            w.add_argument("--host", default="127.0.0.1")
+            w.add_argument("--port", type=int, default=8087)
+        w.add_argument("--key", default="witness.key", help="private key file ($GRANTSTAMP_WITNESS_KEY wins)")
+        w.add_argument("--state", default="witness-state.json")
+        w.add_argument("--log", action="append", required=True, help="verifier key of a log to witness")
+        w.set_defaults(func=func)
+
     ag = sub.add_parser("agent", help="agent identity").add_subparsers(dest="agent_cmd", required=True)
     agr = ag.add_parser("register")
     agr.add_argument("--name", required=True)
@@ -1015,9 +1206,6 @@ def build_parser() -> argparse.ArgumentParser:
     agr.add_argument("--contact")
     agr.set_defaults(func=cmd_agent_register)
 
-    lg = sub.add_parser("log", help="transparency log").add_subparsers(dest="log_cmd", required=True)
-    lv = lg.add_parser("verify")
-    lv.set_defaults(func=cmd_log_verify)
 
     ds = sub.add_parser("dispute", help="dispute a stamp")
     ds.add_argument("stamp")
@@ -1067,6 +1255,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("owner")
     x.add_argument("domain")
     x.add_argument("--note", default="manual review")
+    asub.add_parser("log-key", help="print the log's verifier key from the stored registry key (compare before pinning)")
     x = asub.add_parser("trust-agent")
     x.add_argument("agent")
     x.add_argument("--level", default="trusted", choices=["registered", "trusted", "blocked"])

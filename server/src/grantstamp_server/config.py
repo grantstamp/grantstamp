@@ -64,6 +64,13 @@ class Settings:
     notice_days: int = 14
     # Days between proving a lost-key recovery and the new key replacing the old one; the old key can cancel.
     recovery_days: int = 7
+    # The tiled log (c2sp.org/tlog-tiles). Origin: empty = <public URL host and path>/log.
+    log_origin: str = ""
+    # Witnesses and quorum, in c2sp.org/tlog-policy lines ("witness NAME VKEY [URL]", "group ...", "quorum ...");
+    # lines may be separated by ';'. Empty = no witnesses ("quorum none").
+    witness_policy: str = ""
+    # Other URL prefixes that serve the same log, comma-separated (for example a GitHub Pages mirror).
+    log_mirrors: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -105,6 +112,9 @@ class Settings:
             retention_days=max(1, _int("RETENTION_DAYS", 365)),
             max_signatures=max(0, _int("MAX_SIGNATURES", 500)),
             revocation_budget=float(env("REVOCATION_BUDGET") or 10),
+            log_origin=env("LOG_ORIGIN") or "",
+            witness_policy=env("WITNESS_POLICY") or "",
+            log_mirrors=env("LOG_MIRRORS") or "",
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),
             notice_days=max(1, _int("NOTICE_DAYS", 14)),
             recovery_days=max(1, _int("RECOVERY_DAYS", 7)),

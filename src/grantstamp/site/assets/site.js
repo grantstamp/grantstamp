@@ -26,7 +26,7 @@
       if (title) el.title = title;
     });
   }
-  window.Grantstamp = { api: api, getJSON: getJSON, day: day, witnessUrl: WITNESS };
+  window.Grantstamp = { api: api, getJSON: getJSON, day: day, witnessUrl: WITNESS, root: root };
 
   // ---- parallax: the hero rosette's three inks drift at different speeds as the page scrolls (style.css)
   var hero = document.querySelector(".hero-sec");
@@ -64,7 +64,11 @@
     }).catch(function () {
       clearTimeout(waking);
       state("warn", "Not answering");
-      set("log", "—");
+      // the hourly mirror still has a signed checkpoint: show its size rather than nothing
+      fetch(root + "registry/checkpoint").then(function (r) { if (!r.ok) throw r; return r.text(); }).then(function (cp) {
+        var lines = cp.split("\n");
+        set("log", "#" + lines[1] + " (mirror)", "From the hourly mirror. The registry did not answer.");
+      }).catch(function () { set("log", "not available"); });
     });
     if (document.querySelector('[data-live="stamps"]')) {
       getJSON(api + "/v1/stats", 70000).then(function (s) {
