@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.2 (unreleased)
+## 0.4.2 (2026-11-28)
 
 A log that anyone can serve and nobody can quietly change. See `docs/design/0.4-untrusted-nodes.md`.
 

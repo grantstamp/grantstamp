@@ -27,22 +27,22 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.3" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.3/cli.html" aria-current="page">0.3 (latest)</a></li><li><a href="../0.2/cli.html">0.2</a></li><li><a href="../0.1/cli.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <!-- chrome:versions current="0.3" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/cli.html">0.4 (latest)</a></li><li><a href="../0.3/cli.html" aria-current="page">0.3</a></li><li><a href="../0.2/cli.html">0.2</a></li><li><a href="../0.1/cli.html">0.1</a></li></ul></div><!-- /chrome:versions -->
     <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli" aria-current="page">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="cli" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="cli" --><div class="old-version"><p>This is the documentation for version 0.3. <a href="../0.4/cli.html">Read this page for version 0.4</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="command-reference">Command reference<a class="anchor" href="#command-reference" title="Link to this section">#</a></h1>
 <p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
 <h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
 <pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
-                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,log,mirror,witness,agent,dispute,recipe,case,respond,serve,mcp,admin} ...
+                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,agent,log,dispute,recipe,case,respond,serve,mcp,admin} ...
 
 Grantstamp: ownership registry for AI agents. Agents ask first.
 
 positional arguments:
-  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,log,mirror,witness,agent,dispute,recipe,case,respond,serve,mcp,admin}
+  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,agent,log,dispute,recipe,case,respond,serve,mcp,admin}
     keygen              create an Ed25519 key (owner or agent)
     fingerprint         fingerprint a file or folder locally (no network)
     check               check a file or folder against the registry
@@ -62,11 +62,8 @@ positional arguments:
     qr                  save a stamp's QR code (links to its public page)
     audit               check the registry's log, its public witness and stamps, trusting
                         nothing
-    log                 the registry's transparency log
-    mirror              copy the log and the listed stamps into a folder any web host can
-                        serve
-    witness             run a witness that cosigns the log
     agent               agent identity
+    log                 transparency log
     dispute             dispute a stamp
     recipe              fingerprint procedures you define: list, show, test
     case                a case's status; for the stamp's owner after a notice, the claim to
@@ -108,7 +105,6 @@ options:
                         [--use {analyze,decompile,modify,port,extract,redistribute,train}]
                         [--purpose {interoperability,security-research,preservation,accessibility,education,personal-backup}]
                         [--token TOKEN] [--anonymous] [--no-recipes] [--exit-code] [--json]
-                        [--via-hosts] [--host HOST] [--policy POLICY] [--max-age MAX_AGE]
                         path
 
 positional arguments:
@@ -123,12 +119,6 @@ options:
   --no-recipes          skip the fingerprint procedures that owners defined
   --exit-code           exit 2 on deny, 3 on ask
   --json
-  --via-hosts           experimental: answer from the check map on mirrors, verifying
-                        everything (needs grantstamp-server)
-  --host HOST           a mirror to read the check map from (repeatable; the registry is the
-                        fallback)
-  --policy POLICY       log policy file (default: the pinned one)
-  --max-age MAX_AGE     with --via-hosts: oldest witnessed checkpoint accepted, in seconds
 </code></pre>
 <h3 id="grantstamp-owner"><code>grantstamp owner</code><a class="anchor" href="#grantstamp-owner" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp owner [-h]
@@ -454,7 +444,6 @@ options:
 </code></pre>
 <h3 id="grantstamp-audit"><code>grantstamp audit</code><a class="anchor" href="#grantstamp-audit" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp audit [-h] [--witness WITNESS] [--no-witness] [--no-dns] [--json]
-                        [--from SOURCE] [--policy POLICY] [--max-age MAX_AGE]
                         [stamp ...]
 
 positional arguments:
@@ -466,126 +455,6 @@ options:
   --no-witness
   --no-dns           skip the DNS lookups
   --json
-  --from SOURCE      audit from a mirror (URL prefix or folder) instead of the registry
-  --policy POLICY    log policy file to check against (default: the pinned one)
-  --max-age MAX_AGE  refuse a checkpoint the witnesses have not cosigned in this many seconds
-</code></pre>
-<h3 id="grantstamp-log"><code>grantstamp log</code><a class="anchor" href="#grantstamp-log" title="Link to this section">#</a></h3>
-<pre><code class="language-text">usage: grantstamp log [-h] {verify,pin,show} ...
-
-positional arguments:
-  {verify,pin,show}
-    verify           download the whole log from the registry and check its hash chain
-    pin              pin the registry's log key and witness policy (trust on first use)
-    show             check the newest checkpoint and print it
-
-options:
-  -h, --help         show this help message and exit
-</code></pre>
-<h4 id="grantstamp-log-verify"><code>grantstamp log verify</code><a class="anchor" href="#grantstamp-log-verify" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp log verify [-h]
-
-options:
-  -h, --help  show this help message and exit
-</code></pre>
-<h4 id="grantstamp-log-pin"><code>grantstamp log pin</code><a class="anchor" href="#grantstamp-log-pin" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp log pin [-h]
-
-options:
-  -h, --help  show this help message and exit
-</code></pre>
-<h4 id="grantstamp-log-show"><code>grantstamp log show</code><a class="anchor" href="#grantstamp-log-show" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp log show [-h] [--from SOURCE] [--policy POLICY] [--max-age MAX_AGE] [--json]
-
-options:
-  -h, --help         show this help message and exit
-  --from SOURCE      URL prefix or folder that serves the log (default: the registry)
-  --policy POLICY
-  --max-age MAX_AGE
-  --json
-</code></pre>
-<h3 id="grantstamp-mirror"><code>grantstamp mirror</code><a class="anchor" href="#grantstamp-mirror" title="Link to this section">#</a></h3>
-<pre><code class="language-text">usage: grantstamp mirror [-h] [--also ALSO] [--registry-records REGISTRY_RECORDS]
-                         [--no-records] [--policy POLICY] [--max-age MAX_AGE] [--json]
-                         source dest
-
-positional arguments:
-  source                where to copy from: the registry's log
-                        (https://registry.grantstamp.io/log) or a mirror
-  dest                  folder to create or update
-
-options:
-  -h, --help            show this help message and exit
-  --also ALSO           the mirror's published copy (or another mirror): files that never
-                        change are taken from it first
-  --registry-records REGISTRY_RECORDS
-                        registry URL to fetch changed stamp records from
-  --no-records          copy only the log
-  --policy POLICY
-  --max-age MAX_AGE
-  --json
-</code></pre>
-<h3 id="grantstamp-witness"><code>grantstamp witness</code><a class="anchor" href="#grantstamp-witness" title="Link to this section">#</a></h3>
-<pre><code class="language-text">usage: grantstamp witness [-h] {submit,keygen,serve,cosign} ...
-
-positional arguments:
-  {submit,keygen,serve,cosign}
-    submit              hand a saved cosigned checkpoint to the registry
-    keygen              make a cosigning key
-    serve               answer add-checkpoint requests over HTTP (c2sp.org/tlog-witness)
-    cosign              one pass for a scheduled job: fetch, check, cosign, hand in
-
-options:
-  -h, --help            show this help message and exit
-</code></pre>
-<h4 id="grantstamp-witness-submit"><code>grantstamp witness submit</code><a class="anchor" href="#grantstamp-witness-submit" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp witness submit [-h] registry_url file
-
-positional arguments:
-  registry_url
-  file
-
-options:
-  -h, --help    show this help message and exit
-</code></pre>
-<h4 id="grantstamp-witness-keygen"><code>grantstamp witness keygen</code><a class="anchor" href="#grantstamp-witness-keygen" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp witness keygen [-h] [--out OUT] name
-
-positional arguments:
-  name        the witness's name, for example example.org/witness
-
-options:
-  -h, --help  show this help message and exit
-  --out OUT
-</code></pre>
-<h4 id="grantstamp-witness-serve"><code>grantstamp witness serve</code><a class="anchor" href="#grantstamp-witness-serve" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp witness serve [-h] [--host HOST] [--port PORT] [--key KEY] [--state STATE]
-                                --log LOG
-
-options:
-  -h, --help     show this help message and exit
-  --host HOST
-  --port PORT
-  --key KEY      private key file ($GRANTSTAMP_WITNESS_KEY wins)
-  --state STATE
-  --log LOG      verifier key of a log to witness
-</code></pre>
-<h4 id="grantstamp-witness-cosign"><code>grantstamp witness cosign</code><a class="anchor" href="#grantstamp-witness-cosign" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp witness cosign [-h] [--no-submit] [--save SAVE] [--key KEY] [--state STATE]
-                                 --log LOG
-                                 registry_url
-
-positional arguments:
-  registry_url
-
-options:
-  -h, --help     show this help message and exit
-  --no-submit    do not hand the cosignature in (save the state elsewhere first, then: witness
-                 submit)
-  --save SAVE    also write the cosigned checkpoint to this file
-  --key KEY      private key file ($GRANTSTAMP_WITNESS_KEY wins)
-  --state STATE
-  --log LOG      verifier key of a log to witness
 </code></pre>
 <h3 id="grantstamp-agent"><code>grantstamp agent</code><a class="anchor" href="#grantstamp-agent" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp agent [-h] {register} ...
@@ -604,6 +473,21 @@ options:
   --name NAME
   --url URL          your origin; enables Web Bot Auth key-directory discovery
   --contact CONTACT
+</code></pre>
+<h3 id="grantstamp-log"><code>grantstamp log</code><a class="anchor" href="#grantstamp-log" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp log [-h] {verify} ...
+
+positional arguments:
+  {verify}
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-log-verify"><code>grantstamp log verify</code><a class="anchor" href="#grantstamp-log-verify" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp log verify [-h]
+
+options:
+  -h, --help  show this help message and exit
 </code></pre>
 <h3 id="grantstamp-dispute"><code>grantstamp dispute</code><a class="anchor" href="#grantstamp-dispute" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp dispute [-h] --claimant CLAIMANT --contact CONTACT --reason REASON
@@ -699,14 +583,10 @@ options:
 </code></pre>
 <h3 id="grantstamp-admin"><code>grantstamp admin</code><a class="anchor" href="#grantstamp-admin" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp admin [-h] [--db DB]
-                        {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats} ...
+                        {verify-domain,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats} ...
 
 positional arguments:
-  {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats}
-    log-key             print the log's verifier key from the stored registry key (compare
-                        before pinning)
-    build-map           write and log a new generation of the check map now
-    rotate-map-key      change the token key: copies of older maps stop matching
+  {verify-domain,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats}
     verify-identity     record an identity you checked by hand
     notice              after judging a case has merit: ask the stamp's owner to answer
     queue               what is waiting for you: new cases, notices due, answers, lapses
@@ -732,26 +612,6 @@ positional arguments:
 options:
   -h, --help   show this help message and exit
   --note NOTE
-</code></pre>
-<h4 id="grantstamp-admin-log-key"><code>grantstamp admin log-key</code><a class="anchor" href="#grantstamp-admin-log-key" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp admin log-key [-h]
-
-options:
-  -h, --help  show this help message and exit
-</code></pre>
-<h4 id="grantstamp-admin-build-map"><code>grantstamp admin build-map</code><a class="anchor" href="#grantstamp-admin-build-map" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp admin build-map [-h] [--out OUT]
-
-options:
-  -h, --help  show this help message and exit
-  --out OUT   folder for the map files (default: GRANTSTAMP_MAP_DIR)
-</code></pre>
-<h4 id="grantstamp-admin-rotate-map-key"><code>grantstamp admin rotate-map-key</code><a class="anchor" href="#grantstamp-admin-rotate-map-key" title="Link to this section">#</a></h4>
-<pre><code class="language-text">usage: grantstamp admin rotate-map-key [-h] [--out OUT]
-
-options:
-  -h, --help  show this help message and exit
-  --out OUT   folder for the map files (default: GRANTSTAMP_MAP_DIR)
 </code></pre>
 <h4 id="grantstamp-admin-trust-agent"><code>grantstamp admin trust-agent</code><a class="anchor" href="#grantstamp-admin-trust-agent" title="Link to this section">#</a></h4>
 <pre><code class="language-text">usage: grantstamp admin trust-agent [-h] [--level {registered,trusted,blocked}] agent

@@ -41,6 +41,8 @@ jobs:
           git fetch -q origin witness-state
           git worktree add -q --detach .state FETCH_HEAD
       - run: pip install -q .
+      - name: Wake the registry (a free host sleeps when idle)
+        run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}/healthz" || true
       # The order matters. The cosignature must not leave this job before the new state is saved,
       # or a failed save would let the next run cosign a different history from the old state.
       - name: Check and cosign (not handed in yet)

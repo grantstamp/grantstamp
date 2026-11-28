@@ -5,7 +5,7 @@ on:
     paths: ["src/grantstamp/site/**", "docs/**", "spec/**", "CHANGELOG.md", "scripts/build_site.py",
             ".github/workflows/pages.yml"]
   schedule:
-    - cron: "41 * * * *"   # refresh the registry mirror every hour
+    - cron: "33 * * * *"   # refresh the registry mirror every hour, 10 minutes after cosign.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,6 +40,7 @@ jobs:
           origin_file=src/grantstamp/logs/registry.grantstamp.io_log.policy
           if [ ! -f "$origin_file" ]; then echo "no pinned log policy yet: skipping the mirror"; exit 0; fi
           registry="${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}"
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$registry/healthz" || true
           published="https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}/registry"
           dest=src/grantstamp/site/registry
           grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
