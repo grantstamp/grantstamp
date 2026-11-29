@@ -1,0 +1,53 @@
+# A Grantstamp mirror on GitHub Pages. It copies the registry's public log, the records of listed stamps
+# and the check map, checks every file, and publishes the copy. Nobody has to trust it: every reader
+# checks it again.
+#
+# Setup, once (about 5 minutes):
+#   1. Create a public repository, for example "grantstamp-mirror".
+#   2. Save this file in it as .github/workflows/mirror.yml.
+#   3. In the repository: Settings, Pages, Source: GitHub Actions.
+#   4. Actions, grantstamp-mirror, Run workflow. The address of your mirror is the Pages address it prints,
+#      for example https://<you>.github.io/grantstamp-mirror
+#   5. Check it:   pip install grantstamp && grantstamp audit --from <that address>
+#   6. Send the address to contact@grantstamp.io to have it listed, so agents use it on their own.
+name: grantstamp-mirror
+on:
+  schedule:
+    - cron: "11,31,51 * * * *"   # GitHub skips many scheduled runs, so ask often
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -q grantstamp
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Copy and check
+        # The registry first. Files that never change are taken from the copy already published.
+        # If the registry cannot be reached, the published copy is checked and kept.
+        run: |
+          registry="https://registry.grantstamp.io"
+          mine="${{ steps.pages.outputs.base_url }}"
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$registry/healthz" || true
+          grantstamp mirror "$registry/log" site --also "$mine" \
+            || grantstamp mirror "$mine" site \
+            || echo "published what could be checked"
+          test -f site/checkpoint   # never publish an empty folder over a good copy
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

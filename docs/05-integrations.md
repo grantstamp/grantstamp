@@ -138,7 +138,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 4. **Checks through hosts (experimental).** Set `GRANTSTAMP_MAP=1` to publish the check map and run the token service.
 
     - A new generation is built when stamps change, at most every 10 minutes, and logged.
-    - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder, rebuilt after a restart.
+    - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry.
     - `grantstamp admin rotate-map-key` makes every older copy useless, at once.
     - The web server builds maps of up to 400,000 features. For a bigger one, run `grantstamp admin build-map` on a machine with more memory.
     - A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (`--max-age`).

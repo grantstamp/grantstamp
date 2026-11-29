@@ -16,7 +16,8 @@ Files never leave the machine they are on. Only hashes travel.
 | Someone connecting an AI agent or tool | [Connect an agent](agents.md) |
 | Checking whether a stamp can be trusted | [Verify a stamp yourself](verification.md) |
 | Wondering who you have to trust | [Architecture](03-architecture.md) and [Mirrors and witnesses](design/0.4-untrusted-nodes.md) |
-| Running your own registry, a mirror or a witness | [Run a registry](05-integrations.md) |
+| Running a mirror or a witness | [Run a mirror or a witness](join.md) |
+| Running your own registry | [Run a registry](05-integrations.md) |
 | Implementing the protocol in another language | [Protocol specification](../spec/grantstamp-protocol-v0.1.md) |
 
 ## The parts

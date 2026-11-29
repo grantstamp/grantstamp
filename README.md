@@ -112,7 +112,7 @@ Nobody, by design.
 - Witnesses cosign the log only when it extends what they saw, so the registry cannot rewrite history.
 - Mirrors serve copies from any web host. Every reader checks them, so a mirror cannot change, hide or add anything.
 
-Today the project runs the registry, one witness and one mirror. The software takes more of each, run by anyone. See [Architecture](docs/03-architecture.md) and [Mirrors and witnesses](docs/design/0.4-untrusted-nodes.md).
+Today the project runs the registry, one witness and one mirror. The software takes more of each, run by anyone. See [Architecture](docs/03-architecture.md) and [Mirrors and witnesses](docs/design/0.4-untrusted-nodes.md). To add one, see [Run a mirror or a witness](docs/join.md).
 
 ## Benchmark (prototype scale)
 

@@ -36,7 +36,7 @@ The design allows many witnesses and mirrors. Today the project runs one of each
 | Mirror | Any static web host | One: `grantstamp.io/registry/`, refreshed every hour |
 | Checks answered by mirrors | Experimental, off by default | Off |
 
-So today the registry's records can be checked by anyone, but they are served by one operator. A witness or a mirror run by someone else changes that. Both take a few minutes to set up: see [Run a registry](05-integrations.md).
+So today the registry's records can be checked by anyone, but they are served by one operator. A witness or a mirror run by someone else changes that. Both take a few minutes to set up: see [Run a mirror or a witness](join.md).
 
 ## The software
 

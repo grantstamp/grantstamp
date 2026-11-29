@@ -102,6 +102,7 @@ DOCS = [
     ("Reference", "cli", "Command reference", "cli:"),
     ("Reference", "protocol", "Protocol specification", "spec/grantstamp-protocol-v0.1.md"),
     ("Reference", "attestation", "Attestation protocol", "spec/attestation.md"),
+    ("Operate", "join", "Run a mirror or a witness", "docs/join.md"),
     ("Operate", "run-a-registry", "Run a registry", "docs/05-integrations.md"),
     ("Operate", "changelog", "Changelog", "CHANGELOG.md"),
     ("Policies", "terms", "Terms", "docs/TERMS.md"),
