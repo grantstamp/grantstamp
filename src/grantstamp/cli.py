@@ -886,6 +886,8 @@ def cmd_mirror(args):
     policy = _log_policy(args)
     src = args.source.rstrip("/")
     registry = args.registry_records or (None if args.no_records else (src[:-4] if src.endswith("/log") else None))
+    if args.every or args.serve:
+        return _mirror_keep(args, policy, src, registry)
     try:
         rep = mirror.pull(mirror.Source(src), args.dest, policy, also=args.also or [], registry=registry,
                           max_age=args.max_age, audit_record=mirror.record_problems)
@@ -901,6 +903,30 @@ def cmd_mirror(args):
         for prob in rep["problems"]:
             print(f"  PROBLEM, not copied: {prob}")
     sys.exit(EXIT_ERROR if rep["problems"] else EXIT_OK)
+
+
+def _mirror_keep(args, policy, src, registry):
+    """A mirror that stays up to date on this computer, and serves its folder when asked to."""
+    from . import keep, mirror
+
+    def one_round() -> str:
+        rep = mirror.pull(mirror.Source(src), args.dest, policy, also=args.also or [], registry=registry,
+                          max_age=args.max_age, audit_record=mirror.record_problems)
+        if rep["problems"]:
+            raise mirror.LogError("; ".join(rep["problems"]))
+        return f"mirror: {rep['size']} entries (was {rep['before']}), {rep['records']} listed stamps"
+
+    try:
+        if args.serve:
+            host, port = keep.parse_listen(args.serve)
+            srv = keep.serve_folder(args.dest, host, port)
+            print(f"serving {args.dest} on {host}:{srv.server_address[1]}. A mirror must be reachable from "
+                  "the internet: see the page 'Run a mirror or a witness'.", file=sys.stderr)
+        keep.every(args.every or 600, one_round)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    except KeyboardInterrupt:
+        print("stopped", file=sys.stderr)
 
 
 def cmd_audit_mirror(args):
@@ -974,6 +1000,80 @@ def cmd_witness_cosign(args):
         Path(args.save).write_text(res["cosigned"])
     print(f"cosigned {res['origin']} at {res['size']} entries (from {res['from']})"
           + (", handed to the registry" if res["submitted"] else ""))
+
+
+def cmd_witness_run(args):
+    """A witness that stays on this computer: one pass every so often, until stopped."""
+    from . import keep, witness
+
+    signer, logs, state = _witness_parts(args)
+
+    def one_round() -> str:
+        res = witness.cosign_once(args.registry_url, logs, state, signer)
+        return (f"cosigned {res['origin']} at {res['size']} entries (from {res['from']})"
+                + (", handed to the registry" if res["submitted"] else ", not kept by the registry (is this witness in its policy?)"))
+
+    print(f"witness {signer.verifier.vkey} for {', '.join(v.name for v in logs)}, every {args.every} seconds",
+          file=sys.stderr)
+    try:
+        keep.every(args.every, one_round)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    except KeyboardInterrupt:
+        print("stopped", file=sys.stderr)
+
+
+def cmd_trigger(args):
+    """Start a mirror or witness workflow on GitHub: once, in a loop, or from this computer's cron."""
+    import getpass
+
+    from . import keep
+
+    try:
+        if args.set_token:
+            path = keep.save_token(getpass.getpass("GitHub token (hidden): "), args.token_file)
+            print(f"token saved to {path}, readable by you only")
+            if not args.repo:
+                return
+        if not args.repo:
+            sys.exit("name the repository: grantstamp trigger OWNER/NAME")
+        if args.uninstall:
+            keep.crontab(keep.edit_crontab(keep.crontab(), args.repo, None))
+            print(f"removed the cron line for {args.repo}")
+            return
+        token = keep.read_token(args.token_file)
+        if not token:
+            if not sys.stdin.isatty():
+                sys.exit("no GitHub token. Run once by hand: grantstamp trigger --set-token")
+            token = getpass.getpass("GitHub token (hidden): ").strip()
+            path = keep.save_token(token, args.token_file)
+            print(f"token saved to {path}, readable by you only", file=sys.stderr)
+        workflows = args.workflow or keep.find_workflows(args.repo, token)
+        if not workflows:
+            sys.exit(f"{args.repo} has no mirror.yml or witness.yml. Name the workflow file with --workflow.")
+
+        def one_round() -> str:
+            for w in workflows:
+                keep.dispatch(args.repo, w, token, ref=args.ref)
+            return f"started {', '.join(workflows)} in {args.repo}"
+
+        if args.install:
+            seconds = args.every or 300
+            entry = keep.cron_entry(args.repo, workflows, seconds // 60, ref=args.ref, token_file=args.token_file)
+            print(one_round())                       # prove the token works before promising a schedule
+            keep.crontab(keep.edit_crontab(keep.crontab(), args.repo, entry))
+            print(f"cron will start it every {seconds // 60} minutes. Remove with: grantstamp trigger {args.repo} --uninstall")
+            if keep.cron_runs() is False:
+                print("NOTE: no cron service is running on this computer, so nothing will happen yet. "
+                      "On WSL, start it with: sudo service cron start", file=sys.stderr)
+        elif args.every:
+            keep.every(args.every, one_round)
+        else:
+            print(one_round())
+    except (keep.TriggerError, ValueError) as exc:
+        sys.exit(f"FAILED: {exc}")
+    except KeyboardInterrupt:
+        print("stopped", file=sys.stderr)
 
 
 def cmd_witness_submit(args):
@@ -1253,7 +1353,22 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("--policy")
     mi.add_argument("--max-age", type=int)
     mi.add_argument("--json", action="store_true")
+    mi.add_argument("--every", type=int, metavar="SECONDS", help="keep running: update again every so many seconds")
+    mi.add_argument("--serve", metavar="[HOST:]PORT", help="also serve the folder over HTTP (implies --every 600)")
     mi.set_defaults(func=cmd_mirror)
+
+    tg = sub.add_parser("trigger", help="start a mirror or witness workflow on GitHub: once, in a loop, or from cron")
+    tg.add_argument("repo", nargs="?", help="the repository that holds the workflow, as OWNER/NAME")
+    tg.add_argument("--workflow", action="append", metavar="FILE",
+                    help="workflow file to start (repeatable; default: the repository's mirror.yml or witness.yml)")
+    tg.add_argument("--ref", default="main", help="branch to run on (default: main)")
+    tg.add_argument("--every", type=int, metavar="SECONDS", help="keep running: start it again every so many seconds")
+    tg.add_argument("--install", action="store_true",
+                    help="put the schedule in this computer's cron instead (default: every 300 seconds)")
+    tg.add_argument("--uninstall", action="store_true", help="take this repository's line out of cron")
+    tg.add_argument("--set-token", dest="set_token", action="store_true", help="save a new GitHub token (hidden prompt)")
+    tg.add_argument("--token-file", dest="token_file", help="where the token is kept ($GRANTSTAMP_GITHUB_TOKEN wins)")
+    tg.set_defaults(func=cmd_trigger)
 
     wi = sub.add_parser("witness", help="run a witness that cosigns the log").add_subparsers(dest="witness_cmd", required=True)
     ws_ = wi.add_parser("submit", help="hand a saved cosigned checkpoint to the registry")
@@ -1265,9 +1380,13 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--out", default="witness.key")
     wk.set_defaults(func=cmd_witness_keygen)
     for name, helptext, func in (("serve", "answer add-checkpoint requests over HTTP (c2sp.org/tlog-witness)", cmd_witness_serve),
-                                 ("cosign", "one pass for a scheduled job: fetch, check, cosign, hand in", cmd_witness_cosign)):
+                                 ("cosign", "one pass for a scheduled job: fetch, check, cosign, hand in", cmd_witness_cosign),
+                                 ("run", "stay on this computer: one pass every so often, until stopped", cmd_witness_run)):
         w = wi.add_parser(name, help=helptext)
-        if name == "cosign":
+        if name == "run":
+            w.add_argument("registry_url")
+            w.add_argument("--every", type=int, default=300, metavar="SECONDS", help="time between passes (default: 300)")
+        elif name == "cosign":
             w.add_argument("registry_url")
             w.add_argument("--no-submit", action="store_true",
                            help="do not hand the cosignature in (save the state elsewhere first, then: witness submit)")
