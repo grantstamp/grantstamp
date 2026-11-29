@@ -37,12 +37,12 @@
 <p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
 <h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
 <pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
-                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,log,mirror,witness,agent,dispute,recipe,case,respond,serve,mcp,admin} ...
+                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,log,mirror,trigger,witness,agent,dispute,recipe,case,respond,serve,mcp,admin} ...
 
 Grantstamp: ownership registry for AI agents. Agents ask first.
 
 positional arguments:
-  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,log,mirror,witness,agent,dispute,recipe,case,respond,serve,mcp,admin}
+  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,log,mirror,trigger,witness,agent,dispute,recipe,case,respond,serve,mcp,admin}
     keygen              create an Ed25519 key (owner or agent)
     fingerprint         fingerprint a file or folder locally (no network)
     check               check a file or folder against the registry
@@ -65,6 +65,8 @@ positional arguments:
     log                 the registry's transparency log
     mirror              copy the log and the listed stamps into a folder any web host can
                         serve
+    trigger             start a mirror or witness workflow on GitHub: once, in a loop, or from
+                        cron
     witness             run a witness that cosigns the log
     agent               agent identity
     dispute             dispute a stamp
@@ -507,6 +509,7 @@ options:
 <h3 id="grantstamp-mirror"><code>grantstamp mirror</code><a class="anchor" href="#grantstamp-mirror" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp mirror [-h] [--also ALSO] [--registry-records REGISTRY_RECORDS]
                          [--no-records] [--policy POLICY] [--max-age MAX_AGE] [--json]
+                         [--every SECONDS] [--serve [HOST:]PORT]
                          source dest
 
 positional arguments:
@@ -524,16 +527,40 @@ options:
   --policy POLICY
   --max-age MAX_AGE
   --json
+  --every SECONDS       keep running: update again every so many seconds
+  --serve [HOST:]PORT   also serve the folder over HTTP (implies --every 600)
 </code></pre>
-<h3 id="grantstamp-witness"><code>grantstamp witness</code><a class="anchor" href="#grantstamp-witness" title="Link to this section">#</a></h3>
-<pre><code class="language-text">usage: grantstamp witness [-h] {submit,keygen,serve,cosign} ...
+<h3 id="grantstamp-trigger"><code>grantstamp trigger</code><a class="anchor" href="#grantstamp-trigger" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp trigger [-h] [--workflow FILE] [--ref REF] [--every SECONDS] [--install]
+                          [--uninstall] [--set-token] [--token-file TOKEN_FILE]
+                          [repo]
 
 positional arguments:
-  {submit,keygen,serve,cosign}
+  repo                  the repository that holds the workflow, as OWNER/NAME
+
+options:
+  -h, --help            show this help message and exit
+  --workflow FILE       workflow file to start (repeatable; default: the repository's
+                        mirror.yml or witness.yml)
+  --ref REF             branch to run on (default: main)
+  --every SECONDS       keep running: start it again every so many seconds
+  --install             put the schedule in this computer's cron instead (default: every 300
+                        seconds)
+  --uninstall           take this repository's line out of cron
+  --set-token           save a new GitHub token (hidden prompt)
+  --token-file TOKEN_FILE
+                        where the token is kept ($GRANTSTAMP_GITHUB_TOKEN wins)
+</code></pre>
+<h3 id="grantstamp-witness"><code>grantstamp witness</code><a class="anchor" href="#grantstamp-witness" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp witness [-h] {submit,keygen,serve,cosign,run} ...
+
+positional arguments:
+  {submit,keygen,serve,cosign,run}
     submit              hand a saved cosigned checkpoint to the registry
     keygen              make a cosigning key
     serve               answer add-checkpoint requests over HTTP (c2sp.org/tlog-witness)
     cosign              one pass for a scheduled job: fetch, check, cosign, hand in
+    run                 stay on this computer: one pass every so often, until stopped
 
 options:
   -h, --help            show this help message and exit
@@ -586,6 +613,20 @@ options:
   --key KEY      private key file ($GRANTSTAMP_WITNESS_KEY wins)
   --state STATE
   --log LOG      verifier key of a log to witness
+</code></pre>
+<h4 id="grantstamp-witness-run"><code>grantstamp witness run</code><a class="anchor" href="#grantstamp-witness-run" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp witness run [-h] [--every SECONDS] [--key KEY] [--state STATE] --log LOG
+                              registry_url
+
+positional arguments:
+  registry_url
+
+options:
+  -h, --help       show this help message and exit
+  --every SECONDS  time between passes (default: 300)
+  --key KEY        private key file ($GRANTSTAMP_WITNESS_KEY wins)
+  --state STATE
+  --log LOG        verifier key of a log to witness
 </code></pre>
 <h3 id="grantstamp-agent"><code>grantstamp agent</code><a class="anchor" href="#grantstamp-agent" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp agent [-h] {register} ...

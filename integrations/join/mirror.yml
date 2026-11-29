@@ -2,19 +2,18 @@
 # and the check map, checks every file, and publishes the copy. Nobody has to trust it: every reader
 # checks it again.
 #
-# Setup, once (about 5 minutes):
-#   1. Create a public repository, for example "grantstamp-mirror".
-#   2. Save this file in it as .github/workflows/mirror.yml.
-#   3. In the repository: Settings, Pages, Source: GitHub Actions.
-#   4. Actions, grantstamp-mirror, Run workflow. The address of your mirror is the Pages address it prints,
-#      for example https://<you>.github.io/grantstamp-mirror
-#   5. Check it:   pip install grantstamp && grantstamp audit --from <that address>
-#   6. Send the address to contact@grantstamp.io to have it listed, so agents use it on their own.
+# This file lives in https://github.com/grantstamp/grantstamp-mirror. Fork that repository to run a
+# mirror of your own. The steps are in its README and at https://grantstamp.io/docs/latest/join.html
+#
+# The job runs when something starts it. It does not keep time by itself. Pick a timer:
+# https://grantstamp.io/docs/latest/join.html#pick-a-timer
 name: grantstamp-mirror
 on:
-  schedule:
-    - cron: "11,31,51 * * * *"   # GitHub skips many scheduled runs, so ask often
   workflow_dispatch:
+  # GitHub's own timer. It is free and needs no setup, but it skips runs, sometimes for hours.
+  # Use it as a backup beside another timer, not alone. To switch it on, remove the two "#" below.
+  # schedule:
+  #   - cron: "*/10 * * * *"
 permissions:
   contents: read
   pages: write

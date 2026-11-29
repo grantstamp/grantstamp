@@ -2,26 +2,21 @@
 # one it cosigned before. If the registry ever showed a different history, this job fails in public
 # instead of cosigning.
 #
-# Setup, once (about 10 minutes):
-#   1. Create a public repository, for example "grantstamp-witness".
-#   2. On your own computer, make the witness key. The name is your repository's address:
-#        pip install grantstamp
-#        grantstamp witness keygen github.com/<you>/grantstamp-witness --out witness.key
-#      It prints one line that starts with your name. That line is public. Keep it.
-#   3. In the repository: Settings, Secrets and variables, Actions, New repository secret.
-#      Name it GRANTSTAMP_WITNESS_KEY and paste the contents of witness.key. Then delete witness.key.
-#   4. Save this file in the repository as .github/workflows/witness.yml.
-#   5. Actions, grantstamp-witness, Run workflow. It should end with "cosigned ... entries".
-#   6. Send the public line from step 2 to contact@grantstamp.io. Until the registry lists your witness,
-#      it does not keep your cosignatures. That is expected.
+# This file lives in https://github.com/grantstamp/grantstamp-witness. Fork that repository to run a
+# witness of your own. The steps are in its README and at https://grantstamp.io/docs/latest/join.html
 #
 # The key never leaves GitHub's secret store, and the registry never sees it. Do not also run a mirror
 # from the same account: a witness that is also a host could hide its own host's misbehaviour.
+#
+# The job runs when something starts it. It does not keep time by itself. Pick a timer:
+# https://grantstamp.io/docs/latest/join.html#pick-a-timer
 name: grantstamp-witness
 on:
-  schedule:
-    - cron: "6,16,26,36,46,56 * * * *"   # GitHub skips many scheduled runs, so ask often
   workflow_dispatch:
+  # GitHub's own timer. It is free and needs no setup, but it skips runs, sometimes for hours.
+  # Use it as a backup beside another timer, not alone. To switch it on, remove the two "#" below.
+  # schedule:
+  #   - cron: "*/5 * * * *"
 permissions:
   contents: write
 concurrency:
@@ -35,6 +30,14 @@ jobs:
   cosign:
     runs-on: ubuntu-latest
     steps:
+      - name: Is the key in place?
+        env:
+          KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::This witness has no key yet. Add the secret GRANTSTAMP_WITNESS_KEY. See the README."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

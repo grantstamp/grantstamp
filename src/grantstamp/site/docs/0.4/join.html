@@ -34,7 +34,7 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="join" --><!-- /chrome:banner -->
 <h1 id="run-a-mirror-or-a-witness">Run a mirror or a witness<a class="anchor" href="#run-a-mirror-or-a-witness" title="Link to this section">#</a></h1>
-<p>Grantstamp gets stronger with every mirror and witness that the project does not run. Either one takes a few minutes and a free GitHub account.</p>
+<p>Grantstamp gets stronger with every mirror and witness that the project does not run. This page says what each one has to do, what it needs, and two ways to run it.</p>
 <figure class="diagram scroll-x" tabindex="0" role="region" aria-label="Who holds what: owners sign stamps, the registry orders them in a signed log, witnesses cosign it, mirrors copy it, and an agent verifies everything. (scrolls sideways on a small screen)">
 <svg viewBox="0 0 720 372" role="img" aria-label="Who holds what. Owners sign stamps and send them to the registry. The registry puts them in order in a public log and signs it. Witnesses cosign the log only when it extends what they saw before. Mirrors copy the log, the public records and the check map. An agent, or anyone, reads from any mirror and verifies everything against the registry&#x27;s signature and the witnesses&#x27; cosignatures.">
 <rect class="bg" width="720" height="372" rx="10"/>
@@ -91,7 +91,7 @@
 <text class="tx-2" x="14" y="350">The witnesses would refuse to cosign.</text>
 </svg>
 </figure>
-<h2 id="which-one">Which one?<a class="anchor" href="#which-one" title="Link to this section">#</a></h2>
+<h2 id="what-each-one-does">What each one does<a class="anchor" href="#what-each-one-does" title="Link to this section">#</a></h2>
 <table tabindex="0">
 <thead>
 <tr>
@@ -102,9 +102,9 @@
 </thead>
 <tbody>
 <tr>
-<td>What it does</td>
-<td>Serves a copy of the public log, the listed stamps and the check map</td>
-<td>Cosigns the log, and only when it extends the log it saw before</td>
+<td>The job, every few minutes</td>
+<td>Copy the public log, the listed stamps and the check map. Check every file. Serve the copy.</td>
+<td>Fetch the newest log head. Check that it extends the last one you signed. Sign it. Hand it back.</td>
 </tr>
 <tr>
 <td>What it protects</td>
@@ -112,29 +112,93 @@
 <td>Integrity. The registry cannot show two histories.</td>
 </tr>
 <tr>
-<td>Holds a key</td>
-<td>No</td>
-<td>Yes, one that only you hold</td>
+<td>Holds a secret</td>
+<td>No. Every file is public.</td>
+<td>Yes. A signing key that only you hold.</td>
 </tr>
 <tr>
 <td>Trusted for</td>
 <td>Nothing. Every reader checks the copy.</td>
-<td>Not agreeing with the registry to sign a fork</td>
-</tr>
-<tr>
-<td>Time to set up</td>
-<td>About 5 minutes</td>
-<td>About 10 minutes</td>
+<td>Not agreeing with the registry to sign a fork.</td>
 </tr>
 </tbody>
 </table>
 <p>Run one or the other, not both from the same account. A witness that is also a host could hide its own host's misbehaviour.</p>
-<h2 id="run-a-mirror">Run a mirror<a class="anchor" href="#run-a-mirror" title="Link to this section">#</a></h2>
-<p>A mirror is a folder on any static web host. The ready-made way uses GitHub Pages.</p>
+<h2 id="what-it-needs">What it needs<a class="anchor" href="#what-it-needs" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>Mirror</th>
+<th>Witness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reachable from the internet</td>
+<td><strong>Yes.</strong> Agents fetch its files.</td>
+<td>No. It only makes outgoing calls.</td>
+</tr>
+<tr>
+<td>Runs on time</td>
+<td>Every 10 minutes or so. A stale mirror is skipped.</td>
+<td>Every 5 minutes or so. A check through mirrors refuses a cosignature older than 2 hours.</td>
+</tr>
+<tr>
+<td>Disk and network</td>
+<td>Small. It grows with the log.</td>
+<td>Tiny.</td>
+</tr>
+<tr>
+<td>Must never lose</td>
+<td>Nothing. It can be rebuilt.</td>
+<td>Its key and its state file.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="two-ways-to-run-one">Two ways to run one<a class="anchor" href="#two-ways-to-run-one" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>On GitHub</th>
+<th>On your own machine</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where the work runs</td>
+<td>In a GitHub workflow in your fork</td>
+<td>In the <code>grantstamp</code> program on your machine</td>
+</tr>
+<tr>
+<td>Reachable address for a mirror</td>
+<td>GitHub Pages gives you one</td>
+<td>You provide one</td>
+</tr>
+<tr>
+<td>Where a witness key lives</td>
+<td>In GitHub's secret store</td>
+<td>On your disk</td>
+</tr>
+<tr>
+<td>What you keep running</td>
+<td>Only a timer</td>
+<td>The program itself</td>
+</tr>
+<tr>
+<td>Good for</td>
+<td>Most people</td>
+<td>People who want no third party</td>
+</tr>
+</tbody>
+</table>
+<h2 id="on-github">On GitHub<a class="anchor" href="#on-github" title="Link to this section">#</a></h2>
+<h3 id="a-mirror">A mirror<a class="anchor" href="#a-mirror" title="Link to this section">#</a></h3>
 <ol>
-<li>Create a public repository, for example <code>grantstamp-mirror</code>.</li>
-<li>Save <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/join/mirror.yml">integrations/join/mirror.yml</a> in it as <code>.github/workflows/mirror.yml</code>.</li>
-<li>In the repository, open Settings, then Pages, and set Source to <strong>GitHub Actions</strong>.</li>
+<li>Fork <a href="https://github.com/grantstamp/grantstamp-mirror">grantstamp/grantstamp-mirror</a>.</li>
+<li>In your fork, open the Actions tab and enable workflows.</li>
+<li>Open Settings, then Pages, and set Source to <strong>GitHub Actions</strong>.</li>
 <li>Open Actions, pick <code>grantstamp-mirror</code>, and click <strong>Run workflow</strong>.</li>
 <li>
 <p>Check your mirror:</p>
@@ -143,35 +207,135 @@ grantstamp audit --from https://&lt;you&gt;.github.io/grantstamp-mirror
 </code></pre>
 </li>
 <li>
-<p>Send the address to contact@grantstamp.io. Once it is listed, agents use it on their own.</p>
+<p><a href="#pick-a-timer">Pick a timer</a>.</p>
 </li>
 </ol>
-<p>The job runs again every 20 minutes. It fetches only what is new, and checks everything before it publishes.</p>
-<p>Any other host works too. Run <code>grantstamp mirror https://registry.grantstamp.io/log ./mirror</code> on a schedule and serve the folder.</p>
-<h2 id="run-a-witness">Run a witness<a class="anchor" href="#run-a-witness" title="Link to this section">#</a></h2>
-<p>A witness holds a key and a small state: the last log head it cosigned.</p>
+<h3 id="a-witness">A witness<a class="anchor" href="#a-witness" title="Link to this section">#</a></h3>
 <ol>
-<li>Create a public repository, for example <code>grantstamp-witness</code>.</li>
+<li>Fork <a href="https://github.com/grantstamp/grantstamp-witness">grantstamp/grantstamp-witness</a>.</li>
+<li>In your fork, open the Actions tab and enable workflows.</li>
 <li>
-<p>On your own computer, make the key. The name is your repository's address.</p>
+<p>On your own computer, make the key. The name is your fork's address.</p>
 <pre><code>pip install grantstamp
 grantstamp witness keygen github.com/&lt;you&gt;/grantstamp-witness --out witness.key
 </code></pre>
-<p>It prints one line that starts with that name. The line is public. Keep it.
-3. In the repository, open Settings, then Secrets and variables, then Actions. Add a secret named <code>GRANTSTAMP_WITNESS_KEY</code> with the contents of <code>witness.key</code>. Then delete the file.
-4. Save <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/join/witness.yml">integrations/join/witness.yml</a> in the repository as <code>.github/workflows/witness.yml</code>.
-5. Open Actions, pick <code>grantstamp-witness</code>, and click <strong>Run workflow</strong>. It should end with "cosigned … entries".
-6. Send the public line from step 2 to contact@grantstamp.io.</p>
+<p>It prints one line that starts with that name. The line is public. Keep it.</p>
 </li>
+<li>
+<p>In your fork, open Settings, then Secrets and variables, then Actions. Add a secret named <code>GRANTSTAMP_WITNESS_KEY</code> with the contents of <code>witness.key</code>. Then delete the file.</p>
+</li>
+<li>Open Actions, pick <code>grantstamp-witness</code>, and click <strong>Run workflow</strong>. It should end with "cosigned ... entries".</li>
+<li><a href="#pick-a-timer">Pick a timer</a>.</li>
 </ol>
-<p>Until the registry lists your witness, it does not keep your cosignatures. That is expected. Your witness still checks the log on every run.</p>
-<p>What your witness promises is simple. It never cosigns a log that drops or changes anything it cosigned before. The job saves its state before any cosignature leaves it, so a failed run cannot be used to make it sign a different history.</p>
+<p>A fork never copies secrets or state. Your witness starts with its own key and an empty history.</p>
+<h3 id="pick-a-timer">Pick a timer<a class="anchor" href="#pick-a-timer" title="Link to this section">#</a></h3>
+<p>The workflow runs when something starts it. It does not keep time by itself. Pick one of these.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Timer</th>
+<th>Setup</th>
+<th>Stops when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Your machine's cron, set up by <code>grantstamp</code></td>
+<td>One command</td>
+<td>Your machine is off</td>
+</tr>
+<tr>
+<td>A hosted timer, such as a Cloudflare Worker</td>
+<td>About 10 minutes</td>
+<td>The service is down</td>
+</tr>
+<tr>
+<td>GitHub's own scheduler</td>
+<td>Two lines in the workflow</td>
+<td>GitHub skips runs, sometimes for hours</td>
+</tr>
+</tbody>
+</table>
+<p>All but the last need a GitHub token that can start the workflow and do nothing else.</p>
+<p><strong>Make the token.</strong> On GitHub, open Settings, then Developer settings, then Personal access tokens, then Fine-grained tokens.</p>
+<ul>
+<li>Repository access: only your fork.</li>
+<li>Permissions: Actions, set to Read and write.</li>
+<li>Note the expiry date. When the token expires, the timer stops.</li>
+</ul>
+<p><strong>Your machine's cron.</strong> This starts the workflow once, then every 5 minutes.</p>
+<pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --install
+</code></pre>
+<p>It asks for the token once, without showing it, and keeps it in a file only you can read. The token is never written into cron. Use <code>--every 600</code> for a mirror. Remove the schedule with <code>--uninstall</code>.</p>
+<p>No cron on your machine? Leave this running in a terminal instead:</p>
+<pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --every 300
+</code></pre>
+<p><strong>A hosted timer.</strong> The folder <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/join/timer">integrations/join/timer</a> holds a small Cloudflare Worker that does the same thing. Put your repositories in <code>wrangler.toml</code>, then:</p>
+<pre><code>npx wrangler secret put GITHUB_TOKEN
+npx wrangler deploy
+</code></pre>
+<p>Any service that can send one web request on a schedule works as well. The request is in <code>worker.js</code>.</p>
+<p><strong>GitHub's own scheduler.</strong> In your fork's workflow file, remove the <code>#</code> in front of the two <code>schedule</code> lines. It costs nothing and needs no token. Use it as a backup beside another timer, not alone.</p>
+<h2 id="on-your-own-machine">On your own machine<a class="anchor" href="#on-your-own-machine" title="Link to this section">#</a></h2>
+<p>No GitHub account and no token. You keep the program running, and for a mirror you provide the address.</p>
+<h3 id="a-witness_1">A witness<a class="anchor" href="#a-witness_1" title="Link to this section">#</a></h3>
+<pre><code>pip install grantstamp
+grantstamp witness keygen &lt;your-domain&gt;/witness --out witness.key
+grantstamp witness run https://registry.grantstamp.io --key witness.key --log "&lt;the log key&gt;"
+</code></pre>
+<ul>
+<li>The log key is the <code>log</code> line at <a href="https://registry.grantstamp.io/v1/log/policy">registry.grantstamp.io/v1/log/policy</a>.</li>
+<li>The program makes one pass every 5 minutes until you stop it. Change that with <code>--every</code>.</li>
+<li>It writes <code>witness-state.json</code> beside the key. Back up both. A witness that loses its state can no longer prove it never signed a fork.</li>
+</ul>
+<h3 id="a-mirror_1">A mirror<a class="anchor" href="#a-mirror_1" title="Link to this section">#</a></h3>
+<pre><code>pip install grantstamp
+grantstamp mirror https://registry.grantstamp.io/log ./mirror --serve 8080
+</code></pre>
+<p>The program updates the folder every 10 minutes and serves it on port 8080.</p>
+<p>That is not yet a mirror anyone can use. Agents must be able to reach it. You need all of these:</p>
+<ul>
+<li><strong>A public address.</strong> Forward a port on your router to this machine, or use a tunnel service.</li>
+<li><strong>A stable name.</strong> A domain name, or an address that does not change.</li>
+<li><strong>HTTPS.</strong> Put a web server or a tunnel in front that holds a certificate.</li>
+</ul>
+<p>Already have a web server? Leave out <code>--serve</code>, use <code>--every 600</code>, and point the server at the folder.</p>
+<h3 id="keep-it-running">Keep it running<a class="anchor" href="#keep-it-running" title="Link to this section">#</a></h3>
+<p>The program stops when you close the terminal or restart the machine. On Linux, a service keeps it up. Save this as <code>~/.config/systemd/user/grantstamp-witness.service</code>, with your own paths:</p>
+<pre><code>[Unit]
+Description=Grantstamp witness
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/grantstamp-witness
+ExecStart=%h/.local/bin/grantstamp witness run https://registry.grantstamp.io --key witness.key --log "&lt;the log key&gt;"
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+</code></pre>
+<p>Then run:</p>
+<pre><code>systemctl --user enable --now grantstamp-witness
+loginctl enable-linger $USER
+</code></pre>
+<p>The second line keeps the service running when you are logged out.</p>
+<h2 id="get-listed">Get listed<a class="anchor" href="#get-listed" title="Link to this section">#</a></h2>
+<p>Your mirror or witness works as soon as it runs. Agents use it only once the registry lists it.</p>
+<ul>
+<li><strong>A mirror.</strong> Send its address to contact@grantstamp.io.</li>
+<li><strong>A witness.</strong> Send the public line that <code>keygen</code> printed. Until the registry lists your witness, it does not keep your cosignatures. That is expected. Your witness still checks the log on every pass.</li>
+</ul>
+<h2 id="what-a-witness-promises">What a witness promises<a class="anchor" href="#what-a-witness-promises" title="Link to this section">#</a></h2>
+<p>It never cosigns a log that drops or changes anything it cosigned before. It saves its state before any cosignature leaves it, so a failed pass cannot be used to make it sign a different history.</p>
 <h2 id="if-something-looks-wrong">If something looks wrong<a class="anchor" href="#if-something-looks-wrong" title="Link to this section">#</a></h2>
 <ul>
-<li><strong>Your witness job fails with "rewrote history".</strong> Do not delete its state. That failure is the witness doing its job. Write to security@grantstamp.io, and say so in public if you get no answer.</li>
-<li><strong>Your mirror's audit fails.</strong> Run the job again. If it still fails, the registry served something that does not add up. Write to the same address.</li>
+<li><strong>Your witness fails with "rewrote history".</strong> Do not delete its state. That failure is the witness doing its job. Write to security@grantstamp.io, and say so in public if you get no answer.</li>
+<li><strong>Your mirror's audit fails.</strong> Run it again. If it still fails, the registry served something that does not add up. Write to the same address.</li>
+<li><strong>A trigger fails with "refused the token".</strong> The token has expired. Make a new one and run <code>grantstamp trigger --set-token</code>.</li>
 </ul>
 <h2 id="for-the-registrys-operator">For the registry's operator<a class="anchor" href="#for-the-registrys-operator" title="Link to this section">#</a></h2>
+<p>The project follows this page too. Its own witness and mirrors are workflows on GitHub, started by a hosted timer, with GitHub's scheduler as a backup.</p>
 <p>When someone sends you a mirror or a witness:</p>
 <ul>
 <li><strong>A mirror.</strong> Check it with <code>grantstamp audit --from &lt;address&gt;</code>. Then add the address to <code>GRANTSTAMP_LOG_MIRRORS</code>, separated from the others by commas.</li>
