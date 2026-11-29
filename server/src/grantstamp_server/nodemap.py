@@ -249,8 +249,9 @@ class MapService:
         return bool(later and later["n"])
 
     def refresh(self, force: bool = False) -> dict[str, Any] | None:
-        """Build and log a new generation if the registry changed. Never more often than MIN_INTERVAL."""
-        if not self._lock.acquire(blocking=False):
+        """Build and log a new generation if the registry changed. Never more often than MIN_INTERVAL.
+        A forced build waits for one that is running. Any other call leaves it to that one."""
+        if not self._lock.acquire(blocking=force):
             return None
         try:
             if not force and (time.time() - self._last_try < self.MIN_INTERVAL or not self.needs_build()):

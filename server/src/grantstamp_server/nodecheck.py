@@ -146,13 +146,13 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
 def check_any(bundle: dict[str, Any], use: str, *, registry: str, candidates: list[tuple[Source, Source]],
               policy: note.Policy, **kw: Any) -> dict[str, Any]:
     """Try each (log, map) host in turn until one gives an answer that passes every check. A host that
-    fails a check is skipped, and the reason is reported with the answer."""
+    fails a check, lacks a file or cannot be reached is skipped, and the reason is reported with the answer."""
     tokens: dict[int, dict[str, Any]] = {}
     skipped: list[str] = []
     for log, hosts in candidates:
         try:
             res = check(bundle, use, registry=registry, log=log, hosts=hosts, policy=policy, tokens=tokens, **kw)
-        except (MapError, LogError, httpx.TransportError) as exc:
+        except (MapError, LogError, FileNotFoundError, httpx.TransportError) as exc:
             skipped.append(f"{hosts.where[0] if hosts.where else '?'}: {exc}")
             continue
         res["host"] = hosts.where[0] if hosts.where else None

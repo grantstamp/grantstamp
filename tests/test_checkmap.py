@@ -254,6 +254,27 @@ def test_a_host_may_lag_a_little_but_never_hide_a_change_for_long_or_go_back(reg
         via_hosts(reg, b, hosts=host, log=host)
 
 
+def test_a_host_that_is_gone_is_skipped_like_one_that_lies(reg, builds, tmp_path):
+    from grantstamp_server.nodecheck import check_any
+
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    good = _full_copy(reg, tmp_path / "good")
+    b = fingerprint(builds["release"])
+    gone = mirror.Source(str(tmp_path / "never-made"))                       # a host with nothing to serve
+    partial_dir = tmp_path / "partial"                                       # a host that lost its check map
+    shutil.copytree(tmp_path / "good", partial_dir)
+    shutil.rmtree(partial_dir / "map")
+    partial = mirror.Source(str(partial_dir), http=http)
+    res = check_any(b, "port", registry="http://testserver", candidates=[(gone, gone), (partial, partial), (good, good)],
+                    policy=policy_of(reg), http=http)
+    assert res["verdict"]["decision"] == "deny" and res["host"] == str(tmp_path / "good")
+    assert len(res["skipped"]) == 2 and all("not found" in why for why in res["skipped"])
+    with pytest.raises(checkmap.MapError, match="no host gave an answer"):
+        check_any(b, "port", registry="http://testserver", candidates=[(gone, gone)], policy=policy_of(reg), http=http)
+
+
 def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
     from grantstamp_server import admin
 
