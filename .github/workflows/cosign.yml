@@ -1,4 +1,4 @@
-# A witness for the registry's log, run every 10 minutes. It cosigns a checkpoint only after checking, from the
+# A witness for the registry's log, run every 5 minutes. It cosigns a checkpoint only after checking, from the
 # log's own tiles, that the new checkpoint extends the last one it cosigned. If the registry ever
 # showed a different history, this job fails instead of cosigning, and the failure is public.
 #
@@ -20,9 +20,9 @@
 name: cosign
 on:
   schedule:
-    # Every 10 minutes. GitHub skips many scheduled runs, and a check through mirrors needs a
+    # Every 5 minutes, the shortest spacing GitHub allows. GitHub skips many scheduled runs, and a check through mirrors needs a
     # cosignature under 2 hours old. A run that finds nothing new only refreshes the cosignature.
-    - cron: "3,13,23,33,43,53 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 permissions:
   contents: write
