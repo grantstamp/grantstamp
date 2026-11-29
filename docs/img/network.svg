@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 372" role="img" aria-label="Who holds what. Owners sign stamps and send them to the registry. The registry puts them in order in a public log and signs it. Witnesses cosign the log only when it extends what they saw before. Mirrors copy the log, the public records and the check map. An agent, or anyone, reads from any mirror and verifies everything against the registry&#x27;s signature and the witnesses&#x27; cosignatures.">
 <style>
-.bg{fill:#fbfaff}.tx{fill:#1c1838;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5c5778;font:400 10px Archivo,system-ui,sans-serif}
-.tx-m{fill:#5c5778;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#5a3ea6;font:700 10.5px Archivo,system-ui,sans-serif}
-.tx-a{fill:#17784f;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
-.ln-ink{stroke:#1c1838;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-.ln-stamp{stroke:#5a3ea6;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-allow{stroke:#17784f;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-deny{stroke:#bf3a3a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-dash{stroke:#5c5778;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#e3def3;fill:none;stroke-width:1}
-.fl-wash{fill:#ebe5fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1c1838}.fl-paper2{fill:#f2effb}.fl-stamp{fill:#5a3ea6}.fl-allow{fill:#17784f}.fl-ask{fill:#93600d}.fl-deny{fill:#bf3a3a}
-@media (prefers-color-scheme:dark){.bg{fill:#1d1739}.tx{fill:#ece9fb}.tx-2,.tx-m{fill:#b4addb}.tx-s{fill:#a48cff}.tx-a{fill:#4fd1a1}.tx-n{fill:#15102e}
-.ln-ink{stroke:#ece9fb}.ln-stamp{stroke:#a48cff}.ln-allow{stroke:#4fd1a1}.ln-dash{stroke:#b4addb}.ln-rule{stroke:#3b336f}
-.fl-wash{fill:#332a6c}.fl-sheet{fill:#2a2257}.fl-ink{fill:#ece9fb}.fl-paper2{fill:#231c48}.fl-stamp{fill:#a48cff}.fl-allow{fill:#4fd1a1}.fl-ask{fill:#f0b95a}.fl-deny{fill:#ff8f8f}.ln-deny{stroke:#ff8f8f}}
-</style>
+.bg{fill:#fbfbf8}.tx{fill:#1a2130;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5e6572;font:400 10px Archivo,system-ui,sans-serif}
+.tx-m{fill:#5e6572;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#6b3fc0;font:700 10.5px Archivo,system-ui,sans-serif}
+.tx-a{fill:#23784a;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
+.ln-ink{stroke:#1a2130;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ln-stamp{stroke:#6b3fc0;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-mirror{stroke:#23784a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-deny{stroke:#c8372d;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-dash{stroke:#5e6572;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#d3d8df;fill:none;stroke-width:1}
+.fl-wash{fill:#efe9fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1a2130}.fl-paper2{fill:#eef1f4}.fl-stamp{fill:#6b3fc0}.fl-allow{fill:#23784a}.fl-ask{fill:#93600d}.fl-deny{fill:#c8372d}
+@media (prefers-color-scheme:dark){.bg{fill:#14181f}.tx{fill:#ecede8}.tx-2,.tx-m{fill:#a3aab6}.tx-s{fill:#a77ef0}.tx-a{fill:#57c785}.tx-n{fill:#1a2130}
+.ln-ink{stroke:#ecede8}.ln-stamp{stroke:#a77ef0}.ln-mirror{stroke:#57c785}.ln-dash{stroke:#a3aab6}.ln-rule{stroke:#2d3440}
+.fl-wash{fill:#2a2340}.fl-sheet{fill:#191e27}.fl-ink{fill:#ecede8}.fl-paper2{fill:#1b212b}.fl-stamp{fill:#a77ef0}.fl-allow{fill:#57c785}.fl-ask{fill:#f2b83b}.fl-deny{fill:#ff8a80}.ln-deny{stroke:#ff8a80}}
+.ln-witness,.ln-mirror,.ln-agent{stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}path.ln-witness,path.ln-mirror,path.ln-agent{fill:none}.ln-witness{stroke:#9a5800}.ln-mirror{stroke:#5e6572}.ln-agent{stroke:#007a86}.fl-agentwash{fill:#e3f0f1}.tx-w{fill:#9a5800;font:700 10.5px Archivo,system-ui,sans-serif}.tx-mi{fill:#5e6572;font:700 10.5px Archivo,system-ui,sans-serif}.tx-ag{fill:#007a86;font:700 10.5px Archivo,system-ui,sans-serif}@media (prefers-color-scheme:dark){.ln-witness{stroke:#cf8a2e}.ln-mirror{stroke:#a3aab6}.ln-agent{stroke:#25a9b0}.fl-agentwash{fill:#16292c}.tx-w{fill:#cf8a2e}.tx-mi{fill:#a3aab6}.tx-ag{fill:#25a9b0}.tx-n{fill:#14181f}}</style>
 <rect class="bg" width="720" height="372" rx="10"/>
 <text class="tx" x="14" y="26">Who holds what</text>
 <rect class="fl-wash ln-stamp" x="14" y="132" width="132" height="96" rx="4"/>
@@ -28,9 +28,9 @@
 <text class="tx-2" x="212" y="164">in one public log,</text>
 <text class="tx-2" x="212" y="178">and signs it</text>
 <g class="ln-ink"><rect x="212" y="212" width="20" height="16"/><rect x="240" y="212" width="20" height="16"/><rect x="268" y="212" width="20" height="16"/><path d="M232 220H240M260 220H268M288 220H296"/></g><rect class="fl-ink" x="296" y="212" width="20" height="16"/>
-<rect class="fl-sheet ln-allow" x="422" y="40" width="136" height="88" rx="4"/>
-<rect class="fl-sheet ln-allow" x="416" y="46" width="136" height="88" rx="4"/>
-<rect class="fl-sheet ln-allow" x="410" y="52" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="422" y="40" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="416" y="46" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="410" y="52" width="136" height="88" rx="4"/>
 <text class="tx" x="422" y="73">Witnesses</text>
 <text class="tx-2" x="422" y="90">cosign the log only</text>
 <text class="tx-2" x="422" y="104">when it extends what</text>
@@ -38,9 +38,9 @@
 <path class="ln-ink" d="M352 150L406 112M398.1 112.9L406 112L402.5 119.2M359.9 149.1L352 150L355.5 142.8"/>
 <text class="tx-2" x="402" y="84" text-anchor="end">log head out,</text>
 <text class="tx-2" x="402" y="96" text-anchor="end">cosignature back</text>
-<rect class="fl-sheet ln-allow" x="422" y="214" width="136" height="100" rx="4"/>
-<rect class="fl-sheet ln-allow" x="416" y="220" width="136" height="100" rx="4"/>
-<rect class="fl-sheet ln-allow" x="410" y="226" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="422" y="214" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="416" y="220" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="410" y="226" width="136" height="100" rx="4"/>
 <text class="tx" x="422" y="247">Mirrors</text>
 <text class="tx-2" x="422" y="264">copy the log, the public</text>
 <text class="tx-2" x="422" y="278">records and the check</text>
@@ -48,7 +48,7 @@
 <text class="tx-2" x="422" y="306">host will do.</text>
 <path class="ln-ink" d="M352 214L406 252M402.5 244.8L406 252L398.1 251.1"/>
 <text class="tx-2" x="372" y="250" text-anchor="middle">copy</text>
-<rect class="fl-wash ln-stamp" x="590" y="132" width="118" height="96" rx="4"/>
+<rect class="fl-agentwash ln-agent" x="590" y="132" width="118" height="96" rx="4"/>
 <text class="tx" x="602" y="153">Agent, or you</text>
 <text class="tx-2" x="602" y="170">reads from any</text>
 <text class="tx-2" x="602" y="184">mirror and checks</text>
@@ -59,8 +59,8 @@
 <text class="tx-2" x="604" y="100">proof</text>
 <path class="ln-ink" d="M200 268V276H350V268"/>
 <text class="tx" x="275.0" y="293" text-anchor="middle">one, run by the project</text>
-<path class="ln-allow" d="M410 340V348H558V340"/>
-<text class="tx-a" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
+<path class="ln-mirror" d="M410 340V348H558V340"/>
+<text class="tx-mi" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
 <text class="tx-2" x="14" y="300">A mirror can go silent. It cannot change,</text>
 <text class="tx-2" x="14" y="314">hide or add anything without being caught.</text>
 <text class="tx-2" x="14" y="336">The registry cannot show two histories.</text>

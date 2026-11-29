@@ -1,21 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 300" role="img" aria-label="What happens to a case. Anyone opens a case. No clock starts. A person at the registry reads it. Without merit it is rejected and nothing changes. With merit the registry issues a notice and the owner has 14 days to answer. While the notice is open, agents ask instead of refusing. With no answer by the date, the stamp is suspended. With an answer, a person reads both sides: the stamp stays, or it is suspended. Every outcome is logged.">
 <style>
-.bg{fill:#fbfaff}.tx{fill:#1c1838;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5c5778;font:400 10px Archivo,system-ui,sans-serif}
-.tx-m{fill:#5c5778;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#5a3ea6;font:700 10.5px Archivo,system-ui,sans-serif}
-.tx-a{fill:#17784f;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
-.ln-ink{stroke:#1c1838;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-.ln-stamp{stroke:#5a3ea6;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-allow{stroke:#17784f;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-deny{stroke:#bf3a3a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-dash{stroke:#5c5778;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#e3def3;fill:none;stroke-width:1}
-.fl-wash{fill:#ebe5fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1c1838}.fl-paper2{fill:#f2effb}.fl-stamp{fill:#5a3ea6}.fl-allow{fill:#17784f}.fl-ask{fill:#93600d}.fl-deny{fill:#bf3a3a}
-@media (prefers-color-scheme:dark){.bg{fill:#1d1739}.tx{fill:#ece9fb}.tx-2,.tx-m{fill:#b4addb}.tx-s{fill:#a48cff}.tx-a{fill:#4fd1a1}.tx-n{fill:#15102e}
-.ln-ink{stroke:#ece9fb}.ln-stamp{stroke:#a48cff}.ln-allow{stroke:#4fd1a1}.ln-dash{stroke:#b4addb}.ln-rule{stroke:#3b336f}
-.fl-wash{fill:#332a6c}.fl-sheet{fill:#2a2257}.fl-ink{fill:#ece9fb}.fl-paper2{fill:#231c48}.fl-stamp{fill:#a48cff}.fl-allow{fill:#4fd1a1}.fl-ask{fill:#f0b95a}.fl-deny{fill:#ff8f8f}.ln-deny{stroke:#ff8f8f}}
-</style>
+.bg{fill:#fbfbf8}.tx{fill:#1a2130;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5e6572;font:400 10px Archivo,system-ui,sans-serif}
+.tx-m{fill:#5e6572;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#6b3fc0;font:700 10.5px Archivo,system-ui,sans-serif}
+.tx-a{fill:#23784a;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
+.ln-ink{stroke:#1a2130;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ln-stamp{stroke:#6b3fc0;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-allow{stroke:#23784a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-deny{stroke:#c8372d;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-dash{stroke:#5e6572;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#d3d8df;fill:none;stroke-width:1}
+.fl-wash{fill:#efe9fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1a2130}.fl-paper2{fill:#eef1f4}.fl-stamp{fill:#6b3fc0}.fl-allow{fill:#23784a}.fl-ask{fill:#93600d}.fl-deny{fill:#c8372d}
+@media (prefers-color-scheme:dark){.bg{fill:#14181f}.tx{fill:#ecede8}.tx-2,.tx-m{fill:#a3aab6}.tx-s{fill:#a77ef0}.tx-a{fill:#57c785}.tx-n{fill:#1a2130}
+.ln-ink{stroke:#ecede8}.ln-stamp{stroke:#a77ef0}.ln-allow{stroke:#57c785}.ln-dash{stroke:#a3aab6}.ln-rule{stroke:#2d3440}
+.fl-wash{fill:#2a2340}.fl-sheet{fill:#191e27}.fl-ink{fill:#ecede8}.fl-paper2{fill:#1b212b}.fl-stamp{fill:#a77ef0}.fl-allow{fill:#57c785}.fl-ask{fill:#f2b83b}.fl-deny{fill:#ff8a80}.ln-deny{stroke:#ff8a80}}
+.ln-witness,.ln-mirror,.ln-agent{stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}path.ln-witness,path.ln-mirror,path.ln-agent{fill:none}.ln-witness{stroke:#9a5800}.ln-mirror{stroke:#5e6572}.ln-agent{stroke:#007a86}.fl-agentwash{fill:#e3f0f1}.tx-w{fill:#9a5800;font:700 10.5px Archivo,system-ui,sans-serif}.tx-mi{fill:#5e6572;font:700 10.5px Archivo,system-ui,sans-serif}.tx-ag{fill:#007a86;font:700 10.5px Archivo,system-ui,sans-serif}@media (prefers-color-scheme:dark){.ln-witness{stroke:#cf8a2e}.ln-mirror{stroke:#a3aab6}.ln-agent{stroke:#25a9b0}.fl-agentwash{fill:#16292c}.tx-w{fill:#cf8a2e}.tx-mi{fill:#a3aab6}.tx-ag{fill:#25a9b0}.tx-n{fill:#14181f}}</style>
 <rect class="bg" width="720" height="300" rx="10"/>
 <text class="tx" x="14" y="26">What happens to a case</text>
-<rect class="fl-wash ln-stamp" x="14" y="52" width="128" height="78" rx="4"/>
+<rect class="fl-paper2 ln-ink" x="14" y="52" width="128" height="78" rx="4"/>
 <text class="tx" x="26" y="73">1. A case is opened</text>
 <text class="tx-2" x="26" y="90">by anyone.</text>
 <text class="tx-2" x="26" y="104">No clock starts.</text>

@@ -60,7 +60,7 @@
         </g>
         <path class="ln-ink" d="M542 90H568M561 84L568 90L561 96"/>
         <g>
-          <rect class="fl-sheet" x="572" y="44" width="148" height="92" rx="4" style="stroke:var(--allow);stroke-width:1.75"/>
+          <rect class="fl-sheet" x="572" y="44" width="148" height="92" rx="4" style="stroke:var(--witness);stroke-width:1.75"/>
           <text class="tx" x="584" y="66">Public witness</text>
           <text class="tx-2" x="584" y="84">a daily copy of the head</text>
           <text class="tx-2" x="584" y="98">in a public Git repository</text>
@@ -68,7 +68,7 @@
         </g>
         <path class="ln-ink" d="M722 90H748M741 84L748 90L741 96"/>
         <g>
-          <rect class="fl-sheet" x="752" y="44" width="138" height="92" rx="4" style="stroke:var(--allow);stroke-width:1.75"/>
+          <rect class="fl-sheet" x="752" y="44" width="138" height="92" rx="4" style="stroke:var(--witness);stroke-width:1.75"/>
           <text class="tx" x="764" y="66">Bitcoin timestamp</text>
           <text class="tx-2" x="764" y="84">proves the copy existed</text>
           <text class="tx-2" x="764" y="98">on that day</text>
@@ -77,7 +77,7 @@
         <g>
           <path class="ln-stamp" d="M10 158V166H338V158"/><text class="tx-s" x="174" y="184" text-anchor="middle">held by the owner</text>
           <path class="ln-ink" d="M370 158V166H540V158"/><text class="tx" x="455" y="184" text-anchor="middle">held by the registry</text>
-          <path d="M572 158V166H890V158" style="fill:none;stroke:var(--allow);stroke-width:1.75"/><text class="tx" x="731" y="184" text-anchor="middle" style="fill:var(--allow)">held by nobody in particular</text>
+          <path d="M572 158V166H890V158" style="fill:none;stroke:var(--witness);stroke-width:1.75"/><text class="tx" x="731" y="184" text-anchor="middle" style="fill:var(--witness)">held outside the registry</text>
         </g>
         <text class="tx-2" x="450" y="218" text-anchor="middle">To forge or alter a stamp, the registry would need the owner's key. To rewrite history, it would need to change copies it does not hold.</text>
         <text class="tx" x="10" y="24">What <tspan style="font-family:var(--mono)">grantstamp audit</tspan> checks, left to right</text>
@@ -97,8 +97,8 @@ grantstamp audit stamp_m6q21daksxa188bx</code></pre>
       <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
       <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
       <li>An owner who loses their key can replace it with <code>grantstamp owner recover</code>, but only after a week's wait in which the current key can cancel. Several keys per owner, which would make the wait unnecessary, are planned.</li>
-      <li>The witness that cosigns the log, and the daily witness, are both run from the project's own repository. The cosigning key is held where the registry's server cannot reach it, and the Bitcoin timestamp makes a rewrite detectable. A witness run by someone else would be stronger, and the software is ready for one.</li>
-      <li>The only mirror today is this website's own. Checks answered by mirrors are experimental and switched off on the public registry.</li>
+      <li>Both witnesses that cosign the log, and the daily witness, are the project's own. Their keys are held where the registry's server cannot reach them, and the Bitcoin timestamp makes a rewrite detectable. But whoever controls the project's GitHub organisation controls both witnesses, so two of them prove no more than one. A witness run by someone else, and required by the quorum, would close that gap. The software is ready for one.</li>
+      <li>Both mirrors are the project's own: this website's and a second one on GitHub Pages. Checks answered by mirrors are experimental. The registry publishes the check map, and clients use it only when asked to.</li>
     </ul>
   </section>
 

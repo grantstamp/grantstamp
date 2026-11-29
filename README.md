@@ -2,21 +2,44 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24640292.svg)](https://doi.org/10.5281/zenodo.24640292)
 
-**Agents ask first.** Grantstamp™ is an open ownership registry and check protocol for AI agents. Owners publish fingerprints and a policy for their software and game builds, but never the files themselves.
+**AI tools ask the owner first.**
 
-Before an agent decompiles, ports, modifies or redistributes a file, it checks the registry. It gets back who owns the file, what the owner allows for that exact use, a confidence band and a signed receipt.
+AI coding tools can now take a program apart and rebuild it in hours. The people who made it have no way to tell those tools "this is mine, and this is what I allow." So the tools help everyone, or refuse everyone, the owner's own developers included.
+
+Grantstamp™ is an open registry for that moment. Owners publish a signed stamp of their software or game build, never the build itself, with their rules for AI. Before an AI tool decompiles, ports or changes a file, it checks the stamp. It learns who owns the file and what the owner allows, with a receipt the registry signs. The owner gets an alert.
+
+Nobody should be in charge of who owns everything. So the record is public, owners sign their own claims, witnesses cosign the log and mirrors copy it. Anyone can check all of it.
 
 <!-- mcp-name: io.github.grantstamp/grantstamp -->
 
-> Status: prototype 0.3. This version works end to end and is tested and benchmarked, but it is not hardened for heavy traffic yet, and interfaces may change before 1.0. Live status: [grantstamp.io/status](https://grantstamp.io/status.html). What holds and what does not: [grantstamp.io/security](https://grantstamp.io/security.html).
+> **Status: a working prototype, before 1.0.** It works end to end and is tested, but it is not hardened for heavy traffic, and interfaces may change. Today the project runs every witness and mirror itself. What runs today: [grantstamp.io/status](https://grantstamp.io/status.html). Where it is going: [ROADMAP.md](ROADMAP.md).
 
-**Website** [grantstamp.io](https://grantstamp.io) · **Docs** [grantstamp.io/docs](https://grantstamp.io/docs/) · **Search stamps** [grantstamp.io/stamps](https://grantstamp.io/stamps.html) · **Public registry** `https://registry.grantstamp.io`
+[Website](https://grantstamp.io) | [Documentation](https://grantstamp.io/docs/) | [Search stamps](https://grantstamp.io/stamps.html) | Public registry: `https://registry.grantstamp.io`
 
-## Why
+## Start here
 
-AI coding agents now compress weeks of reverse-engineering and porting work into hours. Owners have no machine-readable way to tell those agents "this is mine, and this is what I allow." Today's safeguards are blunt rules. They cannot tell a pirate from the owner's own contractor.
+| You are | Start with |
+| --- | --- |
+| Someone whose software AI tools might use | [Stamp your first build](docs/owners.md) |
+| Building an AI tool or agent | [Make your tool ask first](docs/agents.md) |
+| Checking the record | [Verify a stamp yourself](docs/verification.md) |
+| Able to run a small node | [Run a mirror or a witness](docs/join.md) |
+| A developer | [Contributing](CONTRIBUTING.md) |
+| Curious about the thinking | [Why it exists](docs/01-problem.md), [Design decisions](docs/02-solutions.md), [How the project is run](GOVERNANCE.md) |
 
-Grantstamp gives agents precise, owner-supplied data. It flags copies and unblocks licensees, and it alerts the owner within seconds. Read [docs/01-problem.md](docs/01-problem.md).
+## Try it
+
+```bash
+pip install grantstamp                       # the client: command line, MCP server, agent hook (Apache-2.0)
+grantstamp check path/to/file --use port     # who owns this file, and may an AI tool port it?
+```
+
+To see the whole story on your own machine in about ten seconds, also install the registry and run the demo:
+
+```bash
+pip install grantstamp-server                # only to run a registry (AGPL-3.0)
+python examples/demo.py
+```
 
 ## How it works
 
@@ -33,75 +56,20 @@ sequenceDiagram
     R-->>O: alert (match, probing, case, notice, decision) via webhook
 ```
 
-Every file gets a **layered identity**. No single fingerprint survives everything, so Grantstamp combines several:
+1. **The owner fingerprints a build on their own machine.** Only fingerprints leave it, and they cannot be turned back into the files.
+2. **The owner signs a stamp with their rules** for each use: analyze, decompile, modify, port, extract, redistribute or train. The stamp goes into a public log.
+3. **An AI tool checks before it acts**, through the MCP server, the Claude Code hook, the command line or the HTTP API. It gets the owner, the owner's rule for that use, a confidence band and a signed receipt. The owner gets an alert.
 
-| Layer | What it survives |
-| --- | --- |
-| `sha256` | nothing<br>exact copies only, zero false positives |
-| `chunks`, content-defined chunking | patches, edits, embedding in a bigger file |
-| `strings`, printable strings and code literals | recompiling, other compilers, stripping, porting, decompiling |
-| `symbols`, identifier-like strings | weak evidence on its own, so stricter thresholds |
-| `winnow`, normalised code k-grams | reformatting and renaming in source code |
-| `dhash`, perceptual image hash | re-encoding and resizing of textures and art |
-| `markers`, embedded notice or signed `grantstamp.json` | anything that keeps strings<br>also visible to agents reading the file |
-| `recipes`, a procedure the owner defines for text and data | whatever the owner's procedure ignores, such as layout, order and markup |
-
-Signed Windows executables also carry their publisher's signature. The registry verifies it and shows who published the files.
-
-Matches are graded **exact > high > medium > low**. Only high and exact can produce a hard *deny*. A medium-confidence match turns the owner's *deny* into *ask*.
-
-## Quick start
-
-```bash
-pip install grantstamp           # client, CLI, MCP server, agent hook (Apache-2.0)
-pip install grantstamp-server    # only to run a registry (AGPL-3.0)
-python examples/demo.py          # the whole story, locally, in ~10 seconds (needs both)
-```
-
-### Owners
-
-Every owner is on record before they stamp, and the registry never holds two stamps that disagree: whoever registers first holds the content until they withdraw or a case is decided. See [Who can stamp, and conflicts](docs/accountability.md).
+Owners stamp a build like this. The full guide is [Stamp your first build](docs/owners.md).
 
 ```bash
 grantstamp keygen                                   # your key: ~/.grantstamp/owner.key (back it up)
-grantstamp owner create --name "Starfall Studio" --url https://starfall.example \
-    --public-contact legal@starfall.example --accept-terms
-grantstamp owner sign-in                            # one-time LinkedIn sign-in; needed before you can stamp
-grantstamp owner domain starfall.example            # prints a DNS TXT record / .well-known file
-grantstamp owner verify starfall.example
-grantstamp register ./build --title "Starfall Courier" --version 0.9.4 \
-    --preset standard --contact legal@starfall.example --manifest
-grantstamp marker stamp_… --lang cpp                 # notice to compile into the next build
-grantstamp owner webhook https://hooks.slack.com/services/… --format slack
-grantstamp token issue --stamp stamp_… --to "PortCo" --uses port,modify --days 90
-grantstamp alerts
-grantstamp search starfall                           # listed stamps; add --unlisted when registering to stay out
-grantstamp qr stamp_… --out stamp.png                # QR code for the stamp's public page
+grantstamp owner create --name "Starfall Studio" --public-contact legal@starfall.example --accept-terms
+grantstamp owner sign-in                            # one-time sign-in, needed before you can stamp
+grantstamp register ./build --title "Starfall Courier" --version 0.9.4 --preset standard
 ```
 
-### AI agents and tools
-
-- **MCP server** (Claude Desktop, Claude Code, Cursor, VS Code): run `pip install grantstamp`, then point your client at the `grantstamp-mcp` command. See [integrations/](integrations/).
-- **Claude Code hook**: `grantstamp-hook` runs before Read, Edit and Bash on binaries and game files. It denies, asks or allows based on the owner's policy. See [integrations/claude-code](integrations/claude-code/README.md).
-- **HTTP API**: `POST /v1/check`. Sign requests with RFC 9421 HTTP Message Signatures (Web Bot Auth compatible) for higher limits. See [spec/grantstamp-protocol-v0.1.md](spec/grantstamp-protocol-v0.1.md).
-- **Command line**: `grantstamp check path/to/file --use port --exit-code`.
-- **Browser**: the website's check page fingerprints a file in the browser. The file never leaves it.
-
-### Check the registry's records yourself
-
-```bash
-grantstamp audit stamp_…
-```
-
-Owners sign every stamp, the registry keeps a hash-chained public log, and a daily job saves the log head outside the registry and timestamps it. `grantstamp audit` verifies all of it and exits with an error if anything is off. See [Verify a stamp yourself](https://grantstamp.io/docs/latest/verification.html).
-
-### Run a registry
-
-```bash
-pip install "grantstamp-server[postgres]"
-grantstamp serve --host 0.0.0.0 --port 8000 --db sqlite:///grantstamp.db --public-url https://registry.example
-# or: docker compose up -d   (Caddy + HTTPS), or render.yaml + a free Neon Postgres: docs/05-integrations.md
-```
+AI tools connect through the MCP server (`grantstamp-mcp`), the Claude Code hook (`grantstamp-hook`) or `POST /v1/check`. See [Make your tool ask first](docs/agents.md) and [integrations/](integrations/).
 
 ## Who you have to trust
 
@@ -111,8 +79,9 @@ Nobody, by design.
 - The registry puts stamps in order in one public log and signs it.
 - Witnesses cosign the log only when it extends what they saw, so the registry cannot rewrite history.
 - Mirrors serve copies from any web host. Every reader checks them, so a mirror cannot change, hide or add anything.
+- `grantstamp audit stamp_...` checks all of it and fails if anything is off.
 
-Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The software takes more of each, run by anyone. See [Architecture](docs/03-architecture.md) and [Mirrors and witnesses](docs/design/0.4-untrusted-nodes.md). To add one, see [Run a mirror or a witness](docs/join.md).
+Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The software takes more of each, run by anyone. To run one, see [Run a mirror or a witness](docs/join.md).
 
 ## Benchmark (prototype scale)
 
@@ -124,30 +93,30 @@ Detection results are in [bench/RESULTS.md](bench/RESULTS.md) (`python bench/run
 
 ## Documentation
 
-The documentation is published, by version, at [grantstamp.io/docs](https://grantstamp.io/docs/). The sources are here:
+The documentation is published, by version, at [grantstamp.io/docs](https://grantstamp.io/docs/). The sources are in [docs/](docs/). Among them:
 
 | | |
 | --- | --- |
-| [Owners](docs/owners.md) · [Agents](docs/agents.md) · [Verification](docs/verification.md) | Register a stamp, connect an agent, check the registry's records |
-| [Who can stamp, and conflicts](docs/accountability.md) | Identity levels, first come first served, cases and notices |
-| [01 Problem](docs/01-problem.md) | What happened, why speed matters, where safeguards fail |
-| [02 Solutions](docs/02-solutions.md) | Each original idea, what breaks, the fix that holds |
-| [03 Architecture](docs/03-architecture.md) | Components, data flow, security boundaries |
-| [04 Implementation](docs/04-implementation.md) | Algorithms, scoring, API and CLI reference |
-| [05 Integrations](docs/05-integrations.md) | Every account and service needed, step by step |
-| [Threat model](docs/threat-model.md) · [Spec](spec/grantstamp-protocol-v0.1.md) · [Attestation](spec/attestation.md) | Attacks and mitigations<br>the protocol<br>what owners attest |
+| [Why it exists](docs/01-problem.md) | What happened, why speed matters, where today's safeguards fail |
+| [Design decisions](docs/02-solutions.md) | Each original idea, what breaks, and what holds |
+| [Who can stamp, and conflicts](docs/accountability.md) | Being on record, first come first served, cases |
+| [Architecture](docs/03-architecture.md) | The parts, what runs today, and how a check flows |
+| [Threat model](docs/threat-model.md) | Attacks, and what stops them |
+| [Protocol](spec/grantstamp-protocol-v0.1.md) and [attestation](spec/attestation.md) | The wire format, and what owners attest |
+| [Run a registry](docs/05-integrations.md) | Every service a registry needs, step by step |
+| [How the project is run](GOVERNANCE.md) and [roadmap](ROADMAP.md) | Who decides what, and where it is going |
 
 ## What Grantstamp is not
 
-It is not DRM and not a court. It does not stop leaks, make anything uncrackable or decide what is legal. It puts the owner's signed claim and policy in front of a cooperating agent at the moment it is about to act, and tells the owner fast.
+It is not DRM and not a court. It does not stop leaks, make anything uncrackable or decide what is legal. It puts the owner's signed claim and rules in front of a cooperating AI tool at the moment it is about to act, and tells the owner fast.
 
 ## Citing
 
-Each release is archived on Zenodo with a DOI (badge above) and in Software Heritage. Citation details are in [CITATION.cff](CITATION.cff), which GitHub's "Cite this repository" button uses.
+Each release is archived on Zenodo with a DOI (badge above). Citation details are in [CITATION.cff](CITATION.cff), which GitHub's "Cite this repository" button uses.
 
 ## License
 
-The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)): anyone who runs a modified copy for others must publish their changes. Agents and tools that only check the registry need only the Apache-2.0 client. The protocol specification is CC BY 4.0.
+The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)). Anyone who runs a modified copy for others must share their changes.
 
 Copyright 2026 The Grantstamp Authors. "Grantstamp" and the Grantstamp seal are trademarks of the project owner. Neither licence grants trademark rights. See [TRADEMARK.md](TRADEMARK.md).
 

@@ -18,11 +18,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Add custom domain file
         run: |
           if [ -n "${{ vars.SITE_DOMAIN }}" ]; then echo "${{ vars.SITE_DOMAIN }}" > src/grantstamp/site/CNAME; fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - name: Build the current version's docs and stamp the build details
@@ -43,10 +43,11 @@ jobs:
           grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
             || grantstamp mirror "$published" "$dest" --policy "$origin_file" \
             || echo "no mirror in this deploy"
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: src/grantstamp/site
+          include-hidden-files: true   # .well-known/security.txt
   # Publishing is a job of its own. Run straight after the upload, in the same job, it can look for the
   # uploaded copy before GitHub lists it, and fail.
   publish:
@@ -57,4 +58,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

@@ -25,12 +25,12 @@ jobs:
   copy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - run: pip install -q grantstamp
       - id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
       - name: Copy and check
         # The registry first. Files that never change are taken from the copy already published.
         # If the registry cannot be reached, the published copy is checked and kept.
@@ -42,7 +42,7 @@ jobs:
             || grantstamp mirror "$mine" site \
             || echo "published what could be checked"
           test -f site/checkpoint   # never publish an empty folder over a good copy
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
   # Publishing is a job of its own. Run straight after the upload, in the same job, it can look for the
@@ -55,4 +55,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

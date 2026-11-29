@@ -799,3 +799,7 @@ path.ln-witness, path.ln-mirror, path.ln-agent { fill: none; }   /* sheets keep 
 .ln-witness { stroke: var(--witness); } .ln-mirror { stroke: var(--mirror); } .ln-agent { stroke: var(--agent); }
 .fl-agentwash { fill: color-mix(in srgb, var(--agent) 12%, var(--sheet)); }
 .tx-w { fill: var(--witness); font: 650 11px var(--sans); } .tx-mi { fill: var(--mirror); font: 650 11px var(--sans); }
+.tx-ag { fill: var(--agent); font: 700 10.5px var(--sans); }
+.tx-n { fill: var(--paper); }   /* numbers and words on a filled mark */
+.docs-nav a[aria-current="page"] { background: var(--paper-2); color: var(--ink); box-shadow: inset 3px 0 0 var(--ink); }
+.docs-nav .versions a[aria-current="page"] { border-color: var(--ink); color: var(--ink); background: var(--paper-2); }

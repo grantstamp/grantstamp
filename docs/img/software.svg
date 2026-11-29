@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 404" role="img" aria-label="The software. On the owner&#x27;s machine, the command line tool and the fingerprint engine. On the agent&#x27;s machine, the MCP server, the Claude Code hook, the command line tool and the website&#x27;s check page, each with a fingerprint engine. They send only digests to the registry. The registry holds the API, matching, policies, the log and alerts over one database. Outside the registry, witnesses cosign the log, mirrors copy it, and alerts go to the owner&#x27;s channel.">
 <style>
-.bg{fill:#fbfaff}.tx{fill:#1c1838;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5c5778;font:400 10px Archivo,system-ui,sans-serif}
-.tx-m{fill:#5c5778;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#5a3ea6;font:700 10.5px Archivo,system-ui,sans-serif}
-.tx-a{fill:#17784f;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
-.ln-ink{stroke:#1c1838;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-.ln-stamp{stroke:#5a3ea6;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-allow{stroke:#17784f;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-deny{stroke:#bf3a3a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-.ln-dash{stroke:#5c5778;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#e3def3;fill:none;stroke-width:1}
-.fl-wash{fill:#ebe5fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1c1838}.fl-paper2{fill:#f2effb}.fl-stamp{fill:#5a3ea6}.fl-allow{fill:#17784f}.fl-ask{fill:#93600d}.fl-deny{fill:#bf3a3a}
-@media (prefers-color-scheme:dark){.bg{fill:#1d1739}.tx{fill:#ece9fb}.tx-2,.tx-m{fill:#b4addb}.tx-s{fill:#a48cff}.tx-a{fill:#4fd1a1}.tx-n{fill:#15102e}
-.ln-ink{stroke:#ece9fb}.ln-stamp{stroke:#a48cff}.ln-allow{stroke:#4fd1a1}.ln-dash{stroke:#b4addb}.ln-rule{stroke:#3b336f}
-.fl-wash{fill:#332a6c}.fl-sheet{fill:#2a2257}.fl-ink{fill:#ece9fb}.fl-paper2{fill:#231c48}.fl-stamp{fill:#a48cff}.fl-allow{fill:#4fd1a1}.fl-ask{fill:#f0b95a}.fl-deny{fill:#ff8f8f}.ln-deny{stroke:#ff8f8f}}
-</style>
+.bg{fill:#fbfbf8}.tx{fill:#1a2130;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5e6572;font:400 10px Archivo,system-ui,sans-serif}
+.tx-m{fill:#5e6572;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#6b3fc0;font:700 10.5px Archivo,system-ui,sans-serif}
+.tx-a{fill:#23784a;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
+.ln-ink{stroke:#1a2130;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ln-stamp{stroke:#6b3fc0;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-allow{stroke:#23784a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-deny{stroke:#c8372d;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-dash{stroke:#5e6572;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#d3d8df;fill:none;stroke-width:1}
+.fl-wash{fill:#efe9fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1a2130}.fl-paper2{fill:#eef1f4}.fl-stamp{fill:#6b3fc0}.fl-allow{fill:#23784a}.fl-ask{fill:#93600d}.fl-deny{fill:#c8372d}
+@media (prefers-color-scheme:dark){.bg{fill:#14181f}.tx{fill:#ecede8}.tx-2,.tx-m{fill:#a3aab6}.tx-s{fill:#a77ef0}.tx-a{fill:#57c785}.tx-n{fill:#1a2130}
+.ln-ink{stroke:#ecede8}.ln-stamp{stroke:#a77ef0}.ln-allow{stroke:#57c785}.ln-dash{stroke:#a3aab6}.ln-rule{stroke:#2d3440}
+.fl-wash{fill:#2a2340}.fl-sheet{fill:#191e27}.fl-ink{fill:#ecede8}.fl-paper2{fill:#1b212b}.fl-stamp{fill:#a77ef0}.fl-allow{fill:#57c785}.fl-ask{fill:#f2b83b}.fl-deny{fill:#ff8a80}.ln-deny{stroke:#ff8a80}}
+.ln-witness,.ln-mirror,.ln-agent{stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}path.ln-witness,path.ln-mirror,path.ln-agent{fill:none}.ln-witness{stroke:#9a5800}.ln-mirror{stroke:#5e6572}.ln-agent{stroke:#007a86}.fl-agentwash{fill:#e3f0f1}.tx-w{fill:#9a5800;font:700 10.5px Archivo,system-ui,sans-serif}.tx-mi{fill:#5e6572;font:700 10.5px Archivo,system-ui,sans-serif}.tx-ag{fill:#007a86;font:700 10.5px Archivo,system-ui,sans-serif}@media (prefers-color-scheme:dark){.ln-witness{stroke:#cf8a2e}.ln-mirror{stroke:#a3aab6}.ln-agent{stroke:#25a9b0}.fl-agentwash{fill:#16292c}.tx-w{fill:#cf8a2e}.tx-mi{fill:#a3aab6}.tx-ag{fill:#25a9b0}.tx-n{fill:#14181f}}</style>
 <rect class="bg" width="720" height="404" rx="10"/>
 <text class="tx" x="14" y="26">The software, and where it runs</text>
 <rect class="fl-paper2 ln-rule" x="14" y="44" width="190" height="118" rx="8"/>
@@ -23,7 +23,7 @@
 <rect class="fl-sheet ln-ink" x="26" y="120" width="166" height="28" rx="4"/>
 <text class="tx" x="36" y="138">Fingerprint engine</text>
 <rect class="fl-paper2 ln-rule" x="14" y="176" width="190" height="214" rx="8"/>
-<text class="tx-s" x="26" y="196">Agent&#x27;s machine</text>
+<text class="tx-ag" x="26" y="196">Agent&#x27;s machine</text>
 <rect class="fl-sheet ln-ink" x="26" y="206" width="166" height="40" rx="4"/>
 <text class="tx" x="36" y="224">MCP server</text>
 <text class="tx-2" x="36" y="238">for AI clients</text>
@@ -36,7 +36,7 @@
 <text class="tx" x="36" y="350">Fingerprint engine</text>
 <text class="tx-2" x="36" y="364">content never leaves</text>
 <rect class="fl-paper2 ln-rule" x="264" y="44" width="210" height="346" rx="8"/>
-<text class="tx-s" x="276" y="64">Registry</text>
+<text class="tx" x="276" y="64">Registry</text>
 <rect class="fl-sheet ln-ink" x="276" y="74" width="186" height="40" rx="4"/>
 <text class="tx" x="286" y="92">API</text>
 <text class="tx-2" x="286" y="106">signatures, rate limits</text>
@@ -55,8 +55,8 @@
 <text class="tx" x="286" y="320">Alerts</text>
 <rect class="fl-sheet ln-ink" x="276" y="338" width="186" height="28" rx="4"/>
 <text class="tx" x="286" y="356">SQLite or PostgreSQL</text>
-<rect class="fl-paper2 ln-allow" x="534" y="44" width="172" height="346" rx="8"/>
-<text class="tx-s" x="546" y="64">Outside the registry</text>
+<rect class="fl-paper2 ln-mirror" x="534" y="44" width="172" height="346" rx="8"/>
+<text class="tx-mi" x="546" y="64">Outside the registry</text>
 <rect class="fl-sheet ln-ink" x="546" y="150" width="148" height="40" rx="4"/>
 <text class="tx" x="556" y="168">Witnesses</text>
 <text class="tx-2" x="556" y="182">cosign the log</text>
