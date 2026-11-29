@@ -236,6 +236,37 @@ class MapService:
             notice = None
         return {"seq": row["seq"], "digest": row["digest"], "notice": notice}
 
+    def restore(self) -> dict[str, Any] | None:
+        """Write the current generation's files again when this server lost them, without a new log entry.
+
+        A host without a disk of its own (a free web service) starts with an empty folder after every
+        restart. The map depends only on the database, the key and the time in its notice, so the same
+        files can be built again. They count only if their notice is the one the log already holds.
+        """
+        row = self.store.db.one("SELECT seq, digest FROM log WHERE kind = 'map.generation' ORDER BY seq DESC LIMIT 1")
+        saved = self.store.meta_get("map_notice")
+        if not row or not saved:
+            return None
+        try:
+            was = json.loads(saved)
+        except ValueError:
+            return None
+        if digest_json(was) != row["digest"] or was.get("epoch") != epoch_of() or was.get("key_id") != self.key.key_id():
+            return None
+        later = self.store.db.one("SELECT COUNT(*) AS n FROM log WHERE seq > ? AND kind <> 'map.generation'", (row["seq"],))
+        if later and later["n"]:
+            return None
+        gen = int(was["generation"])
+        try:
+            notice = build(self.store, self.key, self.out_dir, gen, int(was["epoch"]), now=int(was["made"]), limit=self.limit)
+        except RuntimeError:
+            return None
+        if digest_json(notice) != row["digest"]:      # the data moved on without a log entry: a new generation is due
+            shutil.rmtree(self.out_dir / str(gen), ignore_errors=True)
+            return None
+        self.store.meta_set("map_generation", str(gen))
+        return notice
+
     def needs_build(self) -> bool:
         latest = self.latest()
         if latest is None or latest["notice"] is None:
@@ -254,12 +285,16 @@ class MapService:
         if not self._lock.acquire(blocking=force):
             return None
         try:
+            latest = self.latest()
+            if latest is not None and latest["notice"] is None and not force and self.restore():
+                return None       # the files were lost (a restart): the same generation is back, nothing new to log
             if not force and (time.time() - self._last_try < self.MIN_INTERVAL or not self.needs_build()):
                 return None
             self._last_try = time.time()
             gen = int(self.store.meta_get("map_generation") or 0) + 1
             notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit)
             self.store.meta_set("map_generation", str(gen))
+            self.store.meta_set("map_notice", _json(notice).decode())   # so a restart can write the same files again
             self.store.log_append("map.generation", "map", notice)
             for old in self.out_dir.iterdir() if self.out_dir.is_dir() else ():   # keep this one and the last
                 if old.is_dir() and old.name.isdigit() and int(old.name) < gen - 1:

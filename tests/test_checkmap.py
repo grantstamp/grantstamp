@@ -275,6 +275,33 @@ def test_a_host_that_is_gone_is_skipped_like_one_that_lies(reg, builds, tmp_path
         check_any(b, "port", registry="http://testserver", candidates=[(gone, gone)], policy=policy_of(reg), http=http)
 
 
+def test_a_restart_brings_the_same_map_back_without_a_new_log_entry(reg, builds):
+    from grantstamp_server.nodemap import MapService
+
+    register(reg, builds)
+    first = reg["maps"].refresh(force=True)
+    store = reg["maps"].store
+    entries = lambda: store.db.one("SELECT COUNT(*) AS n FROM log WHERE kind = 'map.generation'")["n"]  # noqa: E731
+    n = entries()
+    gdir = reg["tmp"] / "maps" / str(first["generation"])
+    before = {p.relative_to(gdir): p.read_bytes() for p in gdir.rglob("*") if p.is_file()}
+
+    shutil.rmtree(reg["tmp"] / "maps")                 # a host without a disk of its own, after a restart
+    again = MapService(store, reg["tmp"] / "maps")
+    assert again.refresh() is None and entries() == n
+    assert {p.relative_to(gdir): p.read_bytes() for p in gdir.rglob("*") if p.is_file()} == before
+    assert again.refresh() is None and entries() == n   # and nothing more on the next look
+    got = via_hosts(reg, fingerprint(builds["release"]))
+    assert got["verdict"]["decision"] == "deny" and got["generation"] == first["generation"]
+
+    # when the registry did change while the files were gone, a new generation is built and logged as usual
+    shutil.rmtree(reg["tmp"] / "maps")
+    register(reg, builds, "debug_O0", "Another Build")
+    later = MapService(store, reg["tmp"] / "maps")
+    made = later.refresh()
+    assert made is not None and made["generation"] == first["generation"] + 1 and entries() == n + 1
+
+
 def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
     from grantstamp_server import admin
 
