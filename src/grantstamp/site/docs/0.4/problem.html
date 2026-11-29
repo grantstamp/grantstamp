@@ -35,8 +35,8 @@
 <!-- chrome:banner slug="problem" --><!-- /chrome:banner -->
 <h1 id="the-problem">The problem<a class="anchor" href="#the-problem" title="Link to this section">#</a></h1>
 <p>AI coding agents compress the engineering work of reverse engineering and porting from months or years into hours or days. Owners have no machine-readable way to tell those agents "this is mine, and this is what I allow." So the agents either help everyone, pirates included, or fall back on blunt rules that also block the owner's own people.</p>
-<h2 id="what-happened-with-gta-vi-as-of-november-26-2026">What happened with GTA VI (as of November 26, 2026)<a class="anchor" href="#what-happened-with-gta-vi-as-of-november-26-2026" title="Link to this section">#</a></h2>
-<p>Dates and details are as reported by the sources linked in each row. Grantstamp is an independent open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.</p>
+<h2 id="what-happened-with-gta-vi-as-of-november-29-2026">What happened with GTA VI (as of November 29, 2026)<a class="anchor" href="#what-happened-with-gta-vi-as-of-november-29-2026" title="Link to this section">#</a></h2>
+<p>Dates and details are as reported by the sources linked in each row. Some reports date the leak to launch day. The table follows Take-Two's notice. Grantstamp is an independent open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -46,28 +46,32 @@
 </thead>
 <tbody>
 <tr>
+<td>Nov 26</td>
+<td>Another project reports 25 to 30 frames per second in early gameplay. Nobody has reproduced the figure independently, and the project's repository then disappears from GitHub (<a href="https://www.xda-developers.com/leading-unofficial-gta6-pc-port-vanished-from-github-reached-playable-25-30fps/">XDA</a>, <a href="https://maketecheasier.com/cgbj-gta-6-pc-port-github-404/">Make Tech Easier</a>)</td>
+</tr>
+<tr>
 <td>Nov 25</td>
-<td>Surviving forks report menus and world loading at very low frame rates. No verified playable build (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
+<td>A separate project, built with help from AI coding tools, shows the open world at 5 to 7 frames per second. It is still nowhere near playable (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
 </tr>
 <tr>
 <td>Nov 24</td>
-<td>GitHub processes Take-Two's DMCA notice and disables the Leonida project and its network of 3,007 repositories (<a href="https://mlq.ai/news/take-twos-dmca-notice-takes-down-gta-vi-pc-port-and-3007-github-repos/">MLQ</a>)</td>
+<td>GitHub processes Take-Two's DMCA notice and disables the Leonida repository with its whole network of 3,007 repositories (<a href="https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md">the notice</a>)</td>
 </tr>
 <tr>
 <td>Nov 23</td>
-<td>The leaked build's main executable appears. Within about three hours an unofficial build reaches the settings and legal screens (<a href="https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html">TweakTown</a>)</td>
+<td>The build's missing main executable appears. Within about three hours, modders using AI tools get an unofficial PC build to its settings and legal screens (<a href="https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html">TweakTown</a>)</td>
 </tr>
 <tr>
 <td>Nov 21</td>
-<td>The Leonida recompilation repository opens</td>
+<td>The Leonida repository opens, to run the Xbox build on PC (<a href="https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md">the notice</a>)</td>
 </tr>
 <tr>
 <td>Nov 20</td>
-<td>A leaker posts an Xbox build without its executable. Take-Two's notice later calls these stolen game files (<a href="https://www.tweaktown.com/news/114877/gta-6-pc-port-takedown-confirmed-take-two-cites-rockstars-ban-on-reverse-engineering/index.html">TweakTown</a>)</td>
+<td>Stolen files from an Xbox Series build are distributed publicly (<a href="https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md">the notice</a>)</td>
 </tr>
 <tr>
 <td>Nov 19</td>
-<td>GTA VI launches on PS5 and Xbox Series X|S with no PC date</td>
+<td>GTA VI launches on PS5 and Xbox Series X|S, with no PC version (<a href="https://mlq.ai/news/take-twos-dmca-notice-takes-down-gta-vi-pc-port-and-3007-github-repos/">MLQ</a>)</td>
 </tr>
 </tbody>
 </table>
@@ -75,16 +79,16 @@
 <p>Three corrections keep the story honest:</p>
 <ol>
 <li><strong>The trigger was a leak of a stolen build.</strong> AI did not break console security. It sped up the engineering after the theft.</li>
-<li><strong>Nobody has shown a playable port, and no revenue loss has been measured.</strong></li>
+<li><strong>No playable port has been verified independently, and no revenue loss has been measured.</strong></li>
 <li><strong>The owner did respond</strong>, three days after the repository opened, but only after the work was public and forked thousands of times.</li>
 </ol>
 <h2 id="why-speed-is-the-real-issue">Why speed is the real issue<a class="anchor" href="#why-speed-is-the-real-issue" title="Link to this section">#</a></h2>
-<p>A study of 86 Denuvo-protected Steam games found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). The money is lost in the window before an owner can respond. AI shrinks the attacker's time. Nothing has shrunk the owner's.</p>
+<p>A study of 86 Denuvo-protected Steam games (<a href="https://heise.de/-9977335">heise</a>) found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). The money is lost in the window before an owner can respond. AI shrinks the attacker's time. Nothing has shrunk the owner's.</p>
 <h2 id="why-todays-ai-safeguards-are-not-enough">Why today's AI safeguards are not enough<a class="anchor" href="#why-todays-ai-safeguards-are-not-enough" title="Link to this section">#</a></h2>
-<p>In late October 2026 Anthropic added a Claude Code rule steering the model away from recreating specific existing games. Developers then reported refusals on their own and on commissioned work (<a href="https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropic-confirms-new-claude-code-limits-to-prevent-game-cloning-users-report-opus-5-5-is-also-actively-blocking-reverse-engineering-tasks">Tom's Hardware</a>). A rule that cannot see the owner has two failures at once:</p>
+<p>In late October 2026 Anthropic added a Claude Code rule steering the model away from recreating specific existing games. Developers then reported refusals on games of their own (<a href="https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropic-confirms-new-claude-code-limits-to-prevent-game-cloning-users-report-opus-5-5-is-also-actively-blocking-reverse-engineering-tasks">Tom's Hardware</a>). A rule that cannot see the owner fails in two ways at once:</p>
 <ul>
-<li>it blocks licensees, contractors and the owner's own developers</li>
-<li>it misses renamed or lightly disguised copies.</li>
+<li>it can refuse licensees, contractors and the owner's own developers</li>
+<li>it has nothing to compare against, so a renamed or lightly changed copy can pass as new work.</li>
 </ul>
 <p>Providers need precise, owner-supplied data: who owns this, what do they allow, and is this user a licensee?</p>
 <h2 id="the-gap">The gap<a class="anchor" href="#the-gap" title="Link to this section">#</a></h2>
