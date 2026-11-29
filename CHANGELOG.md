@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 (2026-11-29)
+
+The story, told plainly, and the rules for running the project. No protocol or API changes.
+
+- **A home page that tells the story:** why it matters, what others have done, the principles, how a check works, who has to be trusted for what, and where the project came from and goes next.
+- **A new look, the register office.** Paper and ink. Violet marks only the owner. Each role keeps one colour in every drawing.
+- **Docs grouped by what the reader came to do**, with two new pages: How a check works, and How trust works.
+- **One place for status.** The status page says who runs each part today and what is not done yet. Other pages link to it.
+- **How the project is run** (GOVERNANCE.md) and a **roadmap** (ROADMAP.md).
+- **The GTA VI account is checked against its sources**, starting from Take-Two's notice in GitHub's public DMCA archive.
+- **Claims match the code.** Two independent reviews removed claims that went further than the software. The limits they found are now on the status page.
+- **No prices.** The pricing page is gone. The service runs on free plans.
+- The README tells the same story. The current docs are plain ASCII. GitHub workflows that do not push use the Node 24 versions of their actions.
+
 ## 0.4.6 (2026-11-29)
 
 Clients know the second witness, and the pages say what runs today. No code changes.

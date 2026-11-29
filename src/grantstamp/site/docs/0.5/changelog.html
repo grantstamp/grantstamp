@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changelog | Grantstamp 0.5 docs</title>
+<meta name="description" content="Changelog: Grantstamp 0.5 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/changelog.html" aria-current="page">0.5 (latest)</a></li><li><a href="../0.4/changelog.html">0.4</a></li><li><a href="../0.3/changelog.html">0.3</a></li><li><a href="../0.2/changelog.html">0.2</a></li><li><a href="../0.1/changelog.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog" aria-current="page">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
+<h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
+<h2 id="050-2026-11-29">0.5.0 (2026-11-29)<a class="anchor" href="#050-2026-11-29" title="Link to this section">#</a></h2>
+<p>The story, told plainly, and the rules for running the project. No protocol or API changes.</p>
+<ul>
+<li><strong>A home page that tells the story:</strong> why it matters, what others have done, the principles, how a check works, who has to be trusted for what, and where the project came from and goes next.</li>
+<li><strong>A new look, the register office.</strong> Paper and ink. Violet marks only the owner. Each role keeps one colour in every drawing.</li>
+<li><strong>Docs grouped by what the reader came to do</strong>, with two new pages: How a check works, and How trust works.</li>
+<li><strong>One place for status.</strong> The status page says who runs each part today and what is not done yet. Other pages link to it.</li>
+<li><strong>How the project is run</strong> (GOVERNANCE.md) and a <strong>roadmap</strong> (ROADMAP.md).</li>
+<li><strong>The GTA VI account is checked against its sources</strong>, starting from Take-Two's notice in GitHub's public DMCA archive.</li>
+<li><strong>Claims match the code.</strong> Two independent reviews removed claims that went further than the software. The limits they found are now on the status page.</li>
+<li><strong>No prices.</strong> The pricing page is gone. The service runs on free plans.</li>
+<li>The README tells the same story. The current docs are plain ASCII. GitHub workflows that do not push use the Node 24 versions of their actions.</li>
+</ul>
+<h2 id="046-2026-11-29">0.4.6 (2026-11-29)<a class="anchor" href="#046-2026-11-29" title="Link to this section">#</a></h2>
+<p>Clients know the second witness, and the pages say what runs today. No code changes.</p>
+<ul>
+<li><strong>The pinned witness policy lists a second witness</strong>, <code>second</code>, run from <code>grantstamp/grantstamp-witness</code>. The quorum is unchanged. Both witnesses are the project's own, so the second adds redundancy, not independence.</li>
+<li><strong>The pages say what runs today:</strong> two witnesses that cosign every 5 minutes, two mirrors refreshed every 10 minutes, a Cloudflare Worker as the timer, and the check map published. They also say why two witnesses of the same operator prove no more than one.</li>
+</ul>
+<h2 id="045-2026-11-29">0.4.5 (2026-11-29)<a class="anchor" href="#045-2026-11-29" title="Link to this section">#</a></h2>
+<p>Mirrors and witnesses no longer depend on GitHub's scheduler. No protocol or API changes.</p>
+<ul>
+<li><strong>GitHub's scheduler is no longer the timer.</strong> It skipped runs for hours at a time. The mirror and witness workflows now run when something starts them, and the operator picks what does.</li>
+<li><strong><code>grantstamp trigger</code></strong> starts a mirror or witness workflow on GitHub: once, in a loop, or from the machine's cron with <code>--install</code>. It needs a token that can start that workflow and nothing else. The token is kept in a private file and never written into cron.</li>
+<li><strong><code>grantstamp witness run</code></strong> keeps a witness going on one's own machine, with no GitHub at all.</li>
+<li><strong><code>grantstamp mirror --every --serve</code></strong> keeps a mirror folder up to date and serves it.</li>
+<li><strong>A hosted timer</strong> for Cloudflare Workers is in <code>integrations/join/timer/</code>.</li>
+<li><strong>Run a mirror or a witness</strong> was rewritten. It says what each role does and needs, then gives two ways: fork <code>grantstamp-mirror</code> or <code>grantstamp-witness</code> on GitHub, or run everything on one's own machine.</li>
+</ul>
+<h2 id="044-2026-11-29">0.4.4 (2026-11-29)<a class="anchor" href="#044-2026-11-29" title="Link to this section">#</a></h2>
+<p>The check map survives a restart, and a kit for running a mirror or a witness. No protocol or API changes.</p>
+<ul>
+<li><strong>The same check map comes back after a restart.</strong> A registry without a disk of its own lost its map files on every restart. It then built a new generation and added a <code>map.generation</code> entry to the log each time. It now writes the same generation again and logs nothing, when nothing changed. A registry started under 0.4.3 or earlier adds one or two last entries after the upgrade.</li>
+<li><strong>Run a mirror or a witness.</strong> A new page walks through both, with two ready workflow files in <code>integrations/join/</code>. It also says what a registry's operator does when someone sends one.</li>
+<li>The witness and mirror jobs run more often, because GitHub skips many scheduled runs.</li>
+</ul>
+<h2 id="043-2026-11-29">0.4.3 (2026-11-29)<a class="anchor" href="#043-2026-11-29" title="Link to this section">#</a></h2>
+<p>One fix, and documentation that shows how 0.4 holds together. No protocol or API changes.</p>
+<ul>
+<li><strong>A mirror that cannot be reached is skipped.</strong> <code>grantstamp check --via-hosts</code> stopped with an error when the first mirror was down or lacked a file. It now tries the next one, as it already did for a mirror that fails a check.</li>
+<li><strong>A forced check-map build waits.</strong> <code>grantstamp admin build-map</code> now waits for a build that is running, where it used to do nothing.</li>
+<li><strong>Documentation.</strong> A new page, "Mirrors and witnesses", publishes the 0.4 design. The architecture page is rewritten around who holds what, and says what runs on grantstamp.io today. There are five diagrams. Long paragraphs are split. Lists that showed as one block of text now show as lists.</li>
+<li><strong>Website.</strong> The home page has a section on witnesses and mirrors. The security page is revised for 0.4.</li>
+</ul>
+<h2 id="042-2026-11-28">0.4.2 (2026-11-28)<a class="anchor" href="#042-2026-11-28" title="Link to this section">#</a></h2>
+<p>A log that anyone can serve and nobody can quietly change. See <code>docs/design/0.4-untrusted-nodes.md</code>.</p>
+<ul>
+<li><strong>Tiled transparency log.</strong> The registry also publishes its log as an RFC 6962 Merkle tree in the C2SP formats: signed checkpoints at <code>/log/checkpoint</code>, tiles and entry bundles at <code>/log/tile/</code>, the log key and witness policy at <code>/v1/log/policy</code>. The 0.3 hash chain and <code>/v1/log/head</code> stay.</li>
+<li><strong>Witnesses.</strong> The registry pushes checkpoints to C2SP witnesses (<code>GRANTSTAMP_WITNESS_POLICY</code>) and accepts cosignatures from scheduled witnesses at <code>/v1/log/cosign</code>. With a quorum set, <code>/log/checkpoint</code> serves only cosigned checkpoints. <code>grantstamp witness serve</code>, <code>witness cosign</code> and <code>witness submit</code> run a witness. A witness saves its state before any cosignature leaves it. An hourly GitHub witness is included (<code>.github/workflows/cosign.yml</code>).</li>
+<li><strong>Mirrors.</strong> <code>grantstamp mirror</code> copies the log and the records of listed stamps into a folder any web host can serve, checking everything and fetching only what is new. <code>grantstamp audit --from</code> and <code>grantstamp log show --from</code> check a mirror without asking the registry. The website keeps an hourly mirror at <code>/registry/</code> and falls back to it while the registry sleeps.</li>
+<li><strong>Pinned log keys.</strong> <code>grantstamp log pin</code> remembers a registry's log key and witnesses. A policy file in <code>src/grantstamp/logs/</code> pins it for every user of a release.</li>
+<li><strong>Unlisted stamps are no longer named in the public log.</strong> From now on, a log entry about an unlisted stamp names it by the SHA-256 of its id. Entries made before 0.4 still name it.</li>
+<li><strong>Checks answered by untrusted hosts (experimental, off by default).</strong> With <code>GRANTSTAMP_MAP=1</code> the registry publishes a check map: keyed tokens of every registered feature (exact hashes included), sorted in a Merkle tree, with small JSON files, all committed to by <code>map.generation</code> entries in the log. <code>POST /v1/tokens</code> makes tokens and counts every feature against the rate limit. Mirrors copy the current map, so every mirror can answer checks. <code>grantstamp check --via-hosts</code> verifies everything against the witnessed log and grades the evidence with the registry's own matching code. Image hashes, owners' procedures, publisher signatures and licence tokens still need the registry. <code>grantstamp admin build-map</code> and <code>rotate-map-key</code> manage it. A host's map counts only if it is the registry's current one, or was made in the last 2 hours. A client never accepts a log older than one it saw. Each host is tried on its own, and the registry is last.</li>
+<li><strong>Mirrored records are tied to the log.</strong> A record must list exactly the log's entries for its stamp and its owner, and say what the latest entries say. Every key that signed a claim must be one the log recorded for the owner. The registry now keeps the payload behind each stamp entry and serves it with the proof, along with keys replaced by a recovery. An operator's edit to an owner is logged one field per entry.</li>
+</ul>
+<h2 id="031-2026-11-27">0.3.1 (2026-11-27)<a class="anchor" href="#031-2026-11-27" title="Link to this section">#</a></h2>
+<p>Accountability before ownership. See <code>docs/design/0.3-accountability.md</code>.</p>
+<ul>
+<li><strong>Owners must be on record, reachable and bound by the Terms before they can stamp.</strong> <code>grantstamp owner sign-in</code> (formerly <code>owner verify-identity</code>, which still works) is a one-time LinkedIn sign-in. Stamps say what that establishes: "A LinkedIn sign-in stands behind this account. Identity not checked." The name from LinkedIn is held by the operator and not published. Stronger levels: checked by the operator (<code>grantstamp admin verify-identity</code>), or a code-signing certificate (<code>grantstamp owner publisher</code>); their names are published because they were checked. <code>grantstamp owner contact</code> sets the public contact shown on every stamp. <code>grantstamp owner create --accept-terms</code> and <code>grantstamp owner terms --accept</code> record acceptance of the Terms. <code>GRANTSTAMP_REQUIRE_IDENTITY=0</code> turns this off.</li>
+<li><strong>The registry no longer holds conflicting stamps.</strong> A registration that conflicts with an earlier stamp is rejected with the earlier stamps, their owners and the files that matched listed. Owners can share content with <code>grantstamp register --shared</code> when every co-owner uses the same policy (the same action for every use and the same accepted purposes), and change that policy together: the change applies once every co-owner asks for it. An owner whose stamp was suspended after a case cannot register the same content again. The <code>conflict</code> status is no longer assigned.</li>
+<li><strong>Cases.</strong> Only a notice issued by the operator (<code>grantstamp admin notice --sent-to ...</code>) starts a response window (14 days by default), and only a notice with a recorded address can lapse. The owner reads the claim with <code>grantstamp case</code> and answers with <code>grantstamp respond</code>. While a notice is open the stamp is "Under review" and agents ask instead of refusing. An unanswered notice, or a case upheld by the operator, suspends the stamp. The claim is shown to the owner only after a notice. Owners are alerted when a case is decided. New operator commands: <code>admin queue</code>, <code>admin export-owner</code>, <code>admin erase-identity</code>, <code>admin owner-edit</code>; <code>admin resolve</code> refuses to uphold a case before the owner was heard (<code>--without-notice</code>) and to change a decided case (<code>--reopen</code>, logged as a reopening).</li>
+<li><strong>Domain age.</strong> The registry records when a proven domain was registered and shows it on the stamp page. A domain younger than 90 days (<code>GRANTSTAMP_DOMAIN_MIN_AGE_DAYS</code>) does not yet count. Free subdomains (github.io, eu.org and similar) are refused. New dependency for the server: <code>tldextract</code>.</li>
+<li><strong>Attestation protocol</strong> (<code>spec/attestation.md</code>): exact, generic and procedural evidence. Owners can fingerprint with a procedure of their own: <code>grantstamp register --recipe NAME|FILE</code>, <code>grantstamp recipe list|show|test</code>. A recipe is a short, declarative list of steps that anyone can run safely. <code>GET /v1/recipes</code> lists the ones in use; the client, the MCP server and the hook run them before a check, within a time budget. Four standard recipes ship with the protocol.</li>
+<li><strong>Publisher signatures.</strong> The registry verifies the Authenticode signature of each signed executable in a stamp and shows who published it. Publishers are compared exactly with names the owner has proven, never with the name the account chose. When a file's signer is not proven to be the stamp's owner, the stamp page says so and agents are told to ask; such files never block other owners, and a publisher who proves the signature can register over that stamp. <code>grantstamp owner publisher</code> lets an owner prove they hold a code-signing certificate (SHA-256 signatures), which records the identity level <code>publisher</code>. Revocation is checked against the issuer's signed revocation list, outside the request loop, with a time budget. New client dependencies: <code>asn1crypto</code>, <code>mscerts</code>. New settings: <code>GRANTSTAMP_CODESIGN_ROOTS</code>, <code>GRANTSTAMP_MAX_SIGNATURES</code>, <code>GRANTSTAMP_REVOCATION_BUDGET</code>.</li>
+<li><strong>What agents receive.</strong> Guidance is in the registry's own wording and never contains owner-written text; titles, names, contacts and messages come in separate fields marked as data. Each match carries the owner's identity level and label, public contact and case status. A folder is judged by its strictest match. Receipts also name the owner, the identity level and the policy digest. The MCP tool returns a summary built on the same rules. Policy text fields are single-line with length limits, and links must be https.</li>
+<li><strong>Privacy.</strong> Checks no longer send the folder's name or file names and paths. Saved licence tokens are sent only to the stamps they were issued for. Owners see callers under an id that differs per owner and changes daily. Events and alerts are deleted after 12 months (<code>GRANTSTAMP_RETENTION_DAYS</code>). Request logs are off. A case's claimant is named to the owner only with a notice and never in the public log.</li>
+<li><strong>Compatibility.</strong> <code>GET /v1/status</code> lists the registry's <code>features</code> and <code>terms_version</code>. The client asks a registry for a dry run only when it offers one, so a 0.3 client no longer creates a duplicate stamp on a 0.2 registry.</li>
+<li>The Claude Code hook caches answers per registry and set of saved tokens, and never caches a failure. It now follows chained shell commands, <code>cd</code>, redirections, wildcards and folders, reads the scripts a command runs for file paths, checks files with a Grantstamp notice, and gives other text files a private exact-copy lookup (<code>GRANTSTAMP_HOOK_TEXT</code>).</li>
+<li><strong>Lost-key recovery.</strong> <code>grantstamp owner recover</code> lets a new key take over an owner account once proven through a verified domain, the LinkedIn member on record, or the operator (<code>admin approve-recovery</code>), after a waiting period (<code>GRANTSTAMP_RECOVERY_DAYS</code>, 7) in which the current key is alerted and can cancel (<code>--cancel</code>).</li>
+<li><strong>Per-agent rate limits</strong> for AI providers: <code>admin agent-limit</code>.</li>
+<li><strong>Salted log entries</strong> about people: the salt is published while the data is public and deleted when it is erased, so a digest cannot confirm a guess afterwards.</li>
+<li>Every alert kind now reaches the owner's webhook, including those made by operator commands and by the registry's own sweep, each with its own wording.</li>
+<li>Owner names cannot read like the registry's labels ("Identity checked...", "Domain verified...").</li>
+<li>New settings for registries other than the hosted one: <code>GRANTSTAMP_TERMS_VERSION</code> (<code>none</code> turns acceptance off), <code>GRANTSTAMP_TERMS_URL</code>, <code>GRANTSTAMP_PRIVACY_URL</code>, <code>GRANTSTAMP_CASE_POLICY_URL</code>.</li>
+<li>Stamp page: "Domain verified" in place of "Verified owner"; "Owner not verified" now reads "No verified domain"; a stamp that is not active says so above its policy. Missing pages get a page, not JSON.</li>
+<li>New settings: <code>GRANTSTAMP_LINKEDIN_CLIENT_ID</code>, <code>GRANTSTAMP_LINKEDIN_CLIENT_SECRET</code>, <code>GRANTSTAMP_LINKEDIN_PRODUCT</code>, <code>GRANTSTAMP_LINKEDIN_VERSION</code>, <code>GRANTSTAMP_DOMAIN_MIN_AGE_DAYS</code>, <code>GRANTSTAMP_NOTICE_DAYS</code>, <code>GRANTSTAMP_RETENTION_DAYS</code>.</li>
+<li>The Terms, privacy notice and case policy are published on the website, versioned 2026-11-27.</li>
+<li><strong>Website.</strong> A new design in one typeface (Archivo), built around the Grantstamp seal: a guilloche rosette in the home hero, a full navigation footer, a link-preview card, a home-screen icon and a <code>security.txt</code>. Stamp pages show the owner's policy as a schedule and a seal that changes with the stamp's state (registered, under review, suspended); README badges show an open case. The hero's live facts wait for a registry that is waking up. Keyboard focus, contrast and phone layouts were checked on every page, and motion stops for visitors who ask for less of it.</li>
+</ul>
+<h2 id="021-2026-11-26">0.2.1 (2026-11-26)<a class="anchor" href="#021-2026-11-26" title="Link to this section">#</a></h2>
+<p>Trust without trusting the registry:</p>
+<ul>
+<li><strong>Owner claims.</strong> The client signs every registration, upload, policy change, listing change and withdrawal with the owner's key. The registry verifies, stores and publishes the claims at <code>GET /v1/stamps/{id}/proof</code>, so it cannot create or alter a stamp on its own. <code>grantstamp attest &lt;stamp&gt;</code> adds a claim to a stamp registered with 0.1.</li>
+<li><strong>Registration receipts.</strong> <code>POST /v1/stamps</code> returns a receipt signed by the registry that names the log entry. The CLI saves it in <code>~/.grantstamp/receipts/</code>.</li>
+<li><strong><code>grantstamp audit</code>.</strong> Verifies the log chain and its signed head, compares the log with the public witness, and checks each stamp's claims, logged owner key and DNS record. Exits 1 on any problem.</li>
+<li><strong>Witness timestamps.</strong> The daily witness job also timestamps each saved log head with OpenTimestamps.</li>
+</ul>
+<p>Hardening:</p>
+<ul>
+<li><strong>Rate limits can no longer be dodged with a forged <code>X-Forwarded-For</code> header.</strong> The registry reads the caller's address from the header its edge sets (<code>GRANTSTAMP_IP_HEADER</code>, <code>CF-Connecting-IP</code> on Render) or from the right-hand end of <code>X-Forwarded-For</code> (<code>GRANTSTAMP_PROXY_HOPS</code>). In 0.1 it trusted the left-hand entry, which the caller controls.</li>
+<li><strong>Fair-use ceilings</strong> on stamps and stored fingerprint features (<code>GRANTSTAMP_QUOTA_*</code>): per owner (far lower before a domain is verified), for all unverified owners together, and for the registry as a whole. <code>grantstamp admin purge-stamp</code> frees the space a junk stamp took.</li>
+<li>Anonymous callers on IPv6 are rate-limited per /64, not per address.</li>
+<li><strong>Withdrawing a stamp deletes its fingerprints.</strong> The stamp's record and log entries remain.</li>
+<li><code>GET /v1/status</code> (version, build commit, database health and size, log head), <code>GET /v1/whoami</code>, and a <code>ratelimit-remaining</code> response header. Statistics are cached for 30 seconds.</li>
+<li>Registry: answer <code>HEAD</code> wherever <code>GET</code> is served, so uptime monitors and link checkers no longer get 405.</li>
+<li>The database upgrades itself: new columns are added on start.</li>
+</ul>
+<p>Stamps:</p>
+<ul>
+<li><strong>Search</strong>: <code>GET /v1/stamps?q=</code>, <code>grantstamp search</code>, and a search page on the website.</li>
+<li><strong>Unlisted stamps</strong>: <code>grantstamp register --unlisted</code>, <code>grantstamp list</code> and <code>unlist</code>. Unlisted stamps still match checks and keep their page.</li>
+<li><strong>QR codes and badges</strong>: <code>/s/{id}/qr.svg</code>, <code>/s/{id}/qr.png</code>, <code>/s/{id}/badge.svg</code>, <code>grantstamp qr</code>. The stamp page is redesigned and shows the owner's signature and log entries.</li>
+</ul>
+<p>Website and documentation:</p>
+<ul>
+<li>New home page, and new pages for stamp search, security, pricing and status.</li>
+<li>Versioned documentation at <code>/docs/&lt;version&gt;/</code>, built by <code>scripts/build_site.py</code>, with new guides for owners, agents and verification.</li>
+<li><code>bench/load_bench.py</code> and <code>bench/LOAD.md</code>: speed and storage measured with 3,000 registered files.</li>
+</ul>
+<p>Changed:</p>
+<ul>
+<li>The registry's OpenAPI page moved from <code>/docs</code> to <code>/v1/docs</code>; <code>/docs/</code> now serves the documentation.</li>
+<li><code>grantstamp-server</code> now depends on <code>segno</code> (QR codes).</li>
+</ul>
+<h2 id="012-2026-11-26">0.1.2 (2026-11-26)<a class="anchor" href="#012-2026-11-26" title="Link to this section">#</a></h2>
+<ul>
+<li>Registry server: reconnects to Postgres after hosted databases (such as Neon) pause and close idle connections, and recovers after a failed statement instead of failing every later request. A new Postgres test kills the server's connection mid-run.</li>
+<li>Release workflow: a re-run after a partial upload skips files already on PyPI.</li>
+<li>Announce workflow: fixed a YAML error that failed it on every push.</li>
+<li>Archiving: Zenodo and citation metadata (<code>.zenodo.json</code>, <code>CITATION.cff</code>). Each GitHub release now gets a DOI.</li>
+</ul>
+<h2 id="010-2026-11-26">0.1.0 (2026-11-26)<a class="anchor" href="#010-2026-11-26" title="Link to this section">#</a></h2>
+<p>First public prototype.</p>
+<ul>
+<li>
+<p>Two packages from one repository: <code>grantstamp</code> (client, CLI, MCP server, agent hook, website; Apache-2.0) and <code>grantstamp-server</code> (registry; AGPL-3.0-only). The client never depends on the server.</p>
+</li>
+<li>
+<p>Layered fingerprints: SHA-256, content-defined chunks, strings, symbols, code winnowing, image dHash, embedded markers, and signed <code>grantstamp.json</code> manifests.</p>
+</li>
+<li>Registry server (FastAPI) on SQLite or Postgres. It supports owner keys and domain verification, stamps with per-use policies, checks graded in confidence bands, licensee tokens, signed receipts, a hash-chained transparency log, alerts and webhooks (JSON, Slack, Discord), disputes, rate limits with proof-of-work relief, and k-anonymity exact lookup.</li>
+<li>RFC 9421 HTTP Message Signatures (Ed25519) for owners and agents, with Web Bot Auth key-directory discovery.</li>
+<li><code>grantstamp</code> command-line tool, MCP server, and Claude Code PreToolUse hook.</li>
+<li>Website with an in-browser file check that matches the Python features bit for bit.</li>
+<li>Benchmark: recompiled, stripped, patched, ported and decompiled variants all match high or exact. There were no medium-or-higher cross-matches between different source packages in a 400-binary sample.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="governance.html"><span>Previous</span>How the project is run</a><a class="next" href="terms.html"><span>Next</span>Terms</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/CHANGELOG.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.5, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

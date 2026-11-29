@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mirrors and witnesses | Grantstamp 0.4 docs</title>
+<title>Mirrors and witnesses · Grantstamp 0.4 docs</title>
 <meta name="description" content="Mirrors and witnesses: Grantstamp 0.4 documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
 <link rel="icon" href="../../assets/favicon.svg">
@@ -27,12 +27,12 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/mirrors-and-witnesses.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses" aria-current="page">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/mirrors-and-witnesses.html">0.5 (latest)</a></li><li><a href="../0.4/mirrors-and-witnesses.html" aria-current="page">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses" aria-current="page">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="mirrors-and-witnesses" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="mirrors-and-witnesses" --><div class="old-version"><p>This is the documentation for version 0.4. <a href="../0.5/mirrors-and-witnesses.html">Read this page for version 0.5</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="mirrors-and-witnesses">Mirrors and witnesses<a class="anchor" href="#mirrors-and-witnesses" title="Link to this section">#</a></h1>
 <p>Version 0.4 lets anyone serve Grantstamp's data, from hosts nobody has to trust.</p>
 <figure class="diagram scroll-x" tabindex="0" role="region" aria-label="Who holds what: owners sign stamps, the registry orders them in a signed log, witnesses cosign it, mirrors copy it, and an agent verifies everything. (scrolls sideways on a small screen)">
@@ -52,9 +52,9 @@
 <text class="tx-2" x="212" y="164">in one public log,</text>
 <text class="tx-2" x="212" y="178">and signs it</text>
 <g class="ln-ink"><rect x="212" y="212" width="20" height="16"/><rect x="240" y="212" width="20" height="16"/><rect x="268" y="212" width="20" height="16"/><path d="M232 220H240M260 220H268M288 220H296"/></g><rect class="fl-ink" x="296" y="212" width="20" height="16"/>
-<rect class="fl-sheet ln-witness" x="422" y="40" width="136" height="88" rx="4"/>
-<rect class="fl-sheet ln-witness" x="416" y="46" width="136" height="88" rx="4"/>
-<rect class="fl-sheet ln-witness" x="410" y="52" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-allow" x="422" y="40" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-allow" x="416" y="46" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-allow" x="410" y="52" width="136" height="88" rx="4"/>
 <text class="tx" x="422" y="73">Witnesses</text>
 <text class="tx-2" x="422" y="90">cosign the log only</text>
 <text class="tx-2" x="422" y="104">when it extends what</text>
@@ -62,9 +62,9 @@
 <path class="ln-ink" d="M352 150L406 112M398.1 112.9L406 112L402.5 119.2M359.9 149.1L352 150L355.5 142.8"/>
 <text class="tx-2" x="402" y="84" text-anchor="end">log head out,</text>
 <text class="tx-2" x="402" y="96" text-anchor="end">cosignature back</text>
-<rect class="fl-sheet ln-mirror" x="422" y="214" width="136" height="100" rx="4"/>
-<rect class="fl-sheet ln-mirror" x="416" y="220" width="136" height="100" rx="4"/>
-<rect class="fl-sheet ln-mirror" x="410" y="226" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-allow" x="422" y="214" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-allow" x="416" y="220" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-allow" x="410" y="226" width="136" height="100" rx="4"/>
 <text class="tx" x="422" y="247">Mirrors</text>
 <text class="tx-2" x="422" y="264">copy the log, the public</text>
 <text class="tx-2" x="422" y="278">records and the check</text>
@@ -72,7 +72,7 @@
 <text class="tx-2" x="422" y="306">host will do.</text>
 <path class="ln-ink" d="M352 214L406 252M402.5 244.8L406 252L398.1 251.1"/>
 <text class="tx-2" x="372" y="250" text-anchor="middle">copy</text>
-<rect class="fl-agentwash ln-agent" x="590" y="132" width="118" height="96" rx="4"/>
+<rect class="fl-wash ln-stamp" x="590" y="132" width="118" height="96" rx="4"/>
 <text class="tx" x="602" y="153">Agent, or you</text>
 <text class="tx-2" x="602" y="170">reads from any</text>
 <text class="tx-2" x="602" y="184">mirror and checks</text>
@@ -83,8 +83,8 @@
 <text class="tx-2" x="604" y="100">proof</text>
 <path class="ln-ink" d="M200 268V276H350V268"/>
 <text class="tx" x="275.0" y="293" text-anchor="middle">one, run by the project</text>
-<path class="ln-mirror" d="M410 340V348H558V340"/>
-<text class="tx-mi" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
+<path class="ln-allow" d="M410 340V348H558V340"/>
+<text class="tx-a" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
 <text class="tx-2" x="14" y="300">A mirror can go silent. It cannot change,</text>
 <text class="tx-2" x="14" y="314">hide or add anything without being caught.</text>
 <text class="tx-2" x="14" y="336">The registry cannot show two histories.</text>
@@ -100,7 +100,7 @@
 </ul>
 <p>Availability is best effort. Integrity is guaranteed.</p>
 <h2 id="what-runs-today">What runs today<a class="anchor" href="#what-runs-today" title="Link to this section">#</a></h2>
-<p>The software supports many witnesses and many mirrors. Who runs them today is on the <a href="https://grantstamp.io/status.html">status page</a>. To add a witness or a mirror of your own, see <a href="join.html">Run a mirror or a witness</a>.</p>
+<p>The software supports many witnesses and many mirrors. On grantstamp.io the project runs two witnesses and two mirrors, all its own. Checks through mirrors are experimental: the registry publishes the check map, and clients use it only when asked to. The <a href="architecture.html">architecture page</a> keeps the current list. To add a witness or a mirror of your own, see <a href="join.html">Run a mirror or a witness</a>.</p>
 <h2 id="what-is-guaranteed">What is guaranteed<a class="anchor" href="#what-is-guaranteed" title="Link to this section">#</a></h2>
 <table tabindex="0">
 <thead>
@@ -174,7 +174,7 @@
 </tr>
 <tr>
 <td>Witnesses</td>
-<td>The project's own GitHub jobs today, then independent operators</td>
+<td>The project's GitHub job, then independent operators</td>
 <td>The last checkpoint they cosigned</td>
 <td>Not colluding with the registry to sign a fork</td>
 </tr>
@@ -215,11 +215,11 @@
 <svg viewBox="0 0 720 418" role="img" aria-label="A check through a mirror, in five steps. One: the agent gets the log checkpoint from the mirror and checks the registry&#x27;s signature and the witnesses&#x27; cosignatures. Two: it gets the check map&#x27;s notice and checks it against the log. Three: it asks the token service for the tokens of its file, which is counted against a rate limit. Four: it gets the parts of the map where those tokens would be, which proves each token present or absent. Five: it grades the evidence and applies the owner&#x27;s policy on its own machine.">
 <rect class="bg" width="720" height="418" rx="10"/>
 <text class="tx" x="14" y="26">A check through a mirror</text>
-<rect class="fl-agentwash ln-agent" x="40" y="44" width="140" height="42" rx="4"/>
+<rect class="fl-wash ln-stamp" x="40" y="44" width="140" height="42" rx="4"/>
 <text class="tx" x="110" y="62" text-anchor="middle">Agent</text>
 <text class="tx-2" x="110" y="77" text-anchor="middle">your machine</text>
 <path class="ln-dash" d="M110 86V392"/>
-<rect class="fl-sheet ln-mirror" x="320" y="44" width="140" height="42" rx="4"/>
+<rect class="fl-sheet ln-allow" x="320" y="44" width="140" height="42" rx="4"/>
 <text class="tx" x="390" y="62" text-anchor="middle">Mirror</text>
 <text class="tx-2" x="390" y="77" text-anchor="middle">trusted for nothing</text>
 <path class="ln-dash" d="M390 86V322"/>
@@ -228,28 +228,28 @@
 <text class="tx-2" x="630" y="77" text-anchor="middle">at the registry</text>
 <path class="ln-dash" d="M630 86V322"/>
 <path class="ln-ink" d="M110 122L390 122M383.0 118.2L390 122L383.0 125.8"/>
-<circle class="fl-ink" cx="110" cy="122" r="8.5"/>
+<circle class="fl-stamp" cx="110" cy="122" r="8.5"/>
 <text class="tx-n" x="110" y="125.6" text-anchor="middle">1</text>
 <text class="tx" x="250.0" y="114" text-anchor="middle">the log checkpoint</text>
 <text class="tx-2" x="250.0" y="138" text-anchor="middle">signed by the registry, cosigned by witnesses</text>
 <path class="ln-ink" d="M110 184L390 184M383.0 180.2L390 184L383.0 187.8"/>
-<circle class="fl-ink" cx="110" cy="184" r="8.5"/>
+<circle class="fl-stamp" cx="110" cy="184" r="8.5"/>
 <text class="tx-n" x="110" y="187.6" text-anchor="middle">2</text>
 <text class="tx" x="250.0" y="176" text-anchor="middle">the check map&#x27;s notice and lists</text>
 <text class="tx-2" x="250.0" y="200" text-anchor="middle">must match what the log committed to</text>
 <path class="ln-ink" d="M110 246L630 246M623.0 242.2L630 246L623.0 249.8"/>
-<circle class="fl-ink" cx="110" cy="246" r="8.5"/>
+<circle class="fl-stamp" cx="110" cy="246" r="8.5"/>
 <text class="tx-n" x="110" y="249.6" text-anchor="middle">3</text>
 <text class="tx" x="250" y="238" text-anchor="middle">tokens for this file&#x27;s features</text>
 <text class="tx-2" x="250" y="262" text-anchor="middle">counted against a rate limit, names the current map</text>
 <path class="ln-ink" d="M110 308L390 308M383.0 304.2L390 308L383.0 311.8"/>
-<circle class="fl-ink" cx="110" cy="308" r="8.5"/>
+<circle class="fl-stamp" cx="110" cy="308" r="8.5"/>
 <text class="tx-n" x="110" y="311.6" text-anchor="middle">4</text>
 <text class="tx" x="250.0" y="300" text-anchor="middle">the map pieces where the tokens would be</text>
 <text class="tx-2" x="250.0" y="324" text-anchor="middle">each token is proven present, or proven absent</text>
-<circle class="fl-ink" cx="110" cy="370" r="8.5"/>
+<circle class="fl-stamp" cx="110" cy="370" r="8.5"/>
 <text class="tx-n" x="110" y="373.6" text-anchor="middle">5</text>
-<rect class="fl-agentwash ln-agent" x="132" y="348" width="330" height="44" rx="4"/>
+<rect class="fl-wash ln-stamp" x="132" y="348" width="330" height="44" rx="4"/>
 <text class="tx" x="146" y="366">Grade the evidence and apply the owner&#x27;s policy</text>
 <text class="tx-2" x="146" y="381">with the registry&#x27;s own matching code: allow, ask or deny</text>
 <text class="tx-2" x="486" y="366">A mirror that fails any check, or</text>
@@ -513,7 +513,7 @@
 <li>Why a single admission authority is needed against fake nodes: Douceur, "The Sybil Attack", IPTPS 2002.</li>
 <li>A cautionary tale for append-only networks without deletion: the 2019 SKS keyserver certificate flooding.</li>
 </ul>
-<nav class="pager" aria-label="Previous and next page"><a class="prev" href="verification.html"><span>Previous</span>Verify a stamp yourself</a><a class="next" href="threat-model.html"><span>Next</span>Threat model</a></nav>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="verification.html"><span>Previous</span>Verify a stamp yourself</a><a class="next" href="accountability.html"><span>Next</span>Who can stamp, and conflicts</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.4-untrusted-nodes.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
   </main>
 </div>

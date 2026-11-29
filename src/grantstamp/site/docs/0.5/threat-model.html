@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Threat model | Grantstamp 0.5 docs</title>
+<meta name="description" content="Threat model: Grantstamp 0.5 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/threat-model.html" aria-current="page">0.5 (latest)</a></li><li><a href="../0.4/threat-model.html">0.4</a></li><li><a href="../0.3/threat-model.html">0.3</a></li><li><a href="../0.2/threat-model.html">0.2</a></li><li><a href="../0.1/threat-model.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model" aria-current="page">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="threat-model" --><!-- /chrome:banner -->
+<h1 id="threat-model">Threat model<a class="anchor" href="#threat-model" title="Link to this section">#</a></h1>
+<p>Assets:</p>
+<ul>
+<li>the integrity of claims (who owns what)</li>
+<li>owners' fingerprints, which stay server-side</li>
+<li>the privacy of people checking</li>
+<li>the registry's signing key</li>
+<li>availability.</li>
+</ul>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Threat</th>
+<th>Attack</th>
+<th>What limits it today</th>
+<th>Planned</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Oracle / probing</td>
+<td>edit a file and re-check until it stops matching</td>
+<td>coarse bands and no scores for anonymous callers<br>low bands hidden<br>rate limits<br>proof-of-work relief only<br>probing alerts after 5 near-misses per hour<br>fingerprints never served</td>
+<td>randomised responses near thresholds<br>per-stamp query budgets</td>
+</tr>
+<tr>
+<td>Fingerprint evasion</td>
+<td>rewrite strings, re-encode assets, obfuscate</td>
+<td>several independent layers<br>markers<br>benchmark tracks robustness</td>
+<td>function-level embeddings<br>asset perceptual hashes for audio and meshes</td>
+</tr>
+<tr>
+<td>False ownership claim</td>
+<td>register someone else's popular build</td>
+<td>owners must be on record<br>a registration that overlaps an existing stamp at high or exact is refused<br>publisher signatures show who signed the files<br>cases, notices and suspensions<br>transparency log<br>fair-use ceilings per owner</td>
+<td>store-publisher proof<br>third-party identity verification<br>delegated keys</td>
+</tr>
+<tr>
+<td>Claiming third-party components</td>
+<td>register a game that bundles common runtimes</td>
+<td>default excludes<br>SHA-256 registered by two or more owners counts only as low<br>features held by three or more owners ignored<br>background lists</td>
+<td>engine and runtime background packs<br>NSRL-style known-file sets</td>
+</tr>
+<tr>
+<td>Griefing with markers</td>
+<td>paste another owner's marker into unrelated files</td>
+<td>a marker alone gives medium (which becomes ask, not deny)<br>high needs corroborating evidence</td>
+<td>signed markers bound to build hashes</td>
+</tr>
+<tr>
+<td>Signature forgery or replay</td>
+<td>forge owner requests<br>replay a captured request</td>
+<td>Ed25519 RFC 9421 signatures over method, authority, path, query and body digest<br>5-minute window<br>nonce cache</td>
+<td>key rotation API<br>hardware-key support</td>
+</tr>
+<tr>
+<td>Key compromise (owner)</td>
+<td>stolen <code>owner.key</code></td>
+<td>operator can suspend<br>transparency log shows every change<br>a lost key is replaced through a verified domain, the LinkedIn member on record or the operator, after a waiting period in which the current key is alerted and can cancel</td>
+<td>owner-driven rotation<br>multiple keys per owner</td>
+</tr>
+<tr>
+<td>Key compromise (registry)</td>
+<td>forged receipts</td>
+<td>key held in an environment variable<br>JWKS published<br>daily witness of log heads<br>log heads cosigned by a witness the registry's host cannot sign for</td>
+<td>key rotation with overlapping validity<br>witnesses run by other parties</td>
+</tr>
+<tr>
+<td>History rewrite</td>
+<td>operator edits past registrations</td>
+<td>hash-chained log<br>signed heads<br>daily copy of the log head in Git, timestamped with OpenTimestamps<br><code>grantstamp audit</code> compares the log with the witness<br>from 0.4, a Merkle tree log that witnesses cosign only when it extends what they saw</td>
+<td>witnesses run by other parties, with a quorum</td>
+</tr>
+<tr>
+<td>Operator alters or invents a stamp</td>
+<td>the registry changes a title or policy, or registers content under an owner's name</td>
+<td>owner claims: every registration and change is signed by the owner's key and published at <code>/v1/stamps/{id}/proof</code><br>the DNS verification record names that key<br><code>grantstamp audit</code> checks both</td>
+<td>claims required for every stamp<br>fingerprint-set commitments an owner can verify</td>
+</tr>
+<tr>
+<td>Storage exhaustion</td>
+<td>fill the database with junk stamps</td>
+<td>ceilings on stamps and stored features per owner, far lower before a domain is verified<br>one shared pool for all unverified owners, so many throwaway accounts gain nothing<br>a ceiling for the whole registry<br>withdrawing deletes fingerprints<br>the operator can purge a stamp</td>
+<td>paid tiers<br>per-registry capacity alarms</td>
+</tr>
+<tr>
+<td>SSRF via webhooks or verification</td>
+<td>point a webhook at internal addresses</td>
+<td>https only<br>DNS resolution must be public<br>no redirects</td>
+<td>egress proxy</td>
+</tr>
+<tr>
+<td>Query privacy</td>
+<td>learn what a user is working on</td>
+<td>digests, sizes and file types only, never file or folder names<br>callers shown to owners under an id that differs per owner and changes daily, from a key deleted after two days<br>query bundles not stored<br>events deleted after 12 months<br>licence tokens sent only to the stamps they cover<br>k-anonymity exact lookup</td>
+<td>private set intersection for exact hashes</td>
+</tr>
+<tr>
+<td>Denial of service</td>
+<td>flood checks</td>
+<td>per-caller token buckets keyed on an address the caller cannot forge (the edge's own header, or the right-hand end of <code>X-Forwarded-For</code>)<br>body size limit<br>proof-of-work<br>cached status and statistics</td>
+<td>CDN and WAF in front<br>more than one instance<br>signed-agent priority lanes</td>
+</tr>
+<tr>
+<td>Abuse of guidance</td>
+<td>trick agents into refusing legitimate work</td>
+<td>policies with accepted purposes<br>licence tokens<br>medium becomes ask<br>owner self-check allowed</td>
+<td>provider-side appeal flows</td>
+</tr>
+</tbody>
+</table>
+<p>Out of scope: a fully offline attacker who never checks. Grantstamp raises cost and shortens the owner's response time for cooperating ecosystems. It does not make content uncrackable.</p>
+<h2 id="added-in-04">Added in 0.4<a class="anchor" href="#added-in-04" title="Link to this section">#</a></h2>
+<p>Version 0.4 lets anyone serve the registry's data. A host that serves it is trusted for nothing. The full list of what a host could try is in <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a>.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Attack</th>
+<th>What stops or limits it</th>
+<th>What remains</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A mirror changes a record or a policy</td>
+<td>The hash no longer matches the log, or the owner's signature fails</td>
+<td>Nothing</td>
+</tr>
+<tr>
+<td>A mirror hides or adds a match</td>
+<td>The map piece no longer hashes to the root the log committed to</td>
+<td>Nothing</td>
+</tr>
+<tr>
+<td>A mirror serves an old copy</td>
+<td>The token service names the current map<br>a client never accepts a log older than one it saw<br>old cosignatures are refused</td>
+<td>Answers up to 2 hours old</td>
+</tr>
+<tr>
+<td>A mirror goes silent or slow</td>
+<td>The client tries the next mirror, then the registry</td>
+<td>Slower checks</td>
+</tr>
+<tr>
+<td>A mirror tries to read the data</td>
+<td>It holds keyed tokens. Only the token service can make them, and it counts every one.</td>
+<td>It can see which parts of the map a client fetches</td>
+</tr>
+<tr>
+<td>The registry shows different histories to different people</td>
+<td>Witnesses cosign only a history that extends what they saw</td>
+<td>Today both cosigning witnesses are the project's own, so one takeover of its GitHub organisation reaches both. An independent witness, required by the quorum, is needed.</td>
+</tr>
+<tr>
+<td>The token service is down</td>
+<td>Checks at the registry and audits of mirrors do not need it</td>
+<td>Checks through mirrors stop</td>
+</tr>
+</tbody>
+</table>
+<h2 id="added-in-03">Added in 0.3<a class="anchor" href="#added-in-03" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Attack</th>
+<th>What stops or limits it</th>
+<th>What remains</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stamp someone else's content first</td>
+<td>An identity on record and a public contact are required<br>signed executables show their real publisher<br>an operator case can suspend the stamp</td>
+<td>First come, first served: until a case is decided, the earlier stamp holds</td>
+</tr>
+<tr>
+<td>Throwaway LinkedIn accounts</td>
+<td>One member per owner account<br>the label says "Identity not checked"<br>fair-use limits<br>Terms that owners accept</td>
+<td>A sign-in proves an account, not a person</td>
+</tr>
+<tr>
+<td>Fresh or free domains</td>
+<td>Domain age is shown<br>domains under 90 days do not count<br>free subdomains are refused</td>
+<td>An aged domain can be bought<br>some registries publish no date</td>
+</tr>
+<tr>
+<td>Send a verified person a sign-in link to put their name on your account</td>
+<td>The person must confirm on a page that names the owner account and its key</td>
+<td>A person who confirms without reading</td>
+</tr>
+<tr>
+<td>Pressure an owner with a deadline</td>
+<td>Only a notice issued by the operator, sent to an address it records, starts a clock<br>while it runs, agents ask instead of refusing</td>
+<td>The operator's judgement</td>
+</tr>
+<tr>
+<td>A fingerprint procedure written to match everything</td>
+<td>Procedures are a fixed set of steps<br>items under 12 bytes are never hashed<br>a strong match needs 12 shared items and 60% overlap<br>items shared by three owners are ignored</td>
+<td>Very short content cannot match through a procedure</td>
+</tr>
+<tr>
+<td>A forged publisher signature</td>
+<td>The registry verifies signatures itself, up to a root Microsoft trusts, and checks the issuer's signed revocation list</td>
+<td>Signed timestamps are not verified<br>only Windows signatures are read</td>
+</tr>
+<tr>
+<td>Reuse someone's signed file to pose as the publisher</td>
+<td>Becoming a publisher needs a fresh, owner-bound challenge signed with the certificate's key</td>
+<td>A stolen key that has not yet been revoked</td>
+</tr>
+<tr>
+<td>Name the account after a publisher</td>
+<td>Publisher names are compared only with names the registry proved (a certificate challenge, or the operator's check), exactly<br>the account's own name is labelled as chosen by the account and cannot contain line breaks or registry wording</td>
+<td>A look-alike name a careless reader takes for the real one</td>
+</tr>
+<tr>
+<td>Stamp a publisher's signed build to set its policy</td>
+<td>Agents are told to ask when the file's signer is not proven to be the stamp's owner<br>the publisher who proves the signature can register over that stamp and agents follow theirs</td>
+<td>Unsigned files carry no such evidence</td>
+</tr>
+<tr>
+<td>Lock out others with a shared runtime</td>
+<td>Files signed by a publisher the owner has not proven never block other owners</td>
+<td>Unsigned runtimes still conflict unless excluded or in the default list</td>
+</tr>
+<tr>
+<td>Write instructions into a title or policy message</td>
+<td>Guidance comes in the registry's fixed wording<br>owner-written text is returned in separate fields marked as data<br>single-line fields with length limits</td>
+<td>A model that follows text it was told to treat as data</td>
+</tr>
+<tr>
+<td>Hide a denied file in a folder with an allowed one</td>
+<td>The verdict is the strictest decision among matches of medium confidence or more</td>
+<td></td>
+</tr>
+<tr>
+<td>Slow every upload with an unreachable revocation server</td>
+<td>Revocation lookups run outside the request loop, with a time budget per upload<br>a failed list is not fetched again for 15 minutes<br>signatures per upload are capped</td>
+<td>Revocation may be recorded as not checked</td>
+</tr>
+<tr>
+<td>A stamp suspended after a case comes back</td>
+<td>Its owner cannot register the same content again</td>
+<td>A new account, which must go on record again</td>
+</tr>
+<tr>
+<td>Take over an account through recovery</td>
+<td>Proof by a verified, aged domain, the LinkedIn member on record, or the operator<br>a 7-day wait during which the current key is alerted and can cancel<br>at most five open recoveries per account<br>every step logged</td>
+<td>An owner who lost their key and also controls none of the proofs</td>
+</tr>
+<tr>
+<td>Confirm a guess from the log</td>
+<td>Entries about people carry a random salt, published while the data is public and deleted when it is erased</td>
+<td>Entries written before 0.3.1 are unsalted</td>
+</tr>
+<tr>
+<td>One provider's volume starves others</td>
+<td>Agents can be given a limit of their own</td>
+<td>A single server's capacity</td>
+</tr>
+</tbody>
+</table>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="mirrors-and-witnesses.html"><span>Previous</span>Mirrors and witnesses</a><a class="next" href="solutions.html"><span>Next</span>Design decisions</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/threat-model.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.5, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

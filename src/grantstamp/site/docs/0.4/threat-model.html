@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Threat model | Grantstamp 0.4 docs</title>
+<title>Threat model · Grantstamp 0.4 docs</title>
 <meta name="description" content="Threat model: Grantstamp 0.4 documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
 <link rel="icon" href="../../assets/favicon.svg">
@@ -27,12 +27,12 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/threat-model.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/threat-model.html">0.3</a></li><li><a href="../0.2/threat-model.html">0.2</a></li><li><a href="../0.1/threat-model.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model" aria-current="page">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/threat-model.html">0.5 (latest)</a></li><li><a href="../0.4/threat-model.html" aria-current="page">0.4</a></li><li><a href="../0.3/threat-model.html">0.3</a></li><li><a href="../0.2/threat-model.html">0.2</a></li><li><a href="../0.1/threat-model.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model" aria-current="page">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="threat-model" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="threat-model" --><div class="old-version"><p>This is the documentation for version 0.4. <a href="../0.5/threat-model.html">Read this page for version 0.5</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="threat-model">Threat model<a class="anchor" href="#threat-model" title="Link to this section">#</a></h1>
 <p>Assets:</p>
 <ul>
@@ -103,7 +103,7 @@
 <tr>
 <td>History rewrite</td>
 <td>operator edits past registrations</td>
-<td>hash-chained log<br>signed heads<br>daily copy of the log head in Git, timestamped with OpenTimestamps<br><code>grantstamp audit</code> compares the log with the witness<br>from 0.4, a Merkle tree log that witnesses cosign only when it extends what they saw</td>
+<td>hash-chained log<br>signed heads<br>daily public witness in Git, timestamped with OpenTimestamps<br><code>grantstamp audit</code> compares the log with the witness<br>from 0.4, a Merkle tree log that witnesses cosign only when it extends what they saw</td>
 <td>witnesses run by other parties, with a quorum</td>
 </tr>
 <tr>
@@ -184,7 +184,7 @@
 <tr>
 <td>The registry shows different histories to different people</td>
 <td>Witnesses cosign only a history that extends what they saw</td>
-<td>Today both cosigning witnesses are the project's own, so one takeover of its GitHub organisation reaches both. An independent witness, required by the quorum, is needed.</td>
+<td>Today the only witness is the project's own. An independent one is needed.</td>
 </tr>
 <tr>
 <td>The token service is down</td>
@@ -295,7 +295,7 @@
 </tr>
 </tbody>
 </table>
-<nav class="pager" aria-label="Previous and next page"><a class="prev" href="mirrors-and-witnesses.html"><span>Previous</span>Mirrors and witnesses</a><a class="next" href="solutions.html"><span>Next</span>Design decisions</a></nav>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="accountability.html"><span>Previous</span>Who can stamp, and conflicts</a><a class="next" href="problem.html"><span>Next</span>The problem</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/threat-model.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
   </main>
 </div>

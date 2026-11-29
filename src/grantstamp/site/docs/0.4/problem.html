@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The problem | Grantstamp 0.4 docs</title>
+<title>The problem · Grantstamp 0.4 docs</title>
 <meta name="description" content="The problem: Grantstamp 0.4 documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
 <link rel="icon" href="../../assets/favicon.svg">
@@ -27,16 +27,16 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/problem.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/problem.html">0.3</a></li><li><a href="../0.2/problem.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem" aria-current="page">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/problem.html">0.5 (latest)</a></li><li><a href="../0.4/problem.html" aria-current="page">0.4</a></li><li><a href="../0.3/problem.html">0.3</a></li><li><a href="../0.2/problem.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem" aria-current="page">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="problem" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="problem" --><div class="old-version"><p>This is the documentation for version 0.4. <a href="../0.5/problem.html">Read this page for version 0.5</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="the-problem">The problem<a class="anchor" href="#the-problem" title="Link to this section">#</a></h1>
 <p>AI coding agents compress the engineering work of reverse engineering and porting from months or years into hours or days. Owners have no machine-readable way to tell those agents "this is mine, and this is what I allow." So the agents either help everyone, pirates included, or fall back on blunt rules that also block the owner's own people.</p>
-<h2 id="what-happened-with-gta-vi-as-of-november-29-2026">What happened with GTA VI (as of November 29, 2026)<a class="anchor" href="#what-happened-with-gta-vi-as-of-november-29-2026" title="Link to this section">#</a></h2>
-<p>Dates and details are as reported by the sources linked in each row. Some reports date the leak to launch day. The table follows Take-Two's notice. Grantstamp is an open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.</p>
+<h2 id="what-happened-with-gta-vi-as-of-november-26-2026">What happened with GTA VI (as of November 26, 2026)<a class="anchor" href="#what-happened-with-gta-vi-as-of-november-26-2026" title="Link to this section">#</a></h2>
+<p>Dates and details are as reported by the sources linked in each row. Grantstamp is an independent open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -46,32 +46,28 @@
 </thead>
 <tbody>
 <tr>
-<td>Nov 19</td>
-<td>GTA VI launches on PS5 and Xbox Series X|S, with no PC version (<a href="https://mlq.ai/news/take-twos-dmca-notice-takes-down-gta-vi-pc-port-and-3007-github-repos/">MLQ</a>)</td>
-</tr>
-<tr>
-<td>Nov 20</td>
-<td>Stolen files from an Xbox Series build are distributed publicly (<a href="https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md">the notice</a>)</td>
-</tr>
-<tr>
-<td>Nov 21</td>
-<td>The Leonida repository opens, to run the Xbox build on PC (<a href="https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md">the notice</a>)</td>
-</tr>
-<tr>
-<td>Nov 23</td>
-<td>The build's missing main executable appears. Within about three hours, modders using AI tools get an unofficial PC build to its settings and legal screens (<a href="https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html">TweakTown</a>)</td>
+<td>Nov 25</td>
+<td>Surviving forks report menus and world loading at very low frame rates. No verified playable build (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
 </tr>
 <tr>
 <td>Nov 24</td>
-<td>GitHub processes Take-Two's DMCA notice and disables the Leonida repository and its 3,006 forks, 3,007 repositories in all (<a href="https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md">the notice</a>)</td>
+<td>GitHub processes Take-Two's DMCA notice and disables the Leonida project and its network of 3,007 repositories (<a href="https://mlq.ai/news/take-twos-dmca-notice-takes-down-gta-vi-pc-port-and-3007-github-repos/">MLQ</a>)</td>
 </tr>
 <tr>
-<td>Nov 25</td>
-<td>A separate project, built with help from AI coding tools, shows the open world at 5 to 7 frames per second. It is still nowhere near playable (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
+<td>Nov 23</td>
+<td>The leaked build's main executable appears. Within about three hours an unofficial build reaches the settings and legal screens (<a href="https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html">TweakTown</a>)</td>
 </tr>
 <tr>
-<td>Nov 26</td>
-<td>Another project reports 25 to 30 frames per second in early gameplay. Nobody has reproduced the figure independently, and the project's repository then disappears from GitHub (<a href="https://www.xda-developers.com/leading-unofficial-gta6-pc-port-vanished-from-github-reached-playable-25-30fps/">XDA</a>, <a href="https://maketecheasier.com/cgbj-gta-6-pc-port-github-404/">Make Tech Easier</a>)</td>
+<td>Nov 21</td>
+<td>The Leonida recompilation repository opens</td>
+</tr>
+<tr>
+<td>Nov 20</td>
+<td>A leaker posts an Xbox build without its executable. Take-Two's notice later calls these stolen game files (<a href="https://www.tweaktown.com/news/114877/gta-6-pc-port-takedown-confirmed-take-two-cites-rockstars-ban-on-reverse-engineering/index.html">TweakTown</a>)</td>
+</tr>
+<tr>
+<td>Nov 19</td>
+<td>GTA VI launches on PS5 and Xbox Series X|S with no PC date</td>
 </tr>
 </tbody>
 </table>
@@ -79,16 +75,16 @@
 <p>Three corrections keep the story honest:</p>
 <ol>
 <li><strong>The trigger was a leak of a stolen build.</strong> AI did not break console security. It sped up the engineering after the theft.</li>
-<li><strong>No playable port has been verified independently, and no revenue loss has been measured.</strong></li>
+<li><strong>Nobody has shown a playable port, and no revenue loss has been measured.</strong></li>
 <li><strong>The owner did respond</strong>, three days after the repository opened, but only after the work was public and forked thousands of times.</li>
 </ol>
 <h2 id="why-speed-is-the-real-issue">Why speed is the real issue<a class="anchor" href="#why-speed-is-the-real-issue" title="Link to this section">#</a></h2>
-<p>A study of 86 Denuvo-protected Steam games (<a href="https://heise.de/-9977335">heise</a>) found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). In that study, the loss came in the first weeks after release. AI shrinks the attacker's time. Nothing has shrunk the owner's.</p>
+<p>A study of 86 Denuvo-protected Steam games found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). The money is lost in the window before an owner can respond. AI shrinks the attacker's time. Nothing has shrunk the owner's.</p>
 <h2 id="why-todays-ai-safeguards-are-not-enough">Why today's AI safeguards are not enough<a class="anchor" href="#why-todays-ai-safeguards-are-not-enough" title="Link to this section">#</a></h2>
-<p>In late October 2026 Anthropic added a Claude Code rule steering the model away from recreating specific existing games. Developers then reported refusals on games of their own (<a href="https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropic-confirms-new-claude-code-limits-to-prevent-game-cloning-users-report-opus-5-5-is-also-actively-blocking-reverse-engineering-tasks">Tom's Hardware</a>). A rule that cannot see the owner fails in two ways at once:</p>
+<p>In late October 2026 Anthropic added a Claude Code rule steering the model away from recreating specific existing games. Developers then reported refusals on their own and on commissioned work (<a href="https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropic-confirms-new-claude-code-limits-to-prevent-game-cloning-users-report-opus-5-5-is-also-actively-blocking-reverse-engineering-tasks">Tom's Hardware</a>). A rule that cannot see the owner has two failures at once:</p>
 <ul>
-<li>it can refuse licensees, contractors and the owner's own developers</li>
-<li>it has nothing to compare against, so a renamed or lightly changed copy can pass as new work.</li>
+<li>it blocks licensees, contractors and the owner's own developers</li>
+<li>it misses renamed or lightly disguised copies.</li>
 </ul>
 <p>Providers need precise, owner-supplied data: who owns this, what do they allow, and is this user a licensee?</p>
 <h2 id="the-gap">The gap<a class="anchor" href="#the-gap" title="Link to this section">#</a></h2>
@@ -135,7 +131,7 @@
 <li>Tells the owner within seconds when their content shows up in an agent's workflow, including someone probing for what no longer matches.</li>
 </ol>
 <p>The goal is to give the owner back the response window that AI took away.</p>
-<nav class="pager" aria-label="Previous and next page"><a class="prev" href="index.html"><span>Previous</span>Overview</a><a class="next" href="how-a-check-works.html"><span>Next</span>How a check works</a></nav>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="threat-model.html"><span>Previous</span>Threat model</a><a class="next" href="solutions.html"><span>Next</span>Design decisions</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/01-problem.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
   </main>
 </div>
