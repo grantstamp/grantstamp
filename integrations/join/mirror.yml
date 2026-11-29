@@ -23,11 +23,8 @@ concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
-  mirror:
+  copy:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -49,5 +46,14 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+  # Publishing is a job of its own. Run straight after the upload, in the same job, it can look for the
+  # uploaded copy before GitHub lists it, and fail.
+  publish:
+    needs: copy
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
