@@ -34,6 +34,12 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
+<h2 id="046-2026-11-29">0.4.6 (2026-11-29)<a class="anchor" href="#046-2026-11-29" title="Link to this section">#</a></h2>
+<p>Clients know the second witness, and the pages say what runs today. No code changes.</p>
+<ul>
+<li><strong>The pinned witness policy lists a second witness</strong>, <code>second</code>, run from <code>grantstamp/grantstamp-witness</code>. The quorum is unchanged. Both witnesses are the project's own, so the second adds redundancy, not independence.</li>
+<li><strong>The pages say what runs today:</strong> two witnesses that cosign every 5 minutes, two mirrors refreshed every 10 minutes, a Cloudflare Worker as the timer, and the check map published. They also say why two witnesses of the same operator prove no more than one.</li>
+</ul>
 <h2 id="045-2026-11-29">0.4.5 (2026-11-29)<a class="anchor" href="#045-2026-11-29" title="Link to this section">#</a></h2>
 <p>Mirrors and witnesses no longer depend on GitHub's scheduler. No protocol or API changes.</p>
 <ul>

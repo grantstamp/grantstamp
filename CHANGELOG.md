@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.6 (2026-11-29)
+
+Clients know the second witness, and the pages say what runs today. No code changes.
+
+- **The pinned witness policy lists a second witness**, `second`, run from `grantstamp/grantstamp-witness`. The quorum is unchanged. Both witnesses are the project's own, so the second adds redundancy, not independence.
+- **The pages say what runs today:** two witnesses that cosign every 5 minutes, two mirrors refreshed every 10 minutes, a Cloudflare Worker as the timer, and the check map published. They also say why two witnesses of the same operator prove no more than one.
+
 ## 0.4.5 (2026-11-29)
 
 Mirrors and witnesses no longer depend on GitHub's scheduler. No protocol or API changes.
