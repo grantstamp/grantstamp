@@ -5,7 +5,7 @@ on:
     paths: ["src/grantstamp/site/**", "docs/**", "spec/**", "CHANGELOG.md", "scripts/build_site.py",
             ".github/workflows/pages.yml"]
   schedule:
-    - cron: "33 * * * *"   # refresh the registry mirror every hour, 10 minutes after cosign.yml
+    - cron: "8,28,48 * * * *"   # refresh the registry mirror every 20 minutes (GitHub skips many scheduled runs)
   workflow_dispatch:
 permissions:
   contents: read
