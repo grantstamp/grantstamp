@@ -28,7 +28,7 @@
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/protocol.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/protocol.html">0.3</a></li><li><a href="../0.2/protocol.html">0.2</a></li><li><a href="../0.1/protocol.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol" aria-current="page">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol" aria-current="page">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
@@ -73,7 +73,7 @@
 <td><code>path</code></td>
 <td>string</td>
 <td>yes</td>
-<td>path relative to the root; archive members are written <code>archive.zip!/member</code></td>
+<td>path relative to the root. Archive members are written <code>archive.zip!/member</code>.</td>
 </tr>
 <tr>
 <td><code>size</code></td>
@@ -133,9 +133,9 @@
 <li><code>T[i]</code> = the first 4 bytes, big-endian, of <code>SHA-256("dm/buz/v1" || byte(i))</code>, for i in 0..255.</li>
 <li><code>P = 0x9E3779B1</code>.</li>
 <li>For every position <code>i ≥ 31</code>: <code>h_i = Σ_{j=0}^{31} T[b_{i−j}] · P^j mod 2^32</code>.</li>
-<li>Position <code>i</code> is a <em>candidate</em> if <code>h_i &gt;&gt; 20 == 0</code>; the candidate end offset is <code>i + 1</code>.</li>
+<li>Position <code>i</code> is a <em>candidate</em> if <code>h_i &gt;&gt; 20 == 0</code>. The candidate end offset is <code>i + 1</code>.</li>
 <li>Walk the candidates in order, starting from <code>last = 0</code>:</li>
-<li>while <code>p − last &gt; 65536</code>, emit a forced end at <code>last + 65536</code>;</li>
+<li>while <code>p − last &gt; 65536</code>, emit a forced end at <code>last + 65536</code></li>
 <li>if <code>p − last ≥ 2048</code>, emit <code>p</code>.</li>
 <li>After the last candidate, force ends every 65536 bytes, then emit the file size.</li>
 <li>Each chunk's feature is <code>H("dm/chunk/v1", chunk bytes)</code>.</li>
@@ -147,12 +147,12 @@
 <li>For every ASCII run containing <code>"</code>: match <code>"((?:[^"\\]|\\.){4,})"</code> (non-overlapping, left to right). Split each match's content on <code>\\(?:x[0-9A-Fa-f]{1,4}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|.)</code> and add the pieces.</li>
 <li>If the kind is not <code>code</code>, add the runs themselves.</li>
 <li>Normalise each candidate:
-   - replace every whitespace sequence with one space and trim;
-   - reject it if shorter than 6;
-   - truncate to 256 characters;
-   - reject it if it has fewer than 4 ASCII letters;
+   - replace every whitespace sequence with one space and trim
+   - reject it if shorter than 6
+   - truncate to 256 characters
+   - reject it if it has fewer than 4 ASCII letters
    - reject it if 10 × (letters + digits + spaces) &lt; 6 × length.</li>
-<li>Deduplicate. Features matching <code>^[A-Za-z_][A-Za-z0-9_.:$@]*$</code> form the <code>symbols</code> layer; the rest form <code>strings</code>. Both use <code>H("dm/str/v1", ascii bytes)</code>.</li>
+<li>Deduplicate. Features matching <code>^[A-Za-z_][A-Za-z0-9_.:$@]*$</code> form the <code>symbols</code> layer. The rest form <code>strings</code>. Both use <code>H("dm/str/v1", ascii bytes)</code>.</li>
 </ol>
 <p>The kind <code>code</code> is assigned to text files with these extensions: .c .h .cc .cpp .cxx .hpp .hh .hxx .inl .m .mm .cs .java .kt .kts .scala .go .rs .swift .js .jsx .ts .tsx .mjs .cjs .py .rb .php .lua .gd .hlsl .glsl .shader .cg .vert .frag .comp .asm .s .dart .zig .nim .v .sv .vhd .sql .sh .ps1 .pl .r.</p>
 <p>A file is <code>text</code> if its first 64 KiB contain no NUL byte and at least 95% of its first 8 KiB are 0x09, 0x0A, 0x0D, 0x20–0x7E or ≥ 0x80.</p>
@@ -182,10 +182,12 @@
   &quot;aipref&quot;: &quot;optional IETF aipref expression&quot;, &quot;rsl&quot;: &quot;optional RSL document URL&quot;
 }
 </code></pre>
-<p>To evaluate a use:
-1. A valid licence token covering the use (or <code>*</code>) gives <code>allow</code> via <code>license</code>.
-2. Otherwise the use's action applies. If that action is not <code>allow</code> and the declared purpose is in <code>accept_purposes</code>, the result is <code>allow</code> via <code>purpose</code>.
-3. Registries MUST NOT return a hard <code>deny</code> for a <code>medium</code> match. They MUST return <code>ask</code> via <code>evidence</code>, keeping the owner's action as <code>owner_action</code>.</p>
+<p>To evaluate a use:</p>
+<ol>
+<li>A valid licence token covering the use (or <code>*</code>) gives <code>allow</code> via <code>license</code>.</li>
+<li>Otherwise the use's action applies. If that action is not <code>allow</code> and the declared purpose is in <code>accept_purposes</code>, the result is <code>allow</code> via <code>purpose</code>.</li>
+<li>Registries MUST NOT return a hard <code>deny</code> for a <code>medium</code> match. They MUST return <code>ask</code> via <code>evidence</code>, keeping the owner's action as <code>owner_action</code>.</li>
+</ol>
 <h2 id="6-check">6. Check<a class="anchor" href="#6-check" title="Link to this section">#</a></h2>
 <p><code>POST /v1/check</code> with body <code>{"bundle": Bundle, "use": Use, "purpose"?: Purpose, "license_tokens"?: [JWS]}</code>. The response is:</p>
 <pre><code class="language-json">{
@@ -199,39 +201,54 @@
   &quot;receipt&quot;: &quot;compact JWS&quot;
 }
 </code></pre>
-<p>From release 0.3, a match's <code>owner.identity</code> is <code>{"level","label","name"}</code> (<code>level</code> null and <code>label</code> "Not on record" for an owner with none; <code>name</code> only for the <code>publisher</code> and <code>operator</code> levels), <code>decision.via</code> is one of <code>policy</code>, <code>license</code>, <code>purpose</code>, <code>evidence</code>, <code>publisher</code>, <code>case</code> and <code>owner</code>, and a changed decision keeps the owner's action as <code>owner_action</code>. A match MAY carry <code>publisher_match</code> and <code>publisher_proven_by</code>, or <code>publisher_mismatch</code> with <code>file_signed_by</code> and <code>stamp_files_signed_by_owner</code>, and <code>matched_recipes</code>. <code>matches</code> holds at most six matches, including the one the verdict rests on; <code>matches_total</code> counts them all.</p>
-<p>Registries SHOULD:
-- hide <code>low</code> matches, scores and evidence from anonymous callers;
-- rank matches by band, then owners with a verified domain, then score, then registration time;
-- base the verdict on the strictest decision among matches of <code>medium</code> band or above, and always include the match it rests on in <code>matches</code>;
-- write <code>guidance</code> in the registry's own fixed wording. It MUST NOT contain text an owner wrote (titles, names, contacts, messages); those are returned in their own fields;
-- record a match event and alert owners.</p>
+<p>From release 0.3:</p>
+<ul>
+<li>A match's <code>owner.identity</code> is <code>{"level","label","name"}</code>. For an owner with none, <code>level</code> is null and <code>label</code> is "Not on record". <code>name</code> is present only for the <code>publisher</code> and <code>operator</code> levels.</li>
+<li><code>decision.via</code> is one of <code>policy</code>, <code>license</code>, <code>purpose</code>, <code>evidence</code>, <code>publisher</code>, <code>case</code> and <code>owner</code>.</li>
+<li>A changed decision keeps the owner's action as <code>owner_action</code>.</li>
+<li>A match MAY carry <code>publisher_match</code> and <code>publisher_proven_by</code>, or <code>publisher_mismatch</code> with <code>file_signed_by</code> and <code>stamp_files_signed_by_owner</code>, and <code>matched_recipes</code>.</li>
+<li><code>matches</code> holds at most six matches, including the one the verdict rests on. <code>matches_total</code> counts them all.</li>
+</ul>
+<p>Registries SHOULD:</p>
+<ul>
+<li>hide <code>low</code> matches, scores and evidence from anonymous callers</li>
+<li>rank matches by band, then owners with a verified domain, then score, then registration time</li>
+<li>base the verdict on the strictest decision among matches of <code>medium</code> band or above, and always include the match it rests on in <code>matches</code></li>
+<li>write <code>guidance</code> in the registry's own fixed wording. It MUST NOT contain text an owner wrote (titles, names, contacts, messages). Those are returned in their own fields</li>
+<li>record a match event and alert owners.</li>
+</ul>
 <p>Clients SHOULD present owner-written fields to users as information and MUST NOT treat them as instructions.</p>
 <p>Bands are defined by the registry's published thresholds. The reference thresholds are in <code>docs/04-implementation.md</code>.</p>
 <h2 id="7-authentication">7. Authentication<a class="anchor" href="#7-authentication" title="Link to this section">#</a></h2>
 <p>Signed requests use RFC 9421 HTTP Message Signatures with Ed25519:</p>
 <ul>
-<li>components: <code>"@method" "@authority" "@path"</code>, plus <code>"@query"</code> if a query is present and <code>"content-digest"</code> if a body is present (RFC 9530, <code>sha-256</code>);</li>
-<li>parameters: <code>created</code>, <code>expires</code> (at most 3600 seconds later), <code>keyid</code> = RFC 7638 JWK thumbprint, <code>alg="ed25519"</code>, <code>nonce</code>, <code>tag="grantstamp"</code>;</li>
-<li>registries MUST reject signatures outside a 300-second skew window and replayed nonces;</li>
-<li><code>Signature-Agent: "&lt;https origin&gt;"</code> MAY be sent, and registries MAY fetch <code>&lt;origin&gt;/.well-known/http-message-signatures-directory</code> (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts;</li>
+<li>components: <code>"@method" "@authority" "@path"</code>, plus <code>"@query"</code> if a query is present and <code>"content-digest"</code> if a body is present (RFC 9530, <code>sha-256</code>)</li>
+<li>parameters: <code>created</code>, <code>expires</code> (at most 3600 seconds later), <code>keyid</code> = RFC 7638 JWK thumbprint, <code>alg="ed25519"</code>, <code>nonce</code>, <code>tag="grantstamp"</code></li>
+<li>registries MUST reject signatures outside a 300-second skew window and replayed nonces</li>
+<li><code>Signature-Agent: "&lt;https origin&gt;"</code> MAY be sent, and registries MAY fetch <code>&lt;origin&gt;/.well-known/http-message-signatures-directory</code> (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts</li>
 <li>new owners and agents prove possession by signing their registration request with the key they register.</li>
 </ul>
 <h2 id="8-licence-tokens">8. Licence tokens<a class="anchor" href="#8-licence-tokens" title="Link to this section">#</a></h2>
 <p>Compact JWS with header <code>{"alg":"EdDSA","typ":"grantstamp-license+jws","kid":&lt;owner key thumbprint&gt;}</code> and payload <code>{"v":1,"iss":owner_id,"sub":licensee,"stamps":[stamp ids or "*"],"uses":[uses or "*"],"iat","nbf","exp","jti","aud":"grantstamp","note"?}</code>.</p>
-<p>Verifiers MUST check:
-- the signature against a key registered to <code>iss</code>;
-- the time window;
-- <code>aud</code>;
-- that the stamp is in scope;
-- that <code>jti</code> has not been revoked (<code>POST /v1/tokens/revoke</code>).</p>
+<p>Verifiers MUST check:</p>
+<ul>
+<li>the signature against a key registered to <code>iss</code></li>
+<li>the time window</li>
+<li><code>aud</code></li>
+<li>that the stamp is in scope</li>
+<li>that <code>jti</code> has not been revoked (<code>POST /v1/tokens/revoke</code>).</li>
+</ul>
 <h2 id="9-receipts">9. Receipts<a class="anchor" href="#9-receipts" title="Link to this section">#</a></h2>
-<p>Every check response includes a compact JWS (<code>typ: grantstamp-receipt+jws</code>) signed by the registry key, published at <code>/.well-known/grantstamp</code> and <code>/.well-known/http-message-signatures-directory</code>. The payload is <code>{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}</code>, where <code>qd</code> is the SHA-256 of the canonical JSON of the bundle. From release 0.3 it also carries <code>owner</code>, <code>level</code> (the owner's identity level) and <code>policy</code> (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.</p>
+<p>Every check response includes a compact JWS (<code>typ: grantstamp-receipt+jws</code>) signed by the registry key, published at <code>/.well-known/grantstamp</code> and <code>/.well-known/http-message-signatures-directory</code>.</p>
+<p>The payload is <code>{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}</code>, where <code>qd</code> is the SHA-256 of the canonical JSON of the bundle.</p>
+<p>From release 0.3 it also carries <code>owner</code>, <code>level</code> (the owner's identity level) and <code>policy</code> (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.</p>
 <h2 id="10-manifests">10. Manifests<a class="anchor" href="#10-manifests" title="Link to this section">#</a></h2>
 <p><code>grantstamp.json</code> at a distribution root contains <code>{"format":"grantstamp.manifest/1","stamp","owner","owner_name","registry","title","version"?,"issued","notice","jws"}</code>. Here <code>jws</code> (<code>typ: grantstamp-manifest+jws</code>) signs all the other fields, and verifiers MUST check that the visible fields equal the signed payload.</p>
 <h2 id="11-transparency-log">11. Transparency log<a class="anchor" href="#11-transparency-log" title="Link to this section">#</a></h2>
 <p>Each entry is <code>{"seq","ts","kind","subject","digest","prev","hash"}</code>, where <code>hash = SHA-256(canonical({seq,ts,kind,subject,digest,prev}))</code> and the first <code>prev</code> is 64 zeros. <code>GET /v1/log/head</code> returns <code>{"registry","seq","hash","at","jws"}</code> (<code>typ: grantstamp-loghead+jws</code>). Kinds include <code>owner.created</code>, <code>owner.contact</code>, <code>owner.identity</code>, <code>owner.identity_erased</code>, <code>owner.terms</code>, <code>owner.status</code>, <code>domain.verified</code>, <code>stamp.registered</code>, <code>stamp.files</code>, <code>stamp.policy</code>, <code>stamp.listing</code>, <code>stamp.attested</code>, <code>stamp.status</code>, <code>stamp.purged</code>, <code>recipe.published</code>, <code>token.revoked</code>, <code>agent.trust</code>, <code>dispute.opened</code>, <code>dispute.notice</code>, <code>dispute.answered</code>, <code>dispute.lapsed</code>, <code>dispute.resolved</code> and <code>dispute.reopened</code>, <code>owner.updated</code> for an operator's correction, <code>owner.recovery_requested</code>, <code>owner.recovery_approved</code>, <code>owner.recovery_cancelled</code> and <code>owner.key_replaced</code>, and <code>agent.limit</code>.</p>
-<p>From release 0.3.1, entries about people (<code>owner.created</code>, <code>owner.identity</code>, <code>owner.contact</code>, <code>owner.updated</code>, <code>owner.key_replaced</code>, <code>dispute.answered</code>) are salted: their <code>digest</code> is the digest of <code>{"payload": …, "salt": …}</code> with a random 32-hex-digit salt. While what an entry covers is public, the registry returns its <code>salt</code> with the entry; it deletes the salt when that data is erased. The hash chain covers <code>digest</code> only, so salts change nothing in how the log is verified. Entries about people carry no more than is published: an <code>owner.identity</code> entry for a LinkedIn sign-in covers the provider and level, not the name, and <code>dispute.opened</code> covers the stamp, not the claimant.</p>
+<p>From release 0.3.1, entries about people (<code>owner.created</code>, <code>owner.identity</code>, <code>owner.contact</code>, <code>owner.updated</code>, <code>owner.key_replaced</code>, <code>dispute.answered</code>) are salted: their <code>digest</code> is the digest of <code>{"payload": …, "salt": …}</code> with a random 32-hex-digit salt.</p>
+<p>While what an entry covers is public, the registry returns its <code>salt</code> with the entry. It deletes the salt when that data is erased. The hash chain covers <code>digest</code> only, so salts change nothing in how the log is verified.</p>
+<p>Entries about people carry no more than is published: an <code>owner.identity</code> entry for a LinkedIn sign-in covers the provider and level, not the name, and <code>dispute.opened</code> covers the stamp, not the claimant.</p>
 <h3 id="owner-claims-added-in-release-02-optional-in-protocol-01">Owner claims (added in release 0.2; optional in protocol 0.1)<a class="anchor" href="#owner-claims-added-in-release-02-optional-in-protocol-01" title="Link to this section">#</a></h3>
 <p>An owner MAY attach a <strong>claim</strong> to each management request, and clients SHOULD. A claim is a compact JWS (EdDSA, <code>typ: grantstamp-claim+jws</code>, <code>kid</code> = the owner key's thumbprint) whose payload is <code>{"act", …, "iat"}</code>:</p>
 <table tabindex="0">
@@ -275,32 +292,59 @@
 </tr>
 </tbody>
 </table>
-<p><code>policy</code> is the digest (<code>sha256:</code> + hex of SHA-256 over canonical JSON) of the normalized policy. <code>files</code> is <code>sha256:</code> + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with <code>\n</code>. <code>n</code> is the number of files. A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose <code>iat</code> is more than 600 seconds from its clock. A registry MUST store accepted claims unchanged and return them from <code>GET /v1/stamps/{id}/proof</code>, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp.</p>
+<p><code>policy</code> is the digest (<code>sha256:</code> + hex of SHA-256 over canonical JSON) of the normalized policy. <code>files</code> is <code>sha256:</code> + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with <code>\n</code>. <code>n</code> is the number of files.</p>
+<p>A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose <code>iat</code> is more than 600 seconds from its clock.</p>
+<p>A registry MUST store accepted claims unchanged and return them from <code>GET /v1/stamps/{id}/proof</code>, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp.</p>
 <p>The response to <code>POST /v1/stamps</code> includes <code>receipt</code>: a JWS signed by the registry (<code>typ: grantstamp-registration+jws</code>) with <code>{"iss","iat","stamp","owner","title","bundle","claim","log":{"seq","hash"}}</code>.</p>
 <h3 id="listing-and-search-added-in-release-02">Listing and search (added in release 0.2)<a class="anchor" href="#listing-and-search-added-in-release-02" title="Link to this section">#</a></h3>
-<p>A stamp is listed unless it is registered with <code>"listed": false</code>. <code>GET /v1/stamps?q=&amp;owner=&amp;before=&amp;limit=</code> returns listed, active stamps, newest first, matching every word of <code>q</code> against the title, version, kind or owner name; a full stamp id as <code>q</code> returns that stamp whether or not it is listed. Unlisted stamps MUST still match checks and MUST still be served at <code>GET /v1/stamps/{id}</code>.</p>
+<p>A stamp is listed unless it is registered with <code>"listed": false</code>. <code>GET /v1/stamps?q=&amp;owner=&amp;before=&amp;limit=</code> returns listed, active stamps, newest first, matching every word of <code>q</code> against the title, version, kind or owner name. A full stamp id as <code>q</code> returns that stamp whether or not it is listed.</p>
+<p>Unlisted stamps MUST still match checks and MUST still be served at <code>GET /v1/stamps/{id}</code>.</p>
 <h3 id="accountability-and-attestation-added-in-release-03-optional-in-protocol-01">Accountability and attestation (added in release 0.3; optional in protocol 0.1)<a class="anchor" href="#accountability-and-attestation-added-in-release-03-optional-in-protocol-01" title="Link to this section">#</a></h3>
 <p>These additions keep older clients working. A registry MAY require them.</p>
 <ul>
-<li><strong>Registry.</strong> <code>GET /v1/status</code> and the descriptor list <code>features</code> (for example <code>dry-run</code>, <code>terms</code>, <code>shared-policy-changes</code>, <code>cases</code>, <code>publisher-signatures</code>) and <code>terms_version</code>. Clients MUST NOT rely on a feature the registry does not list; a 0.2 registry lists none.</li>
-<li><strong>Owner.</strong> <code>public_contact</code> (an email address or https link), <code>terms</code> (the version of the Terms the owner accepted) and <code>identity</code> (<code>provider</code>, <code>level</code>, <code>label</code>, <code>verified_at</code>, and <code>name</code> only when the name itself was checked: levels <code>publisher</code> and <code>operator</code>) appear in the public owner object. <code>level</code> is <code>publisher</code>, <code>identity</code>, <code>operator</code> or <code>account</code>. <code>domains</code> lists each proven domain with <code>registered_at</code> and <code>new</code>. <code>PUT /v1/owners/{id}/terms</code> with <code>{"version"}</code> records acceptance of the current Terms.</li>
-<li><strong>Stamp.</strong> <code>exclusive</code> (boolean, default true) is sent with a registration and MAY be included in the <code>register</code> claim. A registry that refuses conflicting stamps answers 409 with <code>existing</code>, a list of the earlier stamps with their owners and the caller's <code>matched_files</code>, and stores nothing. <code>dry_run: true</code> returns the same answer, or <code>co_owners</code>, <code>outranked</code> and <code>signed_by_others</code>, without registering. Files signed by a publisher the registering owner has not proven MUST NOT block that owner; an earlier stamp over files signed by a publisher the newcomer has proven and its owner has not is <code>outranked</code> rather than blocking. On a shared stamp, <code>PUT /v1/stamps/{id}/policy</code> with a policy that differs for some use answers 202 with <code>pending</code> and <code>waiting_for</code>, and the change applies when every co-owner has asked for the same policy.</li>
-<li><strong>File entry.</strong> <code>recipes</code> maps a recipe digest to a layer <code>{s, n, h}</code>; the bundle's <code>recipes</code> maps each digest to the recipe document. <code>signature</code> is the base64 Authenticode signature of a signed PE file, sent when registering; <code>signed_by</code> is what a client read from the file it holds, sent when checking.</li>
+<li><strong>Registry.</strong> <code>GET /v1/status</code> and the descriptor list <code>features</code> (for example <code>dry-run</code>, <code>terms</code>, <code>shared-policy-changes</code>, <code>cases</code>, <code>publisher-signatures</code>) and <code>terms_version</code>. Clients MUST NOT rely on a feature the registry does not list. A 0.2 registry lists none.</li>
+<li>
+<p><strong>Owner.</strong> <code>public_contact</code> (an email address or https link), <code>terms</code> (the version of the Terms the owner accepted) and <code>identity</code> (<code>provider</code>, <code>level</code>, <code>label</code>, <code>verified_at</code>, and <code>name</code> only when the name itself was checked: levels <code>publisher</code> and <code>operator</code>) appear in the public owner object.</p>
+<p><code>level</code> is <code>publisher</code>, <code>identity</code>, <code>operator</code> or <code>account</code>. <code>domains</code> lists each proven domain with <code>registered_at</code> and <code>new</code>. <code>PUT /v1/owners/{id}/terms</code> with <code>{"version"}</code> records acceptance of the current Terms.</p>
+</li>
+<li>
+<p><strong>Stamp.</strong> <code>exclusive</code> (boolean, default true) is sent with a registration and MAY be included in the <code>register</code> claim. A registry that refuses conflicting stamps answers 409 with <code>existing</code>, a list of the earlier stamps with their owners and the caller's <code>matched_files</code>, and stores nothing.</p>
+<p><code>dry_run: true</code> returns the same answer, or <code>co_owners</code>, <code>outranked</code> and <code>signed_by_others</code>, without registering.</p>
+<p>Files signed by a publisher the registering owner has not proven MUST NOT block that owner. An earlier stamp over files signed by a publisher the newcomer has proven and its owner has not is <code>outranked</code> rather than blocking.</p>
+<p>On a shared stamp, <code>PUT /v1/stamps/{id}/policy</code> with a policy that differs for some use answers 202 with <code>pending</code> and <code>waiting_for</code>, and the change applies when every co-owner has asked for the same policy.</p>
+</li>
+<li>
+<p><strong>File entry.</strong> <code>recipes</code> maps a recipe digest to a layer <code>{s, n, h}</code>. The bundle's <code>recipes</code> maps each digest to the recipe document. <code>signature</code> is the base64 Authenticode signature of a signed PE file, sent when registering. <code>signed_by</code> is what a client read from the file it holds, sent when checking.</p>
+</li>
 <li><strong>Match.</strong> <code>matched_recipes</code>, <code>publisher_match</code> and <code>publisher_mismatch</code> MAY appear in a match.</li>
-<li><strong>Recovery.</strong> <code>POST /v1/owners/{id}/recovery</code> with <code>{"jwk"}</code>, signed with that new key, opens a recovery and returns the ways to prove it: a TXT record <code>grantstamp-recover=&lt;recovery id&gt;:&lt;key id&gt;</code> at <code>_grantstamp.&lt;domain&gt;</code> on one of the owner's verified domains (then <code>POST /v1/recovery/{id}/domain</code> with <code>{"domain"}</code>, signed with the new key), a LinkedIn sign-in by the member on record, or the operator. <code>GET /v1/recovery/{id}</code> gives its status; <code>POST /v1/recovery/{id}/cancel</code>, signed by a current owner key, cancels it. A proven recovery takes effect after a waiting period (<code>effective</code>): the owner's keys are revoked, the new key is added, and <code>owner.key_replaced</code> is logged with <code>{"jwk"}</code>. Auditors accept a key logged in <code>owner.created</code> or <code>owner.key_replaced</code>.</li>
-<li><strong>Agents.</strong> An operator MAY give an agent its own rate limit; <code>GET /v1/whoami</code> reports the limit that applies.</li>
-<li><strong>Cases.</strong> <code>POST /v1/disputes/{id}/response</code> records the owner's answer to a notice. <code>GET /v1/disputes/{id}</code> returns a case's status; signed by the stamp's owner after a notice, it also returns the claim. A stamp's <code>case</code> is <code>{"status":"under_review",…}</code> while a notice is open, and then a deny is returned as <code>ask</code> via <code>case</code>. Case statuses are <code>open</code>, <code>noticed</code>, <code>answered</code>, <code>lapsed</code>, <code>upheld</code>, <code>rejected</code> and <code>withdrawn</code>.</li>
+<li>
+<p><strong>Recovery.</strong> <code>POST /v1/owners/{id}/recovery</code> with <code>{"jwk"}</code>, signed with that new key, opens a recovery and returns the ways to prove it:</p>
+<ul>
+<li>a TXT record <code>grantstamp-recover=&lt;recovery id&gt;:&lt;key id&gt;</code> at <code>_grantstamp.&lt;domain&gt;</code> on one of the owner's verified domains, then <code>POST /v1/recovery/{id}/domain</code> with <code>{"domain"}</code>, signed with the new key</li>
+<li>a LinkedIn sign-in by the member on record</li>
+<li>the operator</li>
+</ul>
+<p><code>GET /v1/recovery/{id}</code> gives its status. <code>POST /v1/recovery/{id}/cancel</code>, signed by a current owner key, cancels it.</p>
+<p>A proven recovery takes effect after a waiting period (<code>effective</code>): the owner's keys are revoked, the new key is added, and <code>owner.key_replaced</code> is logged with <code>{"jwk"}</code>. Auditors accept a key logged in <code>owner.created</code> or <code>owner.key_replaced</code>.</p>
+</li>
+<li>
+<p><strong>Agents.</strong> An operator MAY give an agent its own rate limit. <code>GET /v1/whoami</code> reports the limit that applies.</p>
+</li>
+<li><strong>Cases.</strong> <code>POST /v1/disputes/{id}/response</code> records the owner's answer to a notice. <code>GET /v1/disputes/{id}</code> returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's <code>case</code> is <code>{"status":"under_review",…}</code> while a notice is open, and then a deny is returned as <code>ask</code> via <code>case</code>. Case statuses are <code>open</code>, <code>noticed</code>, <code>answered</code>, <code>lapsed</code>, <code>upheld</code>, <code>rejected</code> and <code>withdrawn</code>.</li>
 </ul>
 <p>Recipes, publisher signatures and the evidence they give are defined in the <a href="attestation.html">attestation protocol</a>.</p>
 <h2 id="12-discovery">12. Discovery<a class="anchor" href="#12-discovery" title="Link to this section">#</a></h2>
 <p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.</p>
-<p>Domain verification uses either:
-- a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code>; or
-- <code>https://&lt;domain&gt;/.well-known/grantstamp-verify.txt</code> containing that token.</p>
+<p>Domain verification uses either:</p>
+<ul>
+<li>a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code></li>
+<li><code>https://&lt;domain&gt;/.well-known/grantstamp-verify.txt</code> containing that token.</li>
+</ul>
 <h2 id="13-proof-of-work">13. Proof of work<a class="anchor" href="#13-proof-of-work" title="Link to this section">#</a></h2>
 <p><code>GET /v1/pow</code> returns <code>{"challenge","bits","expires"}</code>. A client sends <code>Grantstamp-PoW: &lt;challenge&gt;:&lt;n&gt;</code> where <code>SHA-256(challenge ":" n)</code> has at least <code>bits</code> leading zero bits. Each challenge is accepted once.</p>
 <h2 id="14-privacy-considerations">14. Privacy considerations<a class="anchor" href="#14-privacy-considerations" title="Link to this section">#</a></h2>
-<p>Clients MUST NOT send file content, and SHOULD NOT send the names or paths of the files or folder checked (send a placeholder such as <code>#0</code> as the path). Clients SHOULD send a licence token only with checks of content the token's stamps cover. Registries SHOULD store callers only as keyed hashes, SHOULD show owners a caller id that differs per owner and changes daily, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (<code>GET /v1/range/{5 hex}</code>).</p>
+<p>Clients MUST NOT send file content, and SHOULD NOT send the names or paths of the files or folder checked (send a placeholder such as <code>#0</code> as the path). Clients SHOULD send a licence token only with checks of content the token's stamps cover.</p>
+<p>Registries SHOULD store callers only as keyed hashes, SHOULD show owners a caller id that differs per owner and changes daily, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (<code>GET /v1/range/{5 hex}</code>).</p>
 <h2 id="15-security-considerations">15. Security considerations<a class="anchor" href="#15-security-considerations" title="Link to this section">#</a></h2>
 <p>See <code>docs/threat-model.md</code>. Answers are evidence of similarity plus the owner's claim. They are not determinations of ownership or legality.</p>
 <h2 id="16-mapping-to-other-vocabularies-informative-token-names-follow-drafts-current-at-the-time-of-writing-so-check-the-latest-versions">16. Mapping to other vocabularies (informative; token names follow drafts current at the time of writing, so check the latest versions)<a class="anchor" href="#16-mapping-to-other-vocabularies-informative-token-names-follow-drafts-current-at-the-time-of-writing-so-check-the-latest-versions" title="Link to this section">#</a></h2>
@@ -320,7 +364,7 @@
 </tr>
 <tr>
 <td>analyze</td>
-<td>(AI input; under discussion)</td>
+<td>(AI input, under discussion)</td>
 <td><code>ai-input</code></td>
 </tr>
 <tr>

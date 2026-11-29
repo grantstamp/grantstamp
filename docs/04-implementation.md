@@ -29,12 +29,14 @@ spec/               grantstamp-protocol-v0.1.md
 All feature hashes are `first 8 bytes of SHA-256(domain || 0x00 || data)`, read as a big-endian unsigned 64-bit integer. The domains are protocol constants: `dm/chunk/v1`, `dm/str/v1` and `dm/win/v1`.
 
 **Content-defined chunking** (`cdc.py`):
+
 - Polynomial rolling hash over a 32-byte window: `h_i = Σ_{j<32} T[b_{i-j}] · P^j mod 2^32`. Here `T[i]` is the first 4 bytes of `SHA-256("dm/buz/v1" || i)` and `P = 0x9E3779B1`.
 - A boundary falls where the top 12 bits of `h` are zero. Chunks are 2 KiB to 64 KiB, about 6 KiB on average.
 - It is computed with numpy prefix sums: `h_i = (S_i − S_{i−32}) · P^i`, where `S` is the cumulative sum of `T[b_k] · P^{−k}`. Throughput is about 70 MB/s per core.
 - It is tested against a brute-force reference.
 
 **Strings** (`strings.py`):
+
 1. Take ASCII runs of `0x20–0x7E` of at least 6 bytes. Non-text files also contribute UTF-16LE runs.
 2. Inside runs that contain a quote, take every `"..."` literal, split it on backslash escapes, and keep the pieces.
 3. Code files (by extension) contribute literal pieces only.
@@ -43,7 +45,7 @@ All feature hashes are `first 8 bytes of SHA-256(domain || 0x00 || data)`, read 
 
 The browser checker (`site/assets/grantstamp-check.js`) implements exactly the same rules, and `tests/test_js_parity.py` proves it bit for bit.
 
-**Winnowing** (`winnow.py`): tokenise; drop comments; replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.
+**Winnowing** (`winnow.py`): tokenise and drop comments. Replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.
 
 **dHash** (`image.py`, needs Pillow): convert to greyscale, resize to 9×8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.
 
@@ -66,11 +68,12 @@ For each (query file, registered file) pair, a layer's containment is `max(hits 
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance ≤ 4 | ≤ 10 | none |
-| exact | same SHA-256 gives **exact**; a SHA-256 registered by two or more owners counts only as low |
+| exact | same SHA-256 gives **exact**. A SHA-256 registered by two or more owners counts only as low. |
 
 Per stamp:
-- the band is the best pair;
-- three or more query files at medium upgrade the stamp to **high**;
+
+- the band is the best pair
+- three or more query files at medium upgrade the stamp to **high**
 - a marker or signed manifest naming the stamp makes it **medium**, or **high** if any other evidence agrees.
 
 Results are ordered by band, then owners with a verified domain, then score, then earliest registration. The verdict is the strictest decision among matches of medium band or above.
@@ -81,12 +84,12 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 
 - **Keys**: Ed25519 via `cryptography`. The key id is the RFC 7638 JWK thumbprint (test vector from RFC 8037 included).
 - **Requests**: RFC 9421 HTTP Message Signatures covering `@method @authority @path [@query] [content-digest]`, with `created`, `expires`, `keyid`, `alg="ed25519"`, `nonce` and `tag="grantstamp"`. The body is bound by RFC 9530 `Content-Digest`. The registry enforces a 5-minute skew window and a nonce replay cache. `Signature-Agent` triggers Web Bot Auth key-directory discovery.
-- **Tokens, manifests, receipts, log heads**: compact JWS (EdDSA) over canonical JSON (sorted keys, no floats; JCS-equivalent for these types).
+- **Tokens, manifests, receipts, log heads**: compact JWS (EdDSA) over canonical JSON (sorted keys, no floats, JCS-equivalent for these types).
 - **Transparency log**: `hash = SHA-256(canonical({seq, ts, kind, subject, digest, prev}))`, chained from 64 zeros, with a signed head at `/v1/log/head`. `grantstamp log verify` checks the whole chain, and `grantstamp audit` also compares it with the public witness.
 - **Owner claims** (`claims.py`): the client signs a compact JWS (`typ: grantstamp-claim+jws`) for every registration, upload, policy change, listing change and withdrawal. The registry checks it against the request, stores it and serves it at `/v1/stamps/{id}/proof`. The registry cannot produce a valid claim, so it cannot create or alter a stamp on its own. See [Verify a stamp yourself](verification.md).
 - **Registration receipts**: the response to `POST /v1/stamps` includes a JWS (`typ: grantstamp-registration+jws`) signed by the registry, naming the stamp, the bundle digest, the claim's hash and the log entry.
 - **Caller address**: rate limits for anonymous callers use the address from the header named by `GRANTSTAMP_IP_HEADER`, or else the `GRANTSTAMP_PROXY_HOPS`-th entry from the right of `X-Forwarded-For`. The left-hand entries are whatever the caller sent and are never trusted. On Render the header defaults to `CF-Connecting-IP`.
-- **Fair use**: each owner has a ceiling on stamps and on stored fingerprint features; owners without a verified domain share one pool; and the registry as a whole has a ceiling sized to its database (`GRANTSTAMP_QUOTA_*`; 0 turns a ceiling off). Anonymous callers are counted per IPv4 address or per IPv6 /64.
+- **Fair use**: each owner has a ceiling on stamps and on stored fingerprint features. Owners without a verified domain share one pool. The registry as a whole has a ceiling sized to its database. The settings are `GRANTSTAMP_QUOTA_*`, and 0 turns a ceiling off. Anonymous callers are counted per IPv4 address or per IPv6 /64.
 - **Proof of work**: `GET /v1/pow` returns an HMAC-signed challenge. The client finds `n` such that `SHA-256(challenge:n)` has at least `bits` leading zero bits (20 by default, about a second) and sends `Grantstamp-PoW: challenge:n` for extra anonymous quota, usable once.
 
 ## HTTP API
@@ -103,12 +106,12 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/owners/{id}/domains/{domain}/verify` | owner | checks DNS TXT `_grantstamp.<domain>` or `https://<domain>/.well-known/grantstamp-verify.txt` |
 | `PUT /v1/owners/{id}/webhook` | owner | `{url, format: json\|slack\|discord}` |
 | `GET /v1/alerts?since=` | owner | alerts and per-stamp event summary |
-| `POST /v1/stamps` | owner | `{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}` → stamp, co_owners, marker, notice, receipt; 409 with the earlier stamps if the registration conflicts |
-| `POST /v1/stamps/{id}/files` | owner | append more files (the CLI splits large builds); `{files, claim?}` |
-| `PUT /v1/stamps/{id}/policy` | owner | replace the policy; `{policy, claim?}` |
-| `PUT /v1/stamps/{id}/listing` | owner | show the stamp in search or keep it out; `{listed, claim?}` |
-| `POST /v1/stamps/{id}/withdraw` | owner | withdraw a stamp and delete its fingerprints; `{claim?}` |
-| `POST /v1/stamps/{id}/attest` | owner | add an owner claim to a stamp registered without one; `{claim}` |
+| `POST /v1/stamps` | owner | `{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}` → stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts |
+| `POST /v1/stamps/{id}/files` | owner | append more files (the CLI splits large builds)<br>`{files, claim?}` |
+| `PUT /v1/stamps/{id}/policy` | owner | replace the policy<br>`{policy, claim?}` |
+| `PUT /v1/stamps/{id}/listing` | owner | show the stamp in search or keep it out<br>`{listed, claim?}` |
+| `POST /v1/stamps/{id}/withdraw` | owner | withdraw a stamp and delete its fingerprints<br>`{claim?}` |
+| `POST /v1/stamps/{id}/attest` | owner | add an owner claim to a stamp registered without one<br>`{claim}` |
 | `GET /v1/stamps?q=&owner=&before=&limit=` | optional | search listed stamps by title, version, kind or owner name |
 | `GET /v1/stamps/{id}` · `GET /s/{id}` | none | public stamp as JSON or HTML |
 | `GET /v1/stamps/{id}/proof` | none | owner claims, owner keys and DNS records, and the stamp's log entries |
@@ -117,16 +120,16 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/tokens/verify` · `POST /v1/tokens/revoke` | none · owner | licence tokens |
 | `POST /v1/agents` | signed by the new key | register an agent key |
 | `POST /v1/disputes` · `GET /v1/disputes/{id}` · `GET /v1/disputes/new?stamp=` | none | cases against a stamp (form included) |
-| `POST /v1/disputes/{id}/response` | owner | answer a notice the registry issued; `{statement, evidence?}` |
+| `POST /v1/disputes/{id}/response` | owner | answer a notice the registry issued<br>`{statement, evidence?}` |
 | `PUT /v1/owners/{id}/contact` | owner | set the public contact shown on stamps |
-| `POST /v1/owners/{id}/identity/linkedin` | owner | start the one-time LinkedIn sign-in; returns a link |
-| `POST /v1/owners/{id}/identity/publisher` · `…/publisher/verify` | owner | get a challenge; send it back signed with a code-signing certificate |
+| `POST /v1/owners/{id}/identity/linkedin` | owner | start the one-time LinkedIn sign-in<br>returns a link |
+| `POST /v1/owners/{id}/identity/publisher` · `…/publisher/verify` | owner | get a challenge<br>send it back signed with a code-signing certificate |
 | `GET /v1/recipes` · `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log` · `GET /v1/log/head` | none | transparency log |
 | `GET /v1/pow` · `GET /v1/stats` · `GET /healthz` | none | utilities |
 | `GET /v1/status` | none | version, build commit, database health and size, log head (cached for 10 seconds) |
 | `GET /v1/whoami` | optional | the caller's class and rate limit, as the registry sees it |
-| `GET /v1/docs` | none | OpenAPI UI (it was at `/docs` in 0.1; `/docs/` now serves this documentation) |
+| `GET /v1/docs` | none | OpenAPI UI (it was at `/docs` in 0.1, and `/docs/` now serves this documentation) |
 
 The check response looks like this:
 
@@ -151,13 +154,13 @@ The check response looks like this:
 | `grantstamp owner create --name … [--url --contact --public-contact]` | create the owner and save the id in `~/.grantstamp/config.json` |
 | `grantstamp owner domain <domain>` / `verify <domain>` | domain challenge, then verification |
 | `grantstamp owner webhook <url> --format slack` | alerts to Slack, Discord or JSON |
-| `grantstamp register <path> --title … [--preset --policy --contact --manifest --exclude --unlisted]` | fingerprint locally, sign a claim and register a stamp; saves the receipt |
+| `grantstamp register <path> --title … [--preset --policy --contact --manifest --exclude --unlisted]` | fingerprint locally, sign a claim and register a stamp<br>saves the receipt |
 | `grantstamp policy <stamp> --preset …` · `withdraw <stamp>` | manage stamps |
 | `grantstamp list <stamp>` · `unlist <stamp>` | show a stamp in search or keep it out |
 | `grantstamp search <words> [--owner]` | search listed stamps |
 | `grantstamp qr <stamp> [--out file.png]` | save the QR code for a stamp's page |
 | `grantstamp attest <stamp>` | sign a stamp that was registered with 0.1 |
-| `grantstamp audit [<stamp> …] [--witness --no-dns --json]` | verify the log, the public witness and stamps; exits 1 on any problem |
+| `grantstamp audit [<stamp> …] [--witness --no-dns --json]` | verify the log, the public witness and stamps<br>exits 1 on any problem |
 | `grantstamp alerts [--hours 24]` | matches, probing, co-owners, notices |
 | `grantstamp owner contact <email or link>` · `owner sign-in` · `owner publisher` · `owner terms --accept` | put yourself on record |
 | `grantstamp case <case>` · `grantstamp respond <case> --statement … --evidence …` | read and answer a notice |
@@ -165,7 +168,7 @@ The check response looks like this:
 | `grantstamp respond <case> --statement …` | answer a notice from the registry |
 | `grantstamp token issue --stamp … --to … --uses port,modify [--days]` · `verify` · `revoke` | licence tokens |
 | `grantstamp marker <stamp> --lang cpp` · `manifest <stamp> --dir build/` | embedded notice and signed sidecar |
-| `grantstamp check <path> --use port [--purpose --token --exit-code]` | check before working; exits 2 on deny and 3 on ask |
+| `grantstamp check <path> --use port [--purpose --token --exit-code]` | check before working<br>exits 2 on deny and 3 on ask |
 | `grantstamp fingerprint <path> [--out bundle.json]` | local fingerprint, no network |
 | `grantstamp agent register --name … [--url]` | sign agent requests from now on |
 | `grantstamp log verify` · `show <id>` · `dispute <stamp> …` | auditing and public actions |
@@ -185,7 +188,7 @@ Environment variables: `GRANTSTAMP_REGISTRY`, `GRANTSTAMP_HOME`, `GRANTSTAMP_DB`
 
 The hook reads the PreToolUse JSON on stdin and watches Read, Edit, MultiEdit, Write and Bash calls. Bash commands are scanned for file arguments. A file is watched if it has a binary, game-archive or model extension, or if it is binary, and it is at least 512 bytes.
 
-It infers the use: Read means analyze; Edit or Write means modify; a Bash command with objdump, r2, ghidra and similar tools means decompile, and with recompilers or wine means port.
+It infers the use. Read means analyze. Edit or Write means modify. A Bash command with objdump, r2, ghidra and similar tools means decompile. With recompilers or wine it means port.
 
 It prints `permissionDecision: deny|ask` with the owner's guidance and stays silent otherwise. Results are cached per file hash for an hour. If the registry is unreachable the hook fails open, unless `GRANTSTAMP_HOOK_FAIL_CLOSED=1` is set.
 
@@ -198,7 +201,8 @@ python bench/run_bench.py                # detection + cross-match + throughput 
 python bench/load_bench.py --db postgresql://…   # speed and storage with 3,000 files → bench/LOAD.md
 ```
 
-Benchmark summary (prototype scale; see [bench/RESULTS.md](../bench/RESULTS.md)):
+Benchmark summary, at prototype scale (see [bench/RESULTS.md](../bench/RESULTS.md)):
+
 - **Detection.** Recompiled toy-game variants all matched high, and the exact copy matched exact. The variants covered gcc and clang at -O0, -O2, -O3, -Os and -O3 with LTO, plus stripped, 50 bytes flipped and half the strings rewritten. The ported folder matched exact (copied assets) and synthetic decompiler output matched high.
 - **Cross-matches.** 400 Linux executables were checked against 60 others registered under 60 owners, with 0 medium-or-higher matches across different Debian source packages. All 21 medium or high matches were within the same source package (real shared code).
 - **Speed.** About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 12 ms at the median and 66 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 65 checks a second ([bench/LOAD.md](../bench/LOAD.md)).

@@ -28,7 +28,7 @@
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/owners.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/owners.html">0.3</a></li><li><a href="../0.2/owners.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners" aria-current="page">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners" aria-current="page">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
@@ -44,7 +44,7 @@
 grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfall.example \
     --public-contact legal@starfall.example
 </code></pre>
-<p><code>owner create</code> shows the registry's <a href="terms.html">Terms</a> and asks you to accept them; pass <code>--accept-terms</code> to accept without being asked. You cannot stamp until you have accepted them. Read them later, or accept a new version, with <code>grantstamp owner terms</code>.</p>
+<p><code>owner create</code> shows the registry's <a href="terms.html">Terms</a> and asks you to accept them. Pass <code>--accept-terms</code> to accept without being asked. You cannot stamp until you have accepted them. Read them later, or accept a new version, with <code>grantstamp owner terms</code>.</p>
 <p>The name is yours to choose. Stamps show it as "name chosen by the account", because the registry does not check it.</p>
 <p><code>keygen</code> writes <code>~/.grantstamp/owner.key</code>. That key is how the registry knows you: it signs every stamp and every change. <strong>Back it up somewhere off this machine.</strong> If you lose it, see "Lost your key?" below.</p>
 <p>The public contact is an email address or an https link. It is shown on every stamp you register, so that anyone, including the registry, can reach you. Change it with <code>grantstamp owner contact</code>.</p>
@@ -52,7 +52,8 @@ grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfal
 <p>A registry cannot prove who owns a file. It can make sure every claim has a reachable party behind it who answers for it. You cannot stamp until you are on record.</p>
 <pre><code class="language-bash">grantstamp owner sign-in
 </code></pre>
-<p>The command prints a LinkedIn link. Sign in once, accept the Terms and confirm on the page that the owner account is yours. After that your key is all you need; you never sign in again. Your stamps then say "A LinkedIn sign-in stands behind this account. Identity not checked", because that is what a sign-in establishes. LinkedIn does not verify who you are. Your name from LinkedIn is kept for the registry operator and is not published.</p>
+<p>The command prints a LinkedIn link. Sign in once, accept the Terms and confirm on the page that the owner account is yours. After that your key is all you need. You never sign in again.</p>
+<p>Your stamps then say "A LinkedIn sign-in stands behind this account. Identity not checked", because that is what a sign-in establishes. LinkedIn does not verify who you are. Your name from LinkedIn is kept for the registry operator and is not published.</p>
 <p>Two stronger levels exist:</p>
 <ul>
 <li><strong>Checked by the registry.</strong> If you have no LinkedIn account, or want a stronger label, write to contact@grantstamp.io and say who you are and how to reach you. A person checks and records it, and your stamps show the name they checked.</li>
@@ -79,9 +80,12 @@ grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfal
 <li>The registry stores the fingerprints, your policy and your signed claim, adds an entry to the public log, and returns a receipt.</li>
 </ol>
 <p>The command prints the stamp id and its public page, and saves the registry's receipt in <code>~/.grantstamp/receipts/</code>.</p>
-<p>Add <code>--unlisted</code> to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link. From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. Change it later with <code>grantstamp list &lt;stamp&gt;</code> and <code>grantstamp unlist &lt;stamp&gt;</code>.</p>
+<p>Add <code>--unlisted</code> to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link.</p>
+<p>From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps.</p>
+<p>Change it later with <code>grantstamp list &lt;stamp&gt;</code> and <code>grantstamp unlist &lt;stamp&gt;</code>.</p>
 <h3 id="first-come-first-served">First come, first served<a class="anchor" href="#first-come-first-served" title="Link to this section">#</a></h3>
-<p>The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored, and you are shown their stamps, how to reach them, and which of your files matched. If those files are someone else's, such as a library or runtime you ship, leave them out with <code>--exclude</code> and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.</p>
+<p>The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored, and you are shown their stamps, how to reach them, and which of your files matched.</p>
+<p>If those files are someone else's, such as a library or runtime you ship, leave them out with <code>--exclude</code> and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.</p>
 <p>Several owners can stamp the same content when all of them say so and all use the same policy:</p>
 <pre><code class="language-bash">grantstamp register ./build --title &quot;Joint Game&quot; --shared
 </code></pre>
@@ -89,8 +93,8 @@ grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfal
 <h3 id="signed-executables">Signed executables<a class="anchor" href="#signed-executables" title="Link to this section">#</a></h3>
 <p>If your build contains signed <code>.exe</code> or <code>.dll</code> files, the registry verifies each signature and shows who published the files. When that publisher is one you have proven to be (with <code>grantstamp owner publisher</code>, or the name the operator checked), it supports your claim. When it is someone else:</p>
 <ul>
-<li><code>register</code> tells you before anything is stored;</li>
-<li>the stamp page says "Includes files signed by another publisher";</li>
+<li><code>register</code> tells you before anything is stored</li>
+<li>the stamp page says "Includes files signed by another publisher"</li>
 <li>those files never block other owners, and agents that check them are told to ask the user rather than follow your policy.</li>
 </ul>
 <p>Leave such files out with <code>--exclude</code> unless you have the right to set their policy.</p>
@@ -178,7 +182,14 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 <pre><code class="language-bash">grantstamp owner webhook https://hooks.slack.com/services/… --format slack
 grantstamp alerts
 </code></pre>
-<p>You are alerted when a check matches your stamp at high or exact, when one caller keeps probing near-misses, when another owner registers as a co-owner of your shared content or proposes a new shared policy, and when a case about one of your stamps is opened, noticed, lapses or is decided. Every alert also goes to your webhook: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.</p>
+<p>You are alerted when:</p>
+<ul>
+<li>a check matches your stamp at high or exact</li>
+<li>one caller keeps probing near-misses</li>
+<li>another owner registers as a co-owner of your shared content, or proposes a new shared policy</li>
+<li>a case about one of your stamps is opened, noticed, lapses or is decided</li>
+</ul>
+<p>Every alert also goes to your webhook: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.</p>
 <h2 id="if-someone-opens-a-case">If someone opens a case<a class="anchor" href="#if-someone-opens-a-case" title="Link to this section">#</a></h2>
 <p>A case alone asks nothing of you. If the registry finds that it has merit, it emails you a notice with a date:</p>
 <pre><code class="language-bash">grantstamp case &lt;case&gt;                                   # the claim and the proof offered
@@ -222,7 +233,8 @@ grantstamp respond &lt;case&gt; --statement &quot;…&quot; --evidence https://�
 grantstamp owner recover --domain starfall.example   # after adding the DNS record it prints
 grantstamp owner recover --status
 </code></pre>
-<p>You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator. Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with <code>grantstamp owner recover --cancel &lt;recovery&gt;</code>, so a stranger who asks gains nothing while your key is in your hands.</p>
+<p>You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator.</p>
+<p>Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with <code>grantstamp owner recover --cancel &lt;recovery&gt;</code>, so a stranger who asks gains nothing while your key is in your hands.</p>
 <h2 id="withdrawing">Withdrawing<a class="anchor" href="#withdrawing" title="Link to this section">#</a></h2>
 <pre><code class="language-bash">grantstamp withdraw stamp_…
 </code></pre>

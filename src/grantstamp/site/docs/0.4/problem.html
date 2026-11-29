@@ -28,7 +28,7 @@
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/problem.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/problem.html">0.3</a></li><li><a href="../0.2/problem.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem" aria-current="page">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem" aria-current="page">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
@@ -47,7 +47,7 @@
 <tbody>
 <tr>
 <td>Nov 25</td>
-<td>Surviving forks report menus and world loading at very low frame rates; no verified playable build (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
+<td>Surviving forks report menus and world loading at very low frame rates. No verified playable build (<a href="https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/">XDA</a>)</td>
 </tr>
 <tr>
 <td>Nov 24</td>
@@ -74,16 +74,16 @@
 <p>PC Gamer described AI coding tools turning static-recompilation work that used to take months or years into hours or days (<a href="https://www.pcgamer.com/games/grand-theft-auto/gta-6-recomp-explained/">PC Gamer</a>).</p>
 <p>Three corrections keep the story honest:</p>
 <ol>
-<li><strong>The trigger was a leak of a stolen build.</strong> AI did not break console security; it sped up the engineering after the theft.</li>
+<li><strong>The trigger was a leak of a stolen build.</strong> AI did not break console security. It sped up the engineering after the theft.</li>
 <li><strong>Nobody has shown a playable port, and no revenue loss has been measured.</strong></li>
 <li><strong>The owner did respond</strong>, three days after the repository opened, but only after the work was public and forked thousands of times.</li>
 </ol>
 <h2 id="why-speed-is-the-real-issue">Why speed is the real issue<a class="anchor" href="#why-speed-is-the-real-issue" title="Link to this section">#</a></h2>
-<p>A study of 86 Denuvo-protected Steam games found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). The money is lost in the window before an owner can respond. AI shrinks the attacker's time; nothing has shrunk the owner's.</p>
+<p>A study of 86 Denuvo-protected Steam games found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks (<a href="https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html">Notebookcheck on Volckmann's study</a>). The money is lost in the window before an owner can respond. AI shrinks the attacker's time. Nothing has shrunk the owner's.</p>
 <h2 id="why-todays-ai-safeguards-are-not-enough">Why today's AI safeguards are not enough<a class="anchor" href="#why-todays-ai-safeguards-are-not-enough" title="Link to this section">#</a></h2>
 <p>In late October 2026 Anthropic added a Claude Code rule steering the model away from recreating specific existing games. Developers then reported refusals on their own and on commissioned work (<a href="https://www.tomshardware.com/tech-industry/artificial-intelligence/anthropic-confirms-new-claude-code-limits-to-prevent-game-cloning-users-report-opus-5-5-is-also-actively-blocking-reverse-engineering-tasks">Tom's Hardware</a>). A rule that cannot see the owner has two failures at once:</p>
 <ul>
-<li>it blocks licensees, contractors and the owner's own developers;</li>
+<li>it blocks licensees, contractors and the owner's own developers</li>
 <li>it misses renamed or lightly disguised copies.</li>
 </ul>
 <p>Providers need precise, owner-supplied data: who owns this, what do they allow, and is this user a licensee?</p>

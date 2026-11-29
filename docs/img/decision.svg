@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 318" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask.">
+<style>
+.bg{fill:#fbfaff}.tx{fill:#1c1838;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5c5778;font:400 10px Archivo,system-ui,sans-serif}
+.tx-m{fill:#5c5778;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#5a3ea6;font:700 10.5px Archivo,system-ui,sans-serif}
+.tx-a{fill:#17784f;font:700 10.5px Archivo,system-ui,sans-serif}.tx-n{fill:#fff;font:700 10px Archivo,system-ui,sans-serif}
+.ln-ink{stroke:#1c1838;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.ln-stamp{stroke:#5a3ea6;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-allow{stroke:#17784f;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-deny{stroke:#bf3a3a;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.ln-dash{stroke:#5c5778;fill:none;stroke-width:1.25;stroke-dasharray:4 4}.ln-rule{stroke:#e3def3;fill:none;stroke-width:1}
+.fl-wash{fill:#ebe5fb}.fl-sheet{fill:#fff}.fl-ink{fill:#1c1838}.fl-paper2{fill:#f2effb}.fl-stamp{fill:#5a3ea6}.fl-allow{fill:#17784f}.fl-ask{fill:#93600d}.fl-deny{fill:#bf3a3a}
+@media (prefers-color-scheme:dark){.bg{fill:#1d1739}.tx{fill:#ece9fb}.tx-2,.tx-m{fill:#b4addb}.tx-s{fill:#a48cff}.tx-a{fill:#4fd1a1}.tx-n{fill:#15102e}
+.ln-ink{stroke:#ece9fb}.ln-stamp{stroke:#a48cff}.ln-allow{stroke:#4fd1a1}.ln-dash{stroke:#b4addb}.ln-rule{stroke:#3b336f}
+.fl-wash{fill:#332a6c}.fl-sheet{fill:#2a2257}.fl-ink{fill:#ece9fb}.fl-paper2{fill:#231c48}.fl-stamp{fill:#a48cff}.fl-allow{fill:#4fd1a1}.fl-ask{fill:#f0b95a}.fl-deny{fill:#ff8f8f}.ln-deny{stroke:#ff8f8f}}
+</style>
+<rect class="bg" width="720" height="318" rx="10"/>
+<text class="tx" x="14" y="26">From a match to a decision</text>
+<text class="tx-s" x="14" y="54">How strong the match is</text>
+<text class="tx-s" x="214" y="54">What happens</text>
+<text class="tx-s" x="520" y="54">What the agent is told</text>
+<rect class="fl-wash ln-stamp" x="14" y="66" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="81">exact</text>
+<text class="tx-2" x="26" y="94">the same bytes</text>
+<path class="ln-ink" d="M188 83L208 83M201.0 79.2L208 83L201.0 86.8"/>
+<text class="tx-2" x="214" y="87">The owner&#x27;s policy for this use decides</text>
+<path class="ln-ink" d="M486 83L512 83M505.0 79.2L512 83L505.0 86.8"/>
+<rect class="fl-allow" x="520" y="73" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="87" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="73" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="87" text-anchor="middle">ask</text>
+<rect class="fl-deny" x="605.6" y="73" width="37" height="20" rx="10"/>
+<text class="tx-n" x="624.0" y="87" text-anchor="middle">deny</text>
+<rect class="fl-wash ln-stamp" x="14" y="108" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="123">high</text>
+<text class="tx-2" x="26" y="136">very likely derived</text>
+<path class="ln-ink" d="M188 125L208 125M201.0 121.2L208 125L201.0 128.8"/>
+<text class="tx-2" x="214" y="129">The owner&#x27;s policy for this use decides</text>
+<path class="ln-ink" d="M486 125L512 125M505.0 121.2L512 125L505.0 128.8"/>
+<rect class="fl-allow" x="520" y="115" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="129" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="115" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="129" text-anchor="middle">ask</text>
+<rect class="fl-deny" x="605.6" y="115" width="37" height="20" rx="10"/>
+<text class="tx-n" x="624.0" y="129" text-anchor="middle">deny</text>
+<rect class="fl-sheet ln-ink" x="14" y="150" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="165">medium</text>
+<text class="tx-2" x="26" y="178">substantial overlap</text>
+<path class="ln-ink" d="M188 167L208 167M201.0 163.2L208 167L201.0 170.8"/>
+<text class="tx-2" x="214" y="171">The policy decides, but a deny becomes ask</text>
+<path class="ln-ink" d="M486 167L512 167M505.0 163.2L512 167L505.0 170.8"/>
+<rect class="fl-allow" x="520" y="157" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="171" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="157" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="171" text-anchor="middle">ask</text>
+<rect class="fl-sheet ln-ink" x="14" y="192" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="207">low</text>
+<text class="tx-2" x="26" y="220">weak</text>
+<path class="ln-ink" d="M188 209L208 209M201.0 205.2L208 209L201.0 212.8"/>
+<text class="tx-2" x="214" y="213">Too weak to act on</text>
+<path class="ln-ink" d="M486 209L512 209M505.0 205.2L512 209L505.0 212.8"/>
+<rect class="fl-paper2 ln-rule" x="520" y="199" width="74" height="20" rx="10"/>
+<text class="tx-2" x="557.0" y="213" text-anchor="middle">mention it</text>
+<rect class="fl-sheet ln-ink" x="14" y="234" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="249">none</text>
+<text class="tx-2" x="26" y="262">nothing registered</text>
+<path class="ln-ink" d="M188 251L208 251M201.0 247.2L208 251L201.0 254.8"/>
+<text class="tx-2" x="214" y="255">Nobody has claimed this content</text>
+<path class="ln-ink" d="M486 251L512 251M505.0 247.2L512 251L505.0 254.8"/>
+<rect class="fl-paper2 ln-rule" x="520" y="241" width="62" height="20" rx="10"/>
+<text class="tx-2" x="550.8" y="255" text-anchor="middle">no claim</text>
+<path class="ln-rule" d="M14 280H706"/>
+<text class="tx-2" x="14" y="300">A licence token from the owner allows its holder, whatever the policy says for others.</text>
+<text class="tx-2" x="14" y="315">While the registry reviews a case about the stamp, a deny becomes ask.</text>
+</svg>

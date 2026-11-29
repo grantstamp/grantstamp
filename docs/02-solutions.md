@@ -2,11 +2,11 @@
 
 The original idea has six parts:
 
-- owners publish a fingerprint of their content;
-- LLMs resolve ownership before working on a file;
-- nobody can bypass it;
-- a math puzzle tells LLMs from humans;
-- owners sign in with LinkedIn;
+- owners publish a fingerprint of their content
+- LLMs resolve ownership before working on a file
+- nobody can bypass it
+- a math puzzle tells LLMs from humans
+- owners sign in with LinkedIn
 - pricing is per identity.
 
 Each part was tested against how it would fail. Where it holds, it stays. Where it breaks, it is replaced with something that holds. Everything below is implemented in this repository.
@@ -27,13 +27,14 @@ Each part was tested against how it would fail. Where it holds, it stays. Where 
 | Image dHash | re-encoding, resizing | heavy edits |
 | Embedded marker / signed manifest | anything that keeps strings | deliberate removal |
 
-Evidence is graded into bands: **exact > high > medium > low**. The registry never says "owned"; it says how strong the evidence is. On the benchmark, every recompiled, stripped, patched, ported and decompiled variant scored high or exact ([bench/RESULTS.md](../bench/RESULTS.md)).
+Evidence is graded into bands: **exact > high > medium > low**. The registry never says "owned". It says how strong the evidence is. On the benchmark, every recompiled, stripped, patched, ported and decompiled variant scored high or exact ([bench/RESULTS.md](../bench/RESULTS.md)).
 
 ## 2.2 "No user can bypass it"
 
 **What breaks.** Only cooperating agents check. An open-weight model running offline will never query a registry.
 
 **What holds: make checking the easy default where it matters, and give owners speed.**
+
 - An MCP server, a Claude Code hook, a Python client and an HTTP API, so any mainstream agent can check in a single step.
 - An **AI-readable notice** compiled into the owner's builds. Agents reading the file see a plain-language instruction to check first, and cooperating agents follow it.
 - **Alerts within seconds** when the owner's content appears in a check, including probing patterns. That is the response window the owner lacked.
@@ -44,8 +45,9 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 **What breaks.** A puzzle proves someone spent compute, not that the caller is an LLM. Scripts solve puzzles faster than LLMs do, and humans can run scripts.
 
 **What holds: tiered access by identity, plus the puzzle repurposed as a cost.**
+
 - *Anonymous* callers get coarse answers and low rate limits.
-- *Registered agents* sign every request with Ed25519 (RFC 9421 HTTP Message Signatures; Web Bot Auth compatible) and get higher limits.
+- *Registered agents* sign every request with Ed25519 (RFC 9421 HTTP Message Signatures, compatible with Web Bot Auth) and get higher limits.
 - *Trusted providers*, approved by the operator, see full evidence.
 - **Your puzzle idea survives as proof-of-work quota relief.** An anonymous caller who hits the limit can solve a short hashcash challenge (about a second) for extra quota. Bulk probing becomes expensive while occasional users are not blocked. Challenges are stateless, HMAC-signed and single-use.
 
@@ -54,10 +56,11 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 **What breaks.** A detailed answer turns the registry into an oracle. An attacker edits a file and re-checks until it stops matching.
 
 **What holds:**
-- anonymous callers see bands only (no scores, no per-layer evidence), and low bands are hidden from them;
-- fingerprints are stored server-side and never downloadable;
-- rate limits per caller, with proof-of-work for anonymous relief;
-- **probing alerts**: five near-miss checks against one stamp from one caller within an hour alert the owner;
+
+- anonymous callers see bands only (no scores, no per-layer evidence), and low bands are hidden from them
+- fingerprints are stored server-side and never downloadable
+- rate limits per caller, with proof-of-work for anonymous relief
+- **probing alerts**: five near-miss checks against one stamp from one caller within an hour alert the owner
 - every check that matches is an event the owner can see, with the caller shown under an id that differs per owner and changes daily.
 
 ## 2.5 "Sign in with LinkedIn to prove ownership"
@@ -65,6 +68,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 **What breaks.** LinkedIn proves an account, not ownership of content.
 
 **What holds:**
+
 - **Owner key pairs.** The owner's Ed25519 key is their identity, and every management request is signed with it.
 - **An identity on record.** Nobody can stamp without a named party and a public contact behind the account. The stamp says what was checked: a LinkedIn account, a check by the registry, or a publisher's code-signing certificate.
 - **Domain verification.** The owner proves control of a domain with a DNS TXT record or a `.well-known` file. The domain's age is shown, and a domain under 90 days old does not count yet. A domain can cost nothing, so this is a supporting signal.
@@ -75,9 +79,10 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 
 ## 2.6 "Refuse if the content is owned"
 
-**What breaks.** Ownership is not permission. Licensees, porting partners, security researchers and interoperability work are often lawful or explicitly allowed. A blanket refusal blocks them; that is exactly the false-refusal problem providers already have.
+**What breaks.** Ownership is not permission. Licensees, porting partners, security researchers and interoperability work are often lawful or explicitly allowed. A blanket refusal blocks them. That is exactly the false-refusal problem providers already have.
 
 **What holds: policies, purposes and licence tokens.**
+
 - A policy per use (analyze, decompile, modify, port, extract, redistribute, train), each set to allow, ask or deny, with presets.
 - **Accepted purposes**: the owner can allow interoperability, security research, preservation, accessibility, education or personal backup even where a use is otherwise denied. The caller declares the purpose and the receipt records it.
 - **Licence tokens**: the owner signs a token for a licensee, naming the stamps, uses and expiry. Agents send it, and *deny* becomes *allow (licensed)*. Tokens can be revoked.
@@ -87,6 +92,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 ## 2.7 "Keep the identity secure, even from frontier LLMs"
 
 **What holds:**
+
 - No LLM in the registry path. Storage, scoring, policy decisions and keys are deterministic code.
 - Fingerprints are never served back.
 - Every answer carries a **receipt signed by the registry**, so agents can keep evidence of diligence.
@@ -107,9 +113,10 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 ## 2.10 Cold start
 
 Owners get value on day one, before any AI provider integrates:
-- a timestamped, signed, publicly witnessed registration;
-- an embedded notice that agents read;
-- alerts from the MCP server, the hook and the website;
+
+- a timestamped, signed, publicly witnessed registration
+- an embedded notice that agents read
+- alerts from the MCP server, the hook and the website
 - an open spec and open-source client that others can adopt.
 
 AI providers get a free API that reduces false refusals.
@@ -117,6 +124,6 @@ AI providers get a free API that reduces false refusals.
 ## Known limits (stated plainly)
 
 - A clean-room rewrite with new text, new assets and new code will not match, and is often lawful anyway.
-- Two products built on the same engine can match at medium until engine "background packs" exist; owners should also exclude third-party files (done by default for common runtimes).
-- The background lists in v0.1 were built from Linux system binaries plus a curated Windows list; Windows, console and engine corpora come next.
-- A determined attacker who controls the whole pipeline can always avoid checking. Grantstamp raises the cost and shortens the owner's response time; it does not make anything uncrackable.
+- Two products built on the same engine can match at medium until engine "background packs" exist. Owners should also exclude third-party files, which is done by default for common runtimes.
+- The background lists in v0.1 were built from Linux system binaries plus a curated Windows list. Windows, console and engine corpora come next.
+- A determined attacker who controls the whole pipeline can always avoid checking. Grantstamp raises the cost and shortens the owner's response time. It does not make anything uncrackable.

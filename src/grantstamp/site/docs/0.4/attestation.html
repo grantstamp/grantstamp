@@ -28,7 +28,7 @@
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/attestation.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/attestation.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation" aria-current="page">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation" aria-current="page">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
@@ -40,10 +40,12 @@ attestation gives, and how an agent reproduces it. It complements the protocol s
 defines the wire format.</p>
 <h2 id="1-who-attests-and-who-answers-for-it">1. Who attests, and who answers for it<a class="anchor" href="#1-who-attests-and-who-answers-for-it" title="Link to this section">#</a></h2>
 <p>The owner produces every attestation on their own machine, with their own tools. The registry does not
-receive the content, does not run any model, and does not judge whether a claim is true. It checks that
+receive the content, does not run any model, and does not judge whether a claim is true.</p>
+<p>It checks that
 the attestation is well formed, that it was signed by the owner's key, that the owner is accountable (an
 identity on record and a public contact), and that it does not conflict with an earlier stamp. Then it
-publishes it. The owner answers for the claim; a person who relies on a stamp answers for how they use it.</p>
+publishes it.</p>
+<p>The owner answers for the claim. A person who relies on a stamp answers for how they use it.</p>
 <h2 id="2-what-is-attested-three-kinds-of-evidence">2. What is attested: three kinds of evidence<a class="anchor" href="#2-what-is-attested-three-kinds-of-evidence" title="Link to this section">#</a></h2>
 <p>A stamp can carry any mix of the three. The registry reports which kind produced a match.</p>
 <table tabindex="0">
@@ -60,7 +62,7 @@ publishes it. The owner answers for the claim; a person who relies on a stamp an
 <td><strong>Exact</strong></td>
 <td>"This exact file is mine": the SHA-256 of each file</td>
 <td>exact for this content</td>
-<td>nothing; any change breaks it</td>
+<td>nothing. Any change breaks it.</td>
 </tr>
 <tr>
 <td><strong>Generic</strong></td>
@@ -83,18 +85,26 @@ content in their own terms: the spoken lines of a script, the rows of a dataset,
 <p>A recipe is the owner's written procedure for turning a file into a set of items. Each item is hashed to
 one 64-bit feature.</p>
 <ul>
-<li><strong>A recipe is data, not code.</strong> It is a JSON list of at most 12 steps from a fixed set: <code>decode</code>,
+<li>
+<p><strong>A recipe is data, not code.</strong> It is a JSON list of at most 12 steps from a fixed set: <code>decode</code>,
   <code>nfkc</code>, <code>lower</code>, <code>strip</code>, <code>collapse</code>, <code>trim</code>, <code>split</code>, <code>json</code>, <code>drop</code>, <code>shingle</code>. There are no regular
   expressions, loops or outside inputs. Anyone can run a stranger's recipe safely, in time proportional
-  to the file's size.</li>
-<li><strong>A recipe is public and documented.</strong> Its <code>about</code> field says, in the owner's words, what it captures.
-  The stamp page shows it. The recipe is published in the registry and recorded in the public log.</li>
-<li><strong>A recipe is identified by its digest</strong>, the SHA-256 of its normal form. Features are hashed under that
-  digest, so features of different recipes never collide and identical procedures are shared.</li>
-<li><strong>A recipe cannot be written to match everything.</strong> Items shorter than 12 bytes are never hashed. A
+  to the file's size.</p>
+</li>
+<li>
+<p><strong>A recipe is public and documented.</strong> Its <code>about</code> field says, in the owner's words, what it captures.
+  The stamp page shows it. The recipe is published in the registry and recorded in the public log.</p>
+</li>
+<li>
+<p><strong>A recipe is identified by its digest</strong>, the SHA-256 of its normal form. Features are hashed under that
+  digest, so features of different recipes never collide and identical procedures are shared.</p>
+</li>
+<li>
+<p><strong>A recipe cannot be written to match everything.</strong> Items shorter than 12 bytes are never hashed. A
   match needs at least 8 items in common, and 12 with 60% overlap to count as strong. Items that three or
   more owners have in common are ignored. A stamp carries at most 4 recipes and an owner publishes at
-  most 12.</li>
+  most 12.</p>
+</li>
 </ul>
 <p>Four standard recipes ship with the protocol: <code>lines</code>, <code>sentences</code>, <code>word-shingles</code> and <code>json-pairs</code>.
 An owner uses them as they are, or copies one and changes it.</p>
@@ -107,13 +117,15 @@ grantstamp register FOLDER --title &quot;...&quot; --recipe mine.json
 <p>An owner may use any tool to draft a recipe, including a language model of their own choosing. The model
 never sees the registry and the registry never sees the model: the model only helps write a JSON file,
 <code>grantstamp recipe test</code> shows what that file extracts, and the owner decides whether that is what
-identifies their work. A useful request to a model is: "Here is a sample of my content and the list of
+identifies their work.</p>
+<p>A useful request to a model is: "Here is a sample of my content and the list of
 allowed steps. Write a recipe whose items are the parts that would still be present if someone
 reformatted, excerpted or converted this content, and explain each step."</p>
 <h3 id="how-an-agent-reproduces-it">How an agent reproduces it<a class="anchor" href="#how-an-agent-reproduces-it" title="Link to this section">#</a></h3>
 <p>Before checking a file, an agent fetches <code>GET /v1/recipes</code> (the recipes used by live stamps, most used
 first, cached for an hour), validates each one itself, runs those whose <code>applies</code> rule covers the file,
-and sends the resulting features with the rest of the fingerprint. The reference client, the MCP server
+and sends the resulting features with the rest of the fingerprint.</p>
+<p>The reference client, the MCP server
 and the hook do this automatically. An agent that skips this step still gets exact and generic matches.</p>
 <h2 id="4-publisher-signatures">4. Publisher signatures<a class="anchor" href="#4-publisher-signatures" title="Link to this section">#</a></h2>
 <p>A signed Windows executable carries the code-signing certificate of its publisher, issued by a
@@ -122,7 +134,8 @@ certificates and keeps them apart.</p>
 <p><strong>Who published a file.</strong> When an owner registers, the client attaches the signature of each signed
 executable. The registry verifies it itself (the signature, the certificate chain up to a root that
 Microsoft trusts, and that the certificate is for code signing) and records the publisher's name with
-the file. A client cannot invent a publisher. The stamp page shows "Files signed by", and warns when
+the file. A client cannot invent a publisher.</p>
+<p>The stamp page shows "Files signed by", and warns when
 that publisher is not a name the stamp's owner is accountable under. Anyone who holds a file holds its
 signature, so this fact says nothing about the person who registered it.</p>
 <p>At check time the agent's client reads the signature of the file in front of it. If the file is signed
@@ -133,14 +146,16 @@ by a publisher who is not the owner of the matching stamp, the answer says so.</
 grantstamp owner publisher --signed grantstamp-challenge.txt.p7
 </code></pre>
 <p>The registry accepts the signature only if the certificate is valid today, chains to a trusted root, is
-a code-signing certificate, and the signed text is the challenge issued to that owner. It then records
+a code-signing certificate, and the signed text is the challenge issued to that owner.</p>
+<p>It then records
 the identity level <code>publisher</code>: the organisation named in the certificate and the authority that issued
 it. This is the strongest identity level, and the only one that identifies an organisation.</p>
 <p><strong>Revocation.</strong> The registry reads the issuing authority's certificate revocation list, and accepts it
 only if the authority signed it and it is still current. A revoked certificate cannot be used to become
-a publisher. A file signed with a certificate that was later revoked still names its publisher, and the
+a publisher.</p>
+<p>A file signed with a certificate that was later revoked still names its publisher, and the
 stamp page says the certificate has since been revoked. If the list cannot be fetched, the result is
-recorded as not checked; it is never assumed good.</p>
+recorded as not checked. It is never assumed good.</p>
 <p>Not checked in this version: signed timestamps. A file's certificate chain is judged at a time when its
 certificate was valid, so files signed years ago still read. Only Windows PE signatures are read. The
 design leaves room for other signature formats (macOS, Android, package signing): each would add a

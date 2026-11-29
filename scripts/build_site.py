@@ -92,6 +92,7 @@ DOCS = [
     ("Start", "owners", "Register your first stamp", "docs/owners.md"),
     ("Start", "agents", "Connect an agent", "docs/agents.md"),
     ("Trust", "verification", "Verify a stamp yourself", "docs/verification.md"),
+    ("Trust", "mirrors-and-witnesses", "Mirrors and witnesses", "docs/design/0.4-untrusted-nodes.md"),
     ("Trust", "accountability", "Who can stamp, and conflicts", "docs/accountability.md"),
     ("Trust", "threat-model", "Threat model", "docs/threat-model.md"),
     ("Background", "problem", "The problem", "docs/01-problem.md"),
@@ -332,6 +333,29 @@ def render(md_text: str) -> tuple[str, list[tuple[str, str]]]:
     return body, heads
 
 
+def inline_diagrams(body: str, source: Path, current_src: str) -> str:
+    """Put the SVG diagrams a page shows into the page itself, so they take the site's colours and type.
+
+    In the Markdown a diagram is an ordinary image (docs/img/*.svg), which is how GitHub shows it. Each
+    file carries its own colours for that. Here its <style> block is dropped and the site's styles apply.
+    """
+    def one(m: re.Match) -> str:
+        tag = m.group(1)
+        src = re.search(r'src="([^"]+\.svg)"', tag)
+        alt = re.search(r'alt="([^"]*)"', tag)
+        if not src or re.match(r"^https?:", src.group(1)):
+            return m.group(0)
+        f = source / posixpath.normpath(posixpath.join(posixpath.dirname(current_src), src.group(1)))
+        if not f.is_file():
+            raise SystemExit(f"{current_src}: diagram {src.group(1)} not found")
+        svg = re.sub(r"(?s)<style>.*?</style>\s*", "", f.read_text().strip())
+        svg = svg.replace(' xmlns="http://www.w3.org/2000/svg"', "", 1)
+        label = (alt.group(1) if alt else "Diagram") + " (scrolls sideways on a small screen)"
+        return f'<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="{label}">\n{svg}\n</figure>'
+
+    return re.sub(r"<p>(<img [^>]*>)</p>", one, body)
+
+
 def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
     out = SITE / "docs" / version
     out.mkdir(parents=True, exist_ok=True)
@@ -364,6 +388,7 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
         text = re.sub(r"\A# \d+\. ", "# ", text)                      # "# 3. Architecture" -> "# Architecture"
         text = re.sub(r"(?m)^(#{2,3}) \d+\.\d+ ", r"\1 ", text)       # "## 5.2 GitHub" -> "## GitHub"
         body, _heads = render(text)
+        body = inline_diagrams(body, source, current_src)
         body = re.sub(r'(<a [^>]*href=")([^"#]*)(#[^"]*)?"', rewrite, body)
         body = body.replace("<table>", '<table tabindex="0">')
         nav = sidebar.replace(f'data-slug="{slug}"', f'data-slug="{slug}" aria-current="page"')

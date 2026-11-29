@@ -18,7 +18,7 @@ grantstamp owner create --name "Starfall Studio" --url https://starfall.example 
     --public-contact legal@starfall.example
 ```
 
-`owner create` shows the registry's [Terms](TERMS.md) and asks you to accept them; pass `--accept-terms` to accept without being asked. You cannot stamp until you have accepted them. Read them later, or accept a new version, with `grantstamp owner terms`.
+`owner create` shows the registry's [Terms](TERMS.md) and asks you to accept them. Pass `--accept-terms` to accept without being asked. You cannot stamp until you have accepted them. Read them later, or accept a new version, with `grantstamp owner terms`.
 
 The name is yours to choose. Stamps show it as "name chosen by the account", because the registry does not check it.
 
@@ -34,7 +34,9 @@ A registry cannot prove who owns a file. It can make sure every claim has a reac
 grantstamp owner sign-in
 ```
 
-The command prints a LinkedIn link. Sign in once, accept the Terms and confirm on the page that the owner account is yours. After that your key is all you need; you never sign in again. Your stamps then say "A LinkedIn sign-in stands behind this account. Identity not checked", because that is what a sign-in establishes. LinkedIn does not verify who you are. Your name from LinkedIn is kept for the registry operator and is not published.
+The command prints a LinkedIn link. Sign in once, accept the Terms and confirm on the page that the owner account is yours. After that your key is all you need. You never sign in again.
+
+Your stamps then say "A LinkedIn sign-in stands behind this account. Identity not checked", because that is what a sign-in establishes. LinkedIn does not verify who you are. Your name from LinkedIn is kept for the registry operator and is not published.
 
 Two stronger levels exist:
 
@@ -75,11 +77,17 @@ What happens:
 
 The command prints the stamp id and its public page, and saves the registry's receipt in `~/.grantstamp/receipts/`.
 
-Add `--unlisted` to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link. From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
+Add `--unlisted` to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link.
+
+From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps.
+
+Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 ### First come, first served
 
-The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored, and you are shown their stamps, how to reach them, and which of your files matched. If those files are someone else's, such as a library or runtime you ship, leave them out with `--exclude` and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.
+The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored, and you are shown their stamps, how to reach them, and which of your files matched.
+
+If those files are someone else's, such as a library or runtime you ship, leave them out with `--exclude` and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.
 
 Several owners can stamp the same content when all of them say so and all use the same policy:
 
@@ -93,8 +101,8 @@ A stamp is exclusive unless you pass `--shared`. Co-owners change their policy t
 
 If your build contains signed `.exe` or `.dll` files, the registry verifies each signature and shows who published the files. When that publisher is one you have proven to be (with `grantstamp owner publisher`, or the name the operator checked), it supports your claim. When it is someone else:
 
-- `register` tells you before anything is stored;
-- the stamp page says "Includes files signed by another publisher";
+- `register` tells you before anything is stored
+- the stamp page says "Includes files signed by another publisher"
 - those files never block other owners, and agents that check them are told to ask the user rather than follow your policy.
 
 Leave such files out with `--exclude` unless you have the right to set their policy.
@@ -148,7 +156,14 @@ grantstamp owner webhook https://hooks.slack.com/services/… --format slack
 grantstamp alerts
 ```
 
-You are alerted when a check matches your stamp at high or exact, when one caller keeps probing near-misses, when another owner registers as a co-owner of your shared content or proposes a new shared policy, and when a case about one of your stamps is opened, noticed, lapses or is decided. Every alert also goes to your webhook: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.
+You are alerted when:
+
+- a check matches your stamp at high or exact
+- one caller keeps probing near-misses
+- another owner registers as a co-owner of your shared content, or proposes a new shared policy
+- a case about one of your stamps is opened, noticed, lapses or is decided
+
+Every alert also goes to your webhook: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.
 
 ## If someone opens a case
 
@@ -189,7 +204,9 @@ grantstamp owner recover --domain starfall.example   # after adding the DNS reco
 grantstamp owner recover --status
 ```
 
-You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator. Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with `grantstamp owner recover --cancel <recovery>`, so a stranger who asks gains nothing while your key is in your hands.
+You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator.
+
+Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with `grantstamp owner recover --cancel <recovery>`, so a stranger who asks gains nothing while your key is in your hands.
 
 ## Withdrawing
 

@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mirrors and witnesses · Grantstamp 0.4 docs</title>
+<meta name="description" content="Mirrors and witnesses: Grantstamp 0.4 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../pricing.html">Pricing</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/mirrors-and-witnesses.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses" aria-current="page">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="mirrors-and-witnesses" --><!-- /chrome:banner -->
+<h1 id="mirrors-and-witnesses">Mirrors and witnesses<a class="anchor" href="#mirrors-and-witnesses" title="Link to this section">#</a></h1>
+<p>Version 0.4 lets anyone serve Grantstamp's data, from hosts nobody has to trust.</p>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="Who holds what: owners sign stamps, the registry orders them in a signed log, witnesses cosign it, mirrors copy it, and an agent verifies everything. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 372" role="img" aria-label="Who holds what. Owners sign stamps and send them to the registry. The registry puts them in order in a public log and signs it. Witnesses cosign the log only when it extends what they saw before. Mirrors copy the log, the public records and the check map. An agent, or anyone, reads from any mirror and verifies everything against the registry&#x27;s signature and the witnesses&#x27; cosignatures.">
+<rect class="bg" width="720" height="372" rx="10"/>
+<text class="tx" x="14" y="26">Who holds what</text>
+<rect class="fl-wash ln-stamp" x="14" y="132" width="132" height="96" rx="4"/>
+<text class="tx" x="26" y="153">Owner</text>
+<text class="tx-2" x="26" y="170">signs every stamp</text>
+<text class="tx-2" x="26" y="184">with a key only</text>
+<text class="tx-2" x="26" y="198">the owner holds</text>
+<path class="ln-ink" d="M148 180L196 180M189.0 176.2L196 180L189.0 183.8"/>
+<text class="tx-2" x="172" y="170" text-anchor="middle">stamp</text>
+<rect class="fl-sheet ln-ink" x="200" y="112" width="150" height="136" rx="4"/>
+<text class="tx" x="212" y="133">Registry</text>
+<text class="tx-2" x="212" y="150">puts writes in order</text>
+<text class="tx-2" x="212" y="164">in one public log,</text>
+<text class="tx-2" x="212" y="178">and signs it</text>
+<g class="ln-ink"><rect x="212" y="212" width="20" height="16"/><rect x="240" y="212" width="20" height="16"/><rect x="268" y="212" width="20" height="16"/><path d="M232 220H240M260 220H268M288 220H296"/></g><rect class="fl-ink" x="296" y="212" width="20" height="16"/>
+<rect class="fl-sheet ln-allow" x="422" y="40" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-allow" x="416" y="46" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-allow" x="410" y="52" width="136" height="88" rx="4"/>
+<text class="tx" x="422" y="73">Witnesses</text>
+<text class="tx-2" x="422" y="90">cosign the log only</text>
+<text class="tx-2" x="422" y="104">when it extends what</text>
+<text class="tx-2" x="422" y="118">they saw before</text>
+<path class="ln-ink" d="M352 150L406 112M398.1 112.9L406 112L402.5 119.2M359.9 149.1L352 150L355.5 142.8"/>
+<text class="tx-2" x="402" y="84" text-anchor="end">log head out,</text>
+<text class="tx-2" x="402" y="96" text-anchor="end">cosignature back</text>
+<rect class="fl-sheet ln-allow" x="422" y="214" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-allow" x="416" y="220" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-allow" x="410" y="226" width="136" height="100" rx="4"/>
+<text class="tx" x="422" y="247">Mirrors</text>
+<text class="tx-2" x="422" y="264">copy the log, the public</text>
+<text class="tx-2" x="422" y="278">records and the check</text>
+<text class="tx-2" x="422" y="292">map. Any plain web</text>
+<text class="tx-2" x="422" y="306">host will do.</text>
+<path class="ln-ink" d="M352 214L406 252M402.5 244.8L406 252L398.1 251.1"/>
+<text class="tx-2" x="372" y="250" text-anchor="middle">copy</text>
+<rect class="fl-wash ln-stamp" x="590" y="132" width="118" height="96" rx="4"/>
+<text class="tx" x="602" y="153">Agent, or you</text>
+<text class="tx-2" x="602" y="170">reads from any</text>
+<text class="tx-2" x="602" y="184">mirror and checks</text>
+<text class="tx-2" x="602" y="198">every byte</text>
+<path class="ln-ink" d="M560 262L628 232M620.0 231.3L628 232L623.1 238.3"/>
+<text class="tx-2" x="604" y="262">data</text>
+<path class="ln-dash" d="M560 96L628 128"/>
+<text class="tx-2" x="604" y="100">proof</text>
+<path class="ln-ink" d="M200 268V276H350V268"/>
+<text class="tx" x="275.0" y="293" text-anchor="middle">one, run by the project</text>
+<path class="ln-allow" d="M410 340V348H558V340"/>
+<text class="tx-a" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
+<text class="tx-2" x="14" y="300">A mirror can go silent. It cannot change,</text>
+<text class="tx-2" x="14" y="314">hide or add anything without being caught.</text>
+<text class="tx-2" x="14" y="336">The registry cannot show two histories.</text>
+<text class="tx-2" x="14" y="350">The witnesses would refuse to cosign.</text>
+</svg>
+</figure>
+<h2 id="the-goal">The goal<a class="anchor" href="#the-goal" title="Link to this section">#</a></h2>
+<p>Anyone should be able to serve Grantstamp's data, so the project's own free-tier servers do as little as possible.</p>
+<ul>
+<li>No host is trusted.</li>
+<li>A client must be able to check everything a host sends.</li>
+<li>A host must not be able to read, change, hide or misuse the data it serves.</li>
+</ul>
+<p>Availability is best effort. Integrity is guaranteed.</p>
+<h2 id="what-runs-today">What runs today<a class="anchor" href="#what-runs-today" title="Link to this section">#</a></h2>
+<p>The software supports many witnesses and many mirrors. On grantstamp.io the project runs one witness and one mirror, and checks through mirrors are switched off. The <a href="architecture.html">architecture page</a> keeps the current list. To add a witness or a mirror of your own, see <a href="run-a-registry.html#witnesses-and-mirrors">Run a registry</a>.</p>
+<h2 id="what-is-guaranteed">What is guaranteed<a class="anchor" href="#what-is-guaranteed" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Property</th>
+<th>Guarantee</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Integrity of records</td>
+<td>Always</td>
+<td>Owners sign their claims. The log is a Merkle tree, signed by the registry and cosigned by witnesses. A record must say what the log's latest entries say.</td>
+</tr>
+<tr>
+<td>No hidden matches</td>
+<td>Always, for a client that verifies</td>
+<td>The check map is sorted and committed to by the log, so a missing token is proven absent.</td>
+</tr>
+<tr>
+<td>Freshness</td>
+<td>Bounded, 2 hours by default</td>
+<td>The registry's token answer names its current map. A host must serve it, or a map made in the last 2 hours. A client never accepts a log older than one it saw. With witnesses, checkpoints must also be cosigned in the last 2 hours.</td>
+</tr>
+<tr>
+<td>Availability</td>
+<td>Best effort</td>
+<td>Many hosts, tried in random order. The registry stands in when no host answers.</td>
+</tr>
+<tr>
+<td>Hosts learn nothing about files</td>
+<td>Yes</td>
+<td>Hosts hold keyed tokens. Only the registry's token service can make them, and it counts every feature.</td>
+</tr>
+<tr>
+<td>Deletion inside the system</td>
+<td>Within the freshness bound</td>
+<td>A withdrawn stamp leaves the next generation. A host may serve the one before for at most 2 hours.</td>
+</tr>
+<tr>
+<td>Deletion of copies a host kept</td>
+<td>Not possible</td>
+<td>When the token key changes, those copies stop matching anything.</td>
+</tr>
+</tbody>
+</table>
+<p>The core idea is simple. Once all data is self-certifying, a host has one power left: silence. Everything else it could do is either caught with proof or limited to what it can observe about requests.</p>
+<h2 id="the-pieces">The pieces<a class="anchor" href="#the-pieces" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Role</th>
+<th>Run by</th>
+<th>Holds</th>
+<th>Trusted for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Registry (sequencer)</td>
+<td>The project</td>
+<td>All records, private data, the log key, the token key</td>
+<td>Ordering writes. Lying is caught by witnesses.</td>
+</tr>
+<tr>
+<td>Token service</td>
+<td>The project (today on the registry)</td>
+<td>The token key</td>
+<td>Not answering more than its rate limits allow</td>
+</tr>
+<tr>
+<td>Witnesses</td>
+<td>The project's GitHub job, then independent operators</td>
+<td>The last checkpoint they cosigned</td>
+<td>Not colluding with the registry to sign a fork</td>
+</tr>
+<tr>
+<td>Hosts and mirrors</td>
+<td>Anyone</td>
+<td>Copies of the log, public records and the check map</td>
+<td>Nothing except availability</td>
+</tr>
+<tr>
+<td>Clients</td>
+<td>Everyone</td>
+<td>A pinned log key and witness policy</td>
+<td>Themselves</td>
+</tr>
+</tbody>
+</table>
+<p>A witness or a key holder must never also run a host. A host that is also a witness could hide its own misbehaviour.</p>
+<h2 id="the-data-in-tiers">The data, in tiers<a class="anchor" href="#the-data-in-tiers" title="Link to this section">#</a></h2>
+<ol>
+<li><strong>The log.</strong> Entries hold commitments (digests), never the data itself. It is served as tiles in the C2SP format. Every host holds all of it.</li>
+<li><strong>Public records.</strong> The records of listed stamps, as the stamp page shows them, with the owner's signed claims. Unlisted stamps are left out.</li>
+<li>
+<p><strong>The check map.</strong> Per generation: sorted (token, file references) leaves in a Merkle tree, and small JSON files.</p>
+<ul>
+<li><code>files.json</code> holds per-file sample rates and sizes.</li>
+<li><code>stamps.json</code> holds owners, policies, status and open cases. Titles appear only for listed stamps. Unlisted stamps appear under an alias.</li>
+<li><code>owners.json</code> holds the verified-domain flag and identity label.</li>
+</ul>
+<p>It holds no owner names, contacts or image hashes. Exact SHA-256 hashes are tokens too.</p>
+</li>
+<li>
+<p><strong>Private data.</strong> Identity records, private contacts, case files and the raw fingerprints never leave the registry.</p>
+</li>
+</ol>
+<h2 id="how-a-check-works-through-hosts">How a check works through hosts<a class="anchor" href="#how-a-check-works-through-hosts" title="Link to this section">#</a></h2>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="A check through a mirror in five steps: get the log checkpoint, get the check map's notice, ask the token service for tokens, get the map pieces, then grade the evidence locally. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 418" role="img" aria-label="A check through a mirror, in five steps. One: the agent gets the log checkpoint from the mirror and checks the registry&#x27;s signature and the witnesses&#x27; cosignatures. Two: it gets the check map&#x27;s notice and checks it against the log. Three: it asks the token service for the tokens of its file, which is counted against a rate limit. Four: it gets the parts of the map where those tokens would be, which proves each token present or absent. Five: it grades the evidence and applies the owner&#x27;s policy on its own machine.">
+<rect class="bg" width="720" height="418" rx="10"/>
+<text class="tx" x="14" y="26">A check through a mirror</text>
+<rect class="fl-wash ln-stamp" x="40" y="44" width="140" height="42" rx="4"/>
+<text class="tx" x="110" y="62" text-anchor="middle">Agent</text>
+<text class="tx-2" x="110" y="77" text-anchor="middle">your machine</text>
+<path class="ln-dash" d="M110 86V392"/>
+<rect class="fl-sheet ln-allow" x="320" y="44" width="140" height="42" rx="4"/>
+<text class="tx" x="390" y="62" text-anchor="middle">Mirror</text>
+<text class="tx-2" x="390" y="77" text-anchor="middle">trusted for nothing</text>
+<path class="ln-dash" d="M390 86V322"/>
+<rect class="fl-sheet ln-ink" x="560" y="44" width="140" height="42" rx="4"/>
+<text class="tx" x="630" y="62" text-anchor="middle">Token service</text>
+<text class="tx-2" x="630" y="77" text-anchor="middle">at the registry</text>
+<path class="ln-dash" d="M630 86V322"/>
+<path class="ln-ink" d="M110 122L390 122M383.0 118.2L390 122L383.0 125.8"/>
+<circle class="fl-stamp" cx="110" cy="122" r="8.5"/>
+<text class="tx-n" x="110" y="125.6" text-anchor="middle">1</text>
+<text class="tx" x="250.0" y="114" text-anchor="middle">the log checkpoint</text>
+<text class="tx-2" x="250.0" y="138" text-anchor="middle">signed by the registry, cosigned by witnesses</text>
+<path class="ln-ink" d="M110 184L390 184M383.0 180.2L390 184L383.0 187.8"/>
+<circle class="fl-stamp" cx="110" cy="184" r="8.5"/>
+<text class="tx-n" x="110" y="187.6" text-anchor="middle">2</text>
+<text class="tx" x="250.0" y="176" text-anchor="middle">the check map&#x27;s notice and lists</text>
+<text class="tx-2" x="250.0" y="200" text-anchor="middle">must match what the log committed to</text>
+<path class="ln-ink" d="M110 246L630 246M623.0 242.2L630 246L623.0 249.8"/>
+<circle class="fl-stamp" cx="110" cy="246" r="8.5"/>
+<text class="tx-n" x="110" y="249.6" text-anchor="middle">3</text>
+<text class="tx" x="250" y="238" text-anchor="middle">tokens for this file&#x27;s features</text>
+<text class="tx-2" x="250" y="262" text-anchor="middle">counted against a rate limit, names the current map</text>
+<path class="ln-ink" d="M110 308L390 308M383.0 304.2L390 308L383.0 311.8"/>
+<circle class="fl-stamp" cx="110" cy="308" r="8.5"/>
+<text class="tx-n" x="110" y="311.6" text-anchor="middle">4</text>
+<text class="tx" x="250.0" y="300" text-anchor="middle">the map pieces where the tokens would be</text>
+<text class="tx-2" x="250.0" y="324" text-anchor="middle">each token is proven present, or proven absent</text>
+<circle class="fl-stamp" cx="110" cy="370" r="8.5"/>
+<text class="tx-n" x="110" y="373.6" text-anchor="middle">5</text>
+<rect class="fl-wash ln-stamp" x="132" y="348" width="330" height="44" rx="4"/>
+<text class="tx" x="146" y="366">Grade the evidence and apply the owner&#x27;s policy</text>
+<text class="tx-2" x="146" y="381">with the registry&#x27;s own matching code: allow, ask or deny</text>
+<text class="tx-2" x="486" y="366">A mirror that fails any check, or</text>
+<text class="tx-2" x="486" y="380">does not answer, is skipped.</text>
+</svg>
+</figure>
+<ol>
+<li>The client fetches the log checkpoint from a host. It must carry the pinned log key's signature. It must extend the newest checkpoint this computer accepted before. With witnesses in the policy, it must also carry a fresh quorum.</li>
+<li>It reads the newest <code>map.generation</code> entry in that log. The entry commits to the generation's notice.</li>
+<li>It fetches the notice and the JSON files from the same host and checks them against the entry.</li>
+<li>It asks the token service for the tokens of its file's features. Every feature counts towards the rate limit. The answer also names the registry's current map and its token key.</li>
+<li>The host's map must use that key. It must be the current map, or one made in the last 2 hours.</li>
+<li>For each token, it fetches the entry bundle where the token would be. The bundle must hash up to the notice's root, and its leaves must be sorted. A token in the bundle is a match. A token that falls inside the bundle's range without being in it is proven absent.</li>
+<li>The registry's own matching code grades the evidence on the verified rows. The client applies the owner's policy, including the rules for open cases and medium matches.</li>
+</ol>
+<p>A host that fails any check, lacks a file or cannot be reached is skipped, and the client tries the next one. The registry is always last.</p>
+<p><code>grantstamp check --via-hosts</code> does all of this. It is experimental. The tests compare its answers with the registry's own for several builds and find them identical.</p>
+<h2 id="why-a-host-cannot-cheat">Why a host cannot cheat<a class="anchor" href="#why-a-host-cannot-cheat" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>What a host might try</th>
+<th>What catches it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Change an entry, a record or a policy</td>
+<td>The hash no longer matches the log, or the owner's signature fails</td>
+</tr>
+<tr>
+<td>Hide a match (drop a leaf)</td>
+<td>The bundle no longer hashes to the logged root</td>
+</tr>
+<tr>
+<td>Add a match</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>Rewrite a bundle and its tile together</td>
+<td>Every tile must hash to its entry in the tile above it, up to the signed root</td>
+</tr>
+<tr>
+<td>Serve an old map, for example one that still has a withdrawn stamp</td>
+<td>The token answer names the current map. An older map made more than 2 hours ago is refused.</td>
+</tr>
+<tr>
+<td>Serve an old log with its old map</td>
+<td>A log older than one this computer saw is refused. The map rule above applies too. With witnesses, old cosignatures are refused.</td>
+</tr>
+<tr>
+<td>Serve the map under another generation number</td>
+<td>The notice names its own generation</td>
+</tr>
+<tr>
+<td>Serve a map made with an old token key</td>
+<td>The token answer names the key in use</td>
+</tr>
+<tr>
+<td>Serve an old record, another stamp's record, or one signed with a key it made up</td>
+<td>See "How a record is tied to the log" below</td>
+</tr>
+<tr>
+<td>Show different histories to different people</td>
+<td>Witnesses cosign only a history that extends what they saw</td>
+</tr>
+<tr>
+<td>Read the data</td>
+<td>It holds tokens. Making a token needs the token service.</td>
+</tr>
+<tr>
+<td>Test files offline against the map</td>
+<td>Same. Every test is a question to the token service, counted and rate-limited.</td>
+</tr>
+<tr>
+<td>Refuse to answer, or answer slowly</td>
+<td>Nothing can force an answer. The client tries other hosts, then the registry.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="how-a-record-is-tied-to-the-log">How a record is tied to the log<a class="anchor" href="#how-a-record-is-tied-to-the-log" title="Link to this section">#</a></h2>
+<p>A mirror serves each listed stamp's record: what the stamp page shows, with the owner's signed claims. A record is checked against the verified log before a mirror keeps it, and again by <code>grantstamp audit --from</code>.</p>
+<ol>
+<li>The record must list exactly the log's entries for its stamp, and for its owner.</li>
+<li>The owner, title, policy, status and listing must be what the latest of those entries commit to.</li>
+<li>Every key that signed a claim must be one the log recorded for the owner, when it was created or replaced.</li>
+<li>The owner's name and identity label must be ones the log recorded.</li>
+</ol>
+<p>The log holds only digests. So the registry keeps the payload behind each stamp entry, and serves it with the stamp's proof. A payload counts only when its digest is the logged one, so a host gains nothing by making one up.</p>
+<p>For entries logged before 0.4 there is no payload. The client then recomputes the digest from what the record says now. That fails only for a stamp whose policy changed before 0.4. Its owner ties it again with <code>grantstamp attest</code>.</p>
+<p>The log does not cover a stamp's description or the owner's verified domains. Checks never use them. <code>grantstamp audit</code> checks domains against DNS.</p>
+<h2 id="deletion">Deletion<a class="anchor" href="#deletion" title="Link to this section">#</a></h2>
+<ol>
+<li>The owner signs a withdrawal. The registry logs it and deletes the stamp's fingerprints.</li>
+<li>The next map generation leaves the stamp out. The registry builds it about 10 minutes after a change, while it is awake.</li>
+<li>The token answer tells clients which generation is current. A host may serve the one before for at most 2 hours after it was made. After that, it is refused.</li>
+<li>Tokens come from a key that changes every week. The key can also be rotated at any time with <code>grantstamp admin rotate-map-key</code>. A copy kept by a host then matches nothing a client asks about.</li>
+<li>The withdrawal record itself stays in the log, as before. For unlisted stamps, the log names them only by a hash of their id.</li>
+</ol>
+<p>What we can promise: a host can show a withdrawn stamp for at most 2 hours after the next map is made. That is the default <code>--max-age</code>. A client that needs a tighter bound sets a smaller one, or asks the registry.</p>
+<p>The same bound holds the other way: a host cannot hide a new stamp or a stricter policy for longer. Within a week, copies kept elsewhere are useless for new checks. We cannot make third parties erase what they copied.</p>
+<h2 id="hosts-joining-leaving-and-coming-back">Hosts joining, leaving and coming back<a class="anchor" href="#hosts-joining-leaving-and-coming-back" title="Link to this section">#</a></h2>
+<p><strong>Joining.</strong> A host is any static web host that serves a mirror folder (<code>grantstamp mirror</code>). It needs no key and no permission to be correct. It needs to be listed in the registry's <code>GRANTSTAMP_LOG_MIRRORS</code> before clients pick it on their own. Listing is by invitation at first.</p>
+<p><strong>Leaving gracefully.</strong> A host holds nothing that exists only there. Everything is a copy of data the log commits to, so there is nothing to hand over. The operator tells the project, the project removes the host from the list, and the host may stop after clients refresh the list.</p>
+<p><strong>Leaving abruptly.</strong> Clients move to the next host. Nothing is lost while any host or the registry still serves the data.</p>
+<p><strong>Witnesses.</strong> A witness saves its state before any cosignature leaves it. The GitHub job cosigns, pushes its state to a branch, and only then hands the cosignature in. So a failed save can never let it cosign a different history later.</p>
+<p>A witness that leaves publishes its last cosigned checkpoint. The project changes the witness policy so the quorum can still be met. The policy is versioned in the package, so the change is visible.</p>
+<p><strong>Key holders (planned, stage 3b).</strong> When the token key is split among several holders, a holder leaves by resharing: the remaining and new holders get new shares of the same key, the leaver's share becomes useless, and the leaver destroys it (CHURP, Maram et al. 2019). Nothing is ever copied from one holder to another.</p>
+<p><strong>The project itself.</strong> If the project stops, hosts keep serving the log and records, and anyone can verify them. Checks through hosts stop when the token service stops. That is the price of hosts not being able to test files offline.</p>
+<p><strong>Coming back.</strong> A host that was offline pulls again (<code>grantstamp mirror</code>). It must verify a consistency proof from the last checkpoint it held, replay what is new, and copy the current map generation, before it serves anything. Clients check all of that again anyway.</p>
+<h2 id="reaching-hosts-that-are-online-now-and-those-that-are-offline">Reaching hosts that are online now, and those that are offline<a class="anchor" href="#reaching-hosts-that-are-online-now-and-those-that-are-offline" title="Link to this section">#</a></h2>
+<p>Everything that changes how hosts serve data is an entry in the log: map generations and key rotations today, and in future protocol versions and host lists.</p>
+<p>A host that is online picks the change up on its next pull. A host that was offline sees every change, in order, when it pulls again. A client never trusts a host's word about what is current. It reads the log.</p>
+<h2 id="decisions">Decisions<a class="anchor" href="#decisions" title="Link to this section">#</a></h2>
+<ol>
+<li><strong>Hosts hold only exact-match tokens.</strong> Image hashes stay with the registry, because a blinded 16-bit band can be enumerated with 65,536 questions.</li>
+<li><strong>Hosts hold no names or contacts.</strong> Owners appear by id. Policies are public by design, including the contact an owner puts in a policy for agents.</li>
+<li><strong>A witness or key holder never runs a host.</strong></li>
+<li><strong>Hosts are listed by invitation first.</strong> Anyone can mirror. Being picked by clients automatically comes later, if there is demand.</li>
+<li><strong>The token key changes weekly</strong>, with a day of grace, and can be rotated on request.</li>
+<li><strong>Probing detection stays at the registry.</strong> The token service sees every caller's rate, as the check endpoint does today.</li>
+</ol>
+<h2 id="what-is-left-and-how-practical-it-is">What is left, and how practical it is<a class="anchor" href="#what-is-left-and-how-practical-it-is" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Risk</th>
+<th>Who could do it</th>
+<th>Impact</th>
+<th>Practical?</th>
+<th>What limits it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A host refuses or slows down</td>
+<td>Any host</td>
+<td>Slower checks</td>
+<td>Yes, easily</td>
+<td>Other hosts, then the registry</td>
+</tr>
+<tr>
+<td>A host sees which token ranges a client fetches</td>
+<td>Any host</td>
+<td>It can tell when the same file is checked again, and may guess which stamp matched</td>
+<td>Yes</td>
+<td>Small maps are fetched whole. Larger ones leak about as much as prefix lookups. OHTTP relays are planned.</td>
+</tr>
+<tr>
+<td>A host counts how many stamps share a token</td>
+<td>Any host</td>
+<td>Learns structure, not content</td>
+<td>Yes, low value</td>
+<td>Shared features are already discounted</td>
+</tr>
+<tr>
+<td>A client and a host test guessed files</td>
+<td>Anyone with the files</td>
+<td>Learns whether a file is registered</td>
+<td>Only at the token service's rate</td>
+<td>Rate limits count features. This is what a check reveals anyway.</td>
+</tr>
+<tr>
+<td>A host keeps a withdrawn stamp's tokens</td>
+<td>Any host</td>
+<td>Could tell a colluding client that its file matched a withdrawn stamp</td>
+<td>Until the key changes, at the token service's rate</td>
+<td>Weekly key change, rotation on request</td>
+</tr>
+<tr>
+<td>A host serves a map that lags</td>
+<td>Any host</td>
+<td>Answers up to 2 hours old</td>
+<td>Yes</td>
+<td><code>--max-age</code>. The registry's own answers are always current.</td>
+</tr>
+<tr>
+<td>A host links an unlisted stamp across key changes</td>
+<td>Any host</td>
+<td>Knows two aliases are the same unlisted stamp, from its creation time, owner and policy</td>
+<td>Yes, low value</td>
+<td>Its id, title and files stay hidden</td>
+</tr>
+<tr>
+<td>A host changes a record field the log does not cover</td>
+<td>Any host</td>
+<td>A misleading description or domain flag on a mirror's page</td>
+<td>Yes</td>
+<td>Checks never use them. <code>grantstamp audit</code> checks domains against DNS.</td>
+</tr>
+<tr>
+<td>The registry forks the log</td>
+<td>The project</td>
+<td>Different people see different histories</td>
+<td>Only if the witnesses collude</td>
+<td>Independent witnesses, Bitcoin timestamps</td>
+</tr>
+<tr>
+<td>The registry refuses to log a stamp</td>
+<td>The project</td>
+<td>An owner is shut out</td>
+<td>Visible to the owner</td>
+<td>Witnesses do not help here. The owner can publish the refusal.</td>
+</tr>
+<tr>
+<td>The token service is down</td>
+<td>Its host</td>
+<td>Checks through hosts stop</td>
+<td>Yes, on a sleeping free tier</td>
+<td>Move it to an always-on host (next step)</td>
+</tr>
+<tr>
+<td>The token service lies about the current map</td>
+<td>The project</td>
+<td>Hosts refused, or stale ones accepted</td>
+<td>Only the registry can</td>
+<td>It is the registry's own answer, over HTTPS</td>
+</tr>
+<tr>
+<td>Flooding with junk stamps</td>
+<td>A spammer</td>
+<td>Bigger maps</td>
+<td>Low</td>
+<td>Identity gate, quotas</td>
+</tr>
+<tr>
+<td>A copied registry</td>
+<td>Anyone</td>
+<td>A rival with stale data</td>
+<td>Yes, harmless</td>
+<td>Copies cannot sign as the registry</td>
+</tr>
+<tr>
+<td>The client software is tampered with</td>
+<td>A targeted attacker</td>
+<td>Verification skipped</td>
+<td>Hard</td>
+<td>Signed releases from CI, open source</td>
+</tr>
+</tbody>
+</table>
+<h2 id="not-built-yet">Not built yet<a class="anchor" href="#not-built-yet" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>The token service on an always-on host.</strong> Today it runs on the registry, which sleeps when idle, so checks through hosts still need the registry awake. The service is one keyed hash, small enough for a free Cloudflare Worker.</li>
+<li><strong>Threshold keys (stage 3b).</strong> An oblivious PRF (RFC 9497) split 2 of 3 among independent holders, so no single party, including the project, sees the features of a checked file.</li>
+<li><strong>OHTTP relays (RFC 9458)</strong>, so hosts and the token service cannot link a check to a caller's address.</li>
+<li><strong>A match log for owners</strong>, so alerts survive when checks stop passing through the registry.</li>
+<li><strong>Incremental maps.</strong> Generations are rebuilt whole. The web server builds maps of up to 400,000 features, which fits in 512 MB. It counts first and refuses a bigger map before loading it. A bigger map is built with <code>grantstamp admin build-map</code> on a machine with more memory.</li>
+<li><strong>Image hashes, owners' own procedures, publisher signatures and licence tokens through hosts.</strong> These still need the registry.</li>
+</ul>
+<h2 id="prior-work">Prior work<a class="anchor" href="#prior-work" title="Link to this section">#</a></h2>
+<ul>
+<li>Merkle tree logs: RFC 6962 and RFC 9162. Static tiled logs: <a href="https://c2sp.org/tlog-tiles">c2sp.org/tlog-tiles</a>. Checkpoints, signed notes, cosignatures and witness policies: <a href="https://c2sp.org">c2sp.org</a>.</li>
+<li>Fork consistency: Li, Krohn, Mazieres and Shasha, "Secure Untrusted Data Repository (SUNDR)", OSDI 2004. Witness cosigning: Syta et al., "Keeping Authorities Honest or Bust with Decentralized Witness Cosigning", IEEE S&amp;P 2016.</li>
+<li>Verifiable maps and absence proofs: Tamassia, "Authenticated Data Structures", ESA 2003. Melara et al., "CONIKS", USENIX Security 2015.</li>
+<li>Keyed lookups with rate limits and key rotation: Everspaugh et al., "The Pythia PRF Service", USENIX Security 2015. Oblivious PRFs: RFC 9497. Threshold OPRFs: Jarecki, Kiayias, Krawczyk and Xu, "TOPPSS", ACNS 2017.</li>
+<li>Lookup privacy and its limits: Thomas et al., "Protecting accounts from credential stuffing with password breach alerting", USENIX Security 2019. Li et al., "Protocols for Checking Compromised Credentials", CCS 2019.</li>
+<li>Leakage from deterministic tokens: Naveed, Kamara and Wright, CCS 2015. Cash, Grubbs, Perry and Ristenpart, CCS 2015.</li>
+<li>Updates to many servers, some offline: Samuel et al., "Survivable Key Compromise in Software Update Systems" (TUF), CCS 2010.</li>
+<li>Changing who holds a shared key: Maram et al., "CHURP", CCS 2019.</li>
+<li>Why a single admission authority is needed against fake nodes: Douceur, "The Sybil Attack", IPTPS 2002.</li>
+<li>A cautionary tale for append-only networks without deletion: the 2019 SKS keyserver certificate flooding.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="verification.html"><span>Previous</span>Verify a stamp yourself</a><a class="next" href="accountability.html"><span>Next</span>Who can stamp, and conflicts</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.4-untrusted-nodes.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open ownership registry for AI agents to check before they touch a file. Owners say what they allow; agents ask first.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Register a build</a></li><li><a href="../../docs/latest/agents.html">Connect an agent</a></li><li><a href="../../pricing.html">Pricing</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

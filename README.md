@@ -2,7 +2,9 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24640292.svg)](https://doi.org/10.5281/zenodo.24640292)
 
-**Agents ask first.** Grantstamp™ is an open ownership registry and check protocol for AI agents. Owners publish fingerprints and a policy for their software and game builds, but never the files themselves. Before an agent decompiles, ports, modifies or redistributes a file, it checks the registry. It gets back who owns the file, what the owner allows for that exact use, a confidence band and a signed receipt.
+**Agents ask first.** Grantstamp™ is an open ownership registry and check protocol for AI agents. Owners publish fingerprints and a policy for their software and game builds, but never the files themselves.
+
+Before an agent decompiles, ports, modifies or redistributes a file, it checks the registry. It gets back who owns the file, what the owner allows for that exact use, a confidence band and a signed receipt.
 
 <!-- mcp-name: io.github.grantstamp/grantstamp -->
 
@@ -12,7 +14,9 @@
 
 ## Why
 
-AI coding agents now compress weeks of reverse-engineering and porting work into hours. Owners have no machine-readable way to tell those agents "this is mine, and this is what I allow." Today's safeguards are blunt rules: they cannot tell a pirate from the owner's own contractor. Grantstamp gives agents precise, owner-supplied data. It flags copies and unblocks licensees, and it alerts the owner within seconds. Read [docs/01-problem.md](docs/01-problem.md).
+AI coding agents now compress weeks of reverse-engineering and porting work into hours. Owners have no machine-readable way to tell those agents "this is mine, and this is what I allow." Today's safeguards are blunt rules. They cannot tell a pirate from the owner's own contractor.
+
+Grantstamp gives agents precise, owner-supplied data. It flags copies and unblocks licensees, and it alerts the owner within seconds. Read [docs/01-problem.md](docs/01-problem.md).
 
 ## How it works
 
@@ -33,13 +37,13 @@ Every file gets a **layered identity**. No single fingerprint survives everythin
 
 | Layer | What it survives |
 | --- | --- |
-| `sha256` | nothing; exact copies only, zero false positives |
+| `sha256` | nothing<br>exact copies only, zero false positives |
 | `chunks`, content-defined chunking | patches, edits, embedding in a bigger file |
 | `strings`, printable strings and code literals | recompiling, other compilers, stripping, porting, decompiling |
 | `symbols`, identifier-like strings | weak evidence on its own, so stricter thresholds |
 | `winnow`, normalised code k-grams | reformatting and renaming in source code |
 | `dhash`, perceptual image hash | re-encoding and resizing of textures and art |
-| `markers`, embedded notice or signed `grantstamp.json` | anything that keeps strings; also visible to agents reading the file |
+| `markers`, embedded notice or signed `grantstamp.json` | anything that keeps strings<br>also visible to agents reading the file |
 | `recipes`, a procedure the owner defines for text and data | whatever the owner's procedure ignores, such as layout, order and markup |
 
 Signed Windows executables also carry their publisher's signature. The registry verifies it and shows who published the files.
@@ -81,7 +85,7 @@ grantstamp qr stamp_… --out stamp.png                # QR code for the stamp's
 - **Claude Code hook**: `grantstamp-hook` runs before Read, Edit and Bash on binaries and game files. It denies, asks or allows based on the owner's policy. See [integrations/claude-code](integrations/claude-code/README.md).
 - **HTTP API**: `POST /v1/check`. Sign requests with RFC 9421 HTTP Message Signatures (Web Bot Auth compatible) for higher limits. See [spec/grantstamp-protocol-v0.1.md](spec/grantstamp-protocol-v0.1.md).
 - **Command line**: `grantstamp check path/to/file --use port --exit-code`.
-- **Browser**: the website's check page fingerprints a file in the browser; the file never leaves it.
+- **Browser**: the website's check page fingerprints a file in the browser. The file never leaves it.
 
 ### Check the registry's records yourself
 
@@ -99,9 +103,20 @@ grantstamp serve --host 0.0.0.0 --port 8000 --db sqlite:///grantstamp.db --publi
 # or: docker compose up -d   (Caddy + HTTPS), or render.yaml + a free Neon Postgres: docs/05-integrations.md
 ```
 
+## Who you have to trust
+
+Nobody, by design.
+
+- Owners sign their own stamps, so the registry cannot forge one.
+- The registry puts stamps in order in one public log and signs it.
+- Witnesses cosign the log only when it extends what they saw, so the registry cannot rewrite history.
+- Mirrors serve copies from any web host. Every reader checks them, so a mirror cannot change, hide or add anything.
+
+Today the project runs the registry, one witness and one mirror. The software takes more of each, run by anyone. See [Architecture](docs/03-architecture.md) and [Mirrors and witnesses](docs/design/0.4-untrusted-nodes.md).
+
 ## Benchmark (prototype scale)
 
-Detection results are in [bench/RESULTS.md](bench/RESULTS.md) (`python bench/run_bench.py`); speed and storage are in [bench/LOAD.md](bench/LOAD.md) (`python bench/load_bench.py`).
+Detection results are in [bench/RESULTS.md](bench/RESULTS.md) (`python bench/run_bench.py`). Speed and storage are in [bench/LOAD.md](bench/LOAD.md) (`python bench/load_bench.py`).
 
 - **Detection.** A toy game was recompiled with gcc and clang at -O0 to -O3 with LTO, stripped, byte-patched, given half-rewritten strings, ported as a folder, or turned into synthetic decompiler output. Every variant matched **high** or **exact**.
 - **Cross-matches.** 400 Linux system executables were checked against 60 others registered under 60 owners. There were **0 medium-or-higher matches across different source packages**. All 21 medium or high matches were programs from the same source package, which really do share code.
@@ -120,7 +135,7 @@ The documentation is published, by version, at [grantstamp.io/docs](https://gran
 | [03 Architecture](docs/03-architecture.md) | Components, data flow, security boundaries |
 | [04 Implementation](docs/04-implementation.md) | Algorithms, scoring, API and CLI reference |
 | [05 Integrations](docs/05-integrations.md) | Every account and service needed, step by step |
-| [Threat model](docs/threat-model.md) · [Spec](spec/grantstamp-protocol-v0.1.md) · [Attestation](spec/attestation.md) | Attacks and mitigations; the protocol; what owners attest |
+| [Threat model](docs/threat-model.md) · [Spec](spec/grantstamp-protocol-v0.1.md) · [Attestation](spec/attestation.md) | Attacks and mitigations<br>the protocol<br>what owners attest |
 
 ## What Grantstamp is not
 
@@ -128,13 +143,13 @@ It is not DRM and not a court. It does not stop leaks, make anything uncrackable
 
 ## Citing
 
-Each release is archived on Zenodo with a DOI (badge above) and in Software Heritage. Citation details are in [CITATION.cff](CITATION.cff); GitHub's "Cite this repository" button uses it.
+Each release is archived on Zenodo with a DOI (badge above) and in Software Heritage. Citation details are in [CITATION.cff](CITATION.cff), which GitHub's "Cite this repository" button uses.
 
 ## License
 
 The client library, CLI, MCP server, agent hook and website are Apache-2.0 ([LICENSE](LICENSE)). The registry server in [server/](server/) (`grantstamp-server`) is AGPL-3.0-only ([server/LICENSE](server/LICENSE)): anyone who runs a modified copy for others must publish their changes. Agents and tools that only check the registry need only the Apache-2.0 client. The protocol specification is CC BY 4.0.
 
-Copyright 2026 The Grantstamp Authors. "Grantstamp" and the Grantstamp seal are trademarks of the project owner; neither licence grants trademark rights. See [TRADEMARK.md](TRADEMARK.md).
+Copyright 2026 The Grantstamp Authors. "Grantstamp" and the Grantstamp seal are trademarks of the project owner. Neither licence grants trademark rights. See [TRADEMARK.md](TRADEMARK.md).
 
 ## Support my work
 

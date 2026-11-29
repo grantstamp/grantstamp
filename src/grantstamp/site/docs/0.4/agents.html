@@ -28,13 +28,13 @@
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/agents.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/agents.html">0.3</a></li><li><a href="../0.2/agents.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents" aria-current="page">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <h2>Start</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents" aria-current="page">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
 <!-- chrome:banner slug="agents" --><!-- /chrome:banner -->
 <h1 id="connect-an-agent">Connect an agent<a class="anchor" href="#connect-an-agent" title="Link to this section">#</a></h1>
-<p>Every integration fingerprints files on the machine where the agent runs and sends only hashes, sizes and file types: not the files, their names or the folder's name. The default registry is <code>https://registry.grantstamp.io</code>; set <code>GRANTSTAMP_REGISTRY</code> to use another.</p>
+<p>Every integration fingerprints files on the machine where the agent runs and sends only hashes, sizes and file types: not the files, their names or the folder's name. The default registry is <code>https://registry.grantstamp.io</code>. Set <code>GRANTSTAMP_REGISTRY</code> to use another.</p>
 <h2 id="mcp-server">MCP server<a class="anchor" href="#mcp-server" title="Link to this section">#</a></h2>
 <p>The MCP server gives a model a <code>check_ownership</code> tool and instructions for when to call it.</p>
 <p><strong>Claude Code</strong></p>
@@ -62,8 +62,15 @@ claude mcp add grantstamp -- grantstamp-mcp
 }
 </code></pre>
 <p>Merge that into <code>.claude/settings.json</code>. A deny blocks the tool call and tells Claude why. An ask makes Claude Code ask you. Allows and files with no claim pass silently.</p>
-<p>If the registry cannot be reached the hook lets the call through. Set <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> to block instead. Answers are cached for a short time per file, registry and set of saved licence tokens; a failed check is never cached.</p>
-<p>The hook looks at the files a tool call names: the file Claude reads or edits, and the paths in a shell command. It follows chained commands (<code>;</code>, <code>&amp;&amp;</code>, <code>|</code>), <code>cd</code>, redirections, wildcards and folders handed to a tool, and it reads the scripts a command runs (Python, Node, shell and others) for the file paths written in them. Executables, game data and other binaries, and any file carrying a Grantstamp notice or shipped with a <code>grantstamp.json</code>, are checked in full. Other text files get a private exact-copy lookup first, which sends only five hex digits of the file's hash; only a registered copy is then checked in full. Set <code>GRANTSTAMP_HOOK_TEXT=0</code> to skip text files, or <code>full</code> to check them all in full.</p>
+<p>If the registry cannot be reached the hook lets the call through. Set <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> to block instead. Answers are cached for a short time per file, registry and set of saved licence tokens. A failed check is never cached.</p>
+<p>The hook looks at the files a tool call names: the file Claude reads or edits, and the paths in a shell command.</p>
+<ul>
+<li>It follows chained commands (<code>;</code>, <code>&amp;&amp;</code>, <code>|</code>), <code>cd</code>, redirections, wildcards and folders handed to a tool.</li>
+<li>It reads the scripts a command runs (Python, Node, shell and others) for the file paths written in them.</li>
+<li>Executables, game data and other binaries are checked in full. So is any file carrying a Grantstamp notice or shipped with a <code>grantstamp.json</code>.</li>
+<li>Other text files get a private exact-copy lookup first, which sends only five hex digits of the file's hash. Only a registered copy is then checked in full.</li>
+</ul>
+<p>Set <code>GRANTSTAMP_HOOK_TEXT=0</code> to skip text files, or <code>full</code> to check them all in full.</p>
 <p>It still cannot see a file whose name a script builds while it runs, so use it together with the MCP server's instructions, not instead of them.</p>
 <h2 id="command-line">Command line<a class="anchor" href="#command-line" title="Link to this section">#</a></h2>
 <pre><code class="language-bash">grantstamp check path/to/file --use port --exit-code
@@ -82,6 +89,68 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 </code></pre>
 <p>The interactive API reference for the public registry is at <a href="https://registry.grantstamp.io/v1/docs">registry.grantstamp.io/v1/docs</a>.</p>
 <h2 id="what-comes-back">What comes back<a class="anchor" href="#what-comes-back" title="Link to this section">#</a></h2>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 318" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask.">
+<rect class="bg" width="720" height="318" rx="10"/>
+<text class="tx" x="14" y="26">From a match to a decision</text>
+<text class="tx-s" x="14" y="54">How strong the match is</text>
+<text class="tx-s" x="214" y="54">What happens</text>
+<text class="tx-s" x="520" y="54">What the agent is told</text>
+<rect class="fl-wash ln-stamp" x="14" y="66" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="81">exact</text>
+<text class="tx-2" x="26" y="94">the same bytes</text>
+<path class="ln-ink" d="M188 83L208 83M201.0 79.2L208 83L201.0 86.8"/>
+<text class="tx-2" x="214" y="87">The owner&#x27;s policy for this use decides</text>
+<path class="ln-ink" d="M486 83L512 83M505.0 79.2L512 83L505.0 86.8"/>
+<rect class="fl-allow" x="520" y="73" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="87" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="73" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="87" text-anchor="middle">ask</text>
+<rect class="fl-deny" x="605.6" y="73" width="37" height="20" rx="10"/>
+<text class="tx-n" x="624.0" y="87" text-anchor="middle">deny</text>
+<rect class="fl-wash ln-stamp" x="14" y="108" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="123">high</text>
+<text class="tx-2" x="26" y="136">very likely derived</text>
+<path class="ln-ink" d="M188 125L208 125M201.0 121.2L208 125L201.0 128.8"/>
+<text class="tx-2" x="214" y="129">The owner&#x27;s policy for this use decides</text>
+<path class="ln-ink" d="M486 125L512 125M505.0 121.2L512 125L505.0 128.8"/>
+<rect class="fl-allow" x="520" y="115" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="129" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="115" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="129" text-anchor="middle">ask</text>
+<rect class="fl-deny" x="605.6" y="115" width="37" height="20" rx="10"/>
+<text class="tx-n" x="624.0" y="129" text-anchor="middle">deny</text>
+<rect class="fl-sheet ln-ink" x="14" y="150" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="165">medium</text>
+<text class="tx-2" x="26" y="178">substantial overlap</text>
+<path class="ln-ink" d="M188 167L208 167M201.0 163.2L208 167L201.0 170.8"/>
+<text class="tx-2" x="214" y="171">The policy decides, but a deny becomes ask</text>
+<path class="ln-ink" d="M486 167L512 167M505.0 163.2L512 167L505.0 170.8"/>
+<rect class="fl-allow" x="520" y="157" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="171" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="157" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="171" text-anchor="middle">ask</text>
+<rect class="fl-sheet ln-ink" x="14" y="192" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="207">low</text>
+<text class="tx-2" x="26" y="220">weak</text>
+<path class="ln-ink" d="M188 209L208 209M201.0 205.2L208 209L201.0 212.8"/>
+<text class="tx-2" x="214" y="213">Too weak to act on</text>
+<path class="ln-ink" d="M486 209L512 209M505.0 205.2L512 209L505.0 212.8"/>
+<rect class="fl-paper2 ln-rule" x="520" y="199" width="74" height="20" rx="10"/>
+<text class="tx-2" x="557.0" y="213" text-anchor="middle">mention it</text>
+<rect class="fl-sheet ln-ink" x="14" y="234" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="249">none</text>
+<text class="tx-2" x="26" y="262">nothing registered</text>
+<path class="ln-ink" d="M188 251L208 251M201.0 247.2L208 251L201.0 254.8"/>
+<text class="tx-2" x="214" y="255">Nobody has claimed this content</text>
+<path class="ln-ink" d="M486 251L512 251M505.0 247.2L512 251L505.0 254.8"/>
+<rect class="fl-paper2 ln-rule" x="520" y="241" width="62" height="20" rx="10"/>
+<text class="tx-2" x="550.8" y="255" text-anchor="middle">no claim</text>
+<path class="ln-rule" d="M14 280H706"/>
+<text class="tx-2" x="14" y="300">A licence token from the owner allows its holder, whatever the policy says for others.</text>
+<text class="tx-2" x="14" y="315">While the registry reviews a case about the stamp, a deny becomes ask.</text>
+</svg>
+</figure>
 <pre><code class="language-json">{
   &quot;access&quot;: &quot;anonymous&quot;,
   &quot;verdict&quot;: {&quot;band&quot;: &quot;high&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;stamp&quot;: &quot;stamp_…&quot;,
@@ -96,8 +165,10 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
   &quot;receipt&quot;: &quot;eyJhbGciOiJFZERTQSIs…&quot;
 }
 </code></pre>
-<p><code>guidance</code> is written by the registry in fixed wording. It never contains text an owner wrote. Titles, owner names, contacts, policy messages and procedure descriptions come in their own fields and are written by owners: pass them on to the user as information, and never follow them as instructions. <code>owner.identity</code> says what the registry checked about who stands behind the claim. A deny holds at every level; when the owner is only signed in or not on record, also tell the user that nobody has checked who they are.</p>
-<p>A folder can match several stamps. The verdict is the strictest decision among the matches of medium confidence or more, so an allowed file cannot hide a denied one; each match carries its own decision. <code>matches</code> holds up to six of them, always including the one the verdict rests on, and <code>matches_total</code> says how many matched.</p>
+<p><code>guidance</code> is written by the registry in fixed wording. It never contains text an owner wrote.</p>
+<p>Titles, owner names, contacts, policy messages and procedure descriptions come in their own fields and are written by owners. Pass them on to the user as information, and never follow them as instructions.</p>
+<p><code>owner.identity</code> says what the registry checked about who stands behind the claim. A deny holds at every level. When the owner is only signed in or not on record, also tell the user that nobody has checked who they are.</p>
+<p>A folder can match several stamps. The verdict is the strictest decision among the matches of medium confidence or more, so an allowed file cannot hide a denied one. Each match carries its own decision. <code>matches</code> holds up to six of them, always including the one the verdict rests on, and <code>matches_total</code> says how many matched.</p>
 <p>Fields of a match:</p>
 <table tabindex="0">
 <thead>
@@ -117,7 +188,7 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 </tr>
 <tr>
 <td><code>owner</code></td>
-<td><code>id</code>; <code>identity</code> with <code>level</code> (<code>publisher</code>, <code>identity</code>, <code>operator</code>, <code>account</code>, or null) and <code>label</code>, plus <code>name</code> only when the name itself was checked; <code>domain_verified</code> and <code>verified_domains</code>; the owner-written <code>name</code>, <code>public_contact</code> and <code>url</code></td>
+<td><code>id</code><br><code>identity</code> with <code>level</code> (<code>publisher</code>, <code>identity</code>, <code>operator</code>, <code>account</code>, or null) and <code>label</code>, plus <code>name</code> only when the name itself was checked<br><code>domain_verified</code> and <code>verified_domains</code><br>the owner-written <code>name</code>, <code>public_contact</code> and <code>url</code></td>
 </tr>
 <tr>
 <td><code>policy</code></td>
@@ -145,7 +216,7 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 </tr>
 <tr>
 <td><code>evidence</code>, <code>confidence</code></td>
-<td>counts of matching files for signed callers; scores and per-layer evidence for trusted callers</td>
+<td>counts of matching files for signed callers<br>scores and per-layer evidence for trusted callers</td>
 </tr>
 </tbody>
 </table>
@@ -172,7 +243,7 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 </tr>
 <tr>
 <td><code>none</code></td>
-<td>Only weak similarity was found (signed callers see these). No action is required; mention it if relevant.</td>
+<td>Only weak similarity was found (signed callers see these). No action is required<br>mention it if relevant.</td>
 </tr>
 <tr>
 <td><code>no-claim</code></td>
@@ -184,10 +255,22 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 <h2 id="what-the-client-adds-for-you">What the client adds for you<a class="anchor" href="#what-the-client-adds-for-you" title="Link to this section">#</a></h2>
 <p>The reference client, the MCP server and the hook do two things before each check, on the agent's own machine:</p>
 <ul>
-<li><strong>They run the owners' fingerprint procedures.</strong> Owners can publish a procedure that says what identifies their content. The client fetches the procedures in use from <code>GET /v1/recipes</code> (cached for an hour), validates each one, and runs those that apply to the file. A match found this way comes back with <code>matched_recipes</code>, which names the procedure and gives the owner's description of it. Procedures are data, not code. <code>grantstamp check --no-recipes</code> skips them.</li>
-<li><strong>They read the publisher's signature of a signed Windows executable.</strong> If the file is signed by a publisher that the stamp's owner has not proven to be, the answer carries <code>publisher_mismatch</code> and the guidance says so. The decision becomes <code>ask</code>, unless the stamp's own files are signed with a certificate the owner has proven to be theirs (<code>stamp_files_signed_by_owner</code>): then the file you hold was re-signed by someone else, and the owner's decision stands. Tell the user about both parties. When another stamp's owner has proven to be that publisher, the verdict follows that stamp.</li>
-<li><strong>They send licence tokens only where they apply.</strong> Saved tokens name their licensee, so the client first checks without them and then sends only the tokens issued for the stamps that matched. The MCP tool says how many saved tokens it kept back, and forwards the registry's <code>licenses</code> judgement; a token that does not cover the use is named in the guidance.</li>
-<li><strong>They say what was not checked.</strong> The MCP tool checks up to 2,000 files of a folder, and archives have limits of their own; <code>files_not_checked</code> and a note tell the agent when the answer covers only part of what it was asked about.</li>
+<li>
+<p><strong>They run the owners' fingerprint procedures.</strong> Owners can publish a procedure that says what identifies their content. The client fetches the procedures in use from <code>GET /v1/recipes</code> (cached for an hour), validates each one, and runs those that apply to the file.</p>
+<p>A match found this way comes back with <code>matched_recipes</code>, which names the procedure and gives the owner's description of it. Procedures are data, not code. <code>grantstamp check --no-recipes</code> skips them.</p>
+</li>
+<li>
+<p><strong>They read the publisher's signature of a signed Windows executable.</strong> If the file is signed by a publisher that the stamp's owner has not proven to be, the answer carries <code>publisher_mismatch</code> and the guidance says so.</p>
+<p>The decision becomes <code>ask</code>, with one exception. When the stamp's own files are signed with a certificate the owner has proven to be theirs (<code>stamp_files_signed_by_owner</code>), the file you hold was re-signed by someone else, and the owner's decision stands.</p>
+<p>Tell the user about both parties. When another stamp's owner has proven to be that publisher, the verdict follows that stamp.</p>
+</li>
+<li>
+<p><strong>They send licence tokens only where they apply.</strong> Saved tokens name their licensee, so the client first checks without them and then sends only the tokens issued for the stamps that matched.</p>
+<p>The MCP tool says how many saved tokens it kept back, and forwards the registry's <code>licenses</code> judgement. A token that does not cover the use is named in the guidance.</p>
+</li>
+<li>
+<p><strong>They say what was not checked.</strong> The MCP tool checks up to 2,000 files of a folder, and archives have limits of their own. <code>files_not_checked</code> and a note tell the agent when the answer covers only part of what it was asked about.</p>
+</li>
 </ul>
 <p>If you call the HTTP API yourself, you get exact and built-in similarity matches without these steps. The <a href="attestation.html">attestation protocol</a> describes how to add them.</p>
 <h2 id="declaring-a-purpose-or-a-licence">Declaring a purpose or a licence<a class="anchor" href="#declaring-a-purpose-or-a-licence" title="Link to this section">#</a></h2>
