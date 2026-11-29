@@ -2,7 +2,7 @@
 
 This repository holds a witness for the [Grantstamp](https://grantstamp.io) registry's public log. A witness cosigns the log, and only when it extends the log it cosigned before. If the registry ever showed a different history, the job fails in public instead of cosigning.
 
-This repository is the starting point. It has no key, so it does not cosign anything itself.
+This repository is also the project's own second witness. A fork copies none of that: it starts with no key and no history.
 
 ## Run your own
 
