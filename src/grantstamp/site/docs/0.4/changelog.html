@@ -34,6 +34,14 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
+<h2 id="043-2026-11-29">0.4.3 (2026-11-29)<a class="anchor" href="#043-2026-11-29" title="Link to this section">#</a></h2>
+<p>One fix, and documentation that shows how 0.4 holds together. No protocol or API changes.</p>
+<ul>
+<li><strong>A mirror that cannot be reached is skipped.</strong> <code>grantstamp check --via-hosts</code> stopped with an error when the first mirror was down or lacked a file. It now tries the next one, as it already did for a mirror that fails a check.</li>
+<li><strong>A forced check-map build waits.</strong> <code>grantstamp admin build-map</code> now waits for a build that is running, where it used to do nothing.</li>
+<li><strong>Documentation.</strong> A new page, "Mirrors and witnesses", publishes the 0.4 design. The architecture page is rewritten around who holds what, and says what runs on grantstamp.io today. There are five diagrams. Long paragraphs are split. Lists that showed as one block of text now show as lists.</li>
+<li><strong>Website.</strong> The home page has a section on witnesses and mirrors. The security page is revised for 0.4.</li>
+</ul>
 <h2 id="042-2026-11-28">0.4.2 (2026-11-28)<a class="anchor" href="#042-2026-11-28" title="Link to this section">#</a></h2>
 <p>A log that anyone can serve and nobody can quietly change. See <code>docs/design/0.4-untrusted-nodes.md</code>.</p>
 <ul>

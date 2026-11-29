@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.3 (2026-11-29)
+
+One fix, and documentation that shows how 0.4 holds together. No protocol or API changes.
+
+- **A mirror that cannot be reached is skipped.** `grantstamp check --via-hosts` stopped with an error when the first mirror was down or lacked a file. It now tries the next one, as it already did for a mirror that fails a check.
+- **A forced check-map build waits.** `grantstamp admin build-map` now waits for a build that is running, where it used to do nothing.
+- **Documentation.** A new page, "Mirrors and witnesses", publishes the 0.4 design. The architecture page is rewritten around who holds what, and says what runs on grantstamp.io today. There are five diagrams. Long paragraphs are split. Lists that showed as one block of text now show as lists.
+- **Website.** The home page has a section on witnesses and mirrors. The security page is revised for 0.4.
+
 ## 0.4.2 (2026-11-28)
 
 A log that anyone can serve and nobody can quietly change. See `docs/design/0.4-untrusted-nodes.md`.
