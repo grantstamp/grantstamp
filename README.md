@@ -56,9 +56,9 @@ sequenceDiagram
     R-->>O: alert (match, probing, case, notice, decision) via webhook
 ```
 
-1. **The owner fingerprints a build on their own machine.** Only fingerprints leave it, and they cannot be turned back into the files.
+1. **The owner fingerprints a build on their own machine.** Only fingerprints and a few file details leave it. The fingerprints cannot be turned back into the files.
 2. **The owner signs a stamp with their rules** for each use: analyze, decompile, modify, port, extract, redistribute or train. The stamp goes into a public log.
-3. **An AI tool checks before it acts**, through the MCP server, the Claude Code hook, the command line or the HTTP API. It gets the owner, the owner's rule for that use, a confidence band and a signed receipt. The owner gets an alert.
+3. **An AI tool with the check asks before it acts**, through the MCP server, the Claude Code hook, the command line or the HTTP API. It gets the owner, the owner's rule for that use, a confidence band and a signed receipt. On a strong match, the owner gets an alert.
 
 Owners stamp a build like this. The full guide is [Stamp your first build](docs/owners.md).
 
@@ -73,15 +73,15 @@ AI tools connect through the MCP server (`grantstamp-mcp`), the Claude Code hook
 
 ## Who you have to trust
 
-Nobody, by design.
+By design, no single party. Today the project runs every part, so for now you also trust the project.
 
 - Owners sign their own stamps, so the registry cannot forge one.
 - The registry puts stamps in order in one public log and signs it.
-- Witnesses cosign the log only when it extends what they saw, so the registry cannot rewrite history.
-- Mirrors serve copies from any web host. Every reader checks them, so a mirror cannot change, hide or add anything.
-- `grantstamp audit stamp_...` checks all of it and fails if anything is off.
+- Witnesses cosign the log only when it extends what they saw, so the registry cannot rewrite history once a witness is run by someone else.
+- Mirrors serve copies from any web host. Every reader checks them, so a mirror cannot change, hide or add anything without being caught. It can only go silent or lag behind.
+- `grantstamp audit stamp_...` checks the log, the daily copies and the owner's signature, and fails if anything is off. With `--from <mirror>` it also checks the witnesses' cosignatures.
 
-Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The software takes more of each, run by anyone. To run one, see [Run a mirror or a witness](docs/join.md).
+Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The software takes more witnesses and mirrors, run by anyone. To run one, see [Run a mirror or a witness](docs/join.md).
 
 ## Benchmark (prototype scale)
 
@@ -89,7 +89,7 @@ Detection results are in [bench/RESULTS.md](bench/RESULTS.md) (`python bench/run
 
 - **Detection.** A toy game was recompiled with gcc and clang at -O0 to -O3 with LTO, stripped, byte-patched, given half-rewritten strings, ported as a folder, or turned into synthetic decompiler output. Every variant matched **high** or **exact**.
 - **Cross-matches.** 400 Linux system executables were checked against 60 others registered under 60 owners. There were **0 medium-or-higher matches across different source packages**. All 21 medium or high matches were programs from the same source package, which really do share code.
-- **Speed and size.** With 3,000 real executables registered on PostgreSQL, on one 2-CPU machine: a check takes 12 ms at the median and 66 ms at the 95th percentile, and each registered executable costs about 76 KB of database.
+- **Speed and size.** We registered 3,000 real executables on PostgreSQL, on one 2-CPU machine. A check took 12 ms at the median and 66 ms at the 95th percentile. Each registered executable costs about 76 KB of database.
 
 ## Documentation
 

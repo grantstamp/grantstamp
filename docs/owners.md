@@ -68,6 +68,8 @@ grantstamp register ./build --title "Starfall Courier" --version 0.9.4 \
     --preset standard --contact legal@starfall.example --manifest
 ```
 
+`--preset standard` picks one of four ready-made policies. Step 6 explains them, and you can change yours at any time.
+
 What happens:
 
 1. Every file in `./build` is fingerprinted locally. Common third-party runtimes are skipped.
@@ -79,13 +81,13 @@ The command prints the stamp id and its public page, and saves the registry's re
 
 Add `--unlisted` to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link.
 
-From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps.
+From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. The check map, where the registry publishes one, lists each unlisted stamp under an alias that changes with the map's key, with its owner, policy and date.
 
 Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 ### First come, first served
 
-The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored, and you are shown their stamps, how to reach them, and which of your files matched.
+The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched.
 
 If those files are someone else's, such as a library or runtime you ship, leave them out with `--exclude` and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.
 
@@ -131,7 +133,7 @@ A policy sets allow, ask or deny for each use.
 | `modding-friendly` | allow | ask | allow | ask | deny | deny | deny | those two, plus preservation and accessibility |
 | `open` | allow | allow | allow | allow | allow | allow | ask | all six |
 
-An accepted purpose lets a caller through where the use would otherwise be denied, when the caller declares that purpose. The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.
+An accepted purpose lets a caller through, for any use that would otherwise be denied, when the caller declares that purpose. The registry does not check the declaration. It records it in the receipt, so accept a purpose only if you are content to take the caller's word. The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.
 
 Change it at any time:
 
@@ -163,7 +165,7 @@ You are alerted when:
 - another owner registers as a co-owner of your shared content, or proposes a new shared policy
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
-Every alert also goes to your webhook: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.
+If you set a webhook, every alert also goes there: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.
 
 ## If someone opens a case
 
@@ -183,7 +185,7 @@ While the notice is open your stamp shows "Under review" and agents ask their us
 - **Notice in the build.** `grantstamp marker stamp_... --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
 - **Signed manifest.** `--manifest` writes `grantstamp.json` into the build folder for you to ship with it.
 
-## Limits during the free rollout
+## Fair-use limits
 
 Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features:
 

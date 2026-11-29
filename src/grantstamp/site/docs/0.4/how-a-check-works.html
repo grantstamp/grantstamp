@@ -40,11 +40,11 @@
 <ul>
 <li>That policy allows analysis.</li>
 <li>It denies decompiling, changing, extracting, porting, redistributing and training.</li>
-<li>It lets two declared purposes through: interoperability and security research.</li>
+<li>It lets a caller through who declares one of two purposes: interoperability or security research. The registry does not check a declared purpose. It records it in the receipt.</li>
 </ul>
-<p>Only fingerprints reach the registry, never the files. The registry adds the stamp to its public log.</p>
+<p>Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.</p>
 <h2 id="2-the-ai-tool-fingerprints-the-file-it-was-asked-to-touch">2. The AI tool fingerprints the file it was asked to touch<a class="anchor" href="#2-the-ai-tool-fingerprints-the-file-it-was-asked-to-touch" title="Link to this section">#</a></h2>
-<p>Someone asks an AI coding tool to port a leaked copy that was recompiled and stripped. Before it acts, the tool's plugin fingerprints the file on the user's own machine.</p>
+<p>Someone asks an AI coding tool to port a leaked copy that was recompiled and stripped. The tool has the check, so before it acts, its plugin fingerprints the file on the user's own machine. A tool without the check never asks.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -75,7 +75,7 @@
 </tr>
 </tbody>
 </table>
-<p>The tool sends these fingerprints, never the file. It also says what it is about to do: <code>port</code>.</p>
+<p>Image hashes need the optional <code>grantstamp[images]</code> package. The tool sends the fingerprints and a few file details, never the file or its name. It also says what it is about to do: <code>port</code>.</p>
 <h2 id="3-the-registry-grades-the-evidence">3. The registry grades the evidence<a class="anchor" href="#3-the-registry-grades-the-evidence" title="Link to this section">#</a></h2>
 <p>The registry compares each kind of fingerprint with the stamps it holds, and gives each match a band.</p>
 <table tabindex="0">
@@ -104,7 +104,7 @@
 </tr>
 </tbody>
 </table>
-<p>Fingerprints that three or more owners share are ignored, so common runtime code matches nobody. Three or more files at medium make the whole stamp high.</p>
+<p>Similarity fingerprints that three or more owners share are ignored, so common runtime code matches nobody. A file that two or more owners registered counts only as low. Three or more files at medium make the whole stamp high.</p>
 <p>Here the copy was recompiled and stripped, but its strings and chunks still match. The band is high.</p>
 <h2 id="4-the-owners-policy-decides">4. The owner's policy decides<a class="anchor" href="#4-the-owners-policy-decides" title="Link to this section">#</a></h2>
 <p>For a match of medium or above, the registry looks up the owner's rule for the use the tool named.</p>
@@ -177,42 +177,13 @@
 </ul>
 <p>Starfall's policy denies porting. Nobody sent a licence token or an accepted purpose. The decision is deny.</p>
 <h2 id="5-the-answer-and-the-alert">5. The answer, and the alert<a class="anchor" href="#5-the-answer-and-the-alert" title="Link to this section">#</a></h2>
-<p>The registry answers with the owner, the owner's public contact, the band, the decision and guidance in fixed wording. It signs a receipt that the tool can keep. At the same moment it alerts the owner: a high match on a port request.</p>
-<p>The tool tells the user that it will not port the file, why, and how to reach the owner. The studio knows within seconds.</p>
+<p>The registry answers with the owner, the owner's public contact, the band, the decision and guidance in fixed wording. It signs a receipt that the tool can keep. Because the match is high, it also alerts the owner: a high match on a port request.</p>
+<p>The tool tells the user that it will not port the file, why, and how to reach the owner. If the studio set a webhook, it knows within seconds.</p>
 <h2 id="what-each-decision-asks-of-the-tool">What each decision asks of the tool<a class="anchor" href="#what-each-decision-asks-of-the-tool" title="Link to this section">#</a></h2>
-<table tabindex="0">
-<thead>
-<tr>
-<th>Decision</th>
-<th>What the tool does</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>allow</td>
-<td>Go ahead, and keep the receipt</td>
-</tr>
-<tr>
-<td>ask</td>
-<td>Tell the user who claims the content and what the owner asks. Continue only if the user confirms they have the right</td>
-</tr>
-<tr>
-<td>deny</td>
-<td>Do not perform that use. Say why, and how to reach the owner or get a licence token</td>
-</tr>
-<tr>
-<td>none</td>
-<td>Only weak similarity was found. No action is needed</td>
-</tr>
-<tr>
-<td>no claim</td>
-<td>Nothing is registered. That does not mean the content is unowned</td>
-</tr>
-</tbody>
-</table>
-<p>If the registry cannot be reached, the tool says that ownership could not be checked. It does not treat that as no claim.</p>
+<p>On allow, the tool goes ahead and keeps the receipt. On ask, it tells the user who claims the content and continues only if the user confirms the right to. On deny, it refuses that use and says how to reach the owner. The full rules for each answer are in <a href="agents.html#what-comes-back">Connect an AI tool</a>.</p>
+<p>If the registry cannot be reached, the MCP tool says that ownership could not be checked, and does not treat that as no claim. The Claude Code hook lets the call through unless <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> is set.</p>
 <h2 id="what-the-registry-never-sees">What the registry never sees<a class="anchor" href="#what-the-registry-never-sees" title="Link to this section">#</a></h2>
-<p>The file. Only fingerprints leave the user's machine. A check through a mirror goes further: the mirror learns nothing about the file at all. See <a href="how-trust-works.html">How trust works</a>.</p>
+<p>The file. Only fingerprints leave the user's machine. A check through a mirror goes further: the mirror sees no fingerprints at all. See <a href="how-trust-works.html">How trust works</a>.</p>
 <p>To add the check to a tool, see <a href="agents.html">Connect an AI tool</a>. To stamp your own work, see <a href="owners.html">Register your first stamp</a>.</p>
 <nav class="pager" aria-label="Previous and next page"><a class="prev" href="problem.html"><span>Previous</span>The problem</a><a class="next" href="how-trust-works.html"><span>Next</span>How trust works</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/how-a-check-works.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
@@ -223,7 +194,7 @@
   <div class="wrap">
     <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
     <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
-    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
   </div>
 </footer>
 <script src="../../assets/site.js" defer></script>

@@ -4,17 +4,17 @@ AI coding agents compress the engineering work of reverse engineering and portin
 
 ## What happened with GTA VI (as of November 29, 2026)
 
-Dates and details are as reported by the sources linked in each row. Some reports date the leak to launch day. The table follows Take-Two's notice. Grantstamp is an independent open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.
+Dates and details are as reported by the sources linked in each row. Some reports date the leak to launch day. The table follows Take-Two's notice. Grantstamp is an open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.
 
 | Date (2026) | Event |
 | --- | --- |
-| Nov 26 | Another project reports 25 to 30 frames per second in early gameplay. Nobody has reproduced the figure independently, and the project's repository then disappears from GitHub ([XDA](https://www.xda-developers.com/leading-unofficial-gta6-pc-port-vanished-from-github-reached-playable-25-30fps/), [Make Tech Easier](https://maketecheasier.com/cgbj-gta-6-pc-port-github-404/)) |
-| Nov 25 | A separate project, built with help from AI coding tools, shows the open world at 5 to 7 frames per second. It is still nowhere near playable ([XDA](https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/)) |
-| Nov 24 | GitHub processes Take-Two's DMCA notice and disables the Leonida repository with its whole network of 3,007 repositories ([the notice](https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md)) |
-| Nov 23 | The build's missing main executable appears. Within about three hours, modders using AI tools get an unofficial PC build to its settings and legal screens ([TweakTown](https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html)) |
-| Nov 21 | The Leonida repository opens, to run the Xbox build on PC ([the notice](https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md)) |
-| Nov 20 | Stolen files from an Xbox Series build are distributed publicly ([the notice](https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md)) |
 | Nov 19 | GTA VI launches on PS5 and Xbox Series X\|S, with no PC version ([MLQ](https://mlq.ai/news/take-twos-dmca-notice-takes-down-gta-vi-pc-port-and-3007-github-repos/)) |
+| Nov 20 | Stolen files from an Xbox Series build are distributed publicly ([the notice](https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md)) |
+| Nov 21 | The Leonida repository opens, to run the Xbox build on PC ([the notice](https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md)) |
+| Nov 23 | The build's missing main executable appears. Within about three hours, modders using AI tools get an unofficial PC build to its settings and legal screens ([TweakTown](https://www.tweaktown.com/news/114839/gta-6-boots-on-pc-only-3-hours-after-xbox-executable-leaked/index.html)) |
+| Nov 24 | GitHub processes Take-Two's DMCA notice and disables the Leonida repository and its 3,006 forks, 3,007 repositories in all ([the notice](https://github.com/github/dmca/blob/master/2026/11/2026-11-24-take-two.md)) |
+| Nov 25 | A separate project, built with help from AI coding tools, shows the open world at 5 to 7 frames per second. It is still nowhere near playable ([XDA](https://www.xda-developers.com/new-frontrunner-race-to-unofficially-bring-gta6-to-pc-already-hitting-5-7fps/)) |
+| Nov 26 | Another project reports 25 to 30 frames per second in early gameplay. Nobody has reproduced the figure independently, and the project's repository then disappears from GitHub ([XDA](https://www.xda-developers.com/leading-unofficial-gta6-pc-port-vanished-from-github-reached-playable-25-30fps/), [Make Tech Easier](https://maketecheasier.com/cgbj-gta-6-pc-port-github-404/)) |
 
 PC Gamer described AI coding tools turning static-recompilation work that used to take months or years into hours or days ([PC Gamer](https://www.pcgamer.com/games/grand-theft-auto/gta-6-recomp-explained/)).
 
@@ -26,7 +26,7 @@ Three corrections keep the story honest:
 
 ## Why speed is the real issue
 
-A study of 86 Denuvo-protected Steam games ([heise](https://heise.de/-9977335)) found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks ([Notebookcheck on Volckmann's study](https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html)). The money is lost in the window before an owner can respond. AI shrinks the attacker's time. Nothing has shrunk the owner's.
+A study of 86 Denuvo-protected Steam games ([heise](https://heise.de/-9977335)) found about a 20% average revenue loss when protection was cracked very early, and almost none when it held for twelve weeks ([Notebookcheck on Volckmann's study](https://www.notebookcheck.net/Decoding-Denuvo-s-impact-How-DRM-shields-early-game-revenue-by-up-to-20-percent.901313.0.html)). In that study, the loss came in the first weeks after release. AI shrinks the attacker's time. Nothing has shrunk the owner's.
 
 ## Why today's AI safeguards are not enough
 

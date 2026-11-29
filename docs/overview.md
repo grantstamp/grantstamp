@@ -4,7 +4,7 @@ Grantstamp is an open ownership registry that AI agents check before they work o
 
 An owner registers a **stamp**: fingerprints of a build plus a policy that says what is allowed.
 
-An agent that is about to decompile, port, modify or redistribute a file fingerprints it locally, asks the registry, and gets back the owner, the owner's decision for that exact use, a confidence band and a signed receipt.
+An agent that has the check fingerprints a file locally before it decompiles, ports, modifies or redistributes it. It asks the registry and gets back the owner, the owner's decision for that use, a confidence band and a signed receipt.
 
 Files never leave the machine they are on. Only hashes travel.
 
@@ -38,8 +38,12 @@ Files never leave the machine they are on. Only hashes travel.
 - **Claim**: a statement the owner signs about a stamp. The registry stores it so that anyone can check the stamp without trusting the registry.
 - **Receipt**: the registry's signed record of a check or a registration.
 - **Log**: the public, append-only list of everything the registry did. It holds digests, not data.
-- **Witness**: a party that cosigns the log, and only when it extends the log it saw before.
+- **Log head**: the latest state of the log: its size and its root hash, signed by the registry.
+- **Witness**: a party that cosigns the log head, and only when it extends the log it saw before. The **quorum** is the set of witnesses whose cosignatures a client requires.
+- **Daily copy**: once a day the log head is saved in a public Git repository and timestamped in Bitcoin.
 - **Mirror**: a copy of the log and the public records on any web host. It is trusted for nothing.
+- **Check map**: keyed tokens of every registered fingerprint, published so that mirrors can answer checks. Only the registry's **token service** can turn a file's fingerprints into tokens.
+- **MCP**: the Model Context Protocol, a common way for AI tools to call outside tools. `grantstamp-mcp` is an MCP server.
 
 ## From a match to a decision
 
@@ -63,7 +67,7 @@ Files never leave the machine they are on. Only hashes travel.
 ## What was new in 0.2
 
 - Owners sign every registration and change, and the registry publishes those signatures. See [Verify a stamp yourself](verification.md).
-- `grantstamp audit` checks the log, its public witness and any stamp.
+- `grantstamp audit` checks the log, its daily copies and any stamp.
 - Stamps can be searched, kept unlisted, and shared as a link or QR code.
 - Fair-use limits per owner, and rate limits that a caller cannot dodge with a forged header.
 

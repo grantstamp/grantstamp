@@ -160,7 +160,7 @@ The check response looks like this:
 | `grantstamp search <words> [--owner]` | search listed stamps |
 | `grantstamp qr <stamp> [--out file.png]` | save the QR code for a stamp's page |
 | `grantstamp attest <stamp>` | sign a stamp that was registered with 0.1 |
-| `grantstamp audit [<stamp> ...] [--witness --no-dns --json]` | verify the log, the public witness and stamps<br>exits 1 on any problem |
+| `grantstamp audit [<stamp> ...] [--witness --no-dns --json]` | verify the log, its daily copies and stamps<br>exits 1 on any problem |
 | `grantstamp alerts [--hours 24]` | matches, probing, co-owners, notices |
 | `grantstamp owner contact <email or link>`, `owner sign-in`, `owner publisher`, `owner terms --accept` | put yourself on record |
 | `grantstamp case <case>`, `grantstamp respond <case> --statement ... --evidence ...` | read and answer a notice |

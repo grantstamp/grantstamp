@@ -228,8 +228,8 @@ def footer(root: str) -> str:
                  'touch a file. Owners say what they allow.</p></div>')
     return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
             f'aria-label="Site">{"".join(cols)}</nav></div>\n{gift(root)}'
-            '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source '
-            'project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
+            '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source '
+            'project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
             '<p class="build" data-build>registry and site versions load here</p></div>\n  </div>\n</footer>\n'
             f'<script src="{root}assets/site.js" defer></script>')
 

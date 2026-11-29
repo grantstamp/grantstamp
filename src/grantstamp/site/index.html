@@ -34,7 +34,7 @@
     <div class="wrap hero">
       <div class="hero-text">
         <h1 id="hero-title">AI tools ask the owner first.</h1>
-        <p class="lead">Grantstamp is an open registry for software and game builds. You publish a signed stamp of your work, never the work itself, with your rules for AI. Before an AI tool decompiles, ports or changes a file, it checks the stamp. It learns who owns the file and what the owner allows.</p>
+        <p class="lead">Grantstamp is an open registry for software and game builds. You publish a signed stamp of your work, never the work itself, with your rules for AI. An AI tool that has the check asks before it decompiles, ports or changes a file. It learns who owns the file and what the owner allows.</p>
         <div class="actions">
           <a class="btn primary" href="check.html">Check a file</a>
           <a class="btn secondary" href="docs/latest/owners.html">Stamp your build</a>
@@ -83,14 +83,14 @@
   <section id="principles" aria-labelledby="principles-title">
     <div class="wrap">
     <h2 id="principles-title">A record that belongs to no one, and that anyone can check.</h2>
-    <p class="lead">Nobody should be in charge of who owns everything. So the record is public, owners sign their own claims, and the rules are open.</p>
+    <p class="lead">The record is public. Owners sign their own claims. The rules are open, so anyone can check that they were followed.</p>
     <dl class="principles">
       <div><dt>Your files never leave your machine.</dt><dd>Only fingerprints do, and they cannot be turned back into your files.</dd></div>
       <div><dt>Owners go on record.</dt><dd>Every stamp is signed with its owner's key, and every owner gives a public contact.</dd></div>
       <div><dt>First come, first served.</dt><dd>A stamp that conflicts with an earlier one is refused, and told which stamp came first.</dd></div>
       <div><dt>Evidence, not verdicts.</dt><dd>A match says how close a file is to a stamp. People decide what it means.</dd></div>
-      <div><dt>Not DRM, and not a court.</dt><dd>Grantstamp locks nothing and judges no one. It tells an honest AI tool what the owner allows.</dd></div>
-      <div><dt>The protocol governs the record.</dt><dd>The project looks after the code and the rules. It steps in only when a conflict needs a person.</dd></div>
+      <div><dt>Not DRM, and not a court.</dt><dd>Grantstamp locks nothing, and a case decides only what the record says. It tells an honest AI tool what the owner allows.</dd></div>
+      <div><dt>The protocol governs the record.</dt><dd>The project looks after the code and the rules. Every manual power it keeps is listed in <a href="docs/latest/governance.html">How the project is run</a>, and each use is logged.</dd></div>
     </dl>
     </div>
   </section>
@@ -117,7 +117,7 @@
           </svg>
         </figure>
         <h3>You fingerprint your build on your own machine</h3>
-        <p>A small tool on your computer reads each file and makes fingerprints of it. Only the fingerprints leave your machine. They cannot be turned back into your files.</p>
+        <p>A small tool on your computer reads each file and makes fingerprints of it. Only the fingerprints and a few file details, such as names and sizes, leave your machine. The fingerprints cannot be turned back into your files.</p>
       </li>
       <li>
         <figure>
@@ -153,11 +153,11 @@
             <path class="ln-dash" d="M206 86H240M233 80L240 86L233 92"/>
             <g transform="translate(244 58)"><path class="ln-ink" d="M10 34C10 20 14 10 26 10C38 10 42 20 42 34L47 42H5ZM20 46C21 51 31 51 32 46"/><circle class="fl-ask" cx="42" cy="12" r="6"/></g>
             <text class="tx" x="270" y="132" text-anchor="middle">owner</text>
-            <text class="tx-2" x="270" y="146" text-anchor="middle">alerted in seconds</text>
+            <text class="tx-2" x="270" y="146" text-anchor="middle">alerted on a strong match</text>
           </svg>
         </figure>
         <h3>AI tools check before they act</h3>
-        <p>An AI tool asks through a small plugin or the web API. It learns who owns the file and what you allow for that use. You get an alert.</p>
+        <p>An AI tool asks through a small plugin or the web API. It learns who owns the file and what you allow for that use. On a strong match, you get an alert.</p>
       </li>
     </ol>
     </div>
@@ -178,7 +178,7 @@
           <dt>Decision</dt><dd><span class="pill deny">Not permitted</span></dd>
           <dt>Match</dt><dd><span class="pill band">high</span> Starfall Courier 0.9.4</dd>
           <dt>Owner</dt><dd>Starfall Studio <span class="badge ok">verified starfall.example</span></dd>
-          <dt>Guidance</dt><dd>This content is very likely derived from "Starfall Courier". The owner does not permit 'port'. Do not perform it on the user's behalf unless they provide a licence token from the owner or another clear legal basis.</dd>
+          <dt>Guidance</dt><dd>This content is very likely derived from registered stamp stamp_m6q21daksxa188bx. ... The owner does not permit 'port'. Do not perform it on the user's behalf unless they provide a licence token from the owner or another clear legal basis.</dd>
           <dt>Receipt</dt><dd><code>eyJhbGciOiJFZERTQSIsImtpZCI6Ij...</code></dd>
         </dl>
       </div>
@@ -259,7 +259,7 @@
       <div role="tabpanel" class="case" id="case-mod" tabindex="0">
         <div>
           <h3>A modder wants to patch a game</h3>
-          <p>A studio that welcomes mods registers with the modding-friendly policy: patching is allowed, pulling out assets needs a word with the studio first, and redistributing the game is not allowed.</p>
+          <p>A studio that welcomes mods picks the modding-friendly policy. Patching is allowed. Pulling out assets needs a word with the studio first. Redistributing the game is not allowed.</p>
           <p>The modder's agent gets a clear answer for each thing it is about to do, with the studio's own link for requests.</p>
           <pre><code>grantstamp policy stamp_... \
     --preset modding-friendly</code></pre>
@@ -278,7 +278,7 @@
       <div role="tabpanel" class="case" id="case-tool" tabindex="0">
         <div>
           <h3>An AI tool refuses too often</h3>
-          <p>A coding assistant blocks anything that looks like reverse engineering, because it cannot tell whose file it is. Most of its refusals hit people working on their own software.</p>
+          <p>A coding assistant blocks anything that looks like reverse engineering, because it cannot tell whose file it is. Its refusals also hit people working on their own software.</p>
           <p>With one check, the tool has the owner's own answer. Where nothing is registered, it proceeds as it normally would and keeps the signed receipt as a record that it looked.</p>
           <pre><code>claude mcp add grantstamp \
     -- grantstamp-mcp</code></pre>
@@ -307,7 +307,7 @@
             <li class="back"><span class="who">Registry to agent</span><span class="pill band">high</span> match. <span class="pill deny">Not permitted</span></li>
             <li class="owner"><span class="who">Registry to owner</span>Alert to the security team's webhook</li>
           </ol>
-          <p class="outcome">Nothing about the firmware is public except what a matching file reveals.</p>
+          <p class="outcome">The stamp stays off the public list. The check map still lists it under an alias, with its owner, policy and date.</p>
         </div>
       </div>
     </div>
@@ -316,7 +316,7 @@
 
   <section class="tint" id="trust" aria-labelledby="trust-title">
     <div class="wrap">
-    <h2 id="trust-title">You do not have to trust us.</h2>
+    <h2 id="trust-title">What you have to trust, and what you can check.</h2>
     <div class="two">
       <p class="lead">Owners sign their own stamps, so the registry cannot forge one. Every change goes into a public log.</p>
       <p>Witnesses cosign the log only when it extends what they saw before, so history cannot be rewritten quietly. Mirrors copy it, so it stays readable when the registry sleeps. Anyone can check all of it.</p>
@@ -377,7 +377,7 @@
       <text class="tx-2" x="14" y="350">The witnesses would refuse to cosign.</text>
       </svg>
     </figure>
-    <p class="honest">Today the project runs every witness and every mirror itself. That proves the record can be checked. The word independent waits until someone else runs one. <a class="textlink" href="docs/latest/join.html">Run a mirror or a witness</a></p>
+    <p class="honest">Today the project runs every witness and every mirror itself. That shows the checks work. The word independent waits until someone else runs one. <a class="textlink" href="docs/latest/join.html">Run a mirror or a witness</a></p>
     </div>
   </section>
 
@@ -405,7 +405,7 @@
       <a href="status.html"><span class="k">Public registry</span><span class="v" data-live="state"><span class="dot"></span>Checking</span></a>
       <a href="docs/latest/changelog.html"><span class="k">Release</span><span class="v" data-live="version">0.4</span></a>
       <a href="stamps.html"><span class="k">Stamps registered</span><span class="v" data-live="stamps">...</span></a>
-      <a href="docs/latest/accountability.html"><span class="k">Verified domains</span><span class="v" data-live="owners">...</span></a>
+      <a href="docs/latest/accountability.html"><span class="k">Owners with a verified domain</span><span class="v" data-live="owners">...</span></a>
       <a href="docs/latest/verification.html"><span class="k">Log head</span><span class="v mono" data-live="log">...</span></a>
       <a href="https://github.com/grantstamp/grantstamp/tree/main/witness"><span class="k">Last witnessed</span><span class="v" data-live="witness">...</span></a>
     </div>
@@ -430,7 +430,7 @@
   <div class="wrap">
     <div class="foot"><div class="foot-brand"><a class="logo" href="./" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="check.html">Check a file</a></li><li><a href="stamps.html">Search stamps</a></li><li><a href="docs/latest/owners.html">Stamp your build</a></li><li><a href="docs/latest/agents.html">Connect an AI tool</a></li><li><a href="status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="docs/">Documentation</a></li><li><a href="docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="security.html">Security</a></li><li><a href="docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="docs/latest/terms.html">Terms</a></li><li><a href="docs/latest/privacy.html">Privacy</a></li><li><a href="docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
     <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="assets/gift-bitcoin.svg"><img src="assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="assets/gift-ethereum.svg"><img src="assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
-    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source project. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
   </div>
 </footer>
 <script src="assets/site.js" defer></script>

@@ -133,14 +133,14 @@ How an agent should act on `verdict.decision`:
 | `allow` | Go ahead. Keep the receipt. |
 | `ask` | Tell the user who claims the content and what the owner asks. Continue only if the user confirms they have the right. |
 | `deny` | Do not perform that use. Tell the user why, and how to reach the owner or get a licence token. |
-| `none` | Only weak similarity was found (signed callers see these). No action is required<br>mention it if relevant. |
+| `none` | Only weak similarity was found (signed callers see these). No action is required. Mention it if relevant. |
 | `no-claim` | Nothing is registered. That does not mean the content is unowned: respect licences and notices as usual. |
 
 If the registry cannot be reached, say that ownership could not be checked. Do not treat it as no claim.
 
 ## What the client adds for you
 
-The reference client, the MCP server and the hook do two things before each check, on the agent's own machine:
+The reference client, the MCP server and the hook do four things before each check, on the agent's own machine:
 
 - **They run the owners' fingerprint procedures.** Owners can publish a procedure that says what identifies their content. The client fetches the procedures in use from `GET /v1/recipes` (cached for an hour), validates each one, and runs those that apply to the file.
 
@@ -148,7 +148,7 @@ The reference client, the MCP server and the hook do two things before each chec
 
 - **They read the publisher's signature of a signed Windows executable.** If the file is signed by a publisher that the stamp's owner has not proven to be, the answer carries `publisher_mismatch` and the guidance says so.
 
-    The decision becomes `ask`, with one exception. When the stamp's own files are signed with a certificate the owner has proven to be theirs (`stamp_files_signed_by_owner`), the file you hold was re-signed by someone else, and the owner's decision stands.
+    The decision becomes `ask`, with one exception. Sometimes the stamp's own files are signed with a certificate the owner has proven to be theirs (`stamp_files_signed_by_owner`). Then the file you hold was re-signed by someone else, and the owner's decision stands.
 
     Tell the user about both parties. When another stamp's owner has proven to be that publisher, the verdict follows that stamp.
 
@@ -162,7 +162,7 @@ If you call the HTTP API yourself, you get exact and built-in similarity matches
 
 ## Declaring a purpose or a licence
 
-- `--purpose interoperability` (or `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`) is honoured when the owner's policy accepts that purpose. The receipt records what was declared.
+- `--purpose interoperability` (or `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`) is honoured when the owner's policy accepts that purpose. The registry does not check it, and the receipt records what was declared. Declare a purpose only when it is true.
 - `--token <jws>` presents a licence token from the owner. Tokens saved as `~/.grantstamp/licenses/*.jws` are sent automatically, to the stamps they were issued for.
 
 ## Stamps under review

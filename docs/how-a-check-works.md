@@ -8,13 +8,13 @@ Starfall Studio fingerprints its game, Starfall Courier 0.9.4, on its own machin
 
 - That policy allows analysis.
 - It denies decompiling, changing, extracting, porting, redistributing and training.
-- It lets two declared purposes through: interoperability and security research.
+- It lets a caller through who declares one of two purposes: interoperability or security research. The registry does not check a declared purpose. It records it in the receipt.
 
-Only fingerprints reach the registry, never the files. The registry adds the stamp to its public log.
+Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.
 
 ## 2. The AI tool fingerprints the file it was asked to touch
 
-Someone asks an AI coding tool to port a leaked copy that was recompiled and stripped. Before it acts, the tool's plugin fingerprints the file on the user's own machine.
+Someone asks an AI coding tool to port a leaked copy that was recompiled and stripped. The tool has the check, so before it acts, its plugin fingerprints the file on the user's own machine. A tool without the check never asks.
 
 | Fingerprint | What it catches |
 | --- | --- |
@@ -24,7 +24,7 @@ Someone asks an AI coding tool to port a leaked copy that was recompiled and str
 | Code shape | Source code with renamed names and changed numbers |
 | Image hash | Pictures that were resized or recompressed |
 
-The tool sends these fingerprints, never the file. It also says what it is about to do: `port`.
+Image hashes need the optional `grantstamp[images]` package. The tool sends the fingerprints and a few file details, never the file or its name. It also says what it is about to do: `port`.
 
 ## 3. The registry grades the evidence
 
@@ -37,7 +37,7 @@ The registry compares each kind of fingerprint with the stamps it holds, and giv
 | medium | A lot in common |
 | low | A little in common. Only signed callers see these |
 
-Fingerprints that three or more owners share are ignored, so common runtime code matches nobody. Three or more files at medium make the whole stamp high.
+Similarity fingerprints that three or more owners share are ignored, so common runtime code matches nobody. A file that two or more owners registered counts only as low. Three or more files at medium make the whole stamp high.
 
 Here the copy was recompiled and stripped, but its strings and chunks still match. The band is high.
 
@@ -55,24 +55,18 @@ Starfall's policy denies porting. Nobody sent a licence token or an accepted pur
 
 ## 5. The answer, and the alert
 
-The registry answers with the owner, the owner's public contact, the band, the decision and guidance in fixed wording. It signs a receipt that the tool can keep. At the same moment it alerts the owner: a high match on a port request.
+The registry answers with the owner, the owner's public contact, the band, the decision and guidance in fixed wording. It signs a receipt that the tool can keep. Because the match is high, it also alerts the owner: a high match on a port request.
 
-The tool tells the user that it will not port the file, why, and how to reach the owner. The studio knows within seconds.
+The tool tells the user that it will not port the file, why, and how to reach the owner. If the studio set a webhook, it knows within seconds.
 
 ## What each decision asks of the tool
 
-| Decision | What the tool does |
-| --- | --- |
-| allow | Go ahead, and keep the receipt |
-| ask | Tell the user who claims the content and what the owner asks. Continue only if the user confirms they have the right |
-| deny | Do not perform that use. Say why, and how to reach the owner or get a licence token |
-| none | Only weak similarity was found. No action is needed |
-| no claim | Nothing is registered. That does not mean the content is unowned |
+On allow, the tool goes ahead and keeps the receipt. On ask, it tells the user who claims the content and continues only if the user confirms the right to. On deny, it refuses that use and says how to reach the owner. The full rules for each answer are in [Connect an AI tool](agents.md#what-comes-back).
 
-If the registry cannot be reached, the tool says that ownership could not be checked. It does not treat that as no claim.
+If the registry cannot be reached, the MCP tool says that ownership could not be checked, and does not treat that as no claim. The Claude Code hook lets the call through unless `GRANTSTAMP_HOOK_FAIL_CLOSED=1` is set.
 
 ## What the registry never sees
 
-The file. Only fingerprints leave the user's machine. A check through a mirror goes further: the mirror learns nothing about the file at all. See [How trust works](how-trust-works.md).
+The file. Only fingerprints leave the user's machine. A check through a mirror goes further: the mirror sees no fingerprints at all. See [How trust works](how-trust-works.md).
 
 To add the check to a tool, see [Connect an AI tool](agents.md). To stamp your own work, see [Register your first stamp](owners.md).
