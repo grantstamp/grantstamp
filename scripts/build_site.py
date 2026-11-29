@@ -49,6 +49,7 @@ HEAD_EXTRAS = ('<meta property="og:image" content="https://grantstamp.io/assets/
 
 # (key, label, href relative to the site root)
 NAV = [
+    ("why", "Why", "./#why"),
     ("how", "How it works", "./#how"),
     ("cases", "Use cases", "./#cases"),
     ("stamps", "Stamps", "stamps.html"),
@@ -59,7 +60,7 @@ NAV = [
 
 FOOTER = [
     ("Use it", [("Check a file", "check.html"), ("Search stamps", "stamps.html"),
-                ("Register a build", "docs/latest/owners.html"), ("Connect an agent", "docs/latest/agents.html"),
+                ("Stamp your build", "docs/latest/owners.html"), ("Connect an AI tool", "docs/latest/agents.html"),
                 ("Status", "status.html")]),
     ("Build with it", [("Documentation", "docs/"), ("Protocol", "docs/latest/protocol.html"),
                        ("API reference", "https://registry.grantstamp.io/v1/docs"), ("Source on GitHub", REPO),
@@ -106,6 +107,8 @@ DOCS = [
     ("Operate", "join", "Run a mirror or a witness", "docs/join.md"),
     ("Operate", "run-a-registry", "Run a registry", "docs/05-integrations.md"),
     ("Operate", "changelog", "Changelog", "CHANGELOG.md"),
+    ("Project", "roadmap", "Roadmap", "ROADMAP.md"),
+    ("Project", "governance", "How the project is run", "GOVERNANCE.md"),
     ("Policies", "terms", "Terms", "docs/TERMS.md"),
     ("Policies", "privacy", "Privacy", "docs/PRIVACY.md"),
     ("Policies", "case-policy", "Case policy", "docs/DISPUTES.md"),
@@ -219,8 +222,8 @@ def footer(root: str) -> str:
         items = "".join(f'<li><a href="{href(root, t)}">{html.escape(label)}</a></li>' for label, t in links)
         cols.append(f"<div><h2>{title}</h2><ul>{items}</ul></div>")
     brand_col = (f'<div class="foot-brand"><a class="logo" href="{root}./" aria-label="Grantstamp home">{LOGO}'
-                 '<span>Grantstamp</span></a><p>An open ownership registry for AI agents to check before they '
-                 'touch a file. Owners say what they allow; agents ask first.</p></div>')
+                 '<span>Grantstamp</span></a><p>An open registry that AI tools check before they '
+                 'touch a file. Owners say what they allow.</p></div>')
     return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
             f'aria-label="Site">{"".join(cols)}</nav></div>\n{gift(root)}'
             '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an independent open-source '

@@ -1,0 +1,35 @@
+# Roadmap
+
+Where Grantstamp is going, version by version. No dates are promised.
+
+Each version is proven by tests before it ships, including tests on real infrastructure. A version says what the software can do. The [status page](https://grantstamp.io/status.html) says who actually runs it. The words "independent" and "decentralized" wait until people outside the project run part of the network.
+
+## 0.5: the story, and the rules for running the project
+
+- A website that tells the story plainly: the problem, what others have done, the idea, how it works, and what is still missing.
+- Documentation grouped by the reader's task.
+- [How the project is run](GOVERNANCE.md), and this roadmap.
+- One page that says what runs today. Every other page takes its status from it.
+- No protocol changes.
+
+## 0.6: owners keep their place in line
+
+- A refusal is signed, with its reason and the earlier stamps it cites.
+- An owner can export their stamps with their proofs and take them to another registry. A stamp keeps its place in line when it moves.
+- Identity becomes a signed statement that the owner carries, checked by rule.
+- Case decisions are signed with a key of their own, separate from the registry's key. They can be appealed.
+- The log is anchored to Bitcoin every hour.
+- The protocol says what "first" means within one registry and across several.
+
+## 0.7: more than one registry
+
+- Registries read each other's logs and refuse a conflict with any of them.
+- Order across registries comes from the Bitcoin anchor, then the time the witnesses recorded, then a case.
+- Clients read from every registry on a signed list, and can write to any of them.
+- Checks through mirrors no longer depend on one registry.
+
+## 1.0: stable and tested
+
+- A frozen protocol.
+- An outside security review.
+- A test network of several registries, witnesses and mirrors, attacked on purpose, in the test suite.

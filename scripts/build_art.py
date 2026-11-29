@@ -52,8 +52,8 @@ def layer(name: str, radius: float, waves: list[tuple[float, int, float]], copie
 
 
 def rosette() -> str:
-    micro = ("GRANTSTAMP • AGENTS ASK FIRST • OWNERS ANSWER FOR THEIR CLAIMS • "
-             "EVERY ENTRY CHAINED AND WITNESSED • ")
+    micro = ("GRANTSTAMP / AI TOOLS ASK THE OWNER FIRST / OWNERS ANSWER FOR THEIR CLAIMS / "
+             "EVERY ENTRY LOGGED AND WITNESSED / ")
     return (
         '<svg class="rosette" viewBox="-330 -330 660 660" aria-hidden="true" focusable="false">'
         '<defs><path id="micro-ring" d="M0 -306A306 306 0 1 1 0 306A306 306 0 1 1 0 -306"/></defs>'

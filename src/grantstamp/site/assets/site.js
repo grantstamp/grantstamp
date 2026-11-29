@@ -74,14 +74,14 @@
       getJSON(api + "/v1/stats", 70000).then(function (s) {
         set("stamps", s.stamps.toLocaleString("en-GB"));
         set("owners", s.verified_owners.toLocaleString("en-GB") + " of " + s.owners.toLocaleString("en-GB") + " owners");
-      }).catch(function () { set("stamps", "—"); set("owners", "—"); });
+      }).catch(function () { set("stamps", "-"); set("owners", "-"); });
     }
     if (document.querySelector('[data-live="witness"]')) {
       fetch(WITNESS).then(function (r) { return r.text(); }).then(function (t) {
         var lines = t.trim().split("\n").filter(Boolean);
         var last = JSON.parse(lines[lines.length - 1]);
         set("witness", day(last.at), lines.length + " heads saved; the newest covers entry " + last.seq);
-      }).catch(function () { set("witness", "—"); });
+      }).catch(function () { set("witness", "-"); });
     }
     var line = document.querySelector("[data-build]");
     if (line) {
