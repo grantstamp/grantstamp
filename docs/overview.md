@@ -13,9 +13,10 @@ Files never leave the machine they are on. Only hashes travel.
 | You are | Start here |
 | --- | --- |
 | An owner who wants to register a build | [Register your first stamp](owners.md) |
-| Someone connecting an AI agent or tool | [Connect an agent](agents.md) |
+| New here, and wondering what happens in a check | [How a check works](how-a-check-works.md) |
+| Someone connecting an AI agent or tool | [Connect an AI tool](agents.md) |
 | Checking whether a stamp can be trusted | [Verify a stamp yourself](verification.md) |
-| Wondering who you have to trust | [Architecture](03-architecture.md) and [Mirrors and witnesses](design/0.4-untrusted-nodes.md) |
+| Wondering who you have to trust | [How trust works](how-trust-works.md) |
 | Running a mirror or a witness | [Run a mirror or a witness](join.md) |
 | Running your own registry | [Run a registry](05-integrations.md) |
 | Implementing the protocol in another language | [Protocol specification](../spec/grantstamp-protocol-v0.1.md) |
@@ -70,6 +71,4 @@ The full list is in the [changelog](../CHANGELOG.md).
 
 ## Status
 
-Version 0.4 is a working prototype. It is tested, benchmarked and running in public, but not yet hardened for heavy traffic. Interfaces may change before 1.0.
-
-Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The [architecture page](03-architecture.md) says what that means. The [security page](https://grantstamp.io/security.html) says what holds today and what does not.
+Grantstamp is a working prototype, before 1.0. Interfaces may change. What runs today, who runs it and what is not done yet are on the [status page](https://grantstamp.io/status.html). Where it is going is in the [roadmap](../ROADMAP.md).

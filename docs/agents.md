@@ -1,4 +1,4 @@
-# Connect an agent
+# Connect an AI tool
 
 Every integration fingerprints files on the machine where the agent runs and sends only hashes, sizes and file types: not the files, their names or the folder's name. The default registry is `https://registry.grantstamp.io`. Set `GRANTSTAMP_REGISTRY` to use another.
 

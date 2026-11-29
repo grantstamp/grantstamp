@@ -26,18 +26,7 @@ The full design, with what each party could try and what catches it, is in [Mirr
 
 ## What runs today
 
-The design allows many witnesses and mirrors. Today the project runs two of each, and all of them are its own. That is worth saying plainly.
-
-| Part | In the software | On grantstamp.io today |
-| --- | --- | --- |
-| Registry | One per log, by design | One, at `registry.grantstamp.io` |
-| Witness that cosigns | Any number, with a quorum | Two, both the project's own. `github` runs in the main repository and is required. `second` runs in `grantstamp/grantstamp-witness` and is not. Each cosigns every 5 minutes. |
-| Daily witness with Bitcoin timestamps | Yes | Yes, in the main repository |
-| Mirror | Any static web host | Two, both the project's own: `grantstamp.io/registry/` and `grantstamp.github.io/grantstamp-mirror/`, each refreshed every 10 minutes |
-| Timer | Any | A Cloudflare Worker starts the jobs. GitHub's own scheduler is a backup. |
-| Checks answered by mirrors | Experimental, off by default | The registry publishes the check map. Clients use it only with `--via-hosts`. |
-
-So today the registry's records can be checked by anyone, but every witness and mirror answers to one operator. Two of the project's own witnesses prove no more than one: whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. See [Run a mirror or a witness](join.md).
+The design lets anyone run a witness or a mirror. Who runs each part today, and what is not done yet, is kept in one place: the [status page](https://grantstamp.io/status.html).
 
 ## The software
 

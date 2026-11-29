@@ -28,7 +28,7 @@
   <div class="page-head">
     <p class="overall" id="overall" role="status" aria-live="polite"><span class="dot"></span><span>Checking the registry</span></p>
     <h1 class="vh">Status</h1>
-    <p class="lead">These checks run from your browser against the public registry, right now, and repeat every minute. <span id="checked"></span></p>
+    <p class="lead">What runs right now, who runs it, and what is not done yet. Other pages take their status from this one. The checks run from your browser against the public registry and repeat every minute. <span id="checked"></span></p>
   </div>
 
   <h2>Services</h2>
@@ -63,6 +63,34 @@
       <div><dt>Database size</dt><dd id="n-db">&nbsp;</dd></div>
       <div><dt>Fingerprint storage in use</dt><dd id="n-store">&nbsp;</dd></div>
     </dl>
+  </section>
+
+  <section aria-labelledby="who-title">
+    <h2 id="who-title">Who runs it today</h2>
+    <p>The design lets anyone run a witness or a mirror. Today the project runs every part itself. So anyone can check the record, but the network is not yet independent.</p>
+    <ul class="board">
+      <li><span class="name">Registry</span><span class="detail">One, at registry.grantstamp.io. The software allows one per log.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Witnesses that cosign the log</span><span class="detail">Two, each cosigning every 5 minutes. <code>github</code> runs in the main repository and the quorum requires it. <code>second</code> runs in grantstamp/grantstamp-witness and is not required.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Daily witness</span><span class="detail">A daily copy of the log head in the main repository, timestamped in Bitcoin.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Mirrors</span><span class="detail">Two: grantstamp.io/registry and grantstamp.github.io/grantstamp-mirror. Each is refreshed every 10 minutes.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Timer</span><span class="detail">A Cloudflare Worker starts the witness and mirror jobs. GitHub's own scheduler is a backup.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Checks through mirrors</span><span class="detail">Experimental and off by default. The registry publishes the check map. Clients use it only with <code>--via-hosts</code>.</span><span class="state warn">Experimental</span></li>
+      <li><span class="name">Cases</span><span class="detail">Conflicts that need a person are settled under the <a href="docs/latest/case-policy.html">case policy</a>. For now the maintainer settles them.</span><span class="state own">The project's own</span></li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="gap-title">
+    <h2 id="gap-title">Not done yet</h2>
+    <ul class="limits">
+      <li>Two witnesses run by the project prove no more than one. Whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. The software is ready for one.</li>
+      <li>A check through mirrors still needs the registry's token service, so it needs the registry awake. Auditing a mirror does not.</li>
+      <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
+      <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
+      <li>An owner who loses their key waits a week to replace it. Several keys per owner are planned.</li>
+      <li>There is one registry. An owner cannot yet move their stamps to another registry and keep their place in line.</li>
+      <li>The protocol can still change before 1.0.</li>
+    </ul>
+    <p>What comes next, version by version, is in the <a href="docs/latest/roadmap.html">roadmap</a>.</p>
   </section>
 
   <section aria-labelledby="how-title">

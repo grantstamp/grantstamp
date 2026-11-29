@@ -89,26 +89,28 @@ GIFT_LINE = ("I build Grantstamp on my own, alongside my studies. Your donation 
 
 # Documentation pages: (section, slug, title, source). A source is a path in the repository, or
 # "cli:" for the generated command reference. Pages whose source is missing in a version are skipped.
-DOCS = [
-    ("Start", "index", "Overview", "docs/overview.md"),
-    ("Start", "owners", "Register your first stamp", "docs/owners.md"),
-    ("Start", "agents", "Connect an agent", "docs/agents.md"),
-    ("Trust", "verification", "Verify a stamp yourself", "docs/verification.md"),
-    ("Trust", "mirrors-and-witnesses", "Mirrors and witnesses", "docs/design/0.4-untrusted-nodes.md"),
-    ("Trust", "accountability", "Who can stamp, and conflicts", "docs/accountability.md"),
-    ("Trust", "threat-model", "Threat model", "docs/threat-model.md"),
-    ("Background", "problem", "The problem", "docs/01-problem.md"),
-    ("Background", "solutions", "Design decisions", "docs/02-solutions.md"),
+DOCS = [  # grouped by what the reader came to do; the pager follows this order
+    ("Start here", "index", "Overview", "docs/overview.md"),
+    ("Start here", "problem", "The problem", "docs/01-problem.md"),
+    ("Start here", "how-a-check-works", "How a check works", "docs/how-a-check-works.md"),
+    ("Start here", "how-trust-works", "How trust works", "docs/how-trust-works.md"),
+    ("Protect your work", "owners", "Register your first stamp", "docs/owners.md"),
+    ("Protect your work", "accountability", "Who can stamp, and conflicts", "docs/accountability.md"),
+    ("For AI tools", "agents", "Connect an AI tool", "docs/agents.md"),
+    ("For AI tools", "attestation", "Attestation protocol", "spec/attestation.md"),
+    ("Check our work", "verification", "Verify a stamp yourself", "docs/verification.md"),
+    ("Check our work", "mirrors-and-witnesses", "Mirrors and witnesses", "docs/design/0.4-untrusted-nodes.md"),
+    ("Check our work", "threat-model", "Threat model", "docs/threat-model.md"),
+    ("Check our work", "solutions", "Design decisions", "docs/02-solutions.md"),
+    ("Help run the network", "join", "Run a mirror or a witness", "docs/join.md"),
+    ("Help run the network", "run-a-registry", "Run a registry", "docs/05-integrations.md"),
     ("Reference", "architecture", "Architecture", "docs/03-architecture.md"),
     ("Reference", "implementation", "Implementation and API", "docs/04-implementation.md"),
     ("Reference", "cli", "Command reference", "cli:"),
     ("Reference", "protocol", "Protocol specification", "spec/grantstamp-protocol-v0.1.md"),
-    ("Reference", "attestation", "Attestation protocol", "spec/attestation.md"),
-    ("Operate", "join", "Run a mirror or a witness", "docs/join.md"),
-    ("Operate", "run-a-registry", "Run a registry", "docs/05-integrations.md"),
-    ("Operate", "changelog", "Changelog", "CHANGELOG.md"),
     ("Project", "roadmap", "Roadmap", "ROADMAP.md"),
     ("Project", "governance", "How the project is run", "GOVERNANCE.md"),
+    ("Project", "changelog", "Changelog", "CHANGELOG.md"),
     ("Policies", "terms", "Terms", "docs/TERMS.md"),
     ("Policies", "privacy", "Privacy", "docs/PRIVACY.md"),
     ("Policies", "case-policy", "Case policy", "docs/DISPUTES.md"),
@@ -368,7 +370,7 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
              if src == "cli:" or (source / src).exists()]
     if not any(slug == "index" for _s, slug, _t, _x in pages):  # 0.1 had no overview page
         first = next(p for p in pages if p[1] == "problem")
-        pages = [("Start", "index", "The problem", first[3])] + [p for p in pages if p[1] != "problem"]
+        pages = [("Start here", "index", "The problem", first[3])] + [p for p in pages if p[1] != "problem"]
     by_source = {src: slug for _s, slug, _t, src in pages}
 
     def rewrite(m: re.Match) -> str:

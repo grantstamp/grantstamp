@@ -28,7 +28,7 @@
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
     <!-- chrome:versions current="0.4" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.4/index.html" aria-current="page">0.4 (latest)</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
-    <h2>Start</h2><ul><li><a href="index.html" data-slug="index" aria-current="page">Overview</a></li><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="agents.html" data-slug="agents">Connect an agent</a></li></ul><h2>Trust</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li></ul><h2>Background</h2><ul><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Operate</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index" aria-current="page">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
@@ -52,8 +52,12 @@
 <td><a href="owners.html">Register your first stamp</a></td>
 </tr>
 <tr>
+<td>New here, and wondering what happens in a check</td>
+<td><a href="how-a-check-works.html">How a check works</a></td>
+</tr>
+<tr>
 <td>Someone connecting an AI agent or tool</td>
-<td><a href="agents.html">Connect an agent</a></td>
+<td><a href="agents.html">Connect an AI tool</a></td>
 </tr>
 <tr>
 <td>Checking whether a stamp can be trusted</td>
@@ -61,7 +65,7 @@
 </tr>
 <tr>
 <td>Wondering who you have to trust</td>
-<td><a href="architecture.html">Architecture</a> and <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a></td>
+<td><a href="how-trust-works.html">How trust works</a></td>
 </tr>
 <tr>
 <td>Running a mirror or a witness</td>
@@ -184,9 +188,8 @@
 </ul>
 <p>The full list is in the <a href="changelog.html">changelog</a>.</p>
 <h2 id="status">Status<a class="anchor" href="#status" title="Link to this section">#</a></h2>
-<p>Version 0.4 is a working prototype. It is tested, benchmarked and running in public, but not yet hardened for heavy traffic. Interfaces may change before 1.0.</p>
-<p>Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The <a href="architecture.html">architecture page</a> says what that means. The <a href="https://grantstamp.io/security.html">security page</a> says what holds today and what does not.</p>
-<nav class="pager" aria-label="Previous and next page"><a class="next" href="owners.html"><span>Next</span>Register your first stamp</a></nav>
+<p>Grantstamp is a working prototype, before 1.0. Interfaces may change. What runs today, who runs it and what is not done yet are on the <a href="https://grantstamp.io/status.html">status page</a>. Where it is going is in the <a href="roadmap.html">roadmap</a>.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="next" href="problem.html"><span>Next</span>The problem</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/overview.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.4, licensed CC BY 4.0.</p>
   </main>
 </div>
