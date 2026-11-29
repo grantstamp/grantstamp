@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4 (2026-11-29)
+
+The check map survives a restart, and a kit for running a mirror or a witness. No protocol or API changes.
+
+- **The same check map comes back after a restart.** A registry without a disk of its own lost its map files on every restart. It then built a new generation and added a `map.generation` entry to the log each time. It now writes the same generation again and logs nothing, when nothing changed. A registry started under 0.4.3 or earlier adds one or two last entries after the upgrade.
+- **Run a mirror or a witness.** A new page walks through both, with two ready workflow files in `integrations/join/`. It also says what a registry's operator does when someone sends one.
+- The witness and mirror jobs run more often, because GitHub skips many scheduled runs.
+
 ## 0.4.3 (2026-11-29)
 
 One fix, and documentation that shows how 0.4 holds together. No protocol or API changes.

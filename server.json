@@ -3,7 +3,7 @@
   "name": "io.github.grantstamp/grantstamp",
   "title": "Grantstamp",
   "description": "Check who owns a file and what the owner allows before decompiling, porting or modifying it.",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "repository": {
     "url": "https://github.com/grantstamp/grantstamp",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "grantstamp",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "packageArguments": [
         {
           "type": "positional",

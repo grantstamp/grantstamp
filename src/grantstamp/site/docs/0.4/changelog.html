@@ -34,6 +34,13 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
+<h2 id="044-2026-11-29">0.4.4 (2026-11-29)<a class="anchor" href="#044-2026-11-29" title="Link to this section">#</a></h2>
+<p>The check map survives a restart, and a kit for running a mirror or a witness. No protocol or API changes.</p>
+<ul>
+<li><strong>The same check map comes back after a restart.</strong> A registry without a disk of its own lost its map files on every restart. It then built a new generation and added a <code>map.generation</code> entry to the log each time. It now writes the same generation again and logs nothing, when nothing changed. A registry started under 0.4.3 or earlier adds one or two last entries after the upgrade.</li>
+<li><strong>Run a mirror or a witness.</strong> A new page walks through both, with two ready workflow files in <code>integrations/join/</code>. It also says what a registry's operator does when someone sends one.</li>
+<li>The witness and mirror jobs run more often, because GitHub skips many scheduled runs.</li>
+</ul>
 <h2 id="043-2026-11-29">0.4.3 (2026-11-29)<a class="anchor" href="#043-2026-11-29" title="Link to this section">#</a></h2>
 <p>One fix, and documentation that shows how 0.4 holds together. No protocol or API changes.</p>
 <ul>
