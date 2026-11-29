@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Implementation and API · Grantstamp 0.4 docs</title>
+<title>Implementation and API | Grantstamp 0.4 docs</title>
 <meta name="description" content="Implementation and API: Grantstamp 0.4 documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
 <link rel="icon" href="../../assets/favicon.svg">
@@ -59,14 +59,14 @@ spec/               grantstamp-protocol-v0.1.md
 <p>All feature hashes are <code>first 8 bytes of SHA-256(domain || 0x00 || data)</code>, read as a big-endian unsigned 64-bit integer. The domains are protocol constants: <code>dm/chunk/v1</code>, <code>dm/str/v1</code> and <code>dm/win/v1</code>.</p>
 <p><strong>Content-defined chunking</strong> (<code>cdc.py</code>):</p>
 <ul>
-<li>Polynomial rolling hash over a 32-byte window: <code>h_i = Σ_{j&lt;32} T[b_{i-j}] · P^j mod 2^32</code>. Here <code>T[i]</code> is the first 4 bytes of <code>SHA-256("dm/buz/v1" || i)</code> and <code>P = 0x9E3779B1</code>.</li>
+<li>Polynomial rolling hash over a 32-byte window: <code>h_i = sum_{j&lt;32} T[b_{i-j}] * P^j mod 2^32</code>. Here <code>T[i]</code> is the first 4 bytes of <code>SHA-256("dm/buz/v1" || i)</code> and <code>P = 0x9E3779B1</code>.</li>
 <li>A boundary falls where the top 12 bits of <code>h</code> are zero. Chunks are 2 KiB to 64 KiB, about 6 KiB on average.</li>
-<li>It is computed with numpy prefix sums: <code>h_i = (S_i − S_{i−32}) · P^i</code>, where <code>S</code> is the cumulative sum of <code>T[b_k] · P^{−k}</code>. Throughput is about 70 MB/s per core.</li>
+<li>It is computed with numpy prefix sums: <code>h_i = (S_i - S_{i-32}) * P^i</code>, where <code>S</code> is the cumulative sum of <code>T[b_k] * P^{-k}</code>. Throughput is about 70 MB/s per core.</li>
 <li>It is tested against a brute-force reference.</li>
 </ul>
 <p><strong>Strings</strong> (<code>strings.py</code>):</p>
 <ol>
-<li>Take ASCII runs of <code>0x20–0x7E</code> of at least 6 bytes. Non-text files also contribute UTF-16LE runs.</li>
+<li>Take ASCII runs of <code>0x20-0x7E</code> of at least 6 bytes. Non-text files also contribute UTF-16LE runs.</li>
 <li>Inside runs that contain a quote, take every <code>"..."</code> literal, split it on backslash escapes, and keep the pieces.</li>
 <li>Code files (by extension) contribute literal pieces only.</li>
 <li>Normalise each feature: collapse whitespace, then keep it if its length is at least 6, it has at least 4 ASCII letters, and at least 60% of it is letters, digits or spaces. Truncate to 256 characters.</li>
@@ -74,7 +74,7 @@ spec/               grantstamp-protocol-v0.1.md
 </ol>
 <p>The browser checker (<code>site/assets/grantstamp-check.js</code>) implements exactly the same rules, and <code>tests/test_js_parity.py</code> proves it bit for bit.</p>
 <p><strong>Winnowing</strong> (<code>winnow.py</code>): tokenise and drop comments. Replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.</p>
-<p><strong>dHash</strong> (<code>image.py</code>, needs Pillow): convert to greyscale, resize to 9×8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.</p>
+<p><strong>dHash</strong> (<code>image.py</code>, needs Pillow): convert to greyscale, resize to 9x8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.</p>
 <p><strong>Markers</strong> (<code>markers.py</code>): <code>GRANTSTAMP:1:stamp_&lt;16 chars&gt;</code> in ASCII or UTF-16LE. <code>grantstamp marker &lt;stamp&gt; --lang c|cpp|csharp|rust|...</code> prints a snippet that keeps the notice in release builds (<code>__attribute__((used))</code>, <code>/include:</code> for MSVC, <code>AssemblyMetadata</code> for .NET, <code>#[used]</code> for Rust).</p>
 <p><strong>Sampling</strong> (<code>sampling.py</code>): when a layer has more features than a cap (262,144 when registering, 65,536 when checking), keep only hashes whose top <code>s</code> bits are zero, increasing <code>s</code> until the count fits. Two sampled sets stay comparable: filter both to the larger <code>s</code>.</p>
 <p><strong>Background</strong> (<code>background.py</code>): curated Windows/MSVC/runtime strings, plus every string and chunk seen in at least 5 (strings) or 3 (chunks) of 2,106 Linux system executables. This gives 66,758 string hashes and 375 chunk hashes, removed on both sides. Rebuild or extend it with <code>scripts/build_background.py</code>.</p>
@@ -117,8 +117,8 @@ spec/               grantstamp-protocol-v0.1.md
 </tr>
 <tr>
 <td>dhash</td>
-<td>Hamming distance ≤ 4</td>
-<td>≤ 10</td>
+<td>Hamming distance &lt;= 4</td>
+<td>&lt;= 10</td>
 <td>none</td>
 </tr>
 <tr>
@@ -172,7 +172,7 @@ spec/               grantstamp-protocol-v0.1.md
 <tr>
 <td><code>POST /v1/check</code></td>
 <td>optional</td>
-<td><code>{bundle, use, purpose?, license_tokens?}</code> → verdict, matches, receipt</td>
+<td><code>{bundle, use, purpose?, license_tokens?}</code> -&gt; verdict, matches, receipt</td>
 </tr>
 <tr>
 <td><code>GET /v1/range/{prefix5}</code></td>
@@ -192,7 +192,7 @@ spec/               grantstamp-protocol-v0.1.md
 <tr>
 <td><code>POST /v1/owners/{id}/domains</code></td>
 <td>owner</td>
-<td><code>{domain}</code> → DNS and HTTPS challenge</td>
+<td><code>{domain}</code> -&gt; DNS and HTTPS challenge</td>
 </tr>
 <tr>
 <td><code>POST /v1/owners/{id}/domains/{domain}/verify</code></td>
@@ -212,7 +212,7 @@ spec/               grantstamp-protocol-v0.1.md
 <tr>
 <td><code>POST /v1/stamps</code></td>
 <td>owner</td>
-<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> → stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts</td>
+<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> -&gt; stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts</td>
 </tr>
 <tr>
 <td><code>POST /v1/stamps/{id}/files</code></td>
@@ -245,7 +245,7 @@ spec/               grantstamp-protocol-v0.1.md
 <td>search listed stamps by title, version, kind or owner name</td>
 </tr>
 <tr>
-<td><code>GET /v1/stamps/{id}</code> · <code>GET /s/{id}</code></td>
+<td><code>GET /v1/stamps/{id}</code>, <code>GET /s/{id}</code></td>
 <td>none</td>
 <td>public stamp as JSON or HTML</td>
 </tr>
@@ -255,7 +255,7 @@ spec/               grantstamp-protocol-v0.1.md
 <td>owner claims, owner keys and DNS records, and the stamp's log entries</td>
 </tr>
 <tr>
-<td><code>GET /s/{id}/qr.svg</code> · <code>qr.png</code> · <code>badge.svg</code></td>
+<td><code>GET /s/{id}/qr.svg</code>, <code>qr.png</code>, <code>badge.svg</code></td>
 <td>none</td>
 <td>QR code for the stamp's page, and a badge</td>
 </tr>
@@ -265,8 +265,8 @@ spec/               grantstamp-protocol-v0.1.md
 <td>marker source snippet</td>
 </tr>
 <tr>
-<td><code>POST /v1/tokens/verify</code> · <code>POST /v1/tokens/revoke</code></td>
-<td>none · owner</td>
+<td><code>POST /v1/tokens/verify</code>, <code>POST /v1/tokens/revoke</code></td>
+<td>none * owner</td>
 <td>licence tokens</td>
 </tr>
 <tr>
@@ -275,7 +275,7 @@ spec/               grantstamp-protocol-v0.1.md
 <td>register an agent key</td>
 </tr>
 <tr>
-<td><code>POST /v1/disputes</code> · <code>GET /v1/disputes/{id}</code> · <code>GET /v1/disputes/new?stamp=</code></td>
+<td><code>POST /v1/disputes</code>, <code>GET /v1/disputes/{id}</code>, <code>GET /v1/disputes/new?stamp=</code></td>
 <td>none</td>
 <td>cases against a stamp (form included)</td>
 </tr>
@@ -295,22 +295,22 @@ spec/               grantstamp-protocol-v0.1.md
 <td>start the one-time LinkedIn sign-in<br>returns a link</td>
 </tr>
 <tr>
-<td><code>POST /v1/owners/{id}/identity/publisher</code> · <code>…/publisher/verify</code></td>
+<td><code>POST /v1/owners/{id}/identity/publisher</code>, <code>.../publisher/verify</code></td>
 <td>owner</td>
 <td>get a challenge<br>send it back signed with a code-signing certificate</td>
 </tr>
 <tr>
-<td><code>GET /v1/recipes</code> · <code>GET /v1/recipes/{digest}</code></td>
+<td><code>GET /v1/recipes</code>, <code>GET /v1/recipes/{digest}</code></td>
 <td>none</td>
 <td>fingerprint procedures that owners of live stamps published</td>
 </tr>
 <tr>
-<td><code>GET /v1/log</code> · <code>GET /v1/log/head</code></td>
+<td><code>GET /v1/log</code>, <code>GET /v1/log/head</code></td>
 <td>none</td>
 <td>transparency log</td>
 </tr>
 <tr>
-<td><code>GET /v1/pow</code> · <code>GET /v1/stats</code> · <code>GET /healthz</code></td>
+<td><code>GET /v1/pow</code>, <code>GET /v1/stats</code>, <code>GET /healthz</code></td>
 <td>none</td>
 <td>utilities</td>
 </tr>
@@ -335,12 +335,12 @@ spec/               grantstamp-protocol-v0.1.md
 <pre><code class="language-json">{
   &quot;registry&quot;: &quot;https://registry.grantstamp.io&quot;,
   &quot;access&quot;: &quot;anonymous&quot;,
-  &quot;verdict&quot;: {&quot;band&quot;: &quot;high&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;stamp&quot;: &quot;stamp_…&quot;, &quot;guidance&quot;: &quot;This content is very likely derived from …&quot;},
-  &quot;matches&quot;: [{&quot;band&quot;: &quot;high&quot;, &quot;stamp&quot;: {&quot;id&quot;: &quot;stamp_…&quot;, &quot;title&quot;: &quot;…&quot;, &quot;page&quot;: &quot;…/d/stamp_…&quot;},
-               &quot;owner&quot;: {&quot;name&quot;: &quot;…&quot;, &quot;verified&quot;: true, &quot;verified_domains&quot;: [&quot;…&quot;]},
-               &quot;policy&quot;: {&quot;default&quot;: &quot;ask&quot;, &quot;uses&quot;: {&quot;port&quot;: &quot;deny&quot;, &quot;…&quot;: &quot;…&quot;}},
-               &quot;decision&quot;: {&quot;action&quot;: &quot;deny&quot;, &quot;via&quot;: &quot;policy&quot;, &quot;use&quot;: &quot;port&quot;, &quot;contact&quot;: &quot;…&quot;}}],
-  &quot;receipt&quot;: &quot;eyJhbGciOiJFZERTQSIs…&quot;
+  &quot;verdict&quot;: {&quot;band&quot;: &quot;high&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;stamp&quot;: &quot;stamp_...&quot;, &quot;guidance&quot;: &quot;This content is very likely derived from ...&quot;},
+  &quot;matches&quot;: [{&quot;band&quot;: &quot;high&quot;, &quot;stamp&quot;: {&quot;id&quot;: &quot;stamp_...&quot;, &quot;title&quot;: &quot;...&quot;, &quot;page&quot;: &quot;.../d/stamp_...&quot;},
+               &quot;owner&quot;: {&quot;name&quot;: &quot;...&quot;, &quot;verified&quot;: true, &quot;verified_domains&quot;: [&quot;...&quot;]},
+               &quot;policy&quot;: {&quot;default&quot;: &quot;ask&quot;, &quot;uses&quot;: {&quot;port&quot;: &quot;deny&quot;, &quot;...&quot;: &quot;...&quot;}},
+               &quot;decision&quot;: {&quot;action&quot;: &quot;deny&quot;, &quot;via&quot;: &quot;policy&quot;, &quot;use&quot;: &quot;port&quot;, &quot;contact&quot;: &quot;...&quot;}}],
+  &quot;receipt&quot;: &quot;eyJhbGciOiJFZERTQSIs...&quot;
 }
 </code></pre>
 <h2 id="command-line-reference">Command-line reference<a class="anchor" href="#command-line-reference" title="Link to this section">#</a></h2>
@@ -357,7 +357,7 @@ spec/               grantstamp-protocol-v0.1.md
 <td>create <code>~/.grantstamp/&lt;role&gt;.key</code></td>
 </tr>
 <tr>
-<td><code>grantstamp owner create --name … [--url --contact --public-contact]</code></td>
+<td><code>grantstamp owner create --name ... [--url --contact --public-contact]</code></td>
 <td>create the owner and save the id in <code>~/.grantstamp/config.json</code></td>
 </tr>
 <tr>
@@ -369,15 +369,15 @@ spec/               grantstamp-protocol-v0.1.md
 <td>alerts to Slack, Discord or JSON</td>
 </tr>
 <tr>
-<td><code>grantstamp register &lt;path&gt; --title … [--preset --policy --contact --manifest --exclude --unlisted]</code></td>
+<td><code>grantstamp register &lt;path&gt; --title ... [--preset --policy --contact --manifest --exclude --unlisted]</code></td>
 <td>fingerprint locally, sign a claim and register a stamp<br>saves the receipt</td>
 </tr>
 <tr>
-<td><code>grantstamp policy &lt;stamp&gt; --preset …</code> · <code>withdraw &lt;stamp&gt;</code></td>
+<td><code>grantstamp policy &lt;stamp&gt; --preset ...</code>, <code>withdraw &lt;stamp&gt;</code></td>
 <td>manage stamps</td>
 </tr>
 <tr>
-<td><code>grantstamp list &lt;stamp&gt;</code> · <code>unlist &lt;stamp&gt;</code></td>
+<td><code>grantstamp list &lt;stamp&gt;</code>, <code>unlist &lt;stamp&gt;</code></td>
 <td>show a stamp in search or keep it out</td>
 </tr>
 <tr>
@@ -393,7 +393,7 @@ spec/               grantstamp-protocol-v0.1.md
 <td>sign a stamp that was registered with 0.1</td>
 </tr>
 <tr>
-<td><code>grantstamp audit [&lt;stamp&gt; …] [--witness --no-dns --json]</code></td>
+<td><code>grantstamp audit [&lt;stamp&gt; ...] [--witness --no-dns --json]</code></td>
 <td>verify the log, the public witness and stamps<br>exits 1 on any problem</td>
 </tr>
 <tr>
@@ -401,27 +401,27 @@ spec/               grantstamp-protocol-v0.1.md
 <td>matches, probing, co-owners, notices</td>
 </tr>
 <tr>
-<td><code>grantstamp owner contact &lt;email or link&gt;</code> · <code>owner sign-in</code> · <code>owner publisher</code> · <code>owner terms --accept</code></td>
+<td><code>grantstamp owner contact &lt;email or link&gt;</code>, <code>owner sign-in</code>, <code>owner publisher</code>, <code>owner terms --accept</code></td>
 <td>put yourself on record</td>
 </tr>
 <tr>
-<td><code>grantstamp case &lt;case&gt;</code> · <code>grantstamp respond &lt;case&gt; --statement … --evidence …</code></td>
+<td><code>grantstamp case &lt;case&gt;</code>, <code>grantstamp respond &lt;case&gt; --statement ... --evidence ...</code></td>
 <td>read and answer a notice</td>
 </tr>
 <tr>
-<td><code>grantstamp recipe list</code> · <code>show &lt;name&gt;</code> · <code>test &lt;recipe&gt; &lt;file&gt;</code></td>
+<td><code>grantstamp recipe list</code>, <code>show &lt;name&gt;</code>, <code>test &lt;recipe&gt; &lt;file&gt;</code></td>
 <td>fingerprint procedures you define</td>
 </tr>
 <tr>
-<td><code>grantstamp respond &lt;case&gt; --statement …</code></td>
+<td><code>grantstamp respond &lt;case&gt; --statement ...</code></td>
 <td>answer a notice from the registry</td>
 </tr>
 <tr>
-<td><code>grantstamp token issue --stamp … --to … --uses port,modify [--days]</code> · <code>verify</code> · <code>revoke</code></td>
+<td><code>grantstamp token issue --stamp ... --to ... --uses port,modify [--days]</code>, <code>verify</code>, <code>revoke</code></td>
 <td>licence tokens</td>
 </tr>
 <tr>
-<td><code>grantstamp marker &lt;stamp&gt; --lang cpp</code> · <code>manifest &lt;stamp&gt; --dir build/</code></td>
+<td><code>grantstamp marker &lt;stamp&gt; --lang cpp</code>, <code>manifest &lt;stamp&gt; --dir build/</code></td>
 <td>embedded notice and signed sidecar</td>
 </tr>
 <tr>
@@ -433,19 +433,19 @@ spec/               grantstamp-protocol-v0.1.md
 <td>local fingerprint, no network</td>
 </tr>
 <tr>
-<td><code>grantstamp agent register --name … [--url]</code></td>
+<td><code>grantstamp agent register --name ... [--url]</code></td>
 <td>sign agent requests from now on</td>
 </tr>
 <tr>
-<td><code>grantstamp log verify</code> · <code>show &lt;id&gt;</code> · <code>dispute &lt;stamp&gt; …</code></td>
+<td><code>grantstamp log verify</code>, <code>show &lt;id&gt;</code>, <code>dispute &lt;stamp&gt; ...</code></td>
 <td>auditing and public actions</td>
 </tr>
 <tr>
-<td><code>grantstamp serve [--db --public-url --dev]</code> · <code>grantstamp mcp</code></td>
+<td><code>grantstamp serve [--db --public-url --dev]</code>, <code>grantstamp mcp</code></td>
 <td>run the registry or the MCP server</td>
 </tr>
 <tr>
-<td><code>grantstamp admin --db … verify-domain\|verify-identity\|trust-agent\|stamp-status\|owner-status\|queue\|disputes\|notice\|resolve\|export-owner\|erase-identity\|stats</code></td>
+<td><code>grantstamp admin --db ... verify-domain\|verify-identity\|trust-agent\|stamp-status\|owner-status\|queue\|disputes\|notice\|resolve\|export-owner\|erase-identity\|stats</code></td>
 <td>operator actions (logged)</td>
 </tr>
 </tbody>
@@ -465,8 +465,8 @@ spec/               grantstamp-protocol-v0.1.md
 <h2 id="tests-and-benchmark">Tests and benchmark<a class="anchor" href="#tests-and-benchmark" title="Link to this section">#</a></h2>
 <pre><code class="language-bash">pytest                                   # 75 tests (the Postgres tests run if GRANTSTAMP_TEST_PG is set)
 python examples/demo.py                  # end-to-end story in ~10 s
-python bench/run_bench.py                # detection + cross-match + throughput → bench/RESULTS.md
-python bench/load_bench.py --db postgresql://…   # speed and storage with 3,000 files → bench/LOAD.md
+python bench/run_bench.py                # detection + cross-match + throughput -&gt; bench/RESULTS.md
+python bench/load_bench.py --db postgresql://...   # speed and storage with 3,000 files -&gt; bench/LOAD.md
 </code></pre>
 <p>Benchmark summary, at prototype scale (see <a href="https://github.com/grantstamp/grantstamp/blob/main/bench/RESULTS.md">bench/RESULTS.md</a>):</p>
 <ul>

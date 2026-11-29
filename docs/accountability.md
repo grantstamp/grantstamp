@@ -8,7 +8,7 @@ An owner account can stamp only when it has an identity on record, a public cont
 
 | Level | The stamp page says | How |
 | --- | --- | --- |
-| Publisher | "Publisher proven with a code-signing certificate from …" | The owner signed a challenge with a code-signing certificate, so a certificate authority has vetted the organisation |
+| Publisher | "Publisher proven with a code-signing certificate from ..." | The owner signed a challenge with a code-signing certificate, so a certificate authority has vetted the organisation |
 | Identity | "Identity verified through LinkedIn" | LinkedIn's own identity verification, where a registry has access to it |
 | Operator | "Identity checked by the registry operator" | A person at the registry checked who the owner is |
 | Account | "A LinkedIn sign-in stands behind this account. Identity not checked." | A one-time LinkedIn sign-in |
@@ -66,7 +66,7 @@ Anyone can open a case against a stamp. Opening one obliges the owner to nothing
 1. A person at the registry reads the case and the proof offered.
 2. If it has merit, the registry issues a notice to the stamp's owner, by email to the contacts the owner gave, with a date to answer by (14 days unless stated otherwise). The owner can then read the claim with `grantstamp case <case>`.
 3. While the notice is open the stamp shows "Under review", and agents are told to ask the user instead of refusing.
-4. The owner answers with `grantstamp respond <case> --statement "…" --evidence <link>`.
+4. The owner answers with `grantstamp respond <case> --statement "..." --evidence <link>`.
 5. No answer by the date: the stamp is suspended, and the owner is told.
 6. An answer: a person decides on the proof. If only the claimant has shown proof, the stamp is suspended. Otherwise it stays.
 

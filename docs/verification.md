@@ -10,7 +10,7 @@ grantstamp audit stamp_m6q21daksxa188bx
 ```
 
 ```
-log: OK, 12 entries chain to the signed head 0645dbb439050e21…
+log: OK, 12 entries chain to the signed head 0645dbb439050e21...
 witness: 3 of 3 saved heads are still in the log (saved 2026-11-26 to 2026-11-28)
 stamp_m6q21daksxa188bx "Grantstamp 0.1.0" by The Grantstamp Authors: OK, signed by the owner (1 claims)
   grantstamp.io: DNS record names the owner's key
@@ -60,7 +60,7 @@ Run it again to update. It fetches only what is new, and checks everything befor
 
 *Rules out:* the registry inventing a stamp, renaming one, loosening or tightening a policy, or withdrawing a stamp on its own. It would need the owner's private key.
 
-**4. The key is the owner's.** The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: `_grantstamp.example.com TXT "grantstamp-verify=own_…:<key id>"`. The audit looks the record up through two public DNS resolvers.
+**4. The key is the owner's.** The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: `_grantstamp.example.com TXT "grantstamp-verify=own_...:<key id>"`. The audit looks the record up through two public DNS resolvers.
 
 *Rules out:* the registry swapping in a key of its own for an owner with a verified domain. The record lives in the owner's DNS, which the registry does not control.
 

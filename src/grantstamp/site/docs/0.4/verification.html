@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Verify a stamp yourself · Grantstamp 0.4 docs</title>
+<title>Verify a stamp yourself | Grantstamp 0.4 docs</title>
 <meta name="description" content="Verify a stamp yourself: Grantstamp 0.4 documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
 <link rel="icon" href="../../assets/favicon.svg">
@@ -39,7 +39,7 @@
 <pre><code class="language-bash">pip install grantstamp
 grantstamp audit stamp_m6q21daksxa188bx
 </code></pre>
-<pre><code>log: OK, 12 entries chain to the signed head 0645dbb439050e21…
+<pre><code>log: OK, 12 entries chain to the signed head 0645dbb439050e21...
 witness: 3 of 3 saved heads are still in the log (saved 2026-11-26 to 2026-11-28)
 stamp_m6q21daksxa188bx &quot;Grantstamp 0.1.0&quot; by The Grantstamp Authors: OK, signed by the owner (1 claims)
   grantstamp.io: DNS record names the owner's key
@@ -70,7 +70,7 @@ grantstamp audit --from https://grantstamp.io/registry stamp_m6q21daksxa188bx
 <p><em>Rules out:</em> rewriting or truncating history after it has been witnessed. Anyone can keep their own witness file too: <code>curl https://registry.grantstamp.io/v1/log/head &gt;&gt; my-heads.jsonl</code>, then <code>grantstamp audit --witness my-heads.jsonl</code>.</p>
 <p><strong>3. The owner signed the stamp.</strong> When an owner registers, changes a policy, lists, unlists or withdraws, the client signs a small statement called a <em>claim</em> with the owner's key. The registry stores the claims and publishes them at <code>/v1/stamps/{id}/proof</code>. The audit verifies each signature and compares the signed title, version, policy and listing with what the registry shows now.</p>
 <p><em>Rules out:</em> the registry inventing a stamp, renaming one, loosening or tightening a policy, or withdrawing a stamp on its own. It would need the owner's private key.</p>
-<p><strong>4. The key is the owner's.</strong> The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: <code>_grantstamp.example.com TXT "grantstamp-verify=own_…:&lt;key id&gt;"</code>. The audit looks the record up through two public DNS resolvers.</p>
+<p><strong>4. The key is the owner's.</strong> The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: <code>_grantstamp.example.com TXT "grantstamp-verify=own_...:&lt;key id&gt;"</code>. The audit looks the record up through two public DNS resolvers.</p>
 <p><em>Rules out:</em> the registry swapping in a key of its own for an owner with a verified domain. The record lives in the owner's DNS, which the registry does not control.</p>
 <h2 id="what-the-audit-cannot-tell-you">What the audit cannot tell you<a class="anchor" href="#what-the-audit-cannot-tell-you" title="Link to this section">#</a></h2>
 <ul>

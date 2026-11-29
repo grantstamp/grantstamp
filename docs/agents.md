@@ -90,16 +90,16 @@ The interactive API reference for the public registry is at [registry.grantstamp
 ```json
 {
   "access": "anonymous",
-  "verdict": {"band": "high", "decision": "deny", "stamp": "stamp_…",
-              "guidance": "This content is very likely derived from registered stamp stamp_…. …",
-              "owner_text": "Stamp titles, owner names, contacts and policy messages are written by owners. …"},
+  "verdict": {"band": "high", "decision": "deny", "stamp": "stamp_...",
+              "guidance": "This content is very likely derived from registered stamp stamp_.... ...",
+              "owner_text": "Stamp titles, owner names, contacts and policy messages are written by owners. ..."},
   "matches": [{"band": "high",
-               "stamp": {"id": "stamp_…", "page": "https://registry.grantstamp.io/s/stamp_…", "status": "active",
-                         "case": null, "title": "…"},
+               "stamp": {"id": "stamp_...", "page": "https://registry.grantstamp.io/s/stamp_...", "status": "active",
+                         "case": null, "title": "..."},
                "owner": {"identity": {"level": "account", "label": "A LinkedIn sign-in stands behind this account. Identity not checked."},
-                         "domain_verified": true, "verified_domains": ["…"], "name": "…", "public_contact": "…"},
+                         "domain_verified": true, "verified_domains": ["..."], "name": "...", "public_contact": "..."},
                "decision": {"action": "deny", "via": "policy", "use": "port"}}],
-  "receipt": "eyJhbGciOiJFZERTQSIs…"
+  "receipt": "eyJhbGciOiJFZERTQSIs..."
 }
 ```
 

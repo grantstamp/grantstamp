@@ -807,3 +807,7 @@ path.ln-witness, path.ln-mirror, path.ln-agent { fill: none; }   /* sheets keep 
 .limits { margin: 1rem 0 1.2rem; padding-left: 1.2rem; max-width: 46rem; }
 .limits li { margin: 0 0 0.7rem; padding-left: 0.3rem; }
 .limits li::marker { color: var(--ink-2); }
+.cards li.empty { display: block; }   /* a message, not a card: keep its link and full stop on one line */
+.drop::before { background: var(--ink-2); }   /* the visitor's file is not the owner's mark */
+.drop:hover, .drop.over { border-color: var(--ink); background: var(--paper-2); }
+.drop:focus-within { border-color: var(--ink); }

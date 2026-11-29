@@ -55,18 +55,18 @@ A Layer is `{"s": rate, "n": distinct_features, "h": [hex16, ...]}`, where `h` i
 
 - `T[i]` = the first 4 bytes, big-endian, of `SHA-256("dm/buz/v1" || byte(i))`, for i in 0..255.
 - `P = 0x9E3779B1`.
-- For every position `i ≥ 31`: `h_i = Σ_{j=0}^{31} T[b_{i−j}] · P^j mod 2^32`.
+- For every position `i >= 31`: `h_i = sum_{j=0}^{31} T[b_{i-j}] * P^j mod 2^32`.
 - Position `i` is a *candidate* if `h_i >> 20 == 0`. The candidate end offset is `i + 1`.
 - Walk the candidates in order, starting from `last = 0`:
-  - while `p − last > 65536`, emit a forced end at `last + 65536`
-  - if `p − last ≥ 2048`, emit `p`.
+  - while `p - last > 65536`, emit a forced end at `last + 65536`
+  - if `p - last >= 2048`, emit `p`.
 - After the last candidate, force ends every 65536 bytes, then emit the file size.
 - Each chunk's feature is `H("dm/chunk/v1", chunk bytes)`.
 
 ### 4.2 Strings and symbols (domain `dm/str/v1`)
 
-1. Take every maximal run of bytes in 0x20–0x7E with length ≥ 6.
-2. If the file kind is not `code` or `text`, also take every maximal run of (0x20–0x7E, 0x00) pairs with at least 6 pairs, keeping the even bytes.
+1. Take every maximal run of bytes in 0x20-0x7E with length >= 6.
+2. If the file kind is not `code` or `text`, also take every maximal run of (0x20-0x7E, 0x00) pairs with at least 6 pairs, keeping the even bytes.
 3. For every ASCII run containing `"`: match `"((?:[^"\\]|\\.){4,})"` (non-overlapping, left to right). Split each match's content on `\\(?:x[0-9A-Fa-f]{1,4}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|.)` and add the pieces.
 4. If the kind is not `code`, add the runs themselves.
 5. Normalise each candidate:
@@ -74,17 +74,17 @@ A Layer is `{"s": rate, "n": distinct_features, "h": [hex16, ...]}`, where `h` i
    - reject it if shorter than 6
    - truncate to 256 characters
    - reject it if it has fewer than 4 ASCII letters
-   - reject it if 10 × (letters + digits + spaces) < 6 × length.
+   - reject it if 10 x (letters + digits + spaces) < 6 x length.
 6. Deduplicate. Features matching `^[A-Za-z_][A-Za-z0-9_.:$@]*$` form the `symbols` layer. The rest form `strings`. Both use `H("dm/str/v1", ascii bytes)`.
 
 The kind `code` is assigned to text files with these extensions: .c .h .cc .cpp .cxx .hpp .hh .hxx .inl .m .mm .cs .java .kt .kts .scala .go .rs .swift .js .jsx .ts .tsx .mjs .cjs .py .rb .php .lua .gd .hlsl .glsl .shader .cg .vert .frag .comp .asm .s .dart .zig .nim .v .sv .vhd .sql .sh .ps1 .pl .r.
 
-A file is `text` if its first 64 KiB contain no NUL byte and at least 95% of its first 8 KiB are 0x09, 0x0A, 0x0D, 0x20–0x7E or ≥ 0x80.
+A file is `text` if its first 64 KiB contain no NUL byte and at least 95% of its first 8 KiB are 0x09, 0x0A, 0x0D, 0x20-0x7E or >= 0x80.
 
 ### 4.3 Winnow (domain `dm/win/v1`)
 
-1. Remove `/* … */` comments.
-2. Replace string literals with `"S"`, then remove `//…` and `#…` comments.
+1. Remove `/* ... */` comments.
+2. Replace string literals with `"S"`, then remove `//...` and `#...` comments.
 3. Tokenise with `[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\sA-Za-z0-9_]`.
 4. Map identifiers that are not keywords to `I` and numbers to `N`.
 5. Hash every run of 12 tokens, joined with single spaces.
@@ -94,7 +94,7 @@ The keyword list is in the reference implementation.
 
 ### 4.4 dHash
 
-Convert the image to greyscale with the Lanczos filter at 9×8. Bit `(y·8 + x)`, read most-significant-first, is 1 if `p[y][x] < p[y][x+1]`.
+Convert the image to greyscale with the Lanczos filter at 9x8. Bit `(y*8 + x)`, read most-significant-first, is 1 if `p[y][x] < p[y][x+1]`.
 
 ### 4.5 Markers
 
@@ -129,12 +129,12 @@ To evaluate a use:
 
 ```json
 {
-  "registry": "https://…", "access": "anonymous | registered | trusted | owner",
-  "verdict": {"band": Band, "decision": "allow | ask | deny | none | no-claim", "stamp": "stamp_…" | null,
-              "guidance": "plain-language instruction for the agent", "owner_text"?: "…"},
+  "registry": "https://...", "access": "anonymous | registered | trusted | owner",
+  "verdict": {"band": Band, "decision": "allow | ask | deny | none | no-claim", "stamp": "stamp_..." | null,
+              "guidance": "plain-language instruction for the agent", "owner_text"?: "..."},
   "matches": [{"band", "stamp": {"id","title","version","status","page","exclusive"?,"case"?},
                "owner": {"id","name","url","verified","verified_domains","domain_verified"?,"public_contact"?,"identity"?},
-               "policy": Policy, "decision": {"action","via","use",…}, "licenses"?, "confidence"?, "evidence"?}],
+               "policy": Policy, "decision": {"action","via","use",...}, "licenses"?, "confidence"?, "evidence"?}],
   "matches_total"?: 0,
   "receipt": "compact JWS"
 }
@@ -198,7 +198,7 @@ From release 0.3 it also carries `owner`, `level` (the owner's identity level) a
 
 Each entry is `{"seq","ts","kind","subject","digest","prev","hash"}`, where `hash = SHA-256(canonical({seq,ts,kind,subject,digest,prev}))` and the first `prev` is 64 zeros. `GET /v1/log/head` returns `{"registry","seq","hash","at","jws"}` (`typ: grantstamp-loghead+jws`). Kinds include `owner.created`, `owner.contact`, `owner.identity`, `owner.identity_erased`, `owner.terms`, `owner.status`, `domain.verified`, `stamp.registered`, `stamp.files`, `stamp.policy`, `stamp.listing`, `stamp.attested`, `stamp.status`, `stamp.purged`, `recipe.published`, `token.revoked`, `agent.trust`, `dispute.opened`, `dispute.notice`, `dispute.answered`, `dispute.lapsed`, `dispute.resolved` and `dispute.reopened`, `owner.updated` for an operator's correction, `owner.recovery_requested`, `owner.recovery_approved`, `owner.recovery_cancelled` and `owner.key_replaced`, and `agent.limit`.
 
-From release 0.3.1, entries about people (`owner.created`, `owner.identity`, `owner.contact`, `owner.updated`, `owner.key_replaced`, `dispute.answered`) are salted: their `digest` is the digest of `{"payload": …, "salt": …}` with a random 32-hex-digit salt.
+From release 0.3.1, entries about people (`owner.created`, `owner.identity`, `owner.contact`, `owner.updated`, `owner.key_replaced`, `dispute.answered`) are salted: their `digest` is the digest of `{"payload": ..., "salt": ...}` with a random 32-hex-digit salt.
 
 While what an entry covers is public, the registry returns its `salt` with the entry. It deletes the salt when that data is erased. The hash chain covers `digest` only, so salts change nothing in how the log is verified.
 
@@ -206,7 +206,7 @@ Entries about people carry no more than is published: an `owner.identity` entry 
 
 ### 11.1 Owner claims (added in release 0.2; optional in protocol 0.1)
 
-An owner MAY attach a **claim** to each management request, and clients SHOULD. A claim is a compact JWS (EdDSA, `typ: grantstamp-claim+jws`, `kid` = the owner key's thumbprint) whose payload is `{"act", …, "iat"}`:
+An owner MAY attach a **claim** to each management request, and clients SHOULD. A claim is a compact JWS (EdDSA, `typ: grantstamp-claim+jws`, `kid` = the owner key's thumbprint) whose payload is `{"act", ..., "iat"}`:
 
 | `act` | Sent with | Other payload fields |
 | --- | --- | --- |
@@ -261,7 +261,7 @@ These additions keep older clients working. A registry MAY require them.
     A proven recovery takes effect after a waiting period (`effective`): the owner's keys are revoked, the new key is added, and `owner.key_replaced` is logged with `{"jwk"}`. Auditors accept a key logged in `owner.created` or `owner.key_replaced`.
 
 - **Agents.** An operator MAY give an agent its own rate limit. `GET /v1/whoami` reports the limit that applies.
-- **Cases.** `POST /v1/disputes/{id}/response` records the owner's answer to a notice. `GET /v1/disputes/{id}` returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's `case` is `{"status":"under_review",…}` while a notice is open, and then a deny is returned as `ask` via `case`. Case statuses are `open`, `noticed`, `answered`, `lapsed`, `upheld`, `rejected` and `withdrawn`.
+- **Cases.** `POST /v1/disputes/{id}/response` records the owner's answer to a notice. `GET /v1/disputes/{id}` returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's `case` is `{"status":"under_review",...}` while a notice is open, and then a deny is returned as `ask` via `case`. Case statuses are `open`, `noticed`, `answered`, `lapsed`, `upheld`, `rejected` and `withdrawn`.
 
 Recipes, publisher signatures and the evidence they give are defined in the [attestation protocol](attestation.md).
 
@@ -294,8 +294,8 @@ See `docs/threat-model.md`. Answers are evidence of similarity plus the owner's 
 | --- | --- | --- |
 | train | `train-ai` | `ai-train` |
 | analyze | (AI input, under discussion) | `ai-input` |
-| redistribute | — | licence `permits`/`prohibits` |
+| redistribute | - | licence `permits`/`prohibits` |
 
 ## 17. Versioning
 
-Changing any constant in §4 requires new domain strings (`…/v2`) and a new bundle format version. Registries SHOULD accept the old and new versions side by side during a migration.
+Changing any constant in Section 4 requires new domain strings (`.../v2`) and a new bundle format version. Registries SHOULD accept the old and new versions side by side during a migration.

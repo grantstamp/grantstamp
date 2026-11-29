@@ -48,7 +48,7 @@
       if (!shown) {
         count.textContent = "";
         list.innerHTML = '<li class="empty" style="grid-column:1/-1">' + (query
-          ? "No listed stamp matches “" + esc(query) + "”. Try fewer words, or <a href=\"check.html\">check a file</a> to see whether it is registered."
+          ? "No listed stamp matches \"" + esc(query) + "\". Try fewer words, or <a href=\"check.html\">check a file</a> to see whether it is registered."
           : "No stamps are listed yet. <a href=\"docs/latest/owners.html\">Register the first one</a>.") + "</li>";
       } else {
         count.textContent = query ? shown + (next ? " or more" : "") + (shown === 1 ? " stamp matches" : " stamps match")

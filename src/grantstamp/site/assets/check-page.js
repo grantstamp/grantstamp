@@ -42,16 +42,16 @@ function render(res, bundle) {
   const level = owner && owner.identity ? owner.identity.label : "Not on record";
   const ownerLine = owner
     ? `${esc(owner.name)} <small>(name chosen by the account)</small> ${owner.verified ? `<span class="badge ok">domain verified: ${esc(owner.verified_domains.join(", "))}</span>` : '<span class="badge none">no verified domain</span>'}<br><small>${esc(level)}</small>`
-    : "—";
+    : "-";
   out.innerHTML = `<div class="sheet">${seal}
-    <p class="req">POST ${esc(api || location.origin)}/v1/check · use: ${esc($("#use").value)}</p>
+    <p class="req">POST ${esc(api || location.origin)}/v1/check, use: ${esc($("#use").value)}</p>
     <dl>
       <dt>Decision</dt><dd><span class="pill ${esc(v.decision)}">${esc(DECISION_WORDS[v.decision] || v.decision)}</span></dd>
       <dt>Match</dt><dd>${top ? `<span class="pill band">${esc(v.band)}</span> <a href="${esc(top.stamp.page)}">${esc(top.stamp.title)} ${esc(top.stamp.version || "")}</a>` : "none"}</dd>
       <dt>Owner</dt><dd>${ownerLine}</dd>
       <dt>Guidance</dt><dd>${esc(v.guidance)}</dd>
       <dt>Sent</dt><dd>${esc(sent)} for ${esc(f.path)}. The file and its name stayed in this browser.</dd>
-      <dt>Receipt</dt><dd>Signed by the registry, ending <code>…${esc(res.receipt.slice(-16))}</code>
+      <dt>Receipt</dt><dd>Signed by the registry, ending <code>...${esc(res.receipt.slice(-16))}</code>
         <button type="button" class="link-btn" data-copy="${esc(res.receipt)}">Copy receipt</button>
         <small><a href="docs/latest/verification.html">How to verify a receipt</a></small></dd>
     </dl></div>`;
@@ -69,13 +69,13 @@ $("#go").addEventListener("click", async () => {
     return;
   }
   $("#go").disabled = true;
-  $("#go").textContent = "Checking…";
+  $("#go").textContent = "Checking...";
   try {
-    statusEl.textContent = "Fingerprinting in your browser…";
+    statusEl.textContent = "Fingerprinting in your browser...";
     const bundle = await fingerprintFile(chosen, {
-      onProgress: (p) => { statusEl.textContent = `Hashing strings in your browser… ${Math.round(p * 100)}%`; },
+      onProgress: (p) => { statusEl.textContent = `Hashing strings in your browser... ${Math.round(p * 100)}%`; },
     });
-    statusEl.textContent = "Asking the registry…";
+    statusEl.textContent = "Asking the registry...";
     // send hashes only: not the file's name, here or as the bundle's root
     const sentBundle = { format: bundle.format, generator: bundle.generator, kind: bundle.kind,
                          files: bundle.files.map((e, i) => ({ ...e, path: `#${i}` })) };

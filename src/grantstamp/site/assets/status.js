@@ -52,7 +52,7 @@
     }).then(function (s) {
       row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",
           s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database");
-      if (s.log) row("log", "up", "Operational", "Head is entry " + s.log.seq + ", " + s.log.hash.slice(0, 16) + "…, added " + ago(s.now - s.log.ts));
+      if (s.log) row("log", "up", "Operational", "Head is entry " + s.log.seq + ", " + s.log.hash.slice(0, 16) + "..., added " + ago(s.now - s.log.ts));
       else row("log", "up", "Empty", "No entries yet");
       text("v-registry", s.version + (s.commit ? ", build " + s.commit.slice(0, 7) : ""));
       text("v-registry-since", "up since " + G.day(s.started));

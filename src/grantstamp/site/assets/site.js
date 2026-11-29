@@ -59,7 +59,7 @@
       clearTimeout(waking);
       state(s.ok ? "up" : "down", s.ok ? "Operational" : "Database trouble");
       set("version", s.version, s.commit ? "Build " + s.commit.slice(0, 7) : "");
-      if (s.log) set("log", "#" + s.log.seq + " " + s.log.hash.slice(0, 10) + "…", "Entry " + s.log.seq + ", hash " + s.log.hash);
+      if (s.log) set("log", "#" + s.log.seq + " " + s.log.hash.slice(0, 10) + "...", "Entry " + s.log.seq + ", hash " + s.log.hash);
       else set("log", "empty");
     }).catch(function () {
       clearTimeout(waking);

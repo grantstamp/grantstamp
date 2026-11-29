@@ -414,7 +414,7 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} · Grantstamp {version} docs</title>
+<title>{html.escape(title)} | Grantstamp {version} docs</title>
 <meta name="description" content="{html.escape(title)}: Grantstamp {version} documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown {markdown_version()}">
 <link rel="icon" href="../../assets/favicon.svg">
@@ -486,7 +486,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", help="docs version to build (default: this checkout's minor version)")
     ap.add_argument("--source", default=str(ROOT), help="checkout to read the docs and CLI from")
-    ap.add_argument("--ref", help="git ref that links to GitHub point at (default: v<version>.0 … or main)")
+    ap.add_argument("--ref", help="git ref that links to GitHub point at (default: v<version>.0 ... or main)")
     ap.add_argument("--chrome", action="store_true", help="only refresh headers, footers and version menus")
     ap.add_argument("--build-info", action="store_true",
                     help="write assets/build.json from $GITHUB_SHA (or $RENDER_GIT_COMMIT)")

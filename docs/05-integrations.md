@@ -7,7 +7,7 @@ Everything needed to go live is free, except a domain. Paid services are listed 
 | Service | Why | Cost | When |
 | --- | --- | --- | --- |
 | **GitHub** (organisation + public repo) | code, issues, CI, website (Pages), Docker images (GHCR), log witness | free | today |
-| **Domain**, e.g. `grantstamp.io` | brand ownership, website, registry URL, email, owner verification | about $10–20 a year | today |
+| **Domain**, e.g. `grantstamp.io` | brand ownership, website, registry URL, email, owner verification | about $10 to $20 a year | today |
 | **Neon** (Postgres) | registry database that survives restarts | free plan: 1 GB per project, no card | today |
 | **Render** (web service) | runs the registry API from the Dockerfile | free plan (sleeps after 15 min idle) | today |
 | **PyPI** | `pip install grantstamp` and `pip install grantstamp-server` | free | today |
@@ -30,9 +30,9 @@ Sources for the free plans: [Render free web services](https://render.com/docs/f
         git init -b main && git add -A && git commit -m "Grantstamp 0.1.0"
         git remote add origin https://github.com/<org>/grantstamp.git && git push -u origin main
 
-3. Settings → Pages → Source: **GitHub Actions**. Settings → Secrets and variables → Actions → Variables: add `SITE_DOMAIN` = `grantstamp.io` and `REGISTRY_URL` = `https://registry.grantstamp.io`.
-4. Settings → Code security → enable **Private vulnerability reporting**. Settings → General → enable **Discussions** for community questions.
-5. Settings → Environments → create `pypi` (used by the release workflow).
+3. Settings > Pages > Source: **GitHub Actions**. Settings > Secrets and variables > Actions > Variables: add `SITE_DOMAIN` = `grantstamp.io` and `REGISTRY_URL` = `https://registry.grantstamp.io`.
+4. Settings > Code security > enable **Private vulnerability reporting**. Settings > General > enable **Discussions** for community questions.
+5. Settings > Environments > create `pypi` (used by the release workflow).
 
 ## 5.3 Domain and DNS (20 minutes plus propagation)
 
@@ -40,13 +40,13 @@ Buy `grantstamp.io` from any registrar (Cloudflare Registrar sells at cost, and 
 
 | Record | Name | Value | Purpose |
 | --- | --- | --- | --- |
-| A ×4 | `@` | `185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153` | website on GitHub Pages |
-| AAAA ×4 (optional) | `@` | `2606:50c0:8000::153` … `2606:50c0:8003::153` | IPv6 for Pages |
+| A, four records | `@` | `185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153` | website on GitHub Pages |
+| AAAA, four records (optional) | `@` | `2606:50c0:8000::153` ... `2606:50c0:8003::153` | IPv6 for Pages |
 | CNAME | `www` | `<org>.github.io` | www redirect |
 | CNAME | `registry` | `<your-service>.onrender.com` (from Render) | the API |
 | TXT | `_grantstamp` | `grantstamp-verify=<owner id>:<key id>` (from `grantstamp owner domain grantstamp.io`) | verify yourself as owner (dogfooding) |
 
-In GitHub, add the custom domain under Settings → Pages *before* you create the DNS records, as [GitHub's documentation](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) recommends. Then tick "Enforce HTTPS" once the certificate is issued.
+In GitHub, add the custom domain under Settings > Pages *before* you create the DNS records, as [GitHub's documentation](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site) recommends. Then tick "Enforce HTTPS" once the certificate is issued.
 
 **Email:** turn on your registrar's free forwarding (Cloudflare Email Routing, Porkbun or Namecheap) for `contact@`, `security@`, `legal@` and `privacy@`, pointing at your inbox. The Terms, the privacy notice and the case policy name these addresses.
 
@@ -64,18 +64,18 @@ Storage is what fills first. It was measured at about 76 KB of database per regi
 
 ## 5.5 Render web service (10 minutes)
 
-1. Sign up at render.com with GitHub, then choose **New → Blueprint** and pick the repository. `render.yaml` defines a free Docker web service.
+1. Sign up at render.com with GitHub, then choose **New > Blueprint** and pick the repository. `render.yaml` defines a free Docker web service.
 2. Set the environment variables:
 
     - `GRANTSTAMP_DB`: the Neon connection string.
     - `GRANTSTAMP_PUBLIC_URL`: `https://registry.grantstamp.io`.
     - `GRANTSTAMP_REGISTRY_KEY`: a PEM key that keeps receipts verifiable even if the database is reset. Generate it locally with `python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"`.
-    - `GRANTSTAMP_LINKEDIN_CLIENT_ID` and `GRANTSTAMP_LINKEDIN_CLIENT_SECRET`: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and `https://registry.grantstamp.io/v1/identity/linkedin/callback` listed under Auth → Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.
+    - `GRANTSTAMP_LINKEDIN_CLIENT_ID` and `GRANTSTAMP_LINKEDIN_CLIENT_SECRET`: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and `https://registry.grantstamp.io/v1/identity/linkedin/callback` listed under Auth > Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.
 
     Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.
 
 3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `"ok": true` and the version you expect. `GET /v1/whoami` shows how the registry sees you. The `caller` value must stay the same when you add a made-up `X-Forwarded-For` header. On Render the registry reads `CF-Connecting-IP` for this without any setting.
-4. Settings → Custom Domains → add `registry.grantstamp.io`, then create the CNAME from 5.3.
+4. Settings > Custom Domains > add `registry.grantstamp.io`, then create the CNAME from 5.3.
 
 **Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours.
 
@@ -92,19 +92,19 @@ For always-on with no cold starts, move to a paid instance (about $7 a month).
 
     This needs the domain's DNS on Cloudflare. It is up only while your computer is on.
 
-- *Cheap and always on:* a small VPS (about $4–6 a month). Run `git clone …`, edit `Caddyfile`, then `docker compose up -d`. Caddy gets HTTPS certificates automatically, and SQLite lives on a Docker volume.
+- *Cheap and always on:* a small VPS (about $4-6 a month). Run `git clone ...`, edit `Caddyfile`, then `docker compose up -d`. Caddy gets HTTPS certificates automatically, and SQLite lives on a Docker volume.
 
 ## 5.6 PyPI (10 minutes)
 
 1. Create an account at pypi.org and turn on two-factor authentication.
-2. Account → Publishing → **Add a pending publisher**, twice: once for project `grantstamp` (the Apache-2.0 client) and once for `grantstamp-server` (the AGPL-3.0 registry). Both use your GitHub owner and repository, workflow `release.yml` and environment `pypi`. This is trusted publishing, so no token needs to be stored.
+2. Account > Publishing > **Add a pending publisher**, twice: once for project `grantstamp` (the Apache-2.0 client) and once for `grantstamp-server` (the AGPL-3.0 registry). Both use your GitHub owner and repository, workflow `release.yml` and environment `pypi`. This is trusted publishing, so no token needs to be stored.
 3. Release:
 
         git tag v0.1.0 && git push origin v0.1.0
 
     The release workflow builds both packages, publishes them to PyPI, creates a GitHub release, pushes `ghcr.io/<org>/grantstamp` and publishes to the MCP Registry.
 
-4. On GitHub → Packages → grantstamp → Package settings, set the visibility to **Public**.
+4. On GitHub > Packages > grantstamp > Package settings, set the visibility to **Public**.
 
 Publishing to PyPI early also claims both package names.
 
@@ -120,7 +120,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 ## 5.8 Zenodo and Software Heritage (5 minutes; recommended for priority evidence)
 
 - **Zenodo:** log in with GitHub, open the GitHub tab, and switch on the `grantstamp` repository. Every GitHub release is then archived with a DOI and a date stamp. Add the DOI badge to the README.
-- **Software Heritage:** submit the repository URL at softwareheritage.org → "Save code now". It archives the history with permanent identifiers (SWHIDs).
+- **Software Heritage:** submit the repository URL at softwareheritage.org > "Save code now". It archives the history with permanent identifiers (SWHIDs).
 
 ## 5.9 Alerts, uptime and witness
 
@@ -149,10 +149,10 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 
 ## 5.10 Social automation (optional)
 
-Add these repository secrets (Settings → Secrets → Actions), and `.github/workflows/announce.yml` posts each release automatically:
+Add these repository secrets (Settings > Secrets > Actions), and `.github/workflows/announce.yml` posts each release automatically:
 
-- `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD` (Bluesky → Settings → Privacy and security → App passwords). Tip: use your domain as your handle (`@grantstamp.io`). Bluesky verifies it with a DNS TXT record.
-- `MASTODON_INSTANCE` (e.g. `https://mastodon.social`) and `MASTODON_TOKEN` (Preferences → Development → New application, scope `write:statuses`).
+- `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD` (Bluesky > Settings > Privacy and security > App passwords). Tip: use your domain as your handle (`@grantstamp.io`). Bluesky verifies it with a DNS TXT record.
+- `MASTODON_INSTANCE` (e.g. `https://mastodon.social`) and `MASTODON_TOKEN` (Preferences > Development > New application, scope `write:statuses`).
 
 X/Twitter posting through the API is paid, so post there by hand. The same goes for LinkedIn, Hacker News and Reddit, which work best posted by a person anyway.
 
@@ -164,17 +164,17 @@ See [../integrations/README.md](../integrations/README.md): Claude Code (MCP and
 
 | Task | Command |
 | --- | --- |
-| verify an owner's domain by hand (e.g. after an email check) | `grantstamp admin --db "$GRANTSTAMP_DB" verify-domain own_… example.com --note "emailed legal@"` |
-| trust an AI provider's agent (full evidence) | `grantstamp admin --db … trust-agent agt_…` |
-| give a provider's agent its own rate limit | `grantstamp admin --db … agent-limit agt_… 20000` (requests a minute, and `0` returns it to its class's) |
-| let a new key take over an owner account, after checking who asks | `grantstamp admin --db … approve-recovery rcv_… --note "what you checked"` (takes effect after `GRANTSTAMP_RECOVERY_DAYS`, 7 by default. Owners can also prove it themselves through a domain or LinkedIn) |
-| what is waiting for you | `grantstamp admin --db … queue` (new cases, notices and their dates, answers to read, recent lapses) |
-| list and decide cases | `grantstamp admin --db … disputes` · `grantstamp admin --db … resolve dsp_… upheld --note "…"` |
-| answer an access or deletion request | `grantstamp admin --db … export-owner own_…` · `grantstamp admin --db … erase-identity own_… [--provider linkedin]` |
-| suspend an abusive owner or stamp | `grantstamp admin --db … owner-status own_… suspended` stops the owner registering or changing stamps and takes their stamps out of search. Their stamps keep matching until you also run `stamp-status stamp_… suspended` for each. |
-| correct an owner's name, website or private contact | `grantstamp admin --db … owner-edit own_… --name "…" --url https://… --contact …` (logged, without the private contact) |
-| free the space a junk stamp took | `grantstamp admin --db … purge-stamp stamp_… --note "…"` (suspends it and deletes its fingerprints) |
-| stats | `grantstamp admin --db … stats` or `GET /v1/stats` |
+| verify an owner's domain by hand (e.g. after an email check) | `grantstamp admin --db "$GRANTSTAMP_DB" verify-domain own_... example.com --note "emailed legal@"` |
+| trust an AI provider's agent (full evidence) | `grantstamp admin --db ... trust-agent agt_...` |
+| give a provider's agent its own rate limit | `grantstamp admin --db ... agent-limit agt_... 20000` (requests a minute, and `0` returns it to its class's) |
+| let a new key take over an owner account, after checking who asks | `grantstamp admin --db ... approve-recovery rcv_... --note "what you checked"` (takes effect after `GRANTSTAMP_RECOVERY_DAYS`, 7 by default. Owners can also prove it themselves through a domain or LinkedIn) |
+| what is waiting for you | `grantstamp admin --db ... queue` (new cases, notices and their dates, answers to read, recent lapses) |
+| list and decide cases | `grantstamp admin --db ... disputes`, `grantstamp admin --db ... resolve dsp_... upheld --note "..."` |
+| answer an access or deletion request | `grantstamp admin --db ... export-owner own_...`, `grantstamp admin --db ... erase-identity own_... [--provider linkedin]` |
+| suspend an abusive owner or stamp | `grantstamp admin --db ... owner-status own_... suspended` stops the owner registering or changing stamps and takes their stamps out of search. Their stamps keep matching until you also run `stamp-status stamp_... suspended` for each. |
+| correct an owner's name, website or private contact | `grantstamp admin --db ... owner-edit own_... --name "..." --url https://... --contact ...` (logged, without the private contact) |
+| free the space a junk stamp took | `grantstamp admin --db ... purge-stamp stamp_... --note "..."` (suspends it and deletes its fingerprints) |
+| stats | `grantstamp admin --db ... stats` or `GET /v1/stats` |
 
 Run these from your own machine with the Neon connection string. Each one is written to the transparency log.
 
@@ -204,7 +204,7 @@ Run these from your own machine with the Neon connection string. Each one is wri
 
 **Before you announce the registry**, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:
 
-1. In Cloudflare, set SSL/TLS → Overview to **Full** (Render's guide for Cloudflare asks for this mode).
+1. In Cloudflare, set SSL/TLS > Overview to **Full** (Render's guide for Cloudflare asks for this mode).
 2. Switch the `registry` DNS record from "DNS only" to "Proxied".
 3. Add one rate-limiting rule for paths starting with `/v1/` (the free plan includes one).
 4. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor is sharing one rate-limit bucket: switch the record back to "DNS only" and check `GRANTSTAMP_IP_HEADER`.
@@ -213,7 +213,7 @@ Run these from your own machine with the Neon connection string. Each one is wri
 
 ```bash
 grantstamp admin queue                         # what is waiting for you
-grantstamp admin verify-identity <owner> --name "Name as published" --profile https://… --note "what you checked"
+grantstamp admin verify-identity <owner> --name "Name as published" --profile https://... --note "what you checked"
 grantstamp admin disputes                      # open cases; --status noticed, answered, lapsed
 grantstamp admin notice <case> --days 14 --sent-to legal@owner.example   # only after you judged that it has merit
 grantstamp admin resolve <case> upheld --note "only the claimant showed proof"     # suspends the stamp
@@ -225,13 +225,13 @@ grantstamp admin resolve <case> rejected --note "the owner showed a dated source
 - `notice` prints the owner's contacts and an email ready to send. Send it to the address you gave as `--sent-to`.
 - Only a notice with a recorded address can lapse. One that passes its date unanswered suspends the stamp on its own and tells the owner.
 - Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request, within about a minute.
-- `resolve … upheld` needs an answered or lapsed notice first (`--without-notice` when the owner agrees). A decided case changes only with `--reopen`.
+- `resolve ... upheld` needs an answered or lapsed notice first (`--without-notice` when the owner agrees). A decided case changes only with `--reopen`.
 
 The rules are in [Who can stamp, and conflicts](accountability.md) and the [case policy](DISPUTES.md).
 
 ### Backups and rolling back
 
-- **Before an upgrade,** take a Neon snapshot or branch of the database (Neon console → Branches → Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database.
+- **Before an upgrade,** take a Neon snapshot or branch of the database (Neon console > Branches > Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database.
 - **To roll back,** redeploy the previous image or commit on Render. If the new version wrote data the old one cannot read, restore the branch you made.
 - **Keep `GRANTSTAMP_REGISTRY_KEY` somewhere safe** off Render. Without it, receipts and log heads issued so far cannot be verified against a new key.
 

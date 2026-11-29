@@ -136,7 +136,7 @@ An accepted purpose lets a caller through where the use would otherwise be denie
 Change it at any time:
 
 ```bash
-grantstamp policy stamp_… --preset modding-friendly --request-url https://starfall.example/mods
+grantstamp policy stamp_... --preset modding-friendly --request-url https://starfall.example/mods
 ```
 
 Use `--policy policy.json` for a custom policy. The fields are in the [protocol](../spec/grantstamp-protocol-v0.1.md).
@@ -144,7 +144,7 @@ Use `--policy policy.json` for a custom policy. The fields are in the [protocol]
 ## 7. Let your partners through
 
 ```bash
-grantstamp token issue --stamp stamp_… --to "PortCo" --uses port,modify --days 90
+grantstamp token issue --stamp stamp_... --to "PortCo" --uses port,modify --days 90
 ```
 
 Send the token to your partner. Their agent presents it with the check and gets *allow (licensed)* instead of *deny*. Revoke it with `grantstamp token revoke <jti>`.
@@ -152,7 +152,7 @@ Send the token to your partner. Their agent presents it with the check and gets 
 ## 8. Hear about matches
 
 ```bash
-grantstamp owner webhook https://hooks.slack.com/services/… --format slack
+grantstamp owner webhook https://hooks.slack.com/services/... --format slack
 grantstamp alerts
 ```
 
@@ -171,16 +171,16 @@ A case alone asks nothing of you. If the registry finds that it has merit, it em
 
 ```bash
 grantstamp case <case>                                   # the claim and the proof offered
-grantstamp respond <case> --statement "…" --evidence https://…
+grantstamp respond <case> --statement "..." --evidence https://...
 ```
 
 While the notice is open your stamp shows "Under review" and agents ask their users instead of refusing. If the date passes without an answer, the stamp is suspended. See the [case policy](DISPUTES.md).
 
 ## 9. Share and embed
 
-- **Link and QR code.** Every stamp has a page at `https://registry.grantstamp.io/s/<id>`, with a QR code. `grantstamp qr stamp_… --out stamp.png` saves the code for a box, a store page or a slide.
+- **Link and QR code.** Every stamp has a page at `https://registry.grantstamp.io/s/<id>`, with a QR code. `grantstamp qr stamp_... --out stamp.png` saves the code for a box, a store page or a slide.
 - **Badge.** `https://registry.grantstamp.io/s/<id>/badge.svg` is a small image for a README.
-- **Notice in the build.** `grantstamp marker stamp_… --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
+- **Notice in the build.** `grantstamp marker stamp_... --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
 - **Signed manifest.** `--manifest` writes `grantstamp.json` into the build folder for you to ship with it.
 
 ## Limits during the free rollout
@@ -199,7 +199,7 @@ Executables carry many more features per megabyte than textures or audio, becaus
 A new key can take over your owner account once you prove it is you:
 
 ```bash
-grantstamp owner recover own_…              # writes a new key and prints the ways to prove it
+grantstamp owner recover own_...              # writes a new key and prints the ways to prove it
 grantstamp owner recover --domain starfall.example   # after adding the DNS record it prints
 grantstamp owner recover --status
 ```
@@ -211,7 +211,7 @@ Once proven, the new key takes over after 7 days and the old one stops working. 
 ## Withdrawing
 
 ```bash
-grantstamp withdraw stamp_…
+grantstamp withdraw stamp_...
 ```
 
 The stamp stops matching and its fingerprints are deleted from the registry. The stamp's record and its log entries remain, because the log is append-only.

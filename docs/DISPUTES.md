@@ -2,7 +2,7 @@
 
 Effective 27 November 2026. This policy applies to the registry at registry.grantstamp.io. Other registries running the same software set their own.
 
-**Who can open a case:** anyone, through the form linked on every stamp page (`/v1/disputes/new?stamp=…`) or `POST /v1/disputes`. Give your name, a contact address, the reason and links to your proof.
+**Who can open a case:** anyone, through the form linked on every stamp page (`/v1/disputes/new?stamp=...`) or `POST /v1/disputes`. Give your name, a contact address, the reason and links to your proof.
 
 **Typical reasons:**
 
@@ -27,7 +27,7 @@ Effective 27 November 2026. This policy applies to the registry at registry.gran
     From then on the owner can read the claim, including the claimant's name, contact and proof, with `grantstamp case <case>`.
 
 5. While the notice is open, the stamp page shows "Under review", and agents that check the content are told to ask their user rather than refuse.
-6. The owner answers with a statement and proof, such as store-publisher pages, code-signing certificates, dated source history, contracts or registrations: `grantstamp respond <case> --statement "…" --evidence <link>`.
+6. The owner answers with a statement and proof, such as store-publisher pages, code-signing certificates, dated source history, contracts or registrations: `grantstamp respond <case> --statement "..." --evidence <link>`.
 7. **No answer by the date:** the stamp is suspended, and the owner is told.
 8. **An answer:** a person reads both sides. If only the claimant has shown proof, the case is upheld and the stamp is suspended. Otherwise the case is rejected and the stamp stays.
 9. The outcome is recorded in the public log with a short note. The claimant's name and contact are not published.
