@@ -12,6 +12,8 @@ Usage:
     python scripts/build_site.py --chrome        # refresh chrome only
     python scripts/build_site.py --version 0.1 --source /path/to/checkout-of-v0.1.2 --ref v0.1.2
     python scripts/build_site.py --build-info    # also write assets/build.json (used by CI)
+    python scripts/build_site.py --build-info --staging   # a staging build: a banner on every page,
+                                                         # no indexing, checks go to the public registry
 
 Needs: pip install markdown
 """
@@ -482,7 +484,12 @@ def main() -> None:
     ap.add_argument("--source", default=str(ROOT), help="checkout to read the docs and CLI from")
     ap.add_argument("--ref", help="git ref that links to GitHub point at (default: v<version>.0 … or main)")
     ap.add_argument("--chrome", action="store_true", help="only refresh headers, footers and version menus")
-    ap.add_argument("--build-info", action="store_true", help="write assets/build.json from $GITHUB_SHA")
+    ap.add_argument("--build-info", action="store_true",
+                    help="write assets/build.json from $GITHUB_SHA (or $RENDER_GIT_COMMIT)")
+    ap.add_argument("--staging", action="store_true",
+                    help="mark every page as a staging preview and keep search engines out")
+    ap.add_argument("--api", default="https://registry.grantstamp.io",
+                    help="with --staging: the registry the pages ask (default: the public registry)")
     args = ap.parse_args()
 
     if not args.chrome:
@@ -499,7 +506,10 @@ def main() -> None:
         write_versions(version, latest)  # again, now that the pages exist, for the /docs/latest/ redirects
         print(f"docs {version}: {len(list((SITE / 'docs' / version).glob('*.html')))} pages")
     if args.build_info:
-        info = {"commit": os.environ.get("GITHUB_SHA", ""), "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        commit = os.environ.get("GITHUB_SHA") or os.environ.get("RENDER_GIT_COMMIT") or ""
+        info = {"commit": commit, "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if args.staging:
+            info["channel"] = "staging"
         (SITE / "assets" / "build.json").write_text(json.dumps(info) + "\n")
     write_gift_qr()
     import importlib.util  # the guilloche artwork, drawn by the script next to this one
@@ -509,6 +519,37 @@ def main() -> None:
     spec.loader.exec_module(art)  # type: ignore[union-attr]
     art.write_all(SITE)
     print(f"chrome refreshed in {stamp_chrome()} pages")
+    if args.staging:
+        print(f"staging: marked {mark_staging(args.api)} pages")
+
+
+
+STAGING_NOTE = ('<div class="staging-note" role="note" style="background:#9a5800;color:#fff;text-align:center;'
+                'padding:.45rem 1rem;font:600 .95rem/1.4 system-ui,sans-serif">'
+                'Staging preview of the next version. It is not the live site. '
+                '<a href="https://grantstamp.io/" style="color:#fff;text-decoration:underline">Go to grantstamp.io</a>'
+                '</div>')
+
+
+def mark_staging(api: str) -> int:
+    """A staging build only: say so on every page, keep search engines out, and send the pages' checks
+    to api. Never commit the result. Returns how many pages changed."""
+    (SITE / "robots.txt").write_text("User-agent: *\nDisallow: /\n")
+    cfg = SITE / "assets" / "config.js"
+    line = f"window.GRANTSTAMP_API = {json.dumps(api)};  // staging build\n"
+    if not cfg.read_text().startswith(line):
+        cfg.write_text(line + cfg.read_text())
+    changed = 0
+    for page in sorted(SITE.rglob("*.html")):
+        text = old = page.read_text()
+        if 'name="robots"' not in text and "</head>" in text:
+            text = text.replace("</head>", '<meta name="robots" content="noindex, nofollow">\n</head>', 1)
+        if "staging-note" not in text:
+            text = re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + "\n" + STAGING_NOTE, text, count=1)
+        if text != old:
+            page.write_text(text)
+            changed += 1
+    return changed
 
 
 if __name__ == "__main__":
