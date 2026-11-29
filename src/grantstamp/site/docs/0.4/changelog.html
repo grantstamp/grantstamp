@@ -34,6 +34,16 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
+<h2 id="045-2026-11-29">0.4.5 (2026-11-29)<a class="anchor" href="#045-2026-11-29" title="Link to this section">#</a></h2>
+<p>Mirrors and witnesses no longer depend on GitHub's scheduler. No protocol or API changes.</p>
+<ul>
+<li><strong>GitHub's scheduler is no longer the timer.</strong> It skipped runs for hours at a time. The mirror and witness workflows now run when something starts them, and the operator picks what does.</li>
+<li><strong><code>grantstamp trigger</code></strong> starts a mirror or witness workflow on GitHub: once, in a loop, or from the machine's cron with <code>--install</code>. It needs a token that can start that workflow and nothing else. The token is kept in a private file and never written into cron.</li>
+<li><strong><code>grantstamp witness run</code></strong> keeps a witness going on one's own machine, with no GitHub at all.</li>
+<li><strong><code>grantstamp mirror --every --serve</code></strong> keeps a mirror folder up to date and serves it.</li>
+<li><strong>A hosted timer</strong> for Cloudflare Workers is in <code>integrations/join/timer/</code>.</li>
+<li><strong>Run a mirror or a witness</strong> was rewritten. It says what each role does and needs, then gives two ways: fork <code>grantstamp-mirror</code> or <code>grantstamp-witness</code> on GitHub, or run everything on one's own machine.</li>
+</ul>
 <h2 id="044-2026-11-29">0.4.4 (2026-11-29)<a class="anchor" href="#044-2026-11-29" title="Link to this section">#</a></h2>
 <p>The check map survives a restart, and a kit for running a mirror or a witness. No protocol or API changes.</p>
 <ul>

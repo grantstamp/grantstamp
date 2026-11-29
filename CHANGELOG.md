@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.5 (2026-11-29)
+
+Mirrors and witnesses no longer depend on GitHub's scheduler. No protocol or API changes.
+
+- **GitHub's scheduler is no longer the timer.** It skipped runs for hours at a time. The mirror and witness workflows now run when something starts them, and the operator picks what does.
+- **`grantstamp trigger`** starts a mirror or witness workflow on GitHub: once, in a loop, or from the machine's cron with `--install`. It needs a token that can start that workflow and nothing else. The token is kept in a private file and never written into cron.
+- **`grantstamp witness run`** keeps a witness going on one's own machine, with no GitHub at all.
+- **`grantstamp mirror --every --serve`** keeps a mirror folder up to date and serves it.
+- **A hosted timer** for Cloudflare Workers is in `integrations/join/timer/`.
+- **Run a mirror or a witness** was rewritten. It says what each role does and needs, then gives two ways: fork `grantstamp-mirror` or `grantstamp-witness` on GitHub, or run everything on one's own machine.
+
 ## 0.4.4 (2026-11-29)
 
 The check map survives a restart, and a kit for running a mirror or a witness. No protocol or API changes.
