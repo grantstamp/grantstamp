@@ -72,4 +72,4 @@ The full list is in the [changelog](../CHANGELOG.md).
 
 Version 0.4 is a working prototype. It is tested, benchmarked and running in public, but not yet hardened for heavy traffic. Interfaces may change before 1.0.
 
-Today the project runs the registry, one witness and one mirror. The [architecture page](03-architecture.md) says what that means. The [security page](https://grantstamp.io/security.html) says what holds today and what does not.
+Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The [architecture page](03-architecture.md) says what that means. The [security page](https://grantstamp.io/security.html) says what holds today and what does not.

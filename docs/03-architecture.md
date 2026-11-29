@@ -12,7 +12,7 @@ Owners sign their own stamps. The registry puts them in order in a public log an
 | --- | --- | --- | --- |
 | Owner | Each owner | Their own signing key | Their own claims |
 | Registry | The project | All records, private data, the log key | Putting writes in order. A lie is caught by the witnesses. |
-| Witnesses | The project's GitHub job today, then others | The last log head they cosigned | Not helping the registry show two histories |
+| Witnesses | The project today (two GitHub jobs), then others | The last log head they cosigned | Not helping the registry show two histories |
 | Mirrors | Anyone | Copies of the log, the public records and the check map | Nothing, except being reachable |
 | Agent, or any reader | Everyone | The log's public key and the list of witnesses | Itself |
 
@@ -26,17 +26,18 @@ The full design, with what each party could try and what catches it, is in [Mirr
 
 ## What runs today
 
-The design allows many witnesses and mirrors. Today the project runs one of each. That is worth saying plainly.
+The design allows many witnesses and mirrors. Today the project runs two of each, and all of them are its own. That is worth saying plainly.
 
 | Part | In the software | On grantstamp.io today |
 | --- | --- | --- |
 | Registry | One per log, by design | One, at `registry.grantstamp.io` |
-| Witness that cosigns | Any number, with a quorum | One: an hourly job in the project's GitHub repository |
-| Daily witness with Bitcoin timestamps | Yes | Yes, in the same repository |
-| Mirror | Any static web host | One: `grantstamp.io/registry/`, refreshed every hour |
-| Checks answered by mirrors | Experimental, off by default | Off |
+| Witness that cosigns | Any number, with a quorum | Two, both the project's own. `github` runs in the main repository and is required. `second` runs in `grantstamp/grantstamp-witness` and is not. Each cosigns every 5 minutes. |
+| Daily witness with Bitcoin timestamps | Yes | Yes, in the main repository |
+| Mirror | Any static web host | Two, both the project's own: `grantstamp.io/registry/` and `grantstamp.github.io/grantstamp-mirror/`, each refreshed every 10 minutes |
+| Timer | Any | A Cloudflare Worker starts the jobs. GitHub's own scheduler is a backup. |
+| Checks answered by mirrors | Experimental, off by default | The registry publishes the check map. Clients use it only with `--via-hosts`. |
 
-So today the registry's records can be checked by anyone, but they are served by one operator. A witness or a mirror run by someone else changes that. Both take a few minutes to set up: see [Run a mirror or a witness](join.md).
+So today the registry's records can be checked by anyone, but every witness and mirror answers to one operator. Two of the project's own witnesses prove no more than one: whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. See [Run a mirror or a witness](join.md).
 
 ## The software
 

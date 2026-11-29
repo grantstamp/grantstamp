@@ -55,7 +55,7 @@ IP addresses are used in memory for rate limiting. They are not written to the d
 
 These also appear in the public log as digests. Fingerprints, private contacts and names from LinkedIn are never published.
 
-**Mirrors:** anyone may copy the public log and the public records of listed stamps, and the website does so every hour. A copy cannot change a record without failing the checks every client runs.
+**Mirrors:** anyone may copy the public log and the public records of listed stamps, and the website and a second mirror do so every few minutes. A copy cannot change a record without failing the checks every client runs.
 
 A mirror that keeps an old copy after you change or withdraw a stamp shows an old view, and checks that ask for a recent one refuse it. We cannot make third parties delete copies they made.
 

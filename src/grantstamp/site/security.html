@@ -85,7 +85,7 @@
     </figure>
     <div class="cols" style="margin-top:1.6rem">
       <div><h3>Stamps are signed by their owners</h3><p>The owner's client signs the title, version, policy and the list of file hashes. The registry stores that signature and publishes it. To invent or alter a stamp, the registry would need the owner's private key, which never leaves the owner's machine.</p></div>
-      <div><h3>History is chained and witnessed</h3><p>Every change is an entry in a log where each entry seals the one before. A witness outside the registry cosigns the log every hour, and only when it extends what the witness saw before. A daily copy of the signed head is also anchored to Bitcoin. Rewriting history afterwards would be detected.</p></div>
+      <div><h3>History is chained and witnessed</h3><p>Every change is an entry in a log where each entry seals the one before. Witnesses outside the registry cosign the log every few minutes, and only when it extends what the witness saw before. A daily copy of the signed head is also anchored to Bitcoin. Rewriting history afterwards would be detected.</p></div>
       <div><h3>Copies can be checked without the registry</h3><p>Anyone can mirror the log and the public records. Every file in a copy must add up to the signed, cosigned log, so a mirror cannot change, hide or add anything. <a href="docs/latest/mirrors-and-witnesses.html">How that works</a></p></div>
       <div><h3>The owner's key is tied to their domain</h3><p>The DNS record that verifies an owner contains the id of the owner's key. Anyone can read it from DNS, which the registry does not control.</p></div>
     </div>

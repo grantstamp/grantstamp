@@ -117,7 +117,7 @@
 </tr>
 <tr>
 <td>Witnesses</td>
-<td>The project's GitHub job today, then others</td>
+<td>The project today (two GitHub jobs), then others</td>
 <td>The last log head they cosigned</td>
 <td>Not helping the registry show two histories</td>
 </tr>
@@ -143,7 +143,7 @@
 </ul>
 <p>The full design, with what each party could try and what catches it, is in <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a>.</p>
 <h2 id="what-runs-today">What runs today<a class="anchor" href="#what-runs-today" title="Link to this section">#</a></h2>
-<p>The design allows many witnesses and mirrors. Today the project runs one of each. That is worth saying plainly.</p>
+<p>The design allows many witnesses and mirrors. Today the project runs two of each, and all of them are its own. That is worth saying plainly.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -161,26 +161,31 @@
 <tr>
 <td>Witness that cosigns</td>
 <td>Any number, with a quorum</td>
-<td>One: an hourly job in the project's GitHub repository</td>
+<td>Two, both the project's own. <code>github</code> runs in the main repository and is required. <code>second</code> runs in <code>grantstamp/grantstamp-witness</code> and is not. Each cosigns every 5 minutes.</td>
 </tr>
 <tr>
 <td>Daily witness with Bitcoin timestamps</td>
 <td>Yes</td>
-<td>Yes, in the same repository</td>
+<td>Yes, in the main repository</td>
 </tr>
 <tr>
 <td>Mirror</td>
 <td>Any static web host</td>
-<td>One: <code>grantstamp.io/registry/</code>, refreshed every hour</td>
+<td>Two, both the project's own: <code>grantstamp.io/registry/</code> and <code>grantstamp.github.io/grantstamp-mirror/</code>, each refreshed every 10 minutes</td>
+</tr>
+<tr>
+<td>Timer</td>
+<td>Any</td>
+<td>A Cloudflare Worker starts the jobs. GitHub's own scheduler is a backup.</td>
 </tr>
 <tr>
 <td>Checks answered by mirrors</td>
 <td>Experimental, off by default</td>
-<td>Off</td>
+<td>The registry publishes the check map. Clients use it only with <code>--via-hosts</code>.</td>
 </tr>
 </tbody>
 </table>
-<p>So today the registry's records can be checked by anyone, but they are served by one operator. A witness or a mirror run by someone else changes that. Both take a few minutes to set up: see <a href="join.html">Run a mirror or a witness</a>.</p>
+<p>So today the registry's records can be checked by anyone, but every witness and mirror answers to one operator. Two of the project's own witnesses prove no more than one: whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. See <a href="join.html">Run a mirror or a witness</a>.</p>
 <h2 id="the-software">The software<a class="anchor" href="#the-software" title="Link to this section">#</a></h2>
 <p>One Python package holds the client. A second holds the registry server. The website is static.</p>
 <figure class="diagram scroll-x" tabindex="0" role="region" aria-label="The software and where it runs: the command line tool on the owner's machine, the MCP server, hook and check page on the agent's machine, the registry's parts, and the witnesses, mirrors and owner's channel outside it. (scrolls sideways on a small screen)">
