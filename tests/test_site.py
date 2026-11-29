@@ -99,14 +99,15 @@ def test_current_docs_match_their_sources(tmp_path, monkeypatch):
 
 def test_registry_serves_the_whole_site(registry):
     http = registry["http"]
-    for path in ("/", "/check", "/stamps", "/security", "/pricing", "/status", "/stamps.html", "/spec",
+    for path in ("/", "/check", "/stamps", "/security", "/status", "/stamps.html", "/spec",
                  "/docs/", "/docs/0.2/index.html", "/docs/0.1/cli.html", "/docs/latest/verification.html",
                  "/docs/versions.json", "/assets/site.js", "/assets/style.css"):
         r = http.get(path)
         assert r.status_code == 200, path
     assert "Search stamps" in http.get("/stamps").text
     assert http.get("/docs", follow_redirects=False).status_code in (301, 307, 308)
-    assert http.head("/pricing").status_code == 200
+    assert http.head("/security").status_code == 200
+    assert http.get("/pricing").status_code == 404     # removed: Grantstamp has no prices
     assert http.get("/no-such-page").status_code == 404
 
 

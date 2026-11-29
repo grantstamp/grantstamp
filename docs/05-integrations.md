@@ -17,7 +17,7 @@ Everything needed to go live is free, except a domain. Paid services are listed 
 | Slack or Discord webhook | your own alerts | free | optional |
 | Zenodo + Software Heritage | DOI and public archive per release (dated priority evidence) | free | recommended |
 | Bluesky, Mastodon, LinkedIn, dev.to | promotion, partly automated | free | launch day |
-| *Later:* Stripe, USPTO trademark, attorney, company formation | billing, legal protection | paid | when revenue or risk justifies it |
+| *Later:* USPTO trademark, attorney, company formation | legal protection | paid | when revenue or risk justifies it |
 
 Sources for the free plans: [Render free web services](https://render.com/docs/free) (15-minute idle spin-down, ephemeral disk) and [Neon free plan](https://neon.com/pricing) (no card, permanent free plan).
 

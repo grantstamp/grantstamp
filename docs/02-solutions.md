@@ -100,9 +100,9 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 
 ## 2.8 "Price per identity"
 
-**What breaks.** One game build is tens of thousands of files and many versions. Per-file pricing punishes the customers who need it most.
+**What breaks.** A price puts one company between owners and their own claims. People trust a record they own, not one they rent. Prices per file would also punish the largest releases.
 
-**What holds.** A **stamp** covers a whole title or release, with all its files (uploads are split automatically). Registration is free at launch. When billing comes, price per stamp or per catalogue tier, not per file.
+**What holds.** There are no prices. Registering and checking are free. A **stamp** covers a whole title or release, with all its files (uploads are split automatically). Owners sign their own stamps, and anyone can check and copy the public log. Volunteers run witnesses and mirrors at their own cost. The project looks after the protocol and the code. It steps into the data only to admit owners the automatic checks cannot, and to settle conflicts that need a human decision, under the [case policy](DISPUTES.md).
 
 ## 2.9 Privacy of the people checking
 

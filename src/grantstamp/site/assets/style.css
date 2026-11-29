@@ -550,23 +550,6 @@ td.act.allow { color: var(--allow); font-weight: 640; } td.act.ask { color: var(
 .overall { display: flex; align-items: center; gap: 0.8rem; font: 780 clamp(1.5rem, 3.4vw, 2.2rem)/1.15 var(--sans); font-stretch: 115%; margin: 0 0 0.4rem; }
 .overall .dot { width: 0.7em; height: 0.7em; margin: 0; flex: none; }
 
-/* pricing: drawn, but not yet in force */
-.rollout { background: linear-gradient(135deg, var(--stamp-wash), var(--paper-2)); padding: 1.3rem 1.5rem; border-radius: 14px; max-width: 900px; border: 1px solid var(--rule); }
-.rollout h2 { font-size: 1.5rem; margin-bottom: 0.3em; }
-.rollout p { margin: 0; max-width: 72ch; }
-.tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr)); gap: 1.1rem; margin: 1.6rem 0 0.9rem; }
-.tier { position: relative; border: 1px solid var(--rule); border-radius: 16px; padding: 1.5rem 1.35rem 1.4rem; background: var(--sheet); display: flex; flex-direction: column; box-shadow: var(--shadow); }
-.tier h3 { font: 780 1.4rem/1.2 var(--sans); font-stretch: 115%; margin: 0 0 0.25rem; }
-.tier .for { color: var(--ink-2); font-size: 0.95rem; min-height: 2.8em; margin: 0 0 0.7rem; }
-.tier .price { font: 800 2.2rem/1.1 var(--sans); font-stretch: 120%; margin: 0; color: var(--stamp); }
-.tier .price small { font: 400 0.9rem var(--sans); }
-.tier .now { font-weight: 700; color: var(--allow); margin: 0.3rem 0 0.9rem; }
-.tier ul { margin: 0; padding: 0 0 0 1.1rem; display: grid; gap: 0.4rem; font-size: 0.97rem; }
-.later .tier { color: var(--ink-2); background: transparent; box-shadow: none; border-style: dashed; }
-.later .tier h3, .later .tier .price { color: var(--ink-2); }
-.tier .tag { align-self: flex-start; font-size: 0.78rem; font-weight: 640; border: 1px dashed var(--ink-2); border-radius: 999px; padding: 0.05rem 0.6rem; margin-bottom: 0.7rem; color: var(--ink-2); }
-.tier .tag.now-on { border-style: solid; border-color: currentColor; color: var(--allow); }
-
 /* documentation */
 .docs { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 3.5rem); max-width: 1200px; margin: 0 auto; padding: 2.4rem clamp(1rem, 4vw, 3rem) 4.5rem; align-items: start; }
 /* a long sidebar scrolls on its own; the fade says there is more, and the bottom padding lets the last link clear it */

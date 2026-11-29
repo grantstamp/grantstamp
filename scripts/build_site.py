@@ -54,14 +54,13 @@ NAV = [
     ("stamps", "Stamps", "stamps.html"),
     ("docs", "Docs", "docs/"),
     ("security", "Security", "security.html"),
-    ("pricing", "Pricing", "pricing.html"),
     ("status", "Status", "status.html"),
 ]
 
 FOOTER = [
     ("Use it", [("Check a file", "check.html"), ("Search stamps", "stamps.html"),
                 ("Register a build", "docs/latest/owners.html"), ("Connect an agent", "docs/latest/agents.html"),
-                ("Pricing", "pricing.html"), ("Status", "status.html")]),
+                ("Status", "status.html")]),
     ("Build with it", [("Documentation", "docs/"), ("Protocol", "docs/latest/protocol.html"),
                        ("API reference", "https://registry.grantstamp.io/v1/docs"), ("Source on GitHub", REPO),
                        ("grantstamp on PyPI", "https://pypi.org/project/grantstamp/"),

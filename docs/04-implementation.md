@@ -6,7 +6,7 @@
 src/grantstamp/     client package `grantstamp` (Apache-2.0)
   fingerprint/      bundle.py (files, folders, zip/tar), cdc.py, strings.py, winnow.py, image.py,
                     sampling.py, background.py (+ background_*_v1.u64), filetypes.py
-  site/             the website: home, check, stamps (search), security, pricing, status, docs/<version>/,
+  site/             the website: home, check, stamps (search), security, status, docs/<version>/,
                     assets/ (CSS, fonts, JS); built by scripts/build_site.py
   cli.py  client.py  mcp_server.py  hook.py  crypto.py  httpsig.py  policy.py  tokens.py  claims.py
   manifest.py  markers.py  pow.py  util.py  brand.py
