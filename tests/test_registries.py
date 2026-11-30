@@ -183,3 +183,11 @@ def test_every_list_between_must_be_in_the_log_too():
     with pytest.raises(ListError, match="list 2 is not in the project's witnessed log"):
         accept(l3, root, seen, between=[l2], logged=logged(l1, l3))
     assert accept(l3, root, seen, between=[l2], logged=logged(l1, l2, l3)).version == 3
+
+
+def test_a_users_own_addition_cannot_bring_back_a_registry_the_list_retired():
+    bad, gone = entry("bad.example", retired="misbehaviour"), entry("gone.example", retired="closed")
+    lst = RegistryList.parse(sign(list_doc(1, None, [*REGS, bad, gone]), LIST_KEYS[:2]))
+    back = {"add": [{**bad, "retired": None}, {**entry("other.example"), "log": bad["log"]}, {**gone, "retired": None}]}
+    assert [r.url for r in effective(lst, back)] == ["https://registry.example", "https://second.example"]
+    assert [r.url for r in closed(lst, back)] == ["https://gone.example"]       # read only as closed

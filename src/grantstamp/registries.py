@@ -266,8 +266,11 @@ def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Re
     drops = {str(u).rstrip("/") for u in local.get("drop", [])}
     out = [r for r in lst.registries if not r.retired and r.url not in drops]
     have = {r.url for r in out} | {r.log["origin"] for r in out}
+    left = {r.url for r in lst.registries if r.retired} | {r.log["origin"] for r in lst.registries if r.retired}
     for d in local.get("add", []):
         r = Registry.parse(d)
+        if r.retired or r.url in left or r.log["origin"] in left:
+            continue   # a user's own addition cannot bring back a registry the list retired
         if r.url not in have and r.log["origin"] not in have and r.url not in drops:
             out.append(r)
             have |= {r.url, r.log["origin"]}
