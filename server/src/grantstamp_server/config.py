@@ -14,6 +14,15 @@ from grantstamp.util import env
 logger = logging.getLogger("grantstamp.server")
 
 
+def _sources(value: str | None) -> str:
+    """The Bitcoin sources: the public ones when unset, none when "off"."""
+    from grantstamp.bitcoin import SOURCES
+
+    if value is None or not value.strip():
+        return ",".join(SOURCES)
+    return "" if value.strip().lower() in ("off", "0", "none") else value.strip()
+
+
 def _int(name: str, default: int) -> int:
     v = env(name)
     return int(v) if v not in (None, "") else default
@@ -115,6 +124,9 @@ class Settings:
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
+    # Beacons (0.7): where the registry reads Bitcoin's blocks, comma-separated Esplora servers. It checks every
+    # header itself. Empty or "off" = no beacons. From the environment, the default is two public servers.
+    bitcoin_sources: str = ""
     # The wake budget (wake.py), for a Postgres that sleeps when idle and is counted by the hour, as on Neon's free
     # plan. The registry spends this many CU-hours a month evenly by day, and when today's share is spent, it
     # rests between the project's jobs. 0 = no budget, for a database that is not counted this way.
@@ -172,6 +184,7 @@ class Settings:
             appeal_days=max(1, _int("APPEAL_DAYS", 30)),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
+            bitcoin_sources=_sources(env("BITCOIN_SOURCES")),
             db_budget_cu_hours=_number("DB_BUDGET_CU_HOURS", 75.0, 0.0),
             db_cu=_number("DB_CU", 0.25, 0.0625),
             tick_minutes=_tick_minutes(),

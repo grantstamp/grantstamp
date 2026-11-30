@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""Beacons: the registry follows Bitcoin through sources it does not trust, and logs the newest block it knows
+right before each upload and once an hour, with every header since the beacon before."""
+
+import time
+
+import httpx
+import pytest
+
+from conftest import FakeVerifier, make_client
+from grantstamp.bitcoin import Chain, HeaderError, check_beacon, links
+from grantstamp.crypto import generate_key
+from grantstamp.util import digest_json
+from test_bitcoin import EASY, grow, mine
+
+try:
+    import grantstamp_server.app as appmod
+    from grantstamp_server.beacons import Beacons
+    from grantstamp_server.config import Settings
+    from grantstamp_server.app import create_app
+    from fastapi.testclient import TestClient
+except ImportError:  # pragma: no cover
+    appmod = None
+
+PIN = mine(None, 1_000_000)
+
+
+class Source:
+    """An Esplora server, in memory: the blocks of one branch by height."""
+
+    def __init__(self, blocks):
+        self.blocks = dict(blocks)
+        self.error: Exception | None = None
+
+    def tip_height(self):
+        if self.error:
+            raise self.error
+        return max(self.blocks)
+
+    def page(self, height):
+        return [(n, self.blocks[n]) for n in range(height - 9, height + 1) if n in self.blocks]
+
+
+def branch(miner, start, n, tag=0):
+    """n new blocks after start, by height."""
+    return {miner.height(h.hash): h for h in grow(miner, start, n, tag=tag)}
+
+
+@pytest.fixture()
+def world(tmp_path, monkeypatch):
+    if appmod is None:
+        pytest.skip("grantstamp-server not installed")
+    miner = Chain(PIN, 800, EASY)
+    blocks = {800: PIN, **branch(miner, PIN, 12)}
+    sources = {"http://a": Source(blocks), "http://b": Source(blocks)}
+    clock = {"now": time.time()}
+    made = []
+
+    def factory(store, urls):
+        bc = Beacons(store, urls, pin=(800, PIN.raw.hex()), params=EASY,
+                     open_source=lambda u: sources[u], clock=lambda: clock["now"])
+        bc.run = bc.tick                     # the tests run the sweep's work themselves, when they choose
+        bc.tick = lambda: None
+        made.append(bc)
+        return bc
+
+    monkeypatch.setattr(appmod, "Beacons", factory)
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/registry.db", public_url="http://testserver", dev=True,
+                        require_identity=False, bitcoin_sources="http://a,http://b")
+    verifier = FakeVerifier()
+    http = TestClient(create_app(settings, verifier=verifier))
+    key = generate_key()
+    client = make_client({"http": http}, key)
+    oid = client.create_owner("Starfall Studio", "legal@starfall.example", "https://starfall.example")["owner"]["id"]
+    verifier.ok["starfall.example"] = client.add_domain(oid, "starfall.example")["challenge"]
+    client.verify_domain(oid, "starfall.example")
+    return {"miner": miner, "blocks": blocks, "sources": sources, "clock": clock, "beacons": made[0], "http": http,
+            "client": client, "store": made[0].store, "settings": settings}
+
+
+def upload(world, tmp_path, name):
+    from grantstamp.fingerprint import fingerprint
+    f = tmp_path / name
+    f.write_bytes(name.encode() * 4096)
+    return world["client"].register(fingerprint(f), title=name, version="1",
+                                    policy={"preset": "standard", "contact": "legal@starfall.example"})
+
+
+def beacons_in_log(world):
+    got = world["http"].get("/v1/bitcoin/beacons", params={"limit": 50}).json()["beacons"]
+    for b in got:
+        assert digest_json(b["payload"]) == b["digest"]          # what is served is what was logged
+    return got
+
+
+def kinds(world):
+    return [e["kind"] for e in world["store"].log_entries(0, 5000)]
+
+
+def test_the_first_beacon_starts_a_day_back_or_at_the_pin(world):
+    world["beacons"].run()
+    tip = world["blocks"][812]
+    [b] = beacons_in_log(world)
+    headers = check_beacon(b["payload"])
+    assert b["payload"]["tip"] == tip.id and b["payload"]["height"] == 812
+    assert headers == [world["blocks"][n] for n in range(800, 813)]
+    assert world["store"].db.one("SELECT COUNT(*) AS n FROM btc_headers")["n"] == 13
+    assert world["beacons"].report["http://a"] == {"new": 12} and world["beacons"].report["http://b"] == {"new": 0}
+    world["beacons"].run()                                       # nothing new: no second beacon
+    assert len(beacons_in_log(world)) == 1
+
+
+def test_a_beacon_goes_right_before_each_upload_and_the_sweep_waits_an_hour(world, tmp_path):
+    bc, clock = world["beacons"], world["clock"]
+    bc.run()
+    for src in world["sources"].values():
+        src.blocks.update(branch(world["miner"], world["blocks"][812], 2))
+    clock["now"] += 600
+    bc.run()                                                     # new headers kept, but the last beacon is recent
+    assert len(beacons_in_log(world)) == 1 and bc.chain().height(bc.chain().tip.hash) == 814
+    upload(world, tmp_path, "first")
+    log = kinds(world)
+    assert log[-2:] == ["bitcoin.beacon", "stamp.registered"]       # right before the upload
+    second = beacons_in_log(world)[-1]["payload"]
+    assert check_beacon(second)[-1].id == bc.chain().tip.id
+    assert check_beacon(second)[0].prev == world["blocks"][812].hash   # it starts after the last beacon's block
+    assert len(check_beacon(second)) == 2
+    upload(world, tmp_path, "second")                             # no new block: no new beacon
+    assert kinds(world)[-1] == "stamp.registered" and len(beacons_in_log(world)) == 2
+    tip = bc.chain().tip
+    for src in world["sources"].values():
+        src.blocks.update(branch(world["miner"], tip, 1))
+    clock["now"] += HOUR
+    bc.run()                                                     # an hour on: the sweep logs one
+    assert len(beacons_in_log(world)) == 3
+
+
+HOUR = 3600
+
+
+def test_after_a_reorganisation_the_next_beacon_starts_where_the_branches_part(world):
+    bc, clock, miner = world["beacons"], world["clock"], world["miner"]
+    bc.run()                                                     # names block 812
+    fork = world["blocks"][810]
+    heavier = branch(miner, fork, 4, tag=7)                       # 811 to 814 on another branch
+    for src in world["sources"].values():
+        src.blocks.update(heavier)
+    clock["now"] += HOUR
+    bc.run()
+    first, second = (check_beacon(b["payload"]) for b in beacons_in_log(world))
+    assert [h.hash for h in second] == [heavier[n].hash for n in range(811, 815)]
+    assert second[0].prev == fork.hash and fork in first          # the point where they part is in a beacon
+    links([*first[:first.index(fork) + 1], *second])
+
+
+def test_a_source_that_fails_or_breaks_a_rule_is_passed_over(world):
+    bc, sources = world["beacons"], world["sources"]
+    sources["http://a"].error = httpx.ConnectError("no route")
+    bad = dict(sources["http://b"].blocks)
+    bad[813] = mine(bad[812], bad[812].time + 10, bad[812].bits, valid=False)   # no proof of work
+    sources["http://b"].blocks = bad
+    bc.run()
+    assert "error" in bc.report["http://a"] and "proof of work" in bc.report["http://b"]["error"]
+    assert bc.chain().height(bc.chain().tip.hash) == 812           # what was checked before the bad block stays
+    assert bc.describe()["failing"] == ["http://a", "http://b"]
+    good = Source({**world["blocks"], **branch(world["miner"], world["blocks"][812], 3)})
+    behind = Source({n: h for n, h in world["blocks"].items() if n <= 805})
+    sources["http://a"], sources["http://b"] = behind, good       # one source stays behind: the most work wins
+    bc.refresh()
+    assert bc.chain().height(bc.chain().tip.hash) == 815 and bc.describe()["failing"] == []
+
+
+def test_a_source_that_puts_a_block_at_the_wrong_height_is_passed_over(world):
+    bc, sources = world["beacons"], world["sources"]
+    shifted = {n + 1: h for n, h in world["blocks"].items()}
+    sources["http://a"] = Source(shifted)
+    sources["http://b"].error = httpx.ReadTimeout("slow")
+    bc.refresh()
+    assert "height" in bc.report["http://a"]["error"]
+
+
+def test_the_chain_survives_a_restart_and_must_hold_the_release_pin(world):
+    bc = world["beacons"]
+    bc.run()
+    again = Beacons(world["store"], [], pin=(800, PIN.raw.hex()), params=EASY, clock=lambda: world["clock"]["now"])
+    assert again.chain().tip == bc.chain().tip and not again.enabled   # read back, with no source
+    on_chain = Beacons(world["store"], [], pin=(808, world["blocks"][808].raw.hex()), params=EASY)
+    assert on_chain.holds_pin(on_chain.chain())
+    other = Chain(PIN, 800, EASY)
+    elsewhere = branch(other, PIN, 8, tag=9)[808]                  # a block at 808 on another branch
+    off_chain = Beacons(world["store"], [], pin=(808, elsewhere.raw.hex()), params=EASY,
+                        clock=lambda: world["clock"]["now"] + 2 * HOUR)
+    assert not off_chain.holds_pin(off_chain.chain())
+    for src in world["sources"].values():
+        src.blocks.update(branch(world["miner"], world["blocks"][812], 1))
+    off_chain.sources, off_chain._open_source = ["http://a"], lambda u: world["sources"][u]
+    off_chain.tick()
+    assert len(beacons_in_log(world)) == 1                         # no beacon from a chain without the pin
+
+
+def test_an_upload_never_fails_for_a_beacon(world, tmp_path, monkeypatch):
+    def broken(**_):
+        raise HeaderError("broken")
+    monkeypatch.setattr(world["beacons"], "log", broken)
+    assert upload(world, tmp_path, "anyway")["stamp"]["id"]
+    assert "bitcoin.beacon" not in kinds(world)
+
+
+def test_the_sweep_logs_the_beacons(world):
+    bc = world["beacons"]
+    bc.tick = bc.run
+    world["http"].app.state.cache.pop("beacons", None)             # the setup's requests ran it already
+    world["http"].app.state.sweep()                                # as an API request would, at most once a minute
+    for _ in range(100):
+        if beacons_in_log(world):
+            break
+        time.sleep(0.05)
+    assert beacons_in_log(world)[0]["payload"]["height"] == 812
+
+
+def test_with_no_sources_there_are_no_beacons(registry):
+    res = registry["http"].get("/v1/bitcoin/beacons").json()
+    assert res == {"beacons": [], "bitcoin": None}
+
+
+def test_the_environment_turns_beacons_on_by_default(monkeypatch):
+    if appmod is None:
+        pytest.skip("grantstamp-server not installed")
+    from grantstamp_server.config import _sources
+    assert _sources(None) == "https://mempool.space/api,https://blockstream.info/api"
+    assert _sources("off") == "" and _sources(" https://x/api ") == "https://x/api"

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Beacons.** The registry follows Bitcoin from a block pinned in each release, through mempool.space and blockstream.info. It trusts neither: it checks every header against Bitcoin's rules, and follows the chain with the most work. Right before each upload, and once an hour, it logs a beacon: the newest block it knows, with every header since the beacon before. No one can know a block's hash before the block is found, so every later entry came after that block. `GET /v1/bitcoin/beacons` serves them. Setting: `GRANTSTAMP_BITCOIN_SOURCES`. This is the first half of order proofs (0.7 design, Section 3).
+- **The witness and mirror kits run only what their owners pinned.** A fork installs the files listed in its `requirements.txt`, each checked by hash. A release reaches a fork only when its owner takes it.
+- **The hosted timer can start a workflow with a token of its own.** A target with `@NAME` at the end uses the token in the secret `NAME`. So the project's timer can start a witness in someone else's fork. The template now wakes on the hour and the half hour.
+
 ## 0.6.3 (2026-11-30)
 
 A budget keeps the registry's database within its free plan. No protocol changes.

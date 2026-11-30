@@ -130,3 +130,69 @@ def test_the_pin_must_start_a_window_and_carry_its_work():
         Chain(mine(None, 1), 801, EASY)
     with pytest.raises(HeaderError, match="proof of work"):
         Chain(mine(None, 1, valid=False), 800, EASY)
+
+
+# ---------------------------------------------------------------- sources, the pin and beacons
+BLOCK_977769 = {"id": "00000000000000000001522c6592c5452d29e241a5aa4c8c97ca3a687470f40f", "height": 977769,
+                "version": 778174464, "timestamp": 1795760245, "bits": 386003107, "nonce": 1414337156,
+                "merkle_root": "52a1927f726991c4bbb35fc8c5376064586b959bd6556968677ce738b1ad46b4",
+                "previousblockhash": "00000000000000000000d1ecb55992e5a40d8a24cd832b6e6ecd5e96feee5645"}
+
+
+def test_the_pinned_block_is_real_and_starts_a_window():
+    from grantstamp.bitcoin import PIN_HEADER, PIN_HEIGHT, PIN_ID
+    pin = Header.from_hex(PIN_HEADER)
+    assert pin.id == PIN_ID and pin.meets_target() and PIN_HEIGHT % MAINNET.interval == 0
+    Chain(pin, PIN_HEIGHT)
+
+
+def test_a_header_is_rebuilt_from_what_an_esplora_server_lists():
+    import httpx
+    from grantstamp.bitcoin import Esplora, header_from_esplora
+    h = header_from_esplora(BLOCK_977769)
+    assert h.id == BLOCK_977769["id"] and h.meets_target() and h.bits == 386003107
+    with pytest.raises(HeaderError, match="does not hash"):
+        header_from_esplora({**BLOCK_977769, "nonce": 1})
+    with pytest.raises(HeaderError, match="cannot be read"):
+        header_from_esplora({**BLOCK_977769, "merkle_root": "zz"})
+
+    def answer(request):
+        if request.url.path == "/api/blocks/tip/height":
+            return httpx.Response(200, text="977769\n")
+        assert request.url.path == "/api/blocks/977769"
+        return httpx.Response(200, json=[BLOCK_977769])
+    src = Esplora("https://example.test/api/", httpx.Client(transport=httpx.MockTransport(answer)))
+    assert src.tip_height() == 977769 and src.page(977769) == [(977769, h)]
+
+
+def test_following_a_source_checks_heights_and_starts_a_page_below_the_tip():
+    from grantstamp.bitcoin import beacon_payload, check_beacon, follow
+    pin = mine(None, 3_000_000)
+    miner = Chain(pin, 2400, EASY)
+    blocks = {2400: pin, **{miner.height(h.hash): h for h in grow(miner, pin, 25)}}
+
+    class Src:
+        asked = []
+
+        def tip_height(self):
+            return max(blocks)
+
+        def page(self, height):
+            self.asked.append(height)
+            return [(n, blocks[n]) for n in range(height - 9, height + 1) if n in blocks]
+    chain = Chain(pin, 2400, EASY)
+    assert follow(chain, Src()) == 25 and chain.tip == blocks[2425]
+    Src.asked.clear()
+    assert follow(chain, Src()) == 0 and Src.asked == [2425]          # one page of overlap, nothing new
+    first = beacon_payload(chain, None)
+    assert check_beacon(first)[0] == pin and first["height"] == 2425 and len(first["headers"]) == 26
+    assert check_beacon(beacon_payload(chain, None, first=5)) == [blocks[n] for n in range(2421, 2426)]
+    more = {miner.height(h.hash): h for h in grow(miner, blocks[2425], 2)}
+    blocks.update(more)
+    follow(chain, Src())
+    nxt = beacon_payload(chain, blocks[2425].hash)
+    assert check_beacon(nxt) == [more[2426], more[2427]]
+    with pytest.raises(HeaderError, match="end at the block"):
+        check_beacon({**nxt, "tip": first["tip"]})
+    with pytest.raises(HeaderError, match="does not follow"):
+        check_beacon({**nxt, "headers": nxt["headers"][::-1], "tip": more[2426].id})

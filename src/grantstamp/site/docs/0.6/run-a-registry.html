@@ -488,6 +488,11 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <td>empty</td>
 <td>Where this log's Bitcoin anchors are published (see 5.9).</td>
 </tr>
+<tr>
+<td><code>GRANTSTAMP_BITCOIN_SOURCES</code></td>
+<td>mempool.space and blockstream.info</td>
+<td>Where the registry reads Bitcoin's blocks for its beacons: Esplora servers, separated by commas. It checks every header itself, from a block pinned in each release. <code>off</code> turns beacons off.</td>
+</tr>
 </tbody>
 </table>
 <p><strong>Before you announce the registry</strong>, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:</p>

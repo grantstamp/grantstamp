@@ -128,6 +128,17 @@ class Params:
 
 MAINNET = Params()
 
+# The block a registry's chain starts from: the first block of a window of difficulty. mempool.space and
+# blockstream.info gave the same header for it when this release was made. A registry that already follows a
+# chain keeps the start it has, and checks that this block is on the chain it follows.
+PIN_HEIGHT = 977760
+PIN_HEADER = ("0040bf31bfddb3ed4ce890a6cd46f25dfc6c8b324096898e894c01000000000000000000a65c6dc9d964e093e833374e790584"
+              "9eef42f34000bc039f960f9e2d8c4d5edc6012096ba3f00117c42a2697")
+PIN_ID = "0000000000000000000141189eb49e8b217f8e8dc9871358c4661d9f13f345cc"
+
+# Public Esplora servers that list Bitcoin's blocks, run by two different operators.
+SOURCES = ("https://mempool.space/api", "https://blockstream.info/api")
+
 
 def retarget(last_bits: int, first_time: int, last_time: int, params: Params = MAINNET) -> int:
     """The bits of the first block of a new window, from the window before it (CalculateNextWorkRequired).
@@ -202,6 +213,20 @@ class Chain:
         self._known[h] = _Known(header, height, parent.chain_work + work(header.bits), parent.header.hash)
         return True
 
+    def __contains__(self, h: bytes) -> bool:
+        return h in self._known
+
+    def copy(self) -> "Chain":
+        """A chain that knows the same headers, to extend on the side while this one stays in use."""
+        twin = Chain.__new__(Chain)
+        twin.pin, twin.pin_height, twin.params, twin._known = self.pin, self.pin_height, self.params, dict(self._known)
+        return twin
+
+    def all(self) -> list[tuple[int, Header]]:
+        """Every known header with its height, lowest first, on every branch. A chain read back in this order
+        accepts each one."""
+        return sorted(((k.height, k.header) for k in self._known.values()), key=lambda x: x[0])
+
     def extend(self, headers: list[Header], now: int | None = None) -> int:
         """Add headers in order, as a source sends them. Returns how many were new."""
         return sum(self.add(hd, now) for hd in headers)
@@ -238,3 +263,95 @@ class Chain:
             out.append(k.header)
             k = self._known[k.parent]
         return out[::-1]
+
+
+# ---------------------------------------------------------------- where headers come from
+
+def header_from_esplora(block: dict) -> Header:
+    """Rebuild a block's 80 bytes from the fields an Esplora server lists for it, and check that they hash to
+    the id it gives. So a source cannot send a header that is not the block it names."""
+    try:
+        raw = (int(block["version"]).to_bytes(4, "little", signed=True)
+               + bytes.fromhex(block["previousblockhash"])[::-1] + bytes.fromhex(block["merkle_root"])[::-1]
+               + int(block["timestamp"]).to_bytes(4, "little") + int(block["bits"]).to_bytes(4, "little")
+               + int(block["nonce"]).to_bytes(4, "little"))
+        header = Header(raw)
+    except (KeyError, TypeError, ValueError, OverflowError) as e:
+        raise HeaderError(f"the source listed a block that cannot be read: {e!r}") from None
+    if header.id != block.get("id"):
+        raise HeaderError(f"block {block.get('id')} from the source does not hash to its id")
+    return header
+
+
+class Esplora:
+    """Block headers from an Esplora server, such as mempool.space or blockstream.info. Nothing it sends is
+    trusted: the chain checks every header against Bitcoin's rules."""
+
+    def __init__(self, base: str, http):
+        self.base, self.http = base.rstrip("/"), http
+
+    def tip_height(self) -> int:
+        r = self.http.get(f"{self.base}/blocks/tip/height")
+        r.raise_for_status()
+        return int(r.text.strip())
+
+    def page(self, height: int) -> list[tuple[int, Header]]:
+        """Up to ten blocks, from this height down, as (height, header), lowest first."""
+        r = self.http.get(f"{self.base}/blocks/{int(height)}")
+        r.raise_for_status()
+        return sorted(((int(b["height"]), header_from_esplora(b)) for b in r.json()), key=lambda x: x[0])
+
+
+def follow(chain: Chain, source, *, now: int | None = None, pages: int = 100) -> int:
+    """Add the headers a source has beyond the chain's tip. It starts one page below the tip, so that a short
+    reorganisation shows. Returns how many headers were new. Raises HeaderError when the source breaks a rule,
+    puts a block at the wrong height, or its chain parts from this one further back than that page."""
+    top = source.tip_height()
+    if top < chain.pin_height:
+        raise HeaderError(f"the source's newest block, at height {top}, is below the pinned block")
+    at = max(chain.height(chain.tip.hash) - 9, chain.pin_height + 1)
+    new = 0
+    for _ in range(pages):
+        if at > top:
+            break
+        page = [(n, h) for n, h in source.page(min(at + 9, top)) if n >= at]
+        if not page:
+            break
+        for n, h in page:
+            new += chain.add(h, now)
+            if chain.height(h.hash) != n:
+                raise HeaderError(f"the source puts block {h.id} at height {n}, not {chain.height(h.hash)}")
+        at = page[-1][0] + 1
+    return new
+
+
+# ---------------------------------------------------------------- beacons
+
+FIRST_BEACON = 144   # blocks, about a day: how far back the first beacon of a log starts
+
+
+def beacon_payload(chain: Chain, previous: bytes | None, *, first: int = FIRST_BEACON) -> dict:
+    """What a beacon logs: the newest block the chain knows, and every header since the block that the beacon
+    before it named. After a reorganisation the headers start where the two branches part. So the headers in a
+    log's beacons always link up. The first beacon of a log starts a day back, or at the pinned block if that is
+    nearer. An order proof may take its headers from any log's beacons, because headers check each other."""
+    tip = chain.tip
+    if previous is None:
+        start = chain.ancestor(tip.hash, max(chain.pin_height, chain.height(tip.hash) - first + 1)).header
+        headers = [start, *chain.since(start.hash)]
+    else:
+        headers = chain.since(previous)
+    return {"tip": tip.id, "height": chain.height(tip.hash), "headers": [h.raw.hex() for h in headers]}
+
+
+def check_beacon(payload: dict) -> list[Header]:
+    """The headers of a logged beacon, checked to link up and to end at the block it names."""
+    try:
+        headers = [Header.from_hex(x) for x in payload["headers"]]
+        tip = payload["tip"]
+    except (KeyError, TypeError) as e:
+        raise HeaderError(f"not a beacon: {e!r}") from None
+    if not headers or headers[-1].id != tip:
+        raise HeaderError("a beacon's headers must end at the block it names")
+    links(headers)
+    return headers

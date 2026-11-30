@@ -170,6 +170,13 @@ CREATE TABLE IF NOT EXISTS log_openings (
   payload TEXT NOT NULL
 );
 
+-- Bitcoin block headers the registry checked itself, from the block it started at (beacons, 0.7)
+CREATE TABLE IF NOT EXISTS btc_headers (
+  hash TEXT PRIMARY KEY,
+  height BIGINT NOT NULL,
+  raw TEXT NOT NULL
+);
+
 -- witness cosignatures on checkpoints of the tiled log (c2sp.org/tlog-cosignature), the newest per size
 CREATE TABLE IF NOT EXISTS log_cosigs (
   witness TEXT NOT NULL,

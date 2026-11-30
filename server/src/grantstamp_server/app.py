@@ -41,6 +41,7 @@ from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
+from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
 from .logtree import LogTree
@@ -166,6 +167,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
     maps = MapService(store, map_dir)
+    beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
+    if beacons.enabled:
+        store.before_upload = beacons.before_upload
     limiter = RateLimiter(s.limits)
     agent_limits: dict[str, tuple[float, int | None]] = {}
     nonces = NonceCache()
@@ -208,6 +212,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.db.on_use = count_use
     app.state.log_tree = tree
     app.state.maps = maps
+    app.state.beacons = beacons
     # Which request a use of the database belongs to, and whether that request has used it yet (see may_use).
     db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
 
@@ -367,6 +372,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             background(tree.push, "the push to the witnesses")
         if s.map_enabled:  # a new generation of the check map when stamps changed
             background(maps.refresh, "the check map's refresh")
+        if beacons.enabled:   # new Bitcoin headers, and a beacon once an hour
+            cached("beacons", 600, lambda: background(beacons.tick, "the beacon"))
         renew_snapshots()
         if store.db.on_use is not None:   # the wake budget's counts survive a restart
             store.meta_set("wake", json.dumps(app.state.wake.state()))
@@ -963,6 +970,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/v1/log/head")
     def log_head():
         return store.log_head(s.public_url)
+
+    @app.get("/v1/bitcoin/beacons")
+    def bitcoin_beacons(after: int = 0, limit: int = 20):
+        """The log's beacons, oldest first. Each names a Bitcoin block and holds every header since the block that
+        the beacon before it named. The digest of each payload is the one in the log entry."""
+        rows = store.db.query("SELECT l.seq, l.ts, l.digest, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                              "WHERE l.kind = ? AND l.seq > ? ORDER BY l.seq LIMIT ?",
+                              (BEACON, max(0, after), max(1, min(limit, 50))))
+        return {"beacons": [{"seq": r["seq"], "ts": r["ts"], "digest": r["digest"], "payload": json.loads(r["payload"])}
+                            for r in rows],
+                "bitcoin": beacons.describe() if beacons.enabled else None}
 
     # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
     immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}

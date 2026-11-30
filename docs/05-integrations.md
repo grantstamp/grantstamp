@@ -209,6 +209,7 @@ Run these from your own machine with the Neon connection string. Each one is wri
 | `GRANTSTAMP_APPEAL_DAYS` | 30 | Days the side that lost has to appeal a decision. |
 | `GRANTSTAMP_PEERS` | empty | Registries this one takes moved stamps and identity attestations from: a JSON list of `{"url", "policy", "jwks"}`, with the text each peer serves at `/v1/log/policy` and the `jwks` from its `/.well-known/grantstamp`. Check both against a copy you trust before you list a peer. |
 | `GRANTSTAMP_ANCHORS_URL` | empty | Where this log's Bitcoin anchors are published (see 5.9). |
+| `GRANTSTAMP_BITCOIN_SOURCES` | mempool.space and blockstream.info | Where the registry reads Bitcoin's blocks for its beacons: Esplora servers, separated by commas. It checks every header itself, from a block pinned in each release. `off` turns beacons off. |
 
 **Before you announce the registry**, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:
 

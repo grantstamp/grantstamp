@@ -120,7 +120,7 @@ def _day(ts: Any) -> str:
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
-LOG_WORDS = {"stamp.registered": "Registered", "stamp.files": "Files added", "stamp.policy": "Policy changed",
+LOG_WORDS = {"bitcoin.beacon": "Bitcoin block noted", "stamp.registered": "Registered", "stamp.files": "Files added", "stamp.policy": "Policy changed",
              "stamp.status": "Status changed", "stamp.listing": "Listing changed",
              "stamp.attested": "Claim signed with the owner's key", "dispute.opened": "Case opened",
              "dispute.notice": "Notice to the owner", "dispute.answered": "Owner answered",

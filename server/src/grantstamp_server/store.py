@@ -10,7 +10,7 @@ import hmac
 import json
 import secrets
 import time
-from typing import Any
+from typing import Any, Callable
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
@@ -49,8 +49,10 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 
 # stamp entries whose payload is kept beside the log (log_openings). The payloads hold nothing that is
 # not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
+# A beacon's payload is Bitcoin's block headers, public too.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
-                          "stamp.listing", "registry.arbiters"})
+                          "stamp.listing", "registry.arbiters", "bitcoin.beacon"})
+UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
 
 
 def salted_digest(payload: Any, salt: str | None) -> str:
@@ -81,6 +83,7 @@ class Store:
         self._secret: bytes | None = None
         self._daily: tuple[str, bytes] | None = None
         self.domain_min_age = 90 * 86400  # seconds; set from Settings.domain_min_age_days
+        self.before_upload: Callable[[], None] | None = None   # logs a beacon (beacons.py), when it is on
 
     # ------------------------------------------------------------ meta / keys
     def meta_get(self, k: str) -> str | None:
@@ -179,6 +182,8 @@ class Store:
 
     # ------------------------------------------------------------ transparency log
     def log_append(self, kind: str, subject: str, payload: Any) -> dict[str, Any]:
+        if kind in UPLOAD_KINDS and self.before_upload is not None:
+            self.before_upload()
         if subject.startswith(brand.ID_STAMP + "_"):  # an unlisted stamp is not named in the public log
             row = self.db.one("SELECT listed FROM stamps WHERE id = ?", (subject,))
             if row and not row["listed"]:
