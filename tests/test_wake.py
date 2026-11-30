@@ -126,6 +126,7 @@ def test_while_resting_the_api_says_when_it_opens_and_pages_still_work(registry,
     assert "opens again at 10:30 UTC" in r.json()["detail"] and r.json()["resting"]["until"] == day + 37800
     assert http.head("/v1/log/head").status_code == 503
     assert http.post("/v1/check", json={}).status_code == 503
+    assert http.get("/map/latest.json").status_code == 503      # it reads the database too
     for path in ("/healthz", "/", "/robots.txt", "/assets/style.css"):
         assert http.get(path).status_code == 200, path
     status = http.get("/v1/status").json()                       # from the snapshot, saying it rests

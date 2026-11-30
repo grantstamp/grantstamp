@@ -233,10 +233,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         app.mount("/assets", StaticFiles(directory=str(site / "assets")), name="assets")
 
     def uses_database(path: str) -> bool:
-        """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats
-        or the API's own documentation."""
-        return path.startswith(("/v1/", "/log/", "/s/")) and path not in ("/v1/status", "/v1/stats", "/v1/docs",
-                                                                           "/v1/openapi.json")
+        """The requests that need the database anyway: the API, the log, the stamp pages and the newest map, but
+        not status, stats or the API's own documentation. The wake budget gates exactly these."""
+        return (path.startswith(("/v1/", "/log/", "/s/")) or path == "/map/latest.json") \
+            and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json")
 
     def resting_until() -> float | None:
         """None while requests may reach the database. Otherwise when the registry opens again (wake.py)."""
