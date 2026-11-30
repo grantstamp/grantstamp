@@ -54,13 +54,19 @@
 <li>The log is anchored to Bitcoin every hour.</li>
 <li>The protocol says what "first" means within one registry and across several.</li>
 </ul>
-<h2 id="07-more-than-one-registry">0.7: more than one registry<a class="anchor" href="#07-more-than-one-registry" title="Link to this section">#</a></h2>
+<h2 id="07-more-than-one-registry-to-read">0.7: more than one registry, to read<a class="anchor" href="#07-more-than-one-registry-to-read" title="Link to this section">#</a></h2>
 <ul>
-<li>Clients check against every registry on a list that the project signs and publishes, and can register at any of them.</li>
-<li>Before it registers, an owner's client checks every registry, and the registry accepts only with their signed answers.</li>
-<li>Order across registries comes from Bitcoin, and anyone can check it. Anchors show that an entry existed before a block. Beacons show that it did not exist yet. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.</li>
-<li>When Bitcoin cannot tell, both stamps apply until an owner asks for a case. Registries never open cases by themselves.</li>
-<li>A check that cannot reach a registry does not allow.</li>
+<li>Tools check against every registry on a list that the project signs and publishes. A check that cannot reach a registry does not allow.</li>
+<li>Anyone can prove which of two uploads, at two registries, came first, from Bitcoin. Anchors show that an entry existed before a block. Beacons, which every registry must log, show that it did not exist yet. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.</li>
+<li>When the order cannot be shown, a check asks, and names both owners. Registries never open cases by themselves.</li>
+<li>Blinded tokens make checks through hosts verifiable from end to end. A token service learns nothing about the features, and cannot fake a match.</li>
+<li>Token, map and tile reads leave the registry's database asleep.</li>
+</ul>
+<h2 id="08-more-than-one-registry-to-register">0.8: more than one registry, to register<a class="anchor" href="#08-more-than-one-registry-to-register" title="Link to this section">#</a></h2>
+<ul>
+<li>A registry refuses a conflict with any registry on the list, from signed answers that the owner's client gathers for a log size fixed in advance.</li>
+<li>Every upload is checked, and checked again for a day.</li>
+<li>The rules within one registry, such as publishers and exclusive stamps, hold across registries.</li>
 <li>A stamp signed with a key its owner has since replaced may move to a registry that never knew that key, with proof the destination checks itself.</li>
 </ul>
 <h2 id="10-stable-and-tested">1.0: stable and tested<a class="anchor" href="#10-stable-and-tested" title="Link to this section">#</a></h2>

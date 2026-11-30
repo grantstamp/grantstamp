@@ -22,13 +22,19 @@ Each version is proven by tests before it ships, including tests on real infrast
 - The log is anchored to Bitcoin every hour.
 - The protocol says what "first" means within one registry and across several.
 
-## 0.7: more than one registry
+## 0.7: more than one registry, to read
 
-- Clients check against every registry on a list that the project signs and publishes, and can register at any of them.
-- Before it registers, an owner's client checks every registry, and the registry accepts only with their signed answers.
-- Order across registries comes from Bitcoin, and anyone can check it. Anchors show that an entry existed before a block. Beacons show that it did not exist yet. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
-- When Bitcoin cannot tell, both stamps apply until an owner asks for a case. Registries never open cases by themselves.
-- A check that cannot reach a registry does not allow.
+- Tools check against every registry on a list that the project signs and publishes. A check that cannot reach a registry does not allow.
+- Anyone can prove which of two uploads, at two registries, came first, from Bitcoin. Anchors show that an entry existed before a block. Beacons, which every registry must log, show that it did not exist yet. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
+- When the order cannot be shown, a check asks, and names both owners. Registries never open cases by themselves.
+- Blinded tokens make checks through hosts verifiable from end to end. A token service learns nothing about the features, and cannot fake a match.
+- Token, map and tile reads leave the registry's database asleep.
+
+## 0.8: more than one registry, to register
+
+- A registry refuses a conflict with any registry on the list, from signed answers that the owner's client gathers for a log size fixed in advance.
+- Every upload is checked, and checked again for a day.
+- The rules within one registry, such as publishers and exclusive stamps, hold across registries.
 - A stamp signed with a key its owner has since replaced may move to a registry that never knew that key, with proof the destination checks itself.
 
 ## 1.0: stable and tested
