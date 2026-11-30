@@ -313,6 +313,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=OFF")
         self._in_tx = 0
         self._last_used = time.monotonic()
+        self.on_use = None   # called on each use of a Postgres database (the wake budget counts them)
         self.migrate()
 
     # ------------------------------------------------------------ connection health (Postgres)
@@ -353,6 +354,8 @@ class Database:
             except psycopg.Error:
                 self._reconnect()
         self._last_used = time.monotonic()
+        if self.on_use is not None:
+            self.on_use()
 
     @staticmethod
     def _is_connection_error(exc: BaseException) -> bool:

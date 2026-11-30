@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.3 (unreleased)
+
+A budget keeps the registry's database within its free plan. No protocol changes.
+
+- **The registry rests instead of running out.** Neon's free plan gives the database 100 CU-hours a month, and stops it for the rest of the month when they are used up. Anyone sending one request every few minutes could get there, because each request keeps the database awake for 5 more minutes. Now the registry counts how long its database has been awake, and spends the month's budget evenly over the days left, keeping back enough for the project's jobs. When today's share is spent, it rests: requests reach the database only in the 6 minutes after each half hour, when the jobs run. Other requests are answered `503`, with the time it opens again, and pages, status and health checks keep working. A simulated month of a request every 4 minutes stays within the budget, and the jobs are never turned away.
+- **Settings:** `GRANTSTAMP_DB_BUDGET_CU_HOURS` (90 a month), `GRANTSTAMP_DB_CU`, `GRANTSTAMP_TICK_MINUTES` and `GRANTSTAMP_OPEN_MINUTES`. Set the budget to `0` for a database that is not counted by the hour. SQLite never rests.
+- `GET /v1/status` gains `resting`, the time the registry opens again while it rests. The status page and the home page show it.
+
 ## 0.6.2 (2026-11-30)
 
 The website's pages and its status page no longer keep the database awake. No protocol changes.

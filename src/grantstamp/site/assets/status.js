@@ -53,8 +53,14 @@
     }).then(function (s) {
       // the registry's last look at its database: it looks while the database is awake for other work
       var looked = s.database.checked ? ", " + ago(s.now - s.database.checked) : "";
-      row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",
-          (s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database") + looked);
+      if (s.resting) {   // today's share of the database's free plan is spent: it opens when the jobs run
+        row("db", "warn", "Resting", "Resting to stay within its free plan. It opens for the project's jobs at " +
+            new Date(s.resting.until * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) + "." +
+            (s.database.checked ? " It last answered " + ago(s.now - s.database.checked) + "." : ""));
+      } else {
+        row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",
+            (s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database") + looked);
+      }
       if (s.log) row("log", "up", "Operational", "Head is entry " + s.log.seq + ", " + s.log.hash.slice(0, 16) + "..., added " + ago(s.now - s.log.ts));
       else row("log", "up", "Empty", "No entries yet");
       text("v-registry", s.version + (s.commit ? ", build " + s.commit.slice(0, 7) : ""));

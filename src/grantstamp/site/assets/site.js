@@ -57,7 +57,8 @@
     var status = getJSON(api + "/v1/status", 70000);
     status.then(function (s) {
       clearTimeout(waking);
-      state(s.ok ? "up" : "down", s.ok ? "Operational" : "Database trouble");
+      if (s.resting) state("warn", "Resting until " + new Date(s.resting.until * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
+      else state(s.ok ? "up" : "down", s.ok ? "Operational" : "Database trouble");
       set("version", s.version, s.commit ? "Build " + s.commit.slice(0, 7) : "");
       if (s.log) set("log", "#" + s.log.seq + " " + s.log.hash.slice(0, 10) + "...", "Entry " + s.log.seq + ", hash " + s.log.hash);
       else set("log", "empty");

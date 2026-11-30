@@ -168,3 +168,37 @@ def test_postgres_status_polls_let_the_database_sleep():
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_wake_budget_counts_saves_and_survives_a_restart():
+    """On Postgres the registry counts its database's awake time from its own queries, saves the count with
+    the sweep, and takes it up again after a restart."""
+    import json
+
+    import psycopg
+    from fastapi.testclient import TestClient
+
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
+    settings = Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False)
+    try:
+        app = create_app(settings)
+        http, meter = TestClient(app), app.state.wake
+        assert app.state.store.db.on_use is not None and meter.day_seconds >= 300   # the start counted
+        app.state.cache.pop("sweep", None)
+        assert http.get("/v1/log/head").status_code == 200                           # real work, and a sweep
+        saved = json.loads(app.state.store.meta_get("wake"))
+        assert saved["day_seconds"] >= 300 and saved["month"] == meter.month
+        again = create_app(settings)                                                  # a restart
+        assert again.state.wake.month_seconds >= saved["month_seconds"]
+        off = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False,
+                                  db_budget_cu_hours=0))
+        assert off.state.store.db.on_use is None                                     # no budget: nothing counted
+    finally:
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")

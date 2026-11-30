@@ -83,6 +83,13 @@ class Settings:
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
+    # The wake budget (wake.py), for a Postgres that sleeps when idle and is counted by the hour, as on Neon's free
+    # plan. The registry spends this many CU-hours a month evenly by day, and when today's share is spent, it
+    # rests between the project's jobs. 0 = no budget, for a database that is not counted this way.
+    db_budget_cu_hours: float = 90.0
+    db_cu: float = 0.25          # the compute size the database runs at when it is not busy
+    tick_minutes: int = 30       # the project's jobs run every tick, counted from midnight UTC
+    open_minutes: int = 6        # while resting, how long after each tick requests may reach the database
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -133,6 +140,10 @@ class Settings:
             appeal_days=max(1, _int("APPEAL_DAYS", 30)),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
+            db_budget_cu_hours=max(0.0, float(env("DB_BUDGET_CU_HOURS") or 90)),
+            db_cu=max(0.0625, float(env("DB_CU") or 0.25)),
+            tick_minutes=max(2, _int("TICK_MINUTES", 30)),
+            open_minutes=max(1, _int("OPEN_MINUTES", 6)),
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),
             notice_days=max(1, _int("NOTICE_DAYS", 14)),
             recovery_days=max(1, _int("RECOVERY_DAYS", 7)),

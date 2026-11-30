@@ -52,6 +52,7 @@ from grantstamp import portable
 
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
+from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
 from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, identity_level
 
@@ -184,6 +185,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery. API and log requests also run
     # it, at most once a minute.
     app.state.store = store
+    app.state.clock = time.time   # (tests set the time)
+    # The wake budget (wake.py): a Postgres that sleeps when idle is counted while it is awake.
+    budget = wake_mod.Budget(cu_hours=s.db_budget_cu_hours, cu=s.db_cu, tick=s.tick_minutes * 60.0,
+                             open=min(s.open_minutes, s.tick_minutes - 1) * 60.0)
+    app.state.budget, app.state.wake = budget, wake_mod.WakeMeter(budget.idle)
+    if store.db.dialect == "postgres" and budget.cu_hours > 0:
+        app.state.wake.restore(store.meta_get("wake"), app.state.clock())
+        app.state.wake.used(app.state.clock())   # the start uses the database
+        store.db.on_use = lambda: app.state.wake.used(app.state.clock())
     app.state.log_tree = tree
     app.state.maps = maps
     app.add_middleware(
@@ -202,6 +212,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # database anyway count as work and run the sweep, at most once a minute, in a worker thread so that other
         # requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
         if uses_database(request.url.path):
+            until = resting_until()
+            if until is not None:
+                at = time.strftime("%H:%M", time.gmtime(until))
+                return JSONResponse({"detail": f"The registry is resting to stay within its database's free plan. "
+                                               f"It opens again at {at} UTC.", "resting": {"until": int(until)}},
+                                    status_code=503, headers={"Retry-After": str(max(1, int(until - app.state.clock())))})
             cache["work"] = (time.monotonic(), None)
             await run_in_threadpool(sweep_if_due)
         elif not app.state.database_sleeps and request.url.path != "/healthz":
@@ -221,6 +237,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         or the API's own documentation."""
         return path.startswith(("/v1/", "/log/", "/s/")) and path not in ("/v1/status", "/v1/stats", "/v1/docs",
                                                                            "/v1/openapi.json")
+
+    def resting_until() -> float | None:
+        """None while requests may reach the database. Otherwise when the registry opens again (wake.py)."""
+        if not (app.state.database_sleeps and app.state.budget.cu_hours > 0):
+            return None
+        return wake_mod.gate(app.state.wake, app.state.budget, app.state.clock())
 
     sweep_lock = threading.Lock()
     app.state.sweep_lock = sweep_lock
@@ -247,6 +269,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if s.map_enabled:  # a new generation of the check map when stamps changed
             threading.Thread(target=maps.refresh, daemon=True).start()
         renew_snapshots()
+        if store.db.on_use is not None:   # the wake budget's counts survive a restart
+            store.meta_set("wake", json.dumps(app.state.wake.state()))
         return lapsed
 
     # Every page of the website asks for the status, and the status page asks every minute. So status and stats
@@ -267,6 +291,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if newest and time.monotonic() - newest[0] < SNAPSHOT_SECONDS \
                     and newest[1].get("database", {}).get("ok", True):
                 return newest[1]
+            if newest and resting_until() is not None:
+                return newest[1]   # resting: the newest snapshot, however old, rather than wake the database
             sweep_if_due()   # this read wakes the database, so the sweep's work, if due, goes with it
         return cached(name, fresh, make)
 
@@ -768,10 +794,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """What the status page shows: is the database answering, and where the log stands. Those two come from
         the registry's last look, at most 10 seconds old while the database is awake. database.checked says when."""
         facts = snapshot("status", 10, status_facts)
+        until = resting_until()
         return {"ok": facts["database"]["ok"], "version": __version__, "protocol": PROTOCOL_VERSION,
                 "features": features, "terms_version": s.terms_version or None,
                 "terms_url": terms_link if s.terms_version else None, "commit": s.commit or None,
-                "started": started, "now": now(), **facts}
+                "started": started, "now": now(), "resting": {"until": int(until)} if until else None, **facts}
 
     @app.get("/v1/whoami")
     async def whoami(request: Request):
