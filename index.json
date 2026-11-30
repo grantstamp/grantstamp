@@ -1,7 +1,7 @@
 {
  "anchors": [
   {
-   "bitcoin": null,
+   "bitcoin": 978152,
    "file": "8.checkpoint",
    "root": "LR7AM4RyPnguyrckL8LdSE7Qf63xG7QRqGpRkt6N68k=",
    "saved": 1796010638,
@@ -17,6 +17,6 @@
    "witnessed": 1796014216
   }
  ],
- "checked": 1796014229,
+ "checked": 1796017833,
  "log": "registry.grantstamp.io/log"
 }
