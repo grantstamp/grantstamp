@@ -32,7 +32,19 @@ def _number(name: str, default: float, low: float, high: float = math.inf) -> fl
     if not math.isfinite(n) or n < 0:
         logger.warning("GRANTSTAMP_%s=%r is not a number the registry can use. Using %s.", name, v, default)
         return default
-    return min(high, max(low, n))
+    kept = min(high, max(low, n))
+    if kept != n:
+        logger.warning("GRANTSTAMP_%s=%r is out of range. Using %s.", name, v, kept)
+    return kept
+
+
+def _tick_minutes() -> int:
+    """The project's jobs run at every tick, counted from midnight UTC, so a tick must divide the day."""
+    n = int(_number("TICK_MINUTES", 30, 2, 1440))
+    if 1440 % n:
+        logger.warning("GRANTSTAMP_TICK_MINUTES=%s does not divide a day. Using 30.", n)
+        return 30
+    return n
 
 
 @dataclass
@@ -162,7 +174,7 @@ class Settings:
             map_dir=env("MAP_DIR") or "",
             db_budget_cu_hours=_number("DB_BUDGET_CU_HOURS", 75.0, 0.0),
             db_cu=_number("DB_CU", 0.25, 0.0625),
-            tick_minutes=int(_number("TICK_MINUTES", 30, 2, 1440)),
+            tick_minutes=_tick_minutes(),
             open_minutes=int(_number("OPEN_MINUTES", 3, 1, 1440)),
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),
             notice_days=max(1, _int("NOTICE_DAYS", 14)),

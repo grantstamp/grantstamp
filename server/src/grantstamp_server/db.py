@@ -444,8 +444,10 @@ class Database:
             else:
                 self._in_tx -= 1
                 if outer:
-                    self.conn.commit()
-                    self._ended()
+                    try:
+                        self.conn.commit()
+                    finally:
+                        self._ended()   # a commit that fails still kept the database awake
 
     def _ended(self) -> None:
         """A use of the database ended: a long one keeps it awake longer than its start says."""

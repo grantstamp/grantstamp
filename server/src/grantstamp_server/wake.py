@@ -11,8 +11,10 @@ for the idle time after it ends. It spends the month's budget evenly over the da
 back enough of each day's share for the project's jobs, which run at every tick (every half hour, on the
 hour). When the rest of today's share is spent, the registry rests: requests reach the database only in a
 short window after each tick, when the jobs run. Every other request is told when the registry opens again.
-A request let in near the end of a window has a little longer to finish. After that the database layer
-refuses every use, so nothing slow can wake the database later.
+A request let in near the end of a window has a little longer to begin, and one that has begun may finish. After
+that the database layer refuses every other use: a request that waited before its first use, the sweep, and work
+left running in the background. A request runs on only as long as its own work takes, and every call it makes to
+a server that a caller named has a deadline (net.within).
 
 The count is only as good as two facts the registry cannot see. The database must not grow past the
 compute size counted here, so on Neon its autoscaling maximum is set to that size. And whatever wakes the

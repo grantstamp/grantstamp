@@ -282,7 +282,8 @@ def test_while_resting_with_no_snapshot_status_says_so_and_does_not_call_the_dat
     for name in ("status", "status:swept", "stats", "stats:swept"):
         app.state.cache.pop(name, None)                          # and nothing to answer from
     r = registry["http"].get("/v1/status")
-    assert r.status_code == 503 and r.json()["resting"]["until"] == tick + 1800
+    assert r.status_code == 200 and r.json()["resting"]["until"] == tick + 1800
+    assert r.json()["database"]["ok"] is None and r.json()["ok"] is None        # not known, and not called down
 
 
 def test_while_resting_the_jobs_window_is_open(registry, monkeypatch):
@@ -380,10 +381,17 @@ def test_a_days_flood_through_the_registry_stays_within_the_share(tmp_path, monk
                               require_identity=False, limits=many))
     http, day = TestClient(app), T0                             # the first day of the month: its share is a 30th
     _, db, now = _sleeping({"app": app}, monkeypatch, day)
+    app.state.cache.pop("sweep", None)                          # the sweep runs as it does for real
     seen = []
+
+    def timed(*a, real):                                         # each statement takes a moment
+        start = now[0]
+        now[0] += 0.05
+        seen.append((start, now[0]))
+        return real(*a)
+
     for name in ("_raw_execute", "executemany"):
-        real = getattr(db, name)
-        monkeypatch.setattr(db, name, lambda *a, real=real: seen.append(now[0]) or real(*a))
+        monkeypatch.setattr(db, name, lambda *a, real=getattr(db, name): timed(*a, real=real))
     arrivals = sorted([(t, "flood") for t in range(day + 7, day + DAY, 120)] +
                       [(day + k * 1800 + s, "job") for k in range(48) for s in (15, 60, 150)])
     answered: dict[str, list[int]] = {"flood": [], "job": []}
@@ -392,7 +400,7 @@ def test_a_days_flood_through_the_registry_stays_within_the_share(tmp_path, monk
         answered[who].append(http.get("/v1/log/head").status_code)
     assert set(answered["job"]) == {200}                         # the jobs are never turned away
     assert 503 in answered["flood"] and 200 in answered["flood"]
-    neon = awake([(t, t) for t in seen])
+    neon = awake(seen)
     assert app.state.wake.day_seconds >= neon                    # the meter never counts less than the database
     assert 0.8 * PER_DAY <= neon <= PER_DAY
 
@@ -478,3 +486,127 @@ def test_a_slow_agent_key_directory_holds_up_no_other_request(registry, monkeypa
             return took
 
     assert asyncio.run(both()) < 0.7                              # not the second the fetch takes
+
+
+def test_the_sweep_is_work_of_its_own_and_lets_no_request_run_on(registry, monkeypatch):
+    """A request let in at the end of a window runs the sweep. The sweep's uses must not count as the request's,
+    or the request could go on to wake the database long after the window."""
+    tick = T0 + 4 * DAY + 10 * 3600 + 30 * 60
+    app, db, now = _sleeping(registry, monkeypatch, tick + 179)
+    app.state.wake.used(tick + 179)
+    app.state.wake.day_seconds = 20 * 3600                       # resting
+    app.state.cache.pop("sweep", None)                           # the sweep is due, and runs at 10:32:59
+    store, real = app.state.store, app.state.store.log_head
+
+    def late(url):                                               # the request's own first use comes 20 minutes later
+        now[0] = tick + 1380
+        return real(url)
+
+    monkeypatch.setattr(store, "log_head", late)
+    r = registry["http"].get("/v1/log/head")
+    assert r.status_code == 503 and r.json()["resting"]["until"] == tick + 1800
+
+
+def test_a_body_must_arrive_before_the_request_is_let_in(registry, monkeypatch):
+    """A body sent slowly must not carry a request past a window: the gate is asked when all of it is in."""
+    from fastapi.testclient import TestClient
+
+    tick = T0 + 4 * DAY + 10 * 3600 + 30 * 60
+    app, db, now = _sleeping(registry, monkeypatch, tick + 170)
+    app.state.wake.used(tick + 170)
+    app.state.wake.day_seconds = 20 * 3600                       # resting, in a window
+
+    async def slow_body(scope, receive, send):                   # the body comes in 20 minutes later
+        async def later():
+            message = await receive()
+            if message["type"] == "http.request":
+                now[0] = tick + 1370
+            return message
+        await app(scope, later, send)
+
+    r = TestClient(slow_body).post("/v1/log/cosign", content=b"a cosignature, slowly")
+    assert r.status_code == 503 and r.json()["resting"]["until"] == tick + 1800
+    assert "work" not in app.state.cache                         # turned away at the door: never let in
+    now[0] = tick + 170
+    assert TestClient(app).post("/v1/log/cosign", content=b"not a cosignature").status_code == 422
+
+
+def test_a_failed_commit_still_counts_the_end_of_its_use(registry, monkeypatch):
+    app, db, now = _sleeping(registry, monkeypatch, T0 + 4 * DAY + 3 * 3600)
+    start = now[0]
+
+    class Broken:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def commit(self):
+            now[0] = start + 900
+            raise RuntimeError("the commit failed")
+
+    monkeypatch.setattr(db, "conn", Broken(db.conn))
+    with pytest.raises(RuntimeError):
+        db.execute("UPDATE meta SET v = v WHERE k = 'none'")
+    assert app.state.wake.day_seconds == pytest.approx(900 + B.idle)
+
+
+def test_a_setting_out_of_range_is_reported_and_a_tick_must_divide_the_day(monkeypatch, caplog):
+    from grantstamp_server.config import Settings
+
+    monkeypatch.setenv("GRANTSTAMP_DB_CU", "0")
+    assert Settings.from_env().db_cu == 0.0625 and "GRANTSTAMP_DB_CU='0' is out of range" in caplog.text
+    monkeypatch.setenv("GRANTSTAMP_TICK_MINUTES", "7")
+    assert Settings.from_env().tick_minutes == 30 and "does not divide a day" in caplog.text
+    monkeypatch.setenv("GRANTSTAMP_TICK_MINUTES", "20")
+    assert Settings.from_env().tick_minutes == 20
+
+
+def test_while_resting_a_stamps_qr_image_is_told_in_plain_text(registry, monkeypatch):
+    _resting(registry, monkeypatch, 10 * 3600 + 20 * 60)
+    r = registry["http"].get("/s/gs_abc/qr.png")
+    assert r.status_code == 503 and r.headers["content-type"].startswith("text/plain")
+    assert "opens again at 10:30 UTC" in r.text
+
+
+def test_the_command_line_says_when_a_resting_registry_opens_and_exits_75(tmp_path, monkeypatch, capsys):
+    """A job takes exit code 75 as "leave this to the next run"."""
+    import httpx
+
+    from grantstamp import cli, witness
+    from grantstamp.client import RegistryError, resting_until
+
+    opens = T0 + 4 * DAY + 11 * 3600
+    closed = {"detail": "The registry is resting.", "resting": {"until": opens}}
+    assert resting_until(httpx.Response(503, json=closed)) == opens
+    for other in (httpx.Response(503, json={"detail": "down"}), httpx.Response(500, json=closed),
+                  httpx.Response(503, text="not json"), httpx.Response(503, json={"resting": {"until": True}})):
+        assert resting_until(other) is None
+    real = httpx.Client
+
+    def answering(**kw):
+        return real(transport=httpx.MockTransport(lambda r: httpx.Response(503, json=closed)), **kw)
+
+    monkeypatch.setattr(witness.httpx, "Client", answering)
+    cosigned = tmp_path / "cosigned.txt"
+    cosigned.write_text("a cosigned checkpoint\n")
+    with pytest.raises(SystemExit) as out:
+        cli.main(["witness", "submit", "https://registry.example", str(cosigned)])
+    assert out.value.code == 75 and "opens again at 11:00 UTC" in capsys.readouterr().err
+
+    def raising(args):
+        raise RegistryError(503, "resting", opens)
+
+    monkeypatch.setattr(cli, "build_parser", lambda: _parser_calling(raising))
+    with pytest.raises(SystemExit) as out:
+        cli.main([])
+    assert out.value.code == 75
+
+
+def _parser_calling(func):
+    import argparse
+
+    p = argparse.ArgumentParser()
+    p.set_defaults(func=func)
+    return p

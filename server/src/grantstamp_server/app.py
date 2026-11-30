@@ -222,6 +222,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # the database anyway count as work and run the sweep, at most once a minute, in a worker thread so
             # that other requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
             if uses_database(request.url.path):
+                if request.method not in ("GET", "HEAD", "OPTIONS"):
+                    await request.body()   # all of it first: a body sent slowly cannot carry a request past a window
                 until = resting_until()
                 if until is not None:
                     return resting_response(request, until)
@@ -254,7 +256,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         path = request.url.path
         if path.startswith("/s/") and path.endswith(".svg"):
             return Response(resting_svg(at), status_code=503, media_type="image/svg+xml", headers=headers)
-        if path.startswith("/s/") and not path.endswith(".png"):
+        if path.startswith("/s/") and path.endswith(".png"):
+            return Response(text + "\n", status_code=503, media_type="text/plain", headers=headers)
+        if path.startswith("/s/"):
             return HTMLResponse(notice_page("The registry is resting", text), status_code=503, headers=headers)
         return JSONResponse({"detail": text, "resting": {"until": int(until)}}, status_code=503, headers=headers)
 
@@ -307,9 +311,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.sweep_lock = sweep_lock
 
     def sweep_if_due() -> None:
-        """One sweep at a time. A request that finds one running goes on without it."""
+        """One sweep at a time. A request that finds one running goes on without it. The sweep is work of its
+        own for the database layer (may_use): its uses do not count as the request's."""
         if not sweep_lock.acquire(blocking=False):
             return
+        scope = db_scope.set({})
         try:  # notices the owner let pass suspend the stamp. A failure here must never fail the request.
             cached("sweep", 60, sweep)
         except Resting:
@@ -318,6 +324,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             logger.exception("sweep failed")
             cache["sweep"] = (time.monotonic(), [])
         finally:
+            db_scope.reset(scope)
             sweep_lock.release()
 
     def background(work, what: str) -> threading.Thread:
@@ -874,7 +881,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def status():
         """What the status page shows: is the database answering, and where the log stands. Those two come from
         the registry's last look, at most 10 seconds old while the database is awake. database.checked says when."""
-        facts = snapshot("status", 10, status_facts)
+        try:
+            facts = snapshot("status", 10, status_facts)
+        except Resting:   # resting, and no look at the database to answer from: say so, without one
+            facts = {"database": {"ok": None, "engine": store.db.dialect, "checked": None}, "log": None}
         until = resting_until()
         return {"ok": facts["database"]["ok"], "version": __version__, "protocol": PROTOCOL_VERSION,
                 "features": features, "terms_version": s.terms_version or None,

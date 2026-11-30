@@ -30,7 +30,8 @@ jobs:
           case "$opens" in ''|*[!0-9]*) opens="" ;; esac
           if [ -n "$opens" ] && [ "$opens" -gt "$(date +%s)" ]; then
             echo "The registry rests until $(date -u -d "@$opens" +%H:%M) UTC. This run waits for it."
-            sleep $(( opens - $(date +%s) + 10 ))
+            left=$(( opens - $(date +%s) + 10 ))
+            sleep $(( left > 1900 ? 1900 : left ))
           fi
       - name: Fetch signed log head
         run: |

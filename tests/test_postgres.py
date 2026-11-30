@@ -238,8 +238,14 @@ def test_postgres_wake_budget_counts_saves_and_survives_a_restart():
         assert r.status_code == 503 and r.json()["resting"]["until"] == ten + 3600
         assert r.headers["access-control-allow-origin"] == "*"
 
-        again = create_app(settings)                                                  # a restart
-        assert again.state.wake.month_seconds >= saved["month_seconds"]
+        today = time.gmtime()                                  # a saved count that no assumption could give
+        mine = {"day": time.strftime("%Y-%m-%d", today), "day_seconds": 77777.0, "month": time.strftime("%Y-%m", today),
+                "month_seconds": 999999.0, "before_today": 922222.0, "awake_until": 0}
+        db.may_use = None                                      # this app's clock rests: write past its gate
+        app.state.store.meta_set("wake", json.dumps(mine))
+        again = create_app(settings)                                                  # a restart takes it up
+        assert again.state.wake.before_today == 922222 and again.state.wake.day_seconds >= 77777
+        assert again.state.wake.month_seconds >= 999999
         off = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False,
                                   db_budget_cu_hours=0))
         assert off.state.store.db.on_use is None and off.state.store.db.may_use is None   # no budget: no count

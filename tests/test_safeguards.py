@@ -423,3 +423,75 @@ def test_an_agents_key_directory_must_come_quickly_and_small(monkeypatch):
     with pytest.raises(TimeoutError):
         net.fetch_key_directory("https://agent.example", dev=True, deadline=0.2)
     assert time.monotonic() - t0 < 1
+
+
+def _trickling_server(lines: list[bytes], pause: float):
+    """A local server that answers every request a byte at a time, slowly. Returns its address and a stop."""
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(65536)
+                for b in b"".join(lines):
+                    if stop.is_set():
+                        break
+                    try:
+                        conn.sendall(bytes([b]))
+                    except OSError:
+                        break
+                    time.sleep(pause)
+
+    threading.Thread(target=serve, daemon=True).start()
+
+    def close():
+        stop.set()
+        srv.close()
+    return f"http://127.0.0.1:{srv.getsockname()[1]}", close
+
+
+def test_a_server_that_sends_its_headers_a_byte_at_a_time_is_given_up_on_in_time():
+    """httpx bounds each read, not the whole call. The registry bounds the whole call."""
+    from grantstamp_server import net
+
+    url, close = _trickling_server([b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nok"], pause=0.2)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            net.fetch_key_directory(url, dev=True, deadline=1.0)
+        assert time.monotonic() - t0 < 2
+        t0 = time.monotonic()
+        assert net.Verifier(dev=True, deadline=1.0).fetch_text(url + "/.well-known/x") is None
+        assert net.post_webhook(url + "/hook", {"a": 1}, {}, dev=True, deadline=1.0) is False
+        assert time.monotonic() - t0 < 3
+    finally:
+        close()
+
+
+def test_a_verification_file_is_read_only_as_far_as_it_needs(monkeypatch):
+    import httpx
+
+    from grantstamp_server import net
+
+    real = httpx.Client
+
+    def endless(**kw):
+        def body():
+            yield b"challenge-token " * 300
+            while True:
+                yield b"x" * 4096
+        return real(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body())), **kw)
+
+    monkeypatch.setattr(net.httpx, "Client", endless)
+    text = net.Verifier(dev=True).fetch_text("https://example.test/.well-known/x")
+    assert len(text) == 4096 and text.startswith("challenge-token")

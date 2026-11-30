@@ -24,10 +24,22 @@ UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 
 
 class RegistryError(Exception):
-    def __init__(self, status: int, detail: Any):
+    def __init__(self, status: int, detail: Any, resting: int | None = None):
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
+        self.resting = resting   # when a registry that rests to stay within a free plan opens again
+
+
+def resting_until(r: httpx.Response) -> int | None:
+    """When a registry that answered "resting" (503, since 0.6.3) opens again, or None for any other answer."""
+    if r.status_code != 503:
+        return None
+    try:
+        until = (r.json().get("resting") or {}).get("until")
+    except (ValueError, AttributeError):
+        return None
+    return int(until) if isinstance(until, (int, float)) and not isinstance(until, bool) else None
 
 
 def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -94,9 +106,9 @@ class Client:
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail", r.text)
-            except ValueError:
+            except (ValueError, AttributeError):
                 detail = r.text
-            raise RegistryError(r.status_code, detail)
+            raise RegistryError(r.status_code, detail, resting_until(r))
         if r.headers.get("content-type", "").startswith("application/json") or \
                 r.headers.get("content-type", "").startswith("application/http-message-signatures-directory"):
             return r.json()

@@ -242,6 +242,7 @@ def test_while_the_registry_rests_a_backup_run_waits_and_a_late_run_leaves_the_w
 
     wait = step_script(ROOT / ".github" / "workflows" / "witness.yml", "Wait while the registry rests")
     assert run(wait, "schedule", resting)[2].split() == [str(opens - now + 10)]
+    assert run(wait, "schedule", '{"resting": {"until": %d}}' % (now + 99999))[2].split() == ["1900"]   # at most a tick
     assert run(wait, "schedule", '{"resting": null}')[2] == ""
     assert run(wait, "schedule", resting, fail=True)[2] == ""
 
@@ -250,3 +251,60 @@ def test_the_daily_witness_waits_before_it_reads_the_registry():
     steps = [line.strip() for line in (ROOT / ".github" / "workflows" / "witness.yml").read_text().splitlines()
              if line.strip().startswith("- name:")]
     assert steps.index("- name: Wait while the registry rests") < steps.index("- name: Fetch signed log head")
+
+
+def _bash(tmp_path: Path, stub: Path, script: str, **env: str) -> tuple[int, str]:
+    """Run a step's script as GitHub would, with ${{ }} expressions filled in. Its exit code and its outputs."""
+    out = tmp_path / "out"
+    out.write_text("")
+    path = tmp_path / "step.sh"
+    path.write_text(re.sub(r"\$\{\{[^}]*\}\}", "https://registry.example", script))
+    full = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "TZ": "UTC", "GITHUB_OUTPUT": str(out),
+            "RUNNER_TEMP": str(tmp_path), **env}
+    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(path)], env=full, capture_output=True)
+    return r.returncode, out.read_text()
+
+
+@pytest.mark.skipif(not _gnu_date() or shutil.which("jq") is None, reason="needs bash, GNU date and jq, as on GitHub's runners")
+def test_a_run_started_by_hand_can_wait_and_no_wait_is_longer_than_a_tick(tmp_path):
+    stub = _stubs(tmp_path)
+    now = int(datetime.now(timezone.utc).replace(hour=10, minute=7, second=0, microsecond=0).timestamp())
+    clock = clock_script(ROOT / ".github" / "workflows" / "cosign.yml")
+    for flow in ("cosign.yml", "pages.yml"):
+        text = (ROOT / ".github" / "workflows" / flow).read_text()
+        assert "WAIT: ${{ inputs.wait || false }}" in text and "type: boolean" in text, flow
+    base = {"NOW": str(now), "RUNS": "x", "REGISTRY": "https://registry.example", "GH_CALLS": str(tmp_path / "gh"),
+            "GH_ANSWER": "", "GH_FAIL": "0", "GH_TOKEN": "not-a-token", "CURL_CALLS": str(tmp_path / "curl"),
+            "CURL_FAIL": "0", "SLEPT": str(tmp_path / "slept")}
+
+    def run(event: str, wait: str, opens: int) -> tuple[str, str]:
+        (tmp_path / "slept").write_text("")
+        code, out = _bash(tmp_path, stub, clock, EVENT=event, WAIT=wait,
+                          CURL_ANSWER='{"resting": {"until": %d}}' % opens, **base)
+        assert code == 0
+        return out.split()[-1], (tmp_path / "slept").read_text().strip()
+
+    assert run("workflow_dispatch", "true", now + 600) == ("due=true", str(610))     # by hand, with wait
+    assert run("workflow_dispatch", "false", now + 600) == ("due=false", "")         # from the timer
+    assert run("schedule", "false", now + 99999) == ("due=true", "1900")             # never longer than a tick
+
+
+def test_a_step_that_finds_the_registry_closed_leaves_its_work_to_the_next_run(tmp_path):
+    stub = _stubs(tmp_path)
+    (stub / "python").write_text('#!/bin/sh\nexit "$PY_RC"\n')
+    (stub / "python").chmod(0o755)
+    flow = ROOT / ".github" / "workflows" / "cosign.yml"
+    cosign = step_script(flow, "Check and cosign (not handed in yet)")
+    submit = step_script(flow, "Hand the cosignature to the registry")
+    assert _bash(tmp_path, stub, cosign, PY_RC="75") == (0, "closed=true\n")       # nothing cosigned, nothing saved
+    assert _bash(tmp_path, stub, cosign, PY_RC="0") == (0, "")
+    assert _bash(tmp_path, stub, cosign, PY_RC="1")[0] == 1                        # a real failure still shows red
+    assert _bash(tmp_path, stub, submit, PY_RC="75")[0] == 0
+    assert _bash(tmp_path, stub, submit, PY_RC="2")[0] == 2
+    lines = [line.strip() for line in flow.read_text().splitlines()]
+    for name in ("Save the state when the log grew", "Hand the cosignature to the registry"):
+        at = lines.index(f"- name: {name}")
+        assert lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'", name
+    anchor = step_script(flow, "Anchor the log to Bitcoin, at most once an hour")
+    assert 'python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy" || rc=$?' in anchor
+    assert 'if [ "$rc" -eq 75 ]; then exit 0; fi' in anchor
