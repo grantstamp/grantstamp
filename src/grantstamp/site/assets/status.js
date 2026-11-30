@@ -54,8 +54,9 @@
       // the registry's last look at its database: it looks while the database is awake for other work
       var looked = s.database.checked ? ", " + ago(s.now - s.database.checked) : "";
       if (s.resting) {   // today's share of the database's free plan is spent: it opens when the jobs run
-        row("db", "warn", "Resting", "Resting to stay within its free plan. It opens for the project's jobs at " +
-            new Date(s.resting.until * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) + "." +
+        row("db", "warn", "Resting", "Resting to stay within its free plan. It opens at " +
+            new Date(s.resting.until * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) +
+            " for a few minutes, while the project's jobs run." +
             (s.database.checked ? " It last answered " + ago(s.now - s.database.checked) + "." : ""));
       } else {
         row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",

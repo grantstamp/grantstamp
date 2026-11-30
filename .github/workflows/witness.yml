@@ -20,6 +20,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      - name: Wait while the registry rests
+        env:
+          REGISTRY: ${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}
+        run: |
+          # While the registry rests to stay within its database's free plan, it opens for a few minutes after
+          # each tick (every half hour). This run waits for the next opening.
+          opens=$(curl -fsS --max-time 30 "$REGISTRY/v1/status" | jq -r '.resting.until // empty') || opens=""
+          case "$opens" in ''|*[!0-9]*) opens="" ;; esac
+          if [ -n "$opens" ] && [ "$opens" -gt "$(date +%s)" ]; then
+            echo "The registry rests until $(date -u -d "@$opens" +%H:%M) UTC. This run waits for it."
+            sleep $(( opens - $(date +%s) + 10 ))
+          fi
       - name: Fetch signed log head
         run: |
           mkdir -p witness/ots

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import contextvars
 import ipaddress
 import json
 import logging
@@ -41,7 +42,7 @@ from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
 from .config import Settings
-from .db import Database
+from .db import Database, Resting
 from .logtree import LogTree
 from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, MapService, epoch_of, tokens_for
 from .matching import BANDS, RANK, QueryError, match
@@ -189,13 +190,55 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # The wake budget (wake.py): a Postgres that sleeps when idle is counted while it is awake.
     budget = wake_mod.Budget(cu_hours=s.db_budget_cu_hours, cu=s.db_cu, tick=s.tick_minutes * 60.0,
                              open=min(s.open_minutes, s.tick_minutes - 1) * 60.0)
+    use_began = [0.0]   # uses of the database come one at a time (it holds a lock): when this one began
+
+    def count_use(ended: bool = False) -> None:
+        """The database layer calls this as each use starts and ends."""
+        t = app.state.clock()
+        app.state.wake.used(t, use_began[0] if ended else None)
+        if not ended:
+            use_began[0] = t
+
+    app.state.count_use = count_use
     app.state.budget, app.state.wake = budget, wake_mod.WakeMeter(budget.idle)
     if store.db.dialect == "postgres" and budget.cu_hours > 0:
-        app.state.wake.restore(store.meta_get("wake"), app.state.clock())
+        if not app.state.wake.restore(store.meta_get("wake"), app.state.clock()):
+            app.state.wake.assume_on_track(budget, app.state.clock())   # nothing saved: assume an even share so far
         app.state.wake.used(app.state.clock())   # the start uses the database
-        store.db.on_use = lambda: app.state.wake.used(app.state.clock())
+        store.db.on_use = count_use
     app.state.log_tree = tree
     app.state.maps = maps
+    # Which request a use of the database belongs to, and whether that request has used it yet (see may_use).
+    db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
+
+    @app.middleware("http")
+    async def limit_body(request: Request, call_next):
+        cl = request.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > s.max_body:
+            return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+        scope = db_scope.set({})
+        try:
+            # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
+            # the database anyway count as work and run the sweep, at most once a minute, in a worker thread so
+            # that other requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
+            if uses_database(request.url.path):
+                until = resting_until()
+                if until is not None:
+                    return resting_response(request, until)
+                cache["work"] = (time.monotonic(), None)
+                await run_in_threadpool(sweep_if_due)
+            elif not app.state.database_sleeps and request.url.path != "/healthz":
+                await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
+            response = await call_next(request)
+        finally:
+            db_scope.reset(scope)
+        remaining = getattr(request.state, "ratelimit_remaining", None)
+        if remaining is not None:
+            response.headers["ratelimit-remaining"] = str(remaining)
+        return response
+
+    # Added after the middleware above, so it is outside it: what that middleware answers itself, such as a
+    # request turned away while the registry rests, carries the CORS headers too, and a browser can read it.
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "POST", "PUT"],
         allow_headers=["content-type", "signature", "signature-input", "content-digest", "signature-agent",
@@ -203,30 +246,30 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         expose_headers=["ratelimit-remaining", "retry-after"],
     )
 
-    @app.middleware("http")
-    async def limit_body(request: Request, call_next):
-        cl = request.headers.get("content-length")
-        if cl and cl.isdigit() and int(cl) > s.max_body:
-            return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
-        # On a free plan the database's compute is counted by the hour it is awake. Only requests that need the
-        # database anyway count as work and run the sweep, at most once a minute, in a worker thread so that other
-        # requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
-        if uses_database(request.url.path):
-            until = resting_until()
-            if until is not None:
-                at = time.strftime("%H:%M", time.gmtime(until))
-                return JSONResponse({"detail": f"The registry is resting to stay within its database's free plan. "
-                                               f"It opens again at {at} UTC.", "resting": {"until": int(until)}},
-                                    status_code=503, headers={"Retry-After": str(max(1, int(until - app.state.clock())))})
-            cache["work"] = (time.monotonic(), None)
-            await run_in_threadpool(sweep_if_due)
-        elif not app.state.database_sleeps and request.url.path != "/healthz":
-            await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
-        response = await call_next(request)
-        remaining = getattr(request.state, "ratelimit_remaining", None)
-        if remaining is not None:
-            response.headers["ratelimit-remaining"] = str(remaining)
-        return response
+    def resting_response(request: Request, until: float) -> Response:
+        """A request turned away while the registry rests: when it opens again, in the form the caller reads."""
+        at = time.strftime("%H:%M", time.gmtime(until))
+        text = f"The registry is resting to stay within its database's free plan. It opens again at {at} UTC."
+        headers = {"Retry-After": str(max(1, int(until - app.state.clock()))), "Cache-Control": "no-store"}
+        path = request.url.path
+        if path.startswith("/s/") and path.endswith(".svg"):
+            return Response(resting_svg(at), status_code=503, media_type="image/svg+xml", headers=headers)
+        if path.startswith("/s/") and not path.endswith(".png"):
+            return HTMLResponse(notice_page("The registry is resting", text), status_code=503, headers=headers)
+        return JSONResponse({"detail": text, "resting": {"until": int(until)}}, status_code=503, headers=headers)
+
+    def resting_svg(at: str) -> str:
+        label = f"resting until {at} UTC"
+        width = 8 * len(label) + 20
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="20" role="img" '
+                f'aria-label="{brand.BRAND}: {label}"><title>{brand.BRAND}: {label}</title>'
+                f'<rect width="{width}" height="20" rx="3" fill="#555"/><text x="10" y="14" fill="#fff" '
+                f'font-family="Verdana,DejaVu Sans,sans-serif" font-size="11">{label}</text></svg>')
+
+    @app.exception_handler(Resting)
+    async def resting(request: Request, exc: Resting):
+        """The database layer refused a use (see may_use)."""
+        return resting_response(request, exc.until)
 
     site = _site_dir()
     if (site / "assets").exists():
@@ -238,11 +281,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return (path.startswith(("/v1/", "/log/", "/s/")) or path == "/map/latest.json") \
             and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json")
 
-    def resting_until() -> float | None:
+    def resting_until(late: float = 0.0) -> float | None:
         """None while requests may reach the database. Otherwise when the registry opens again (wake.py)."""
         if not (app.state.database_sleeps and app.state.budget.cu_hours > 0):
             return None
-        return wake_mod.gate(app.state.wake, app.state.budget, app.state.clock())
+        return wake_mod.gate(app.state.wake, app.state.budget, app.state.clock(), late)
+
+    def may_use() -> float | None:
+        """Asked by the database layer before each use, once the registry has started. A request that has
+        begun to use the database may finish, so that nothing it writes is cut in two. Anything else may wake
+        it only while the registry is open: while it rests, in a window or the grace after it. So a request
+        that waits a long time before its first use, or work left running in the background, cannot wake the
+        database long after a window has closed."""
+        scope = db_scope.get()
+        if scope is not None and scope.get("used"):
+            return None
+        until = resting_until(app.state.budget.grace)
+        if until is None and scope is not None:
+            scope["used"] = True
+        return until
+
+    app.state.may_use, app.state.db_scope = may_use, db_scope
 
     sweep_lock = threading.Lock()
     app.state.sweep_lock = sweep_lock
@@ -253,11 +312,29 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return
         try:  # notices the owner let pass suspend the stamp. A failure here must never fail the request.
             cached("sweep", 60, sweep)
+        except Resting:
+            cache["sweep"] = (time.monotonic(), [])   # the registry rests: the next window sweeps
         except Exception:  # noqa: BLE001
             logger.exception("sweep failed")
             cache["sweep"] = (time.monotonic(), [])
         finally:
             sweep_lock.release()
+
+    def background(work, what: str) -> threading.Thread:
+        """Work the sweep leaves running after the request. If the registry rests before it is done, it stops,
+        and the next sweep starts it again."""
+        def run() -> None:
+            try:
+                work()
+            except Resting:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.exception("%s failed", what)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
+    app.state.background = background
 
     def sweep() -> list[dict[str, Any]]:
         lapsed = store.lapse_overdue_notices()
@@ -265,9 +342,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cached("purge", 3600, lambda: store.purge_old(s.retention_days))
         deliver(store.undelivered_alerts(now() - 2 * 86400), None)  # notices, lapses, co-owners, decisions
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
-            threading.Thread(target=tree.push, daemon=True).start()
+            background(tree.push, "the push to the witnesses")
         if s.map_enabled:  # a new generation of the check map when stamps changed
-            threading.Thread(target=maps.refresh, daemon=True).start()
+            background(maps.refresh, "the check map's refresh")
         renew_snapshots()
         if store.db.on_use is not None:   # the wake budget's counts survive a restart
             store.meta_set("wake", json.dumps(app.state.wake.state()))
@@ -300,6 +377,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for name, make in (("status", lambda: status_facts("features:swept")), ("stats", stats_facts)):
             try:
                 cache[name + ":swept"] = (time.monotonic(), make())
+            except Resting:
+                pass   # the registry began to rest during the sweep: the next one takes it
             except Exception:  # noqa: BLE001  (the next sweep tries again)
                 logger.exception("could not take the %s snapshot", name)
 
@@ -312,6 +391,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             held = cached(features_key, 60, store.features_stored)   # the sweep keeps its own count
             db["features"] = held["total"]
             db["features_limit"] = s.quota_features_total or None
+        except Resting:
+            raise   # resting is not failing: this look is not taken
         except Exception:  # noqa: BLE001
             head, db = None, {"ok": False, "engine": store.db.dialect}
         db["checked"] = now()   # when the registry last asked its database
@@ -393,8 +474,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if "unknown key" not in str(exc.detail) or not agent_hdr:
                 raise
             agent_url = agent_hdr.strip().strip('"')
-            try:
-                keys = fetch_key_directory(agent_url, dev=s.dev)
+            try:   # in a worker thread, with a deadline, so a slow agent holds up nothing else
+                keys = await run_in_threadpool(fetch_key_directory, agent_url, dev=s.dev)
             except Exception as e:  # noqa: BLE001
                 raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
             agent = store.agent_by_url(agent_url)
@@ -2534,6 +2615,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     cache["work"] = (time.monotonic(), None)   # the start uses the database
     renew_snapshots()                          # so a page view soon after it needs none
+    if store.db.on_use is not None:
+        store.db.may_use = may_use             # from now on: the start itself is never turned away
     return app
 
 

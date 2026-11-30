@@ -293,9 +293,10 @@ class MapService:
             self._last_try = time.time()
             gen = int(self.store.meta_get("map_generation") or 0) + 1
             notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit)
-            self.store.meta_set("map_generation", str(gen))
-            self.store.meta_set("map_notice", _json(notice).decode())   # so a restart can write the same files again
-            self.store.log_append("map.generation", "map", notice)
+            with self.store.db.transaction():   # all three, or none: a generation is never left half recorded
+                self.store.meta_set("map_generation", str(gen))
+                self.store.meta_set("map_notice", _json(notice).decode())   # so a restart can write the same files again
+                self.store.log_append("map.generation", "map", notice)
             for old in self.out_dir.iterdir() if self.out_dir.is_dir() else ():   # keep this one and the last
                 if old.is_dir() and old.name.isdigit() and int(old.name) < gen - 1:
                     shutil.rmtree(old, ignore_errors=True)

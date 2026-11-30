@@ -48,6 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           RUNS: repos/${{ github.repository }}/actions/workflows/cosign.yml/runs?event=workflow_dispatch&per_page=1
+          REGISTRY: ${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}
         run: |
           due=true
           if [ "$EVENT" = schedule ]; then
@@ -55,6 +56,23 @@ jobs:
             if [ -n "$last" ] && started=$(date -d "$last" +%s) && [ $(( $(date +%s) - started )) -lt 2700 ]; then
               echo "The timer started a run at $last. This tick is left to it."
               due=false
+            fi
+          fi
+          # While the registry rests to stay within its database's free plan, it opens for a few minutes after
+          # each tick. A backup run waits for the next opening. A run from the timer that started too late for
+          # this one leaves the work to the next tick. A push does its work: it reads only what it can reach.
+          if [ "$due" = true ] && [ "$EVENT" != push ]; then
+            opens=$(curl -fsS --max-time 30 "$REGISTRY/v1/status" | jq -r '.resting.until // empty') || opens=""
+            case "$opens" in ''|*[!0-9]*) opens="" ;; esac
+            if [ -n "$opens" ] && [ "$opens" -gt "$(date +%s)" ]; then
+              at=$(date -u -d "@$opens" +%H:%M)
+              if [ "$EVENT" = schedule ]; then
+                echo "The registry rests until $at UTC. This run waits for it."
+                sleep $(( opens - $(date +%s) + 10 ))
+              else
+                echo "The registry rests until $at UTC. The next tick does this work."
+                due=false
+              fi
             fi
           fi
           echo "due=$due" >> "$GITHUB_OUTPUT"

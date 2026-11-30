@@ -6,8 +6,10 @@ agent key-directory fetches and webhook delivery."""
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import socket
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -106,14 +108,25 @@ class Verifier:
         return None
 
 
-def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5.0) -> list[dict[str, Any]]:
-    """Fetch a Web Bot Auth key directory (JWKS) from an agent's origin."""
+def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5.0, deadline: float = 10.0,
+                        limit: int = 64 * 1024) -> list[dict[str, Any]]:
+    """Fetch a Web Bot Auth key directory (JWKS) from an agent's origin. Each read may take ``timeout``
+    seconds, and the body must be in within ``deadline`` seconds and under ``limit`` bytes, so that a slow or
+    endless answer cannot hold the request."""
     url = agent_url.rstrip("/") + "/.well-known/http-message-signatures-directory"
     check_url(url, dev=dev)
+    end = time.monotonic() + deadline
+    body = bytearray()
     with httpx.Client(timeout=timeout, follow_redirects=False) as client:
-        r = client.get(url, headers={"accept": "application/http-message-signatures-directory+json"})
-        r.raise_for_status()
-        keys = r.json().get("keys", [])
+        with client.stream("GET", url, headers={"accept": "application/http-message-signatures-directory+json"}) as r:
+            r.raise_for_status()
+            for chunk in r.iter_bytes():
+                body += chunk
+                if len(body) > limit:
+                    raise ValueError(f"key directory larger than {limit} bytes")
+                if time.monotonic() > end:
+                    raise TimeoutError(f"key directory took longer than {deadline:g} seconds")
+    keys = json.loads(bytes(body)).get("keys", [])
     return [k for k in keys if isinstance(k, dict)]
 
 

@@ -170,3 +170,83 @@ def test_a_scheduled_run_steps_aside_only_while_the_timer_works(tmp_path):
     assert due("schedule", "")[0] is True              # no run from the timer yet
     assert due("schedule", fail=True)[0] is True       # GitHub did not answer
     assert due("schedule", "not a time")[0] is True    # an answer that is not a time
+
+
+def step_script(flow: Path, name: str) -> str:
+    """The shell script of the step with this name, as GitHub hands it to bash."""
+    lines = flow.read_text().splitlines()
+    at = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
+    run = next(i for i in range(at + 1, len(lines)) if lines[i].strip() == "run: |")
+    indent = len(lines[run]) - len(lines[run].lstrip()) + 2
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) < indent:
+            break
+        body.append(line[indent:])
+    return "\n".join(body).strip() + "\n"
+
+
+def _stubs(tmp_path: Path) -> Path:
+    """gh, curl and sleep that only say what they were asked, and a clock that reads $NOW."""
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "gh").write_text('#!/bin/sh\necho "$*" >> "$GH_CALLS"\n[ "$GH_FAIL" = 1 ] && exit 1\n'
+                             'printf "%s\\n" "$GH_ANSWER"\n')
+    (stub / "curl").write_text('#!/bin/sh\necho "$*" >> "$CURL_CALLS"\n[ "$CURL_FAIL" = 1 ] && exit 22\n'
+                               'printf "%s" "$CURL_ANSWER"\n')
+    (stub / "sleep").write_text('#!/bin/sh\necho "$1" >> "$SLEPT"\n')
+    (stub / "date").write_text(f'#!/bin/sh\nif [ "$#" = 1 ] && [ "$1" = "+%s" ]; then echo "$NOW"; exit 0; fi\n'
+                               f'exec {shutil.which("date")} "$@"\n')
+    for tool in ("gh", "curl", "sleep", "date"):
+        (stub / tool).chmod(0o755)
+    return stub
+
+
+@pytest.mark.skipif(not _gnu_date() or shutil.which("jq") is None, reason="needs bash, GNU date and jq, as on GitHub's runners")
+def test_while_the_registry_rests_a_backup_run_waits_and_a_late_run_leaves_the_work_to_the_next_tick(tmp_path):
+    stub = _stubs(tmp_path)
+    now = int(datetime.now(timezone.utc).replace(hour=10, minute=7, second=0, microsecond=0).timestamp())
+    opens = now + 23 * 60                                          # 10:30
+    quiet = datetime.fromtimestamp(now - 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # the timer is quiet
+
+    def run(script: str, event: str, answer: str, fail: bool = False) -> tuple[str, str, str]:
+        files = {k: tmp_path / k for k in ("out", "gh", "curl", "slept")}
+        for f in files.values():
+            f.write_text("")
+        env = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "TZ": "UTC", "NOW": str(now),
+               "EVENT": event, "RUNS": "repos/o/r/actions/workflows/x.yml/runs", "REGISTRY": "https://registry.example",
+               "GITHUB_OUTPUT": str(files["out"]), "GH_CALLS": str(files["gh"]), "GH_ANSWER": quiet, "GH_FAIL": "0",
+               "GH_TOKEN": "not-a-token", "CURL_CALLS": str(files["curl"]), "CURL_ANSWER": answer,
+               "CURL_FAIL": "1" if fail else "0", "SLEPT": str(files["slept"])}
+        path = tmp_path / "script.sh"
+        path.write_text(script)
+        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(path)], env=env, check=True,
+                       capture_output=True)
+        return files["out"].read_text(), files["curl"].read_text(), files["slept"].read_text()
+
+    resting = '{"ok": true, "resting": {"until": %d}}' % opens
+    clock = clock_script(ROOT / ".github" / "workflows" / "cosign.yml")
+    out, asked, slept = run(clock, "schedule", resting)            # a backup run waits for the opening
+    assert out.split()[-1] == "due=true" and slept.split() == [str(opens - now + 10)]
+    assert asked.split()[-1] == "https://registry.example/v1/status"
+    out, _, slept = run(clock, "workflow_dispatch", resting)       # a run from the timer that came too late
+    assert out.split()[-1] == "due=false" and slept == ""
+    for answer in ('{"ok": true, "resting": null}', '{"ok": true}', "not json",
+                   '{"resting": {"until": %d}}' % (now - 60), '{"resting": {"until": "soon"}}'):
+        out, _, slept = run(clock, "workflow_dispatch", answer)    # open, or nothing to go by: the work goes on
+        assert out.split()[-1] == "due=true" and slept == "", answer
+    out, _, slept = run(clock, "schedule", resting, fail=True)     # the registry did not answer
+    assert out.split()[-1] == "due=true" and slept == ""
+    out, asked, _ = run(clock, "push", resting)                    # a push does its work and asks nothing
+    assert out.split()[-1] == "due=true" and asked == ""
+
+    wait = step_script(ROOT / ".github" / "workflows" / "witness.yml", "Wait while the registry rests")
+    assert run(wait, "schedule", resting)[2].split() == [str(opens - now + 10)]
+    assert run(wait, "schedule", '{"resting": null}')[2] == ""
+    assert run(wait, "schedule", resting, fail=True)[2] == ""
+
+
+def test_the_daily_witness_waits_before_it_reads_the_registry():
+    steps = [line.strip() for line in (ROOT / ".github" / "workflows" / "witness.yml").read_text().splitlines()
+             if line.strip().startswith("- name:")]
+    assert steps.index("- name: Wait while the registry rests") < steps.index("- name: Fetch signed log head")

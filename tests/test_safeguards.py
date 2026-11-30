@@ -392,3 +392,34 @@ def test_the_current_key_can_cancel_a_recovery_and_the_operator_can_approve_one(
     assert real.recovery(rid2)["status"] == "done"
     assert any(e["kind"] == "owner.key_replaced" for e in make_client(registry).log())
     assert [x["id"] for x in admin.queue(store)["key_recoveries"]] == []
+
+
+def test_an_agents_key_directory_must_come_quickly_and_small(monkeypatch):
+    """A Signature-Agent names a URL the registry fetches. A slow or endless answer must not hold the request."""
+    import httpx
+
+    from grantstamp_server import net
+
+    real = httpx.Client
+
+    def serve(chunks, pause=0.0):
+        def stream():
+            for c in chunks:
+                time.sleep(pause)
+                yield c
+
+        def client(**kw):
+            return real(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=stream())), **kw)
+        monkeypatch.setattr(net.httpx, "Client", client)
+
+    key = {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
+    serve([json.dumps({"keys": [key, "not a key"]}).encode()])
+    assert net.fetch_key_directory("https://agent.example", dev=True) == [key]
+    serve([b"{" + b" " * 1024] * 100)                              # endless
+    with pytest.raises(ValueError, match="larger than"):
+        net.fetch_key_directory("https://agent.example", dev=True)
+    serve([b"{"] * 10, pause=0.05)                                 # a trickle
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        net.fetch_key_directory("https://agent.example", dev=True, deadline=0.2)
+    assert time.monotonic() - t0 < 1

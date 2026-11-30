@@ -294,6 +294,14 @@ AUTOID = {
 }
 
 
+class Resting(Exception):
+    """The database may not be woken now. The wake budget (wake.py) rests until ``until``."""
+
+    def __init__(self, until: float):
+        super().__init__(f"resting until {until:.0f}")
+        self.until = until
+
+
 class Database:
     def __init__(self, url: str):
         self.url = url
@@ -313,7 +321,9 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=OFF")
         self._in_tx = 0
         self._last_used = time.monotonic()
-        self.on_use = None   # called on each use of a Postgres database (the wake budget counts them)
+        # The wake budget (wake.py) sets these for a database that sleeps when idle, as Postgres on Neon does.
+        self.on_use = None   # called with False as each use starts and True as it ends, to count its awake time
+        self.may_use = None  # asked before each use: None to go ahead, or when it may be used again (Resting)
         self.migrate()
 
     # ------------------------------------------------------------ connection health (Postgres)
@@ -338,9 +348,17 @@ class Database:
         self._connect()
 
     def _ensure_connection(self) -> None:
-        """Called with the lock held, outside any transaction."""
-        if self.dialect != "postgres":
-            return
+        """Called with the lock held, outside any transaction, before each use."""
+        if self.may_use is not None:
+            until = self.may_use()
+            if until is not None:
+                raise Resting(until)
+        if self.dialect == "postgres":
+            self._probe()
+        if self.on_use is not None:
+            self.on_use(False)
+
+    def _probe(self) -> None:
         import psycopg  # type: ignore
 
         if self.conn.closed or getattr(self.conn, "broken", False):
@@ -354,8 +372,6 @@ class Database:
             except psycopg.Error:
                 self._reconnect()
         self._last_used = time.monotonic()
-        if self.on_use is not None:
-            self.on_use()
 
     @staticmethod
     def _is_connection_error(exc: BaseException) -> bool:
@@ -423,11 +439,18 @@ class Database:
                         self.conn.rollback()
                     except Exception:  # noqa: BLE001  (connection lost mid-transaction)
                         self._recover()
+                    self._ended()
                 raise
             else:
                 self._in_tx -= 1
                 if outer:
                     self.conn.commit()
+                    self._ended()
+
+    def _ended(self) -> None:
+        """A use of the database ended: a long one keeps it awake longer than its start says."""
+        if self.on_use is not None:
+            self.on_use(True)
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
         with self.transaction():
@@ -446,18 +469,21 @@ class Database:
             if self._in_tx:
                 return [dict(r) for r in self._raw_execute(sql, params).fetchall()]
             self._ensure_connection()
-            for attempt in (1, 2):
-                try:
-                    rows = self._raw_execute(sql, params).fetchall()
-                    if self.dialect == "postgres":
-                        self.conn.commit()  # end the implicit read transaction
-                    return [dict(r) for r in rows]
-                except Exception as exc:  # noqa: BLE001
-                    self._recover()
-                    lost = self.dialect == "postgres" and self._is_connection_error(exc)
-                    if attempt == 2 or not lost:
-                        raise
-            raise AssertionError("unreachable")
+            try:
+                for attempt in (1, 2):
+                    try:
+                        rows = self._raw_execute(sql, params).fetchall()
+                        if self.dialect == "postgres":
+                            self.conn.commit()  # end the implicit read transaction
+                        return [dict(r) for r in rows]
+                    except Exception as exc:  # noqa: BLE001
+                        self._recover()
+                        lost = self.dialect == "postgres" and self._is_connection_error(exc)
+                        if attempt == 2 or not lost:
+                            raise
+                raise AssertionError("unreachable")
+            finally:
+                self._ended()
 
     def one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
         rows = self.query(sql, params)
