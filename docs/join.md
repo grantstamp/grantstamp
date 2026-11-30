@@ -96,7 +96,7 @@ No cron on your machine? Leave this running in a terminal instead:
 
     grantstamp trigger <you>/grantstamp-witness --every 300
 
-**A hosted timer.** The folder [integrations/join/timer](../integrations/join/timer) holds a small Cloudflare Worker that does the same thing. Put your repositories in `wrangler.toml`, then:
+**A hosted timer.** The folder [integrations/join/timer](../integrations/join/timer) holds a small Cloudflare Worker that does the same thing, on the hour and the half hour. Put your repositories in `wrangler.toml`, then:
 
     npx wrangler secret put GITHUB_TOKEN
     npx wrangler deploy

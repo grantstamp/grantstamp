@@ -271,7 +271,7 @@ grantstamp witness keygen github.com/&lt;you&gt;/grantstamp-witness --out witnes
 <p>No cron on your machine? Leave this running in a terminal instead:</p>
 <pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --every 300
 </code></pre>
-<p><strong>A hosted timer.</strong> The folder <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/join/timer">integrations/join/timer</a> holds a small Cloudflare Worker that does the same thing. Put your repositories in <code>wrangler.toml</code>, then:</p>
+<p><strong>A hosted timer.</strong> The folder <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/join/timer">integrations/join/timer</a> holds a small Cloudflare Worker that does the same thing, on the hour and the half hour. Put your repositories in <code>wrangler.toml</code>, then:</p>
 <pre><code>npx wrangler secret put GITHUB_TOKEN
 npx wrangler deploy
 </code></pre>

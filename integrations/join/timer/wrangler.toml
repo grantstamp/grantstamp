@@ -1,13 +1,15 @@
 # The timer's settings. Change TARGETS to your own repositories, then:
 #   npx wrangler secret put GITHUB_TOKEN     (paste the token when asked)
 #   npx wrangler deploy
+# A target with @NAME at the end uses the token in the secret NAME instead. See worker.js.
 name = "grantstamp-timer"
 main = "worker.js"
 compatibility_date = "2026-01-01"
 workers_dev = false
 
+# On the hour and the half hour. A registry that rests is open then.
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/30 * * * *"]
 
 [vars]
 TARGETS = "OWNER/grantstamp-witness:witness.yml"
