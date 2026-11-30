@@ -43,6 +43,14 @@ jobs:
           grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
             || grantstamp mirror "$published" "$dest" --policy "$origin_file" \
             || echo "no mirror in this deploy"
+      - name: Copy the log's Bitcoin anchors into /registry/anchors/
+        run: |
+          if git fetch -q --depth 1 origin anchors 2>/dev/null; then
+            mkdir -p src/grantstamp/site/registry/anchors
+            git archive FETCH_HEAD | tar -x -C src/grantstamp/site/registry/anchors --exclude README.md
+          else
+            echo "no anchors yet"
+          fi
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

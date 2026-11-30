@@ -16,6 +16,7 @@ SITE_URL = "https://grantstamp.io"
 DEFAULT_REGISTRY = "https://registry.grantstamp.io"
 # Daily public copies of the default registry's signed log head, kept in the source repository
 WITNESS_URL = "https://raw.githubusercontent.com/grantstamp/grantstamp/main/witness/heads.jsonl"
+ANCHORS_URL = "https://grantstamp.io/registry/anchors"   # the public log's hourly Bitcoin anchors
 
 # Environment variable prefix (GRANTSTAMP_REGISTRY, GRANTSTAMP_DB, ...)
 ENV_PREFIX = "GRANTSTAMP_"

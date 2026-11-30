@@ -71,6 +71,8 @@ class Settings:
     witness_policy: str = ""
     # Other URL prefixes that serve the same log, comma-separated (for example a GitHub Pages mirror).
     log_mirrors: str = ""
+    # Where this log's hourly Bitcoin anchors are published (index.json and the anchored checkpoints).
+    anchors_url: str = ""
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
@@ -118,6 +120,7 @@ class Settings:
             log_origin=env("LOG_ORIGIN") or "",
             witness_policy=env("WITNESS_POLICY") or "",
             log_mirrors=env("LOG_MIRRORS") or "",
+            anchors_url=(env("ANCHORS_URL") or "").rstrip("/"),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),

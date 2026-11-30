@@ -65,3 +65,32 @@ jobs:
           fi
       - name: Hand the cosignature to the registry
         run: grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"
+      - name: Anchor the log to Bitcoin, at most once an hour
+        continue-on-error: true      # anchoring must never stop the witness
+        run: |
+          registry="${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}"
+          policy=src/grantstamp/logs/registry.grantstamp.io_log.policy
+          if git fetch -q origin anchors 2>/dev/null; then
+            git worktree add -q --detach .anchors FETCH_HEAD
+          else
+            git worktree add -q --detach .anchors HEAD
+            cd .anchors && git checkout -q --orphan anchors && git rm -rqf . && git clean -fdq
+            printf '%s\n' "# Bitcoin anchors of the Grantstamp log" "" \
+              "Each N.checkpoint is the log's checkpoint at N entries, cosigned by its witnesses." \
+              "N.checkpoint.ots timestamps it with OpenTimestamps. index.json lists them." \
+              "Check them with: grantstamp audit --anchors" > README.md
+            cd ..
+          fi
+          if ! grantstamp anchor "$registry" --dir .anchors --policy "$policy" --check-due; then
+            echo "no anchoring pass due"; exit 0
+          fi
+          pip install -q opentimestamps-client
+          grantstamp anchor "$registry" --dir .anchors --policy "$policy"
+          cd .anchors
+          git config user.name "grantstamp-witness"
+          git config user.email "witness@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -qm "anchor: $(python3 -c 'import json; a = json.load(open("index.json"))["anchors"]; print(a[-1]["size"] if a else 0)') entries"
+            git push -q origin HEAD:anchors
+          fi

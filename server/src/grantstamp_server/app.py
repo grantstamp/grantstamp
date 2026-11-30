@@ -714,6 +714,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             },
             "signatures": "RFC 9421 HTTP Message Signatures, Ed25519, keyid = RFC 7638 JWK thumbprint",
             "log": tree.describe(),
+            **({"anchors": s.anchors_url} if s.anchors_url else {}),
             **({"map": {"tokens": "/v1/tokens", "prefix": "/map", "latest": "/map/latest.json",
                         "epoch_seconds": EPOCH_SECONDS, "grace_seconds": GRACE_SECONDS}} if s.map_enabled else {}),
         }

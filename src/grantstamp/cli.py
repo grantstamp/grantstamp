@@ -836,7 +836,56 @@ def cmd_audit(args):
             print(f"  PROBLEM: {prob}")
         for note in s["notes"]:
             print(f"  note: {note}")
-    sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
+    ok = rep["ok"] and _audit_anchors(args, c.base.rstrip("/") + "/log", c.base)
+    sys.exit(EXIT_OK if ok else EXIT_ERROR)
+
+
+def _audit_anchors(args, log_source: str, registry: str | None) -> bool:
+    """With --anchors: check the log's hourly Bitcoin anchors against the current log. True when fine."""
+    from . import anchor, mirror
+    from .util import iso
+
+    if not getattr(args, "anchors", None):
+        return True
+    where = args.anchors
+    if where == "default":
+        if args.source:
+            where = args.source.rstrip("/") + "/anchors"
+        elif registry and registry.rstrip("/") == brand.DEFAULT_REGISTRY:
+            where = brand.ANCHORS_URL
+        else:
+            sys.exit("say where this registry's anchors are: --anchors URL_OR_FOLDER")
+    policy = _log_policy(args)
+    try:
+        opened = mirror.open_log(mirror.Source(log_source), policy)
+        rep = anchor.check(mirror.Source(where).get, policy, opened.tree)
+    except (mirror.LogError, anchor.AnchorError, OSError) as exc:
+        print(f"anchors: PROBLEM: {exc}")
+        return False
+    for prob in rep["problems"]:
+        print(f"anchors: PROBLEM: {prob}")
+    if rep["anchors"]:
+        print(f"anchors: {rep['anchors']} checkpoints anchored {iso(rep['first'])} to {iso(rep['last'])} are still in "
+              f"the log. {rep['bitcoin']} are confirmed in Bitcoin, {rep['pending']} are pending. "
+              "Check a block with: ots verify FILE.ots")
+    elif not rep["problems"]:
+        print("anchors: none yet")
+    return not rep["problems"]
+
+
+def cmd_anchor(args):
+    from . import anchor
+
+    folder = Path(args.dir)
+    if args.check_due:
+        sys.exit(EXIT_OK if anchor.due(anchor.load_index(folder), int(time.time()), args.every) else EXIT_ERROR)
+    args.registry = args.registry_url
+    try:
+        done = anchor.run(args.registry_url, folder, _log_policy(args), every=args.every, ots=args.ots,
+                          force=args.force)
+    except anchor.AnchorError as exc:
+        sys.exit(f"FAILED: {exc}")
+    out(done, True)
 
 
 def _log_policy(args, origin_hint: str | None = None):
@@ -962,7 +1011,8 @@ def cmd_audit_mirror(args):
             print(f"  PROBLEM: {prob}")
         for n in s["notes"]:
             print(f"  note: {n}")
-    sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
+    ok = rep["ok"] and _audit_anchors(args, args.source, None)
+    sys.exit(EXIT_OK if ok else EXIT_ERROR)
 
 
 def cmd_witness_keygen(args):
@@ -1336,6 +1386,18 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--from", dest="source", help="audit from a mirror (URL prefix or folder) instead of the registry")
     au.add_argument("--policy", help="log policy file to check against (default: the pinned one)")
     au.add_argument("--max-age", type=int, help="refuse a checkpoint the witnesses have not cosigned in this many seconds")
+    au.add_argument("--anchors", nargs="?", const="default", metavar="URL_OR_FOLDER",
+                    help="also check the log's hourly Bitcoin anchors (default: the public log's, or the mirror's)")
+
+    an = sub.add_parser("anchor", help="anchor a log's cosigned checkpoints to Bitcoin, once an hour (for a scheduled job)")
+    an.add_argument("registry_url")
+    an.add_argument("--dir", required=True, help="the folder that holds the anchors and index.json")
+    an.add_argument("--policy", help="log policy file to check the checkpoint against (default: the pinned one)")
+    an.add_argument("--every", type=int, default=3600, metavar="SECONDS", help="time between passes (default: 3600)")
+    an.add_argument("--ots", default="ots", help="the OpenTimestamps client (pip install opentimestamps-client)")
+    an.add_argument("--force", action="store_true", help="run a pass now, even if one ran within the hour")
+    an.add_argument("--check-due", action="store_true", help="only say, by the exit code, whether a pass is due")
+    an.set_defaults(func=cmd_anchor)
 
     lg = sub.add_parser("log", help="the registry's transparency log").add_subparsers(dest="log_cmd", required=True)
     lv = lg.add_parser("verify", help="download the whole log from the registry and check its hash chain")
