@@ -236,7 +236,7 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     facts_html = "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in facts)
 
     checked = (ident or {}).get("name") or "registered claim"
-    ring = f"GRANTSTAMPED • {str(checked)[:26].upper()} •"
+    ring = f"GRANTSTAMPED / {str(checked)[:26].upper()} /"
     state = ("suspended" if not in_force else "review" if reviewing
              else "verified" if verified or (ident or {}).get("name") else "account")
     word = {"suspended": str(status), "review": "under review"}.get(state, "registered")
@@ -251,7 +251,7 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
 
     entries = "".join(
         f'<li><span class="name">{_e(LOG_WORDS.get(e["kind"], e["kind"]))}</span>'
-        f'<span class="detail">Entry {int(e["seq"])}, {_e(str(e["hash"])[:16])}…</span>'
+        f'<span class="detail">Entry {int(e["seq"])}, {_e(str(e["hash"])[:16])}...</span>'
         f'<span class="state">{_e(_day(e["ts"]))}</span></li>' for e in (log or []))
     signed = ("The owner signed this stamp with their own key, so the registry could not have created or changed it."
               if stamp.get("owner_signed") else
@@ -262,9 +262,9 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     desc = f"{stamp.get('title')}, registered by {owner.get('name')} on {brand.BRAND}. See what the owner allows."
     return f"""<!doctype html><html lang="en" class="js-off"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{_e(stamp.get("title"))} · {brand.BRAND} stamp</title>
+<title>{_e(stamp.get("title"))} | {brand.BRAND} stamp</title>
 <meta name="description" content="{_e(desc)}">
-<meta property="og:title" content="{_e(stamp.get("title"))} · {brand.BRAND} stamp">
+<meta property="og:title" content="{_e(stamp.get("title"))} | {brand.BRAND} stamp">
 <meta property="og:description" content="{_e(desc)}"><meta property="og:url" content="{url}">
 <meta property="og:image" content="{_e(public_url)}/assets/og.png"><meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#15102e"><link rel="apple-touch-icon" href="/assets/touch-icon.png">
@@ -324,7 +324,7 @@ Think this claim is wrong? <a href="/v1/disputes/new?stamp={sid}">Open a case</a
 def notice_page(title: str, text: str) -> str:
     head, foot = site_chrome()
     return f"""<!doctype html><html lang="en" class="js-off"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{_e(title)} · {brand.BRAND}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{_e(title)} | {brand.BRAND}</title>
 <meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css">
 <link rel="icon" href="/assets/favicon.svg"><script src="/assets/config.js"></script></head><body class="page">
 {head}<main id="main" class="task"><h1>{_e(title)}</h1><p class="lead">{_e(text)}</p></main>{foot}</body></html>"""
@@ -341,7 +341,7 @@ def confirm_identity_page(name: str, owner: dict[str, Any], pending: str, tag: s
     extra = (", your profile link, the checks LinkedIn says you passed (such as identity or workplace)"
              if verified_mode else "")
     return f"""<!doctype html><html lang="en" class="js-off"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm · {brand.BRAND}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm | {brand.BRAND}</title>
 <meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css">
 <link rel="icon" href="/assets/favicon.svg"><script src="/assets/config.js"></script></head><body class="page">
 {head}<main id="main" class="task">
@@ -377,7 +377,7 @@ def dispute_form(stamp_id: str, policy_url: str = "/docs/latest/case-policy.html
     which = (f'<a href="/s/{_e(stamp_id)}">{_e(about)}</a> (stamp <code>{_e(stamp_id)}</code>)' if about
              else f'stamp <a href="/s/{_e(stamp_id)}"><code>{_e(stamp_id)}</code></a>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Open a case about a stamp · {brand.BRAND}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Open a case about a stamp | {brand.BRAND}</title>
 <meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css"><link rel="icon" href="/assets/favicon.svg">
 <script src="/assets/config.js"></script></head><body class="page">
 {site_chrome()[0]}<main id="main" class="task">

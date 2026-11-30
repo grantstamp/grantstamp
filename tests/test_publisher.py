@@ -205,7 +205,7 @@ def test_an_owner_proves_they_are_the_publisher_by_signing_a_challenge(reg, ca, 
     sid = c.register({"files": []}, title="Courier", policy=POLICY)["stamp"]["id"]
     page = reg["http"].get(f"/s/{sid}").text
     assert "Publisher proven with a code-signing certificate from Test Trust Services" in page
-    assert "GRANTSTAMPED • STARFALL STUDIO, INC." in page                      # the seal names only what was checked
+    assert "GRANTSTAMPED / STARFALL STUDIO, INC." in page                      # the seal names only what was checked
     assert make_client(reg).verify_log()["ok"]
 
 
