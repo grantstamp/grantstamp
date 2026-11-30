@@ -170,6 +170,17 @@ CREATE TABLE IF NOT EXISTS log_openings (
   payload TEXT NOT NULL
 );
 
+-- what each upload commits to (0.7): the secret seed that makes its leaves' salts, its root, and its files in order
+CREATE TABLE IF NOT EXISTS upload_commits (
+  seq BIGINT NOT NULL,
+  stamp_id TEXT NOT NULL,
+  seed TEXT NOT NULL,
+  root TEXT NOT NULL,
+  parts BIGINT NOT NULL,
+  files TEXT NOT NULL,
+  PRIMARY KEY (seq, stamp_id)
+);
+
 -- Bitcoin block headers the registry checked itself, from the block it started at (beacons, 0.7)
 CREATE TABLE IF NOT EXISTS btc_headers (
   hash TEXT PRIMARY KEY,

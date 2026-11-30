@@ -10,11 +10,11 @@ import hmac
 import json
 import secrets
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from grantstamp import brand
+from grantstamp import brand, commit
 from grantstamp.crypto import generate_key, jwk_to_public_key, jws_sign, private_key_from_pem, private_key_to_pem, public_jwk, thumbprint
 from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
@@ -51,8 +51,16 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 # not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
 # A beacon's payload is Bitcoin's block headers, public too.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
-                          "stamp.listing", "registry.arbiters", "bitcoin.beacon"})
+                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots"})
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
+
+
+def commit_values(sha256: str, features: Iterable[tuple[int, int]]) -> dict[str, list[str]]:
+    """What one file's leaves hold: its SHA-256, and each stored feature by layer, as 16 hex digits."""
+    out: dict[str, list[str]] = {commit.FILE: [sha256]}
+    for layer, h in features:
+        out.setdefault(LAYER_NAMES[layer], []).append(commit.feature_value(h))
+    return out
 
 
 def salted_digest(payload: Any, salt: str | None) -> str:
@@ -70,6 +78,7 @@ def identity_level(provider: str, categories: list[str]) -> str:
 
 
 LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5, "recipe": 6}
+LAYER_NAMES = {v: k for k, v in LAYER_IDS.items()}
 SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols")
 LOG_GENESIS = "0" * 64
 LOGHEAD_TYP = "grantstamp-loghead+jws"
@@ -806,8 +815,10 @@ class Store:
                 out.append(row["id"])
         return out
 
-    def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]]) -> dict[str, int]:
-        """Store file records and their features. Background features are dropped."""
+    def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]],
+                  leaves: list[tuple[int, dict[str, list[str]]]] | None = None) -> dict[str, int]:
+        """Store file records and their features. Background features are dropped. With leaves, also collect for
+        each file its id and the values its upload commits to: its SHA-256 and the features stored for it."""
         n_feats = 0
         added_bytes = 0
         with self.db.transaction():
@@ -845,6 +856,8 @@ class Store:
                         rows.append((LAYER_IDS["dhash"], b, fid))
                 self.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", rows)
                 n_feats += len(rows)
+                if leaves is not None:
+                    leaves.append((fid, commit_values(str(e["sha256"]).lower(), ((lid, h) for lid, h, _ in rows))))
                 for m in e.get("markers", []) or []:
                     if m == sid:
                         self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
@@ -853,6 +866,56 @@ class Store:
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
         return {"files": len(files), "features": n_feats}
+
+    # ------------------------------------------------------------ what each upload commits to (0.7)
+    def keep_commitment(self, seq: int, sid: str, upload: "commit.Upload", file_ids: list[int]) -> None:
+        """The seed stays here: it makes every leaf's salt, so it is what lets the registry open one leaf later."""
+        self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files) VALUES (?, ?, ?, ?, ?, ?)",
+                        (seq, sid, upload.seed.hex(), upload.root().hex(), upload.parts, json.dumps(file_ids)))
+
+    def registration_commit(self, sid: str) -> dict[str, Any] | None:
+        """What the stamp's registration logged as its commitment, so a mirror can recompute that entry's digest."""
+        row = self.db.one("SELECT u.root, u.parts FROM upload_commits u JOIN log l ON l.seq = u.seq "
+                          "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
+        return {"root": row["root"], "parts": int(row["parts"])} if row else None
+
+    def _commit_files(self, file_ids: list[int]) -> list[dict[str, list[str]]]:
+        """The values a set of stored files commits to, in the order given."""
+        sha = {r["id"]: r["sha256"] for r in self.db.in_batches("SELECT id, sha256 FROM files WHERE id IN ({IN})",
+                                                                   file_ids)}
+        feats: dict[int, list[tuple[int, int]]] = {f: [] for f in file_ids}
+        for r in self.db.in_batches("SELECT file_id, layer, h FROM feats WHERE file_id IN ({IN})", file_ids):
+            feats[r["file_id"]].append((r["layer"], r["h"]))
+        return [commit_values(sha[f], feats[f]) for f in file_ids if f in sha]
+
+    def upload_commitment(self, seq: int, sid: str) -> "commit.Upload | None":
+        """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged."""
+        row = self.db.one("SELECT seed, root, files FROM upload_commits WHERE seq = ? AND stamp_id = ?", (seq, sid))
+        if row is None:
+            return None
+        upload = commit.Upload(bytes.fromhex(row["seed"]), self._commit_files(json.loads(row["files"])))
+        return upload if upload.root().hex() == row["root"] else None
+
+    def commit_old_uploads(self) -> dict[str, Any] | None:
+        """Stamps with files that no upload commitment covers, from before 0.7 or moved here, get their roots in one
+        log entry. As the earlier of two uploads, such a stamp dates from that entry."""
+        rows = self.db.query("SELECT DISTINCT f.stamp_id FROM files f WHERE NOT EXISTS "
+                             "(SELECT 1 FROM upload_commits u WHERE u.stamp_id = f.stamp_id) ORDER BY f.stamp_id")
+        if not rows:
+            return None
+        made = []
+        for r in rows:
+            sid = r["stamp_id"]
+            ids = [x["id"] for x in self.db.query("SELECT id FROM files WHERE stamp_id = ? ORDER BY id", (sid,))]
+            listed = self.db.one("SELECT listed FROM stamps WHERE id = ?", (sid,))
+            made.append((sid, ids, commit.Upload(commit.new_seed(), self._commit_files(ids)),
+                         sid if listed is None or listed["listed"] else private_subject(sid)))
+        with self.db.transaction():
+            entry = self.log_append("stamp.roots", "registry",
+                                    {"stamps": [{"stamp": shown, **u.logged()} for _, _, u, shown in made]})
+            for sid, ids, u, _ in made:
+                self.keep_commitment(entry["seq"], sid, u, ids)
+        return entry
 
     def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None) -> None:
         self.db.execute("UPDATE stamps SET digest = ?, sent = ? WHERE id = ?", (digest, sent, sid))

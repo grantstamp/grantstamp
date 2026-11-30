@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
-from grantstamp import claims, tlog
+from grantstamp import claims, commit, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
@@ -157,6 +157,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
+    store.commit_old_uploads()         # stamps from before 0.7, or moved here, get their roots in one entry
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
         last = store.db.one("SELECT l.digest, o.seq AS opened FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
@@ -1862,14 +1863,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.publish_recipe(oid, rid, doc)
             sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
                                      policy, listed, exclusive)
-            counts = store.add_files(sid, oid, files)
+            leaves: list[tuple[int, dict[str, list[str]]]] = []
+            counts = store.add_files(sid, oid, files, leaves)
+            upload = commit.Upload(commit.new_seed(), [values for _, values in leaves])
             digest = digest_json(bundle)
             store.set_stamp_digest(sid, digest, sent)
-            logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy}
+            logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
+                      "commit": upload.logged()}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "register", *claim)
             entry = store.log_append("stamp.registered", sid, logged)
+            store.keep_commitment(entry["seq"], sid, upload, [fid for fid, _ in leaves])
         for x in co_owners:
             store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         for x in outranked:  # the publisher came: the earlier stamp's owner is told, and agents follow the publisher
@@ -1913,12 +1918,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
-            counts = store.add_files(sid, d["owner_id"], files)
-            logged = {"files": digest_json(files), "sent": sent}
+            leaves: list[tuple[int, dict[str, list[str]]]] = []
+            counts = store.add_files(sid, d["owner_id"], files, leaves)
+            upload = commit.Upload(commit.new_seed(), [values for _, values in leaves])
+            logged = {"files": digest_json(files), "sent": sent, "commit": upload.logged()}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "files", *claim)
-            store.log_append("stamp.files", sid, logged)
+            entry = store.log_append("stamp.files", sid, logged)
+            store.keep_commitment(entry["seq"], sid, upload, [fid for fid, _ in leaves])
         return {"stored": counts, "conflicts": []}
 
     @app.put("/v1/stamps/{sid}/policy")
@@ -2070,6 +2078,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "stamp": {"id": sid, "title": d["title"], "version": d["version"], "status": d["status"],
                       "listed": bool(d["listed"]), "files": d["files"], "bundle": d["digest"],
                       **({"sent": d["sent"]} if d.get("sent") else {}),
+                      **({"commit": c} if (c := store.registration_commit(sid)) else {}),
                       "policy": digest_json(d["policy"]), "created": d["created"]},
             "owner": owner,
             "owner_signed": store.owner_signed(sid),

@@ -340,7 +340,8 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
     setters = [e for e in mine if e["kind"] in ("stamp.registered", "stamp.policy")]
     st = proof.get("stamp") or {}
     base = {"owner": owner_id, "title": pub.get("title"), "bundle": st.get("bundle"),
-            **({"sent": st["sent"]} if st.get("sent") else {}), "policy": pub.get("policy")}
+            **({"sent": st["sent"]} if st.get("sent") else {}),
+            **({"commit": st["commit"]} if isinstance(st.get("commit"), dict) else {}), "policy": pub.get("policy")}
     # Payloads are read for what they say, never assumed to equal a candidate: a host may add a genuine
     # payload of some other entry, and only its digest decides which entry it belongs to.
     registration = opened(reg[0], [base] + [{**base, "claim": h} for h, (_hd, p) in by_hash.items()
