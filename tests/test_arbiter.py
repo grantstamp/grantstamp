@@ -207,8 +207,9 @@ def test_every_case_that_suspended_a_stamp_keeps_it_held_and_suspended(court):
     court["owner"].appeal(second, "Nor here.")
     court["a2"].arbiter_statement(second, "decide-appeal", status="upheld", reason="It stands.")   # final
     assert store.holding_case(sid, 30)["id"] == first              # the first case's appeal still holds the stamp
-    court["a2"].arbiter_statement(first, "decide-appeal", status="rejected", reason="There was no agreement.")
+    res = court["a2"].arbiter_statement(first, "decide-appeal", status="rejected", reason="There was no agreement.")
     assert store.stamp(sid)["status"] == "suspended"               # the second case still suspends it
+    assert "stays suspended" in res["note"]                        # and the arbiter is told
 
 
 def test_a_late_answer_that_wins_restores_the_stamp_while_the_lapse_holds_it(court):
@@ -290,3 +291,19 @@ def test_the_operator_needs_a_signed_statement_once_any_list_of_arbiters_was_log
     store = create_app(Settings(db_url=s.db_url, public_url=s.public_url, dev=True, require_identity=False),
                        verifier=FakeVerifier()).state.store       # the operator removes them: logged, for all to see
     assert not store.arbiters_required()
+
+
+def test_a_stamp_suspended_before_the_upgrade_is_restored_when_its_owner_wins(court):
+    reg, case, sid, store = lapse(court)
+    store.db.execute("UPDATE stamps SET status_cause = NULL WHERE id = ?", (sid,))   # as 0.5 left it: no cause
+    store = create_app(reg["settings"], verifier=FakeVerifier()).state.store         # the upgraded server starts
+    assert json.loads(store.stamp(sid)["status_cause"]) == {"case": case, "inferred": True}
+    admin.resolve_dispute(store, case, "rejected", "The owner answered late, with proof.")
+    assert store.stamp(sid)["status"] == "active"
+
+
+def test_the_arbiter_hears_when_a_won_case_leaves_the_stamp_suspended(court):
+    reg, case, sid, store = lapse(court)
+    admin.set_stamp_status(store, sid, "suspended")                # the operator suspends it, for another reason
+    res = court["a1"].arbiter_statement(case, "decide", status="rejected", reason="Late answer, with proof.")
+    assert store.stamp(sid)["status"] == "suspended" and "stays suspended" in res["note"]

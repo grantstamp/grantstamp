@@ -213,13 +213,18 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
         store.decide_appeal(dispute_id, status, resolution, signed)
         if status == "upheld" and stamp.get("status") in ("active", "conflict"):
             store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
-        if status == "rejected" and before in ("upheld", "lapsed") and store.suspended_by_a_case(d["stamp_id"]) \
-                and not store.other_suspending_cases(d["stamp_id"], dispute_id):
-            store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
+        note = None
+        if status == "rejected" and before in ("upheld", "lapsed"):
+            if store.suspended_by_a_case(d["stamp_id"]) and not store.other_suspending_cases(d["stamp_id"], dispute_id):
+                store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
+            elif (store.stamp(d["stamp_id"]) or {}).get("status") == "suspended":
+                note = ("The stamp stays suspended: another case, or the registry operator, keeps it so. The operator "
+                        "checks why before restoring it.")
         if stamp:
             store.create_alert(stamp["owner_id"], d["stamp_id"], "appeal_decided",
                                {"case": dispute_id, "status": status, "note": resolution})
-    return store.dispute(dispute_id) or {}
+    out = store.dispute(dispute_id) or {}
+    return {**out, "note": note} if note else out
 
 
 def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]:
@@ -256,7 +261,7 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
     if status == "upheld" and d["status"] not in ("answered", "lapsed") and not without_notice:
         raise SystemExit(f"case {dispute_id} is {d['status']}: issue a notice and wait for the answer or the date "
                          "before upholding it, or add --without-notice")
-    restore = False
+    restore, note = False, None
     if status in ("rejected", "withdrawn") and d["status"] in ("upheld", "lapsed"):
         # This case had suspended the stamp, and now it no longer stands against it: the owner answered late
         # and won, the claimant withdrew, or the case was reopened. While the case still held the stamp nobody
@@ -268,9 +273,10 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
                 and not others:
             restore = True
         elif (store.stamp(d["stamp_id"]) or {}).get("status") == "suspended" and not others:
-            print("note: the stamp stays suspended. Restore it with `grantstamp admin stamp-status "
-                  f"{d['stamp_id']} active` after checking why it is suspended, and that nobody else has "
-                  "registered the content since.")
+            note = (f"The stamp stays suspended. The registry operator restores it with `grantstamp admin stamp-status "
+                    f"{d['stamp_id']} active` after checking why it is suspended, and that nobody else has "
+                    "registered the content since.")
+            print(f"note: {note}")
     reopened = d["status"] in ("upheld", "rejected", "withdrawn")
     stamp = store.stamp(d["stamp_id"]) or {}
     with store.db.transaction():
@@ -284,7 +290,8 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
         if stamp:
             store.create_alert(stamp["owner_id"], d["stamp_id"], "decided",
                                {"case": dispute_id, "status": status, "note": resolution})
-    return store.dispute(dispute_id) or {}
+    out = store.dispute(dispute_id) or {}
+    return {**out, "note": note} if note else out
 
 
 def list_disputes(store: Store, status: str = "open") -> list[dict[str, Any]]:

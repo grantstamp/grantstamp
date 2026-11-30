@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # the token goes to the step that pushes, and to nothing else
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - name: Fetch signed log head
         run: |
           mkdir -p witness/ots
@@ -26,7 +31,7 @@ jobs:
       - name: Timestamp it outside GitHub (OpenTimestamps, anchored to Bitcoin)
         continue-on-error: true
         run: |
-          pip install -q opentimestamps-client
+          pip install -q --require-hashes --only-binary :all: -r .github/anchor-requirements.txt
           f="witness/ots/$(date -u +%F).json"
           [ -f "$f.ots" ] || ots stamp "$f"
           # A new proof is a promise from calendar servers. A few hours later it can be upgraded to a
@@ -34,9 +39,14 @@ jobs:
           for p in witness/ots/*.ots; do ots upgrade "$p" > /dev/null 2>&1 || true; done
           rm -f witness/ots/*.bak
       - name: Commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "grantstamp-witness"
           git config user.email "witness@users.noreply.github.com"
           git add witness
-          git commit -m "witness: log head $(date -u +%F)" || echo "no change"
-          git push
+          if git commit -qm "witness: log head $(date -u +%F)"; then
+            git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "no change"
+          fi

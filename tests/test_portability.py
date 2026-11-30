@@ -180,6 +180,10 @@ def test_a_stamp_moves_as_it_is_now_with_every_upload_once(pair, builds, monkeyp
     assert moved["listed"] and moved["kind"] == "game" and moved["description"] == "A courier game."
     assert moved["policy"] == a["store"].stamp(sid)["policy"] and moved["files"] == 3
     assert b["store"].moved_here("a.example/log", sid) == moved["id"]   # kept by the log, whatever its address
+    later = [json.loads(r["payload"])["origin"] for r in b["store"].db.query(
+        "SELECT o.payload FROM log l JOIN log_openings o ON o.seq = l.seq WHERE l.kind = 'stamp.files' AND l.subject = ?",
+        (moved["id"],))]
+    assert len(later) == 2 and all(o["witnessed"] for o in later)    # each upload keeps its own time
     rep = at_b.audit([moved["id"]], witness=None, check_dns=False)
     assert rep["ok"] and rep["stamps"][0]["owner_signed"] and not rep["stamps"][0]["problems"]
     with pytest.raises(RegistryError) as e:                        # once, ever
@@ -257,6 +261,7 @@ def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_up
     case = at(a).dispute(second, "Someone", "someone@example.org", "This build is mine.")["id"]
     got = at_a.move_ticket(oid_a, b["url"], [sid, second])           # anyone can open a case: that alone blocks nothing
     assert sorted(ticket_stamps(a, got["ticket"])) == sorted([sid, second]) and not got["refused"]
+    assert ticket_stamps(a, got["ticket"])[second]["open_cases"] == [case]   # but the destination is told of it
     admin.issue_notice(a["store"], case, 14, "legal@starfall.example")
     got = at_a.move_ticket(oid_a, b["url"], [sid, second])           # once an arbiter acts on it, the stamp stays
     assert list(ticket_stamps(a, got["ticket"])) == [sid] and "under way" in got["refused"][second]
@@ -271,9 +276,10 @@ def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_up
 
 def recover(reg, oid, new, *, wait=False):
     """Replace an owner's key, as an operator who checked who asks would. With wait, the recovery is approved
-    and waits to take effect."""
+    and waits to take effect. The request goes straight to the store: asking through the API is rate-limited
+    for anyone, and is tested elsewhere."""
     c = at(reg, new)
-    rid = c.recovery_request(oid)["recovery"]["id"]
+    rid = reg["store"].create_recovery(oid, thumbprint(new), public_jwk(new))["id"]
     admin.approve_recovery(reg["store"], rid, "video call, showed the studio's registration", days=1 if wait else 0)
     if not wait:
         reg["app"].state.sweep()
@@ -294,6 +300,13 @@ def test_stamps_signed_before_a_key_recovery_move_only_where_the_old_key_was_kno
     with pytest.raises(RegistryError) as e:
         at_a.move_ticket(oid_a, b["url"], [sid])
     assert e.value.status == 409 and "recovery" in str(e.value.detail)
+    at_a.recovery_cancel(rid)                                       # the current key cancels it: it may be a thief
+    with pytest.raises(RegistryError) as e:
+        at_a.move_ticket(oid_a, b["url"], [sid])
+    assert e.value.status == 409 and "cancelled" in str(e.value.detail)
+    a["store"].db.execute("UPDATE recoveries SET cancelled = cancelled - 8 * 86400 WHERE id = ?", (rid,))
+    assert at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]       # a week later the stamps may move again
+    _, rid = recover(a, oid_a, new, wait=True)
     a["store"].db.execute("UPDATE recoveries SET effective = 1 WHERE id = ?", (rid,))
     a["app"].state.sweep()
     replacing = at(a, new)
@@ -389,6 +402,32 @@ def test_a_moved_stamp_that_meets_a_conflict_goes_to_a_case(pair, builds):
     assert e.value.detail["cases"] == detail["cases"]
 
 
+def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, monkeypatch):
+    import os
+    import grantstamp.client as client_mod
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 1)
+    folder = pair["tmp"] / "game"
+    folder.mkdir()
+    shutil.copy(builds["release"], folder / "a_starfall")
+    (folder / "z_levels.dat").write_bytes(os.urandom(48_000))     # added in the second upload
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = register_and_keep(at_a, folder, bundles, title="Starfall Courier", policy={"preset": "standard"})
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    assert len(item["uploads"]) == 2
+    early, _ = owner_at(b, generate_key(), "Early Bird")            # someone registered only the second file at B
+    early.register(fingerprint(folder / "z_levels.dat"), title="Levels", policy={"preset": "standard"})
+    at_b, _ = owner_at(b, key)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    reason = b["store"].dispute(e.value.detail["cases"][0])["reason"]
+    second_seq = item["uploads"][1]["entry"]["seq"]
+    assert f"in entry {second_seq} of" in reason and "no later than" in reason
+
+
 def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):
     lone = _registry(tmp_path, "lone")                              # a peer whose log no witness cosigns
     dest = _registry(tmp_path, "dest", peers=json.dumps([peer_entry(lone)]))
@@ -468,5 +507,7 @@ def test_the_cli_keeps_each_upload_and_asks_the_destination_first(pair, builds, 
     capsys.readouterr()
     cli.main(["--registry", a["url"], "owner", "move", "--to", b["url"]])
     assert f"{sid} moved" in capsys.readouterr().out and "owner.move" in kinds()
+    cli.main(["--registry", a["url"], "owner", "move", "--to", b["url"]])   # again: nothing moves twice
+    assert f"{sid} moved already" in capsys.readouterr().out
     moved = [s for s in b["store"].db.query("SELECT id, origin FROM stamps") if s["origin"]]
     assert len(moved) == 1 and json.loads(moved[0]["origin"])["stamp"] == sid

@@ -18,7 +18,7 @@ from grantstamp import brand
 from grantstamp.crypto import generate_key, jwk_to_public_key, jws_sign, private_key_from_pem, private_key_to_pem, public_jwk, thumbprint
 from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
-from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, new_id, now, sha256_hex, u64_to_i64
+from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
 from grantstamp.fingerprint.background import is_background
 from .db import Database
 
@@ -395,6 +395,20 @@ class Store:
             row["jwk"] = json.loads(row["jwk"])
         return row
 
+    def recovery_holds_moves(self, oid: str, days: int) -> str | None:
+        """Why the owner's stamps cannot move now, because of a key recovery: one that was proven and waits to
+        take effect, or one that was proven and then cancelled in the last ``days`` days. A cancelled one counts
+        because the key that cancels may be the stolen one."""
+        t = now()
+        if self.db.one("SELECT 1 AS x FROM recoveries WHERE owner_id = ? AND status = 'approved'", (oid,)):
+            return "a proven recovery of this owner's key waits to take effect"
+        row = self.db.one("SELECT MAX(cancelled) AS c FROM recoveries WHERE owner_id = ? AND status = 'cancelled' "
+                          "AND approved IS NOT NULL AND cancelled > ?", (oid, t - days * 86400))
+        if row and row["c"]:
+            return (f"a proven recovery of this owner's key was cancelled. Stamps can move again from "
+                    f"{iso(row['c'] + days * 86400)}, so that the registry operator can look first")
+        return None
+
     def open_recoveries(self, oid: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT id, owner_id, kid, status, method, created, effective FROM recoveries WHERE status IN ('pending', 'approved')"
         return self.db.query(sql + (" AND owner_id = ?" if oid else "") + " ORDER BY created", (oid,) if oid else ())
@@ -412,7 +426,8 @@ class Store:
 
     def cancel_recovery(self, rid: str, by: str) -> None:
         rec = self.recovery(rid) or {}
-        self.db.execute("UPDATE recoveries SET status = 'cancelled', note = ? WHERE id = ?", (by, rid))
+        self.db.execute("UPDATE recoveries SET status = 'cancelled', note = ?, cancelled = ? WHERE id = ?",
+                        (by, now(), rid))
         self.log_append("owner.recovery_cancelled", rec["owner_id"], {"recovery": rid, "by": by})
 
     def apply_due_recoveries(self) -> list[str]:
@@ -714,6 +729,19 @@ class Store:
                         "status_cause = ? WHERE id = ?",
                         (status, conflict_with, now(), json.dumps(cause, sort_keys=True) if cause else None, sid))
         self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
+
+    def infer_status_causes(self) -> int:
+        """Stamps suspended before 0.6.0 kept no cause. Where a case still keeps such a stamp suspended (upheld
+        or lapsed, or under appeal from either), name that case, marked as inferred, so that the case can
+        restore the stamp if its owner wins. Returns how many were marked."""
+        n = 0
+        for row in self.db.query("SELECT id FROM stamps WHERE status = 'suspended' AND status_cause IS NULL"):
+            cases = self.other_suspending_cases(row["id"], "")
+            if cases:
+                self.db.execute("UPDATE stamps SET status_cause = ? WHERE id = ?",
+                                (json.dumps({"case": sorted(cases)[-1], "inferred": True}, sort_keys=True), row["id"]))
+                n += 1
+        return n
 
     def suspended_by_a_case(self, sid: str) -> bool:
         """The stamp is suspended because of a case, not by the operator, a purge or its owner."""

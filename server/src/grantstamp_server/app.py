@@ -153,6 +153,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
+    store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
         last = store.db.one("SELECT l.digest, o.seq AS opened FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
@@ -442,6 +443,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         checked = [f for i, f in enumerate(files) if i not in (ignore or set())]
         if not checked:
             return []
+        position = [i for i in range(len(files)) if i not in (ignore or set())]   # back to the caller's own list
         try:
             found = match(store, {"files": checked}, common_owners=s.common_owners, statuses=("active", "suspended"))
         except QueryError:
@@ -491,6 +493,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
                 "page": f"{s.public_url}/s/{d['id']}", "matched_files": paths(r),
+                "matched_idx": [position[i] for i in r["evidence"].get("query_idx", []) if i < len(position)],
                 "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                           "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 "conflict": why,
@@ -1163,11 +1166,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "stamps must list between 1 and 500 stamp ids")
         if p.kid not in {k["kid"] for k in store.keys_for(oid)}:
             raise HTTPException(403, "the key that signed this request is not current for this owner")
-        # a recovery that was proven and waits to take effect: the key that asks may be the one being replaced.
-        # A recovery merely requested proves nothing and anyone can file one, so it does not block.
-        if any(r["status"] == "approved" for r in store.open_recoveries(oid)):
-            raise HTTPException(409, "a key recovery for this owner is about to take effect: no stamp can move "
-                                     "until it has")
+        # A recovery that was proven: the key that asks may be the one being replaced, or the one that cancelled
+        # it. A recovery merely requested proves nothing and anyone can file one, so it does not block.
+        held = store.recovery_holds_moves(oid, s.recovery_days)
+        if held:
+            raise HTTPException(409, f"no stamp can move now: {held}")
         refused: dict[str, str] = {}
         movable: dict[str, dict[str, Any]] = {}
         for sid in sids:
@@ -1184,8 +1187,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             elif not any("sent" in jws_decode_unverified(c["jws"])[1] for c in regs):
                 refused[sid] = "it was registered before 0.6, so its upload cannot be shown to match"
             else:   # what the stamp says now: the destination must apply this, not what the registration said
+                opened = [c["id"] for c in store.db.query("SELECT id FROM disputes WHERE stamp_id = ? AND status = 'open' "
+                                                          "ORDER BY created", (sid,))]
                 movable[sid] = {"policy": digest_json(d["policy"]), "listed": bool(d["listed"]),
-                                "exclusive": bool(d["exclusive"])}
+                                "exclusive": bool(d["exclusive"]),
+                                **({"open_cases": opened[:20]} if opened else {})}   # shown where it goes
         if not movable:
             raise HTTPException(409, detail={"error": "none of these stamps can move", "refused": refused})
         t = now()
@@ -1228,7 +1234,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         iat, exp = ticket.get("iat"), ticket.get("exp")
         if not isinstance(iat, int) or not isinstance(exp, int) or exp <= now() or iat > now() + 300 \
                 or exp - iat > portable.MOVE_SECONDS + 300:
-            raise HTTPException(403, "the move ticket has expired or is not valid: ask the stamp's registry for a new one")
+            raise HTTPException(403, "the move ticket has expired or is not valid: ask the stamp's registry for a new "
+                                     "one. `grantstamp owner move` asks again when it runs, and skips stamps that "
+                                     "moved already")
         earlier = store.moved_here(peer.origin, origin_sid)
         if earlier:
             raise HTTPException(409, f"this stamp was moved here before, as {earlier}. A stamp can move here once.")
@@ -1277,7 +1285,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                   "hash": first["entry"]["hash"], "size": first["size"], "root": first["root"],
                   "witnessed": first["witnessed"],   # when the first entry, the registration, was witnessed
                   "anchored": anchored.get("size") == first["size"] and bool(anchored.get("ots"))}
+        named = now_stamp.get("open_cases") if isinstance(now_stamp.get("open_cases"), list) else []
+        if any(ID_RE.match(str(c)) for c in named):   # cases nobody had reviewed yet at the origin: shown here too
+            origin["open_cases"] = [str(c) for c in named if ID_RE.match(str(c))][:20]
         conflicting = [x for x in found if x["conflict"]]
+        upload_of = [n for n, b in enumerate(got["bundles"]) for _f in b["files"]]   # which upload holds each file
         if conflicting:
             o = store.owner(oid) or {}
             cases, alerts = [], []
@@ -1288,11 +1300,21 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if open_case:
                     cases.append(open_case["id"])
                     continue
-                reason = (f"Stamp {origin_sid} moved from {peer.url} conflicts with this stamp. This registry "
-                          f"checked that it is entry {origin['seq']} of that registry's log, in a checkpoint signed by "
-                          "that registry"
-                          + (f" and cosigned by that registry's own witnesses by {iso(origin['witnessed'])}"
-                             if origin["witnessed"] else ", which no witness had cosigned") + ". "
+                held = [got["uploads"][k] for k in
+                        sorted({upload_of[i] for i in x.get("matched_idx", []) if 0 <= i < len(upload_of)}) or [0]]
+                seqs, times = [u["entry"]["seq"] for u in held], [u["witnessed"] for u in held]
+                one = len(held) == 1
+                if None in times:
+                    vouched = ", which no witness had cosigned" if one else ", not all of them cosigned by a witness"
+                elif min(times) == max(times):
+                    vouched = f" and cosigned by that registry's own witnesses no later than {iso(max(times))}"
+                else:
+                    vouched = (f" and cosigned by that registry's own witnesses: the first no later than "
+                               f"{iso(min(times))}, the last no later than {iso(max(times))}")
+                reason = (f"Stamp {origin_sid} moved from {peer.url} conflicts with this stamp. This registry checked "
+                          f"that the matching files are in {'entry' if one else 'entries'} "
+                          f"{', '.join(str(q) for q in seqs)} of that registry's log, in "
+                          f"{'a checkpoint' if one else 'checkpoints'} signed by that registry{vouched}. "
                           + ("An OpenTimestamps proof came with it, which this registry did not check. "
                              if origin["anchored"] else "") + "A person decides which stamp stands.")
                 d = store.create_dispute(x["stamp"], str(o.get("name") or oid)[:200],
@@ -1329,7 +1351,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.add_claim(sid, "files", u["kid"], u["claim"])
                 store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
                                                       "claim": u["opening"]["claim"],
-                                                      "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"]}})
+                                                      "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"],
+                                                                 "witnessed": u["witnessed"]}})
             for c in got["later"]:
                 store.add_claim(sid, c["act"], c["kid"], c["claim"])
         for x in found:
@@ -2318,15 +2341,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     res = admin_ops.issue_notice(store, dsp, days, str(st.get("sent_to", "")), signed=signed)
                     extra = {"public_contact": res["owner_contacts"]["public_contact"], "email": res["email"]}
                 elif st["act"] == "decide":
-                    admin_ops.resolve_dispute(store, dsp, str(st.get("status")), str(st.get("reason", "")),
-                                              without_notice=st.get("without_notice") is True, signed=signed,
-                                              appeal_days=s.appeal_days)
+                    res = admin_ops.resolve_dispute(store, dsp, str(st.get("status")), str(st.get("reason", "")),
+                                                    without_notice=st.get("without_notice") is True, signed=signed,
+                                                    appeal_days=s.appeal_days)
+                    extra = {"note": res["note"]} if res.get("note") else {}
                 elif st["act"] == "appeal":
                     admin_ops.record_appeal(store, dsp, "claimant", str(st.get("statement", "")), evidence,
                                             appeal_days=s.appeal_days, signed=signed)
                 else:
-                    admin_ops.decide_appeal(store, dsp, str(st.get("status")), str(st.get("reason", "")),
-                                            signed=signed, arbiters=len(arbiters))
+                    res = admin_ops.decide_appeal(store, dsp, str(st.get("status")), str(st.get("reason", "")),
+                                                  signed=signed, arbiters=len(arbiters))
+                    extra = {"note": res["note"]} if res.get("note") else {}
         except SystemExit as exc:
             raise HTTPException(409, str(exc)) from exc
         except HTTPException:

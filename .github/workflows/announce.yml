@@ -9,15 +9,21 @@ on:
       text:
         description: "Text to post"
         required: true
+permissions:
+  contents: read
 jobs:
   post:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
-      - run: pip install httpx
+          python-version: "3.13"
+      - name: Install the tools, pinned by hash
+        run: |
+          pip install -q --require-hashes --only-binary :all: -r .github/tools-requirements.txt
       - run: python scripts/announce.py
         env:
           TEXT: "${{ github.event.inputs.text || format('Grantstamp {0} is out - {1}', github.event.release.tag_name, github.event.release.html_url) }}"

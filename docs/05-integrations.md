@@ -245,4 +245,4 @@ The rules are in [Who can stamp, and conflicts](accountability.md) and the [case
 
 1. Merge the release branch into `main`. Render redeploys the registry.
 2. Wait until `GET https://registry.grantstamp.io/v1/status` reports the new version, and check the stamp page and a check.
-3. Then tag it: `git tag v0.3.1 && git push origin v0.3.1`. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it.
+3. Then tag it: `git tag v0.3.1 && git push origin v0.3.1`. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it. It builds both packages with the tools pinned in `.github/build-requirements.txt`, in a job that holds no credential, then publishes them from another job.

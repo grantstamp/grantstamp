@@ -567,13 +567,24 @@ def cmd_owner_move(args):
     for sid, why in (got.get("refused") or {}).items():
         print(f"{sid} cannot move: {why}")
     ticket = got["ticket"]
-    allowed = set(jws_decode_unverified(ticket)[1].get("stamps") or {})
-    for s in [s for s in movable if s["stamp"] in allowed]:
+    payload = jws_decode_unverified(ticket)[1]
+    allowed = set(payload.get("stamps") or {})
+    todo = [s for s in movable if s["stamp"] in allowed]
+    for n, s in enumerate(todo):
+        if time.time() > int(payload.get("exp", 0)) - 300:   # a ticket lasts an hour: ask again for the rest
+            ticket = origin.move_ticket(oid, args.to, [x["stamp"] for x in todo[n:]])["ticket"]
+            payload = jws_decode_unverified(ticket)[1]
+            if s["stamp"] not in (payload.get("stamps") or {}):
+                print(f"{s['stamp']} cannot move now: ask again later")
+                continue
         try:
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
         except RegistryError as exc:
             d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
+            if exc.status == 409 and "moved here before" in str(d.get("error")):
+                print(f"{s['stamp']} moved already: {d.get('error')}")
+                continue
             print(f"{s['stamp']} NOT moved: {d.get('error')}" + (f" Cases: {', '.join(d['cases'])}" if d.get("cases") else ""))
 
 

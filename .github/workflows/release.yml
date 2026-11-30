@@ -3,21 +3,42 @@ on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
-  id-token: write      # PyPI trusted publishing and MCP registry OIDC login
-  packages: write      # GitHub Container Registry
+  contents: read     # each job asks for what it needs, and no more
 jobs:
-  pypi:
+  # Two packages: grantstamp (client, Apache-2.0) and grantstamp-server (AGPL-3.0-only). They are built
+  # with tools pinned by hash, in a job that holds no credential, and published from another job.
+  build:
     runs-on: ubuntu-latest
-    environment: pypi
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
-      # Two packages: grantstamp (client, Apache-2.0) and grantstamp-server (AGPL-3.0-only).
+          python-version: "3.13"
+      - name: Build both packages
+        run: |
+          pip install -q --require-hashes --only-binary :all: -r .github/build-requirements.txt
+          python -m build --no-isolation
+          python -m build --no-isolation server --outdir dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: write    # the GitHub release
+      id-token: write    # PyPI trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
       # Add this workflow as a trusted publisher on PyPI for both project names.
-      - run: pip install build && python -m build && python -m build server --outdir dist
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true   # a re-run after a partial upload continues instead of failing
@@ -27,6 +48,9 @@ jobs:
           generate_release_notes: true
   docker:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write    # GitHub Container Registry
     steps:
       - uses: actions/checkout@v6
       - uses: docker/login-action@v3
@@ -43,13 +67,22 @@ jobs:
   mcp-registry:
     needs: pypi
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write    # MCP registry OIDC login
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Wait for PyPI to serve the new version
         run: sleep 60
-      - name: Install mcp-publisher
+      - name: Install mcp-publisher, pinned by hash
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          # v1.8.21, checked against the hash in that release's registry_1.8.21_checksums.txt
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz"
+          echo "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
       - name: Set version in server.json
         run: |
           V="${GITHUB_REF_NAME#v}"
