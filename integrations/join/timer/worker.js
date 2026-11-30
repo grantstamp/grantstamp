@@ -25,7 +25,7 @@ export function due(targets, minuteOfDay) {
   return out;
 }
 
-export async function start({ repo, workflow, secret }, env, send = fetch) {
+export async function start({ repo, workflow, secret }, env, send = (...a) => fetch(...a)) {   // fetch called plainly, as Workers expects
   const token = env[secret];
   if (typeof token !== "string" || !token) throw new Error(`${repo} ${workflow}: the timer has no secret named ${secret}`);
   const r = await send(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
