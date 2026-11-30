@@ -23,6 +23,7 @@
     if (note) { var s = document.createElement("small"); s.textContent = note; el.appendChild(s); }
   }
   function ago(seconds) {
+    if (seconds < 60) return "just now";
     if (seconds < 90) return "a minute ago";
     if (seconds < 5400) return Math.round(seconds / 60) + " minutes ago";
     if (seconds < 129600) return Math.round(seconds / 3600) + " hours ago";
@@ -50,8 +51,10 @@
       row("api", ms > 5000 ? "warn" : "up", ms > 5000 ? "Slow" : "Operational", "Answered in " + ms.toLocaleString("en-GB") + " ms from your browser");
       return G.getJSON(G.api + "/v1/status", 30000);
     }).then(function (s) {
+      // the registry's last look at its database: it looks while the database is awake for other work
+      var looked = s.database.checked ? ", " + ago(s.now - s.database.checked) : "";
       row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",
-          s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database");
+          (s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database") + looked);
       if (s.log) row("log", "up", "Operational", "Head is entry " + s.log.seq + ", " + s.log.hash.slice(0, 16) + "..., added " + ago(s.now - s.log.ts));
       else row("log", "up", "Empty", "No entries yet");
       text("v-registry", s.version + (s.commit ? ", build " + s.commit.slice(0, 7) : ""));
@@ -86,7 +89,7 @@
       var lines = t.trim().split("\n").filter(Boolean);
       var last = JSON.parse(lines[lines.length - 1]);
       var age = Date.now() / 1000 - last.at;
-      var detail = lines.length + (lines.length === 1 ? " head" : " heads") + " saved; the newest is from " + G.day(last.at) + " and covers entry " + last.seq;
+      var detail = lines.length + (lines.length === 1 ? " head" : " heads") + " saved. The newest is from " + G.day(last.at) + " and covers entry " + last.seq;
       if (s && s.log && last.seq > s.log.seq) row("witness", "down", "Mismatch", "The witness is ahead of the log: entries were removed");
       else row("witness", age > 129600 ? "warn" : "up", age > 129600 ? "Stale" : "Operational", detail);
     }).catch(function () { row("witness", "warn", "Unknown", "Could not read the witness file from GitHub"); });

@@ -247,7 +247,7 @@ def test_head_is_answered_wherever_get_is(registry, owner, builds):
 
 def test_a_health_check_does_not_wake_the_database(registry, monkeypatch):
     """A free database is counted by the hour it is awake: the host's health checks and uptime monitors must not
-    wake it. Any other request still runs the sweep, so lapses and alerts go out with the next real request."""
+    wake it. API and log requests still run the sweep, so lapses and alerts go out with the next real request."""
     store = registry["app"].state.store
     calls = []
     monkeypatch.setattr(store, "lapse_overdue_notices", lambda: calls.append("sweep") or [])
@@ -257,3 +257,87 @@ def test_a_health_check_does_not_wake_the_database(registry, monkeypatch):
         r = registry["http"].get("/healthz")
         assert r.status_code == 200 and r.json()["ok"]
     assert calls == []
+
+
+def test_pages_files_status_and_stats_do_not_wake_a_sleeping_database(registry, monkeypatch):
+    """Every page of the website asks for the status, and crawlers read the registry's copy of the site. None of
+    that may wake a sleeping database. Only API and log requests run the sweep."""
+    store, http = registry["app"].state.store, registry["http"]
+    assert http.get("/v1/status").status_code == http.get("/v1/stats").status_code == 200   # taken while awake
+    monkeypatch.setattr(store.db, "idle_seconds", lambda: 600.0)                            # then it sleeps
+    calls = []
+    monkeypatch.setattr(store, "lapse_overdue_notices", lambda: calls.append("sweep") or [])
+    monkeypatch.setattr(store.db, "query", lambda *a, **k: calls.append("query") or [])
+    for path, code in (("/healthz", 200), ("/", 200), ("/check", 200), ("/spec", 200), ("/assets/style.css", 200),
+                       ("/docs/latest/", 200), ("/robots.txt", 200), ("/no-such-page", 404), ("/v1/status", 200),
+                       ("/v1/stats", 200), ("/v1/docs", 200)):
+        assert http.get(path).status_code == code, path
+        assert http.head(path).status_code == code, path
+    assert calls == []
+
+
+def test_the_sweep_runs_only_for_the_api_and_the_log(registry, monkeypatch):
+    app, http = registry["app"], registry["http"]
+    swept = []
+    for path in ("/v1/log/head", "/log/checkpoint", "/v1/status", "/v1/stats", "/", "/robots.txt", "/healthz"):
+        monkeypatch.setattr(app.state.store, "lapse_overdue_notices", lambda p=path: swept.append(p) or [])
+        app.state.cache.pop("sweep", None)       # the sweep runs at most once a minute
+        http.get(path)
+    assert swept == ["/v1/log/head", "/log/checkpoint"]
+
+
+def test_status_and_stats_keep_a_snapshot_while_the_database_sleeps(registry, monkeypatch):
+    """While the database sleeps, status and stats answer from the newest snapshot under 45 minutes old, and only
+    an older one wakes it. While it is awake, they are as fresh as before: 10 and 30 seconds."""
+    app, http = registry["app"], registry["http"]
+    store, cache = app.state.store, app.state.cache
+    status, stats = http.get("/v1/status").json(), http.get("/v1/stats").json()
+    assert status["database"]["ok"] and status["database"]["checked"] and stats["counted"]
+    asleep = {"now": True}
+    monkeypatch.setattr(store.db, "idle_seconds", lambda: 600.0 if asleep["now"] else 1.0)
+    reads = []
+    real_query = store.db.query
+    monkeypatch.setattr(store.db, "query", lambda *a, **k: reads.append(a[0]) or real_query(*a, **k))
+
+    def age(seconds, *names):
+        for name in names:
+            made, value = cache[name]
+            cache[name] = (made - seconds, value)
+
+    # asleep, with snapshots 10 minutes old: the same answers, and the database is not touched
+    age(600, "status", "stats")
+    assert http.get("/v1/status").json()["database"] == status["database"]
+    assert http.get("/v1/stats").json() == stats
+    assert reads == []
+    # asleep, with snapshots 46 minutes old: now the database is woken, once for each
+    age(2160, "status", "stats")
+    assert http.get("/v1/status").json()["database"]["checked"] >= status["database"]["checked"]
+    assert http.get("/v1/stats").json()["counted"] >= stats["counted"]
+    assert reads and http.get("/v1/status").status_code == 200
+    # awake: an answer 5 seconds old is kept, one 11 seconds old is made again, as before
+    asleep["now"] = False
+    reads.clear()
+    age(5, "status")
+    http.get("/v1/status")
+    assert reads == []
+    age(6, "status")
+    http.get("/v1/status")
+    assert reads
+    # the sweep takes its own snapshot while the database is awake. A sleeping database is answered from the
+    # newer of the two, here the sweep's.
+    cache.pop("sweep", None)
+    http.get("/v1/log/head")
+    assert {"status:swept", "stats:swept"} <= set(cache)
+    made, value = cache["status"]
+    cache["status"] = (made - 2000, {**value, "database": {**value["database"], "checked": 1}})
+    made, value = cache["stats"]
+    cache["stats"] = (made - 2000, {**value, "counted": 1})
+    asleep["now"] = True
+    reads.clear()
+    assert http.get("/v1/status").json()["database"]["checked"] == cache["status:swept"][1]["database"]["checked"] > 1
+    assert http.get("/v1/stats").json()["counted"] == cache["stats:swept"][1]["counted"] > 1
+    assert reads == []
+    # once both are older than 45 minutes, the database is woken
+    age(2800, "status", "stats", "status:swept", "stats:swept")
+    http.get("/v1/status")
+    assert reads

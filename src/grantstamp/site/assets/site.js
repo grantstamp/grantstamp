@@ -80,7 +80,7 @@
       fetch(WITNESS).then(function (r) { return r.text(); }).then(function (t) {
         var lines = t.trim().split("\n").filter(Boolean);
         var last = JSON.parse(lines[lines.length - 1]);
-        set("witness", day(last.at), lines.length + " heads saved; the newest covers entry " + last.seq);
+        set("witness", day(last.at), lines.length + (lines.length === 1 ? " head" : " heads") + " saved. The newest covers entry " + last.seq);
       }).catch(function () { set("witness", "-"); });
     }
     var line = document.querySelector("[data-build]");

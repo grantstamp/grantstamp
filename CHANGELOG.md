@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.2 (unreleased)
+
+The website and crawlers no longer wake the database. No protocol changes.
+
+- **Status and stats come from a snapshot while the database sleeps.** Every page of the website asks the registry for its status, for the build line at the bottom. Each of those requests woke the database for at least 5 minutes, so a few hundred page views a day could use Neon's free allowance on their own. While the database is awake, status and stats are cached for a few seconds, as before. While it sleeps, they come from the last snapshot, up to 45 minutes old. The sweep takes one while the database is awake for other work.
+- **Only API and log requests run the sweep.** The registry's own copy of the website, its files, robots.txt and health checks never touch the database.
+- **The answers say how old they are.** `GET /v1/status` gains `database.checked`, and `GET /v1/stats` gains `counted`. The status page shows when the database last answered.
+- The project's witnesses and mirrors now run every 30 minutes, on one timer, so the database wakes once for all of them.
+
 ## 0.6.1 (2026-11-30)
 
 The registry lets its database sleep, and one erratum. No protocol or API changes.

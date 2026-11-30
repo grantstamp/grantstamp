@@ -310,14 +310,19 @@ spec/               grantstamp-protocol-v0.2.md
 <td>transparency log</td>
 </tr>
 <tr>
-<td><code>GET /v1/pow</code>, <code>GET /v1/stats</code>, <code>GET /healthz</code></td>
+<td><code>GET /v1/pow</code>, <code>GET /healthz</code></td>
 <td>none</td>
 <td>utilities</td>
 </tr>
 <tr>
+<td><code>GET /v1/stats</code></td>
+<td>none</td>
+<td>counts of owners, stamps, files and checks. <code>counted</code> says when they were taken.</td>
+</tr>
+<tr>
 <td><code>GET /v1/status</code></td>
 <td>none</td>
-<td>version, build commit, database health and size, log head (cached for 10 seconds)</td>
+<td>version, build commit, database health and size, log head. <code>database.checked</code> says when the database answered.</td>
 </tr>
 <tr>
 <td><code>GET /v1/whoami</code></td>

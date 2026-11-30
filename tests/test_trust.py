@@ -386,7 +386,9 @@ def test_status_and_health(registry):
     assert h["ok"] and h["version"] and "started" in h
     st = http.get("/v1/status").json()
     assert st["ok"] and st["database"] == {"ok": True, "ms": st["database"]["ms"], "engine": "sqlite", "bytes": None,
-                                           "features": 0, "features_limit": 4_000_000}
+                                           "features": 0, "features_limit": 4_000_000,
+                                           "checked": st["database"]["checked"]}
+    assert st["now"] - 5 <= st["database"]["checked"] <= st["now"]   # when the registry last asked its database
     assert st["protocol"] and st["log"] is None
     assert http.get("/v1/docs").status_code == 200  # API reference moved here; /docs is the site's documentation
 

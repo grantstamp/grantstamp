@@ -336,6 +336,11 @@ class Database:
             pass
         self._connect()
 
+    def idle_seconds(self) -> float:
+        """How long since this process last used the database. A hosted Postgres sleeps after a few idle
+        minutes, and a free plan counts the hours it is awake. A database file never sleeps: 0."""
+        return time.monotonic() - self._last_used if self.dialect == "postgres" else 0.0
+
     def _ensure_connection(self) -> None:
         """Called with the lock held, outside any transaction."""
         if self.dialect != "postgres":
