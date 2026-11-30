@@ -196,3 +196,38 @@ def test_following_a_source_checks_heights_and_starts_a_page_below_the_tip():
         check_beacon({**nxt, "tip": first["tip"]})
     with pytest.raises(HeaderError, match="does not follow"):
         check_beacon({**nxt, "headers": nxt["headers"][::-1], "tip": more[2426].id})
+
+
+def test_a_source_that_trickles_or_floods_is_cut_off():
+    import time as clock
+    import httpx
+    from grantstamp.bitcoin import Esplora
+
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self):
+            for b in b"977769":
+                clock.sleep(0.05)
+                yield bytes([b])
+    slow = Esplora("https://x.test/api", httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, stream=Slow()))), seconds=0.1)
+    with pytest.raises(HeaderError, match="took more than"):
+        slow.tip_height()
+    big = Esplora("https://x.test/api", httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, content=b"1" * 2000))), limit=1000)
+    with pytest.raises(HeaderError, match="more than 1000 bytes"):
+        big.tip_height()
+    many = Esplora("https://x.test/api", httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json=[BLOCK_977769] * 51))))
+    with pytest.raises(HeaderError, match="list of blocks"):
+        many.page(977769)
+
+
+def test_the_tip_is_kept_up_to_date_as_headers_arrive():
+    pin = mine(None, 4_000_000)
+    chain = Chain(pin, 3200, EASY)
+    base = grow(chain, pin, 2)
+    a = grow(chain, base[-1], 2, tag=1)
+    twin = chain.copy()
+    b = grow(chain, base[-1], 3, tag=2)
+    assert chain.tip == b[-1] and twin.tip == a[-1]                    # a copy keeps its own tip
+    assert chain.tip == max((k.header for k in chain._known.values()), key=lambda h: chain._known[h.hash].chain_work)

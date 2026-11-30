@@ -456,6 +456,30 @@ class Database:
                     finally:
                         self._ended()   # a commit that fails still kept the database awake
 
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """Work that may fail without failing the transaction around it. On Postgres an error aborts the whole
+        transaction, so inside one this work runs under a savepoint, and a failure rolls back only this work.
+        Outside a transaction it is a transaction of its own."""
+        with self.lock:
+            if self._in_tx == 0:
+                with self.transaction():
+                    yield
+                return
+            name = f"sp{self._in_tx}"
+            self._raw_execute(f"SAVEPOINT {name}", ())
+            try:
+                yield
+            except BaseException:
+                try:
+                    self._raw_execute(f"ROLLBACK TO SAVEPOINT {name}", ())
+                    self._raw_execute(f"RELEASE SAVEPOINT {name}", ())
+                except Exception:  # noqa: BLE001  (the connection is gone: the transaction around fails by itself)
+                    pass
+                raise
+            else:
+                self._raw_execute(f"RELEASE SAVEPOINT {name}", ())
+
     def _ended(self) -> None:
         """A use of the database ended: a long one keeps it awake longer than its start says."""
         if self.on_use is not None:

@@ -3,6 +3,8 @@
 """Beacons: the registry follows Bitcoin through sources it does not trust, and logs the newest block it knows
 right before each upload and once an hour, with every header since the beacon before."""
 
+import os
+import threading
 import time
 
 import httpx
@@ -23,7 +25,7 @@ try:
 except ImportError:  # pragma: no cover
     appmod = None
 
-PIN = mine(None, 1_000_000)
+PIN = mine(None, int(time.time()) - 7200)   # recent: a beacon never names a block hours old
 
 
 class Source:
@@ -251,3 +253,112 @@ def test_the_chain_lock_is_never_held_while_the_database_is_used(world, monkeypa
     fresh.log()
     fresh.before_upload()
     assert held and not any(held)
+
+
+class Undo(Exception):
+    pass
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "postgres"])
+def test_a_beacon_that_fails_rolls_back_only_itself(engine, tmp_path, monkeypatch):
+    """On Postgres a failed statement aborts the whole transaction. The beacon runs under a savepoint, so the
+    upload's own entry is still written."""
+    if appmod is None:
+        pytest.skip("grantstamp-server not installed")
+    url = f"sqlite:///{tmp_path}/s.db" if engine == "sqlite" else os.environ.get("GRANTSTAMP_TEST_PG")
+    if not url:
+        pytest.skip("set GRANTSTAMP_TEST_PG to run this on Postgres")
+    from grantstamp_server.db import Database
+    from grantstamp_server.store import Store
+    store = Store(Database(url))
+    bc = Beacons(store, ["http://a"], pin=(800, PIN.raw.hex()), params=EASY)
+    monkeypatch.setattr(bc, "log", lambda **_: store.db.execute("INSERT INTO no_such_table (x) VALUES (1)"))
+    store.before_upload = bc.before_upload
+    with pytest.raises(Undo):                                     # leave the shared database as it was
+        with store.db.transaction():
+            entry = store.log_append("stamp.files", "stm_beacon_test", {"files": "x"})
+            assert store.db.one("SELECT kind FROM log WHERE seq = ?", (entry["seq"],))["kind"] == "stamp.files"
+            raise Undo
+
+
+def test_a_source_that_breaks_in_any_way_does_not_stop_the_others(world):
+    bc, sources = world["beacons"], world["sources"]
+
+    def hostile(height):
+        raise OverflowError("cannot convert float infinity to integer")
+    sources["http://a"].page = hostile
+    sources["http://b"].blocks.update(branch(world["miner"], world["blocks"][812], 2))
+    bc.run()
+    assert "OverflowError" in bc.report["http://a"]["error"] and bc.report["http://b"] == {"new": 14}
+    assert bc.chain().height(bc.chain().tip.hash) == 814 and len(beacons_in_log(world)) == 1
+
+
+def test_a_first_read_inside_an_upload_that_rolls_back_loses_nothing(world):
+    store = world["store"]
+    fresh = Beacons(store, ["http://a"], pin=(800, PIN.raw.hex()), params=EASY,
+                    open_source=lambda u: world["sources"][u], clock=lambda: world["clock"]["now"])
+    with pytest.raises(Undo):
+        with store.db.transaction():
+            fresh.chain()                                         # reads, and writes nothing
+            raise Undo
+    fresh.refresh()                                               # stores the pin and the headers, in its own transaction
+    rows = store.db.query("SELECT height FROM btc_headers ORDER BY height")
+    assert [r["height"] for r in rows] == list(range(800, 813))
+    again = Beacons(store, [], pin=(800, PIN.raw.hex()), params=EASY, clock=lambda: world["clock"]["now"])
+    assert again.chain().tip == world["blocks"][812]
+
+
+def test_a_process_catches_up_with_a_beacon_another_one_logged(world):
+    bc, store, clock = world["beacons"], world["store"], world["clock"]
+    bc.run()
+    other = Beacons(store, ["http://a"], pin=(800, PIN.raw.hex()), params=EASY,
+                    open_source=lambda u: world["sources"][u], clock=lambda: clock["now"])
+    other.chain()                                                 # it read the headers up to 812
+    tip = world["blocks"][812]
+    for src in world["sources"].values():
+        src.blocks.update(more := branch(world["miner"], tip, 2))
+    clock["now"] += HOUR
+    bc.run()                                                      # the first process logs 814
+    assert other.log() is None and other.chain().tip == more[814]  # caught up from the database, nothing new to log
+    for src in world["sources"].values():
+        src.blocks.update(last := branch(world["miner"], more[814], 1))
+    clock["now"] += HOUR
+    other.run = Beacons.tick.__get__(other)
+    other.run()
+    headers = check_beacon(beacons_in_log(world)[-1]["payload"])
+    assert headers == [last[815]] and headers[0].prev == more[814].hash
+
+
+def test_an_upload_and_the_sweep_never_wait_for_each_other(world):
+    bc, store, clock = world["beacons"], world["store"], world["clock"]
+    bc.run()
+    for src in world["sources"].values():
+        src.blocks.update(branch(world["miner"], world["blocks"][812], 1))
+    bc.refresh()
+    clock["now"] += HOUR
+    inside = threading.Event()
+
+    def upload():
+        with store.db.transaction():                              # as a request does
+            inside.set()
+            time.sleep(0.3)                                       # meanwhile the sweep asks for its beacon
+            store.log_append("stamp.files", "stm_beacon_test", {"files": "x"})
+    up = threading.Thread(target=upload, daemon=True)
+    up.start()
+    inside.wait(5)
+    sweep = threading.Thread(target=lambda: bc.log(hourly=True), daemon=True)
+    sweep.start()
+    up.join(10)
+    sweep.join(10)
+    assert not up.is_alive() and not sweep.is_alive()
+    assert kinds(world)[-2:] == ["bitcoin.beacon", "stamp.files"]
+
+
+def test_a_newest_block_hours_old_is_not_named(world, caplog):
+    bc, clock = world["beacons"], world["clock"]
+    bc.run()
+    for src in world["sources"].values():
+        src.blocks.update(branch(world["miner"], world["blocks"][812], 1))
+    clock["now"] += 8 * HOUR                                      # the sources stopped at a block hours old
+    bc.run()
+    assert len(beacons_in_log(world)) == 1 and "no beacon" in caplog.text

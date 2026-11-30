@@ -17,6 +17,7 @@ with the most work (``Chain``).
 from __future__ import annotations
 
 import hashlib
+import json
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -165,6 +166,7 @@ class Chain:
     pin_height: int
     params: Params = field(default=MAINNET)
     _known: dict[bytes, _Known] = field(default_factory=dict, repr=False)
+    _best: bytes = field(default=b"", repr=False)    # the tip, kept up to date by add()
 
     def __post_init__(self):
         if self.pin_height % self.params.interval:
@@ -172,6 +174,7 @@ class Chain:
         if not self.pin.meets_target():
             raise HeaderError("the pinned block lacks its proof of work")
         self._known[self.pin.hash] = _Known(self.pin, self.pin_height, work(self.pin.bits), None)
+        self._best = self.pin.hash
 
     def ancestor(self, h: bytes, height: int) -> _Known:
         k = self._known[h]
@@ -211,6 +214,8 @@ class Chain:
         if header.time > now + MAX_FUTURE:
             raise HeaderError(f"block {header.id} is dated more than two hours ahead")
         self._known[h] = _Known(header, height, parent.chain_work + work(header.bits), parent.header.hash)
+        if self._known[h].chain_work > self._known[self._best].chain_work:   # more work, not equal: the first seen stays
+            self._best = h
         return True
 
     def __contains__(self, h: bytes) -> bool:
@@ -220,6 +225,7 @@ class Chain:
         """A chain that knows the same headers, to extend on the side while this one stays in use."""
         twin = Chain.__new__(Chain)
         twin.pin, twin.pin_height, twin.params, twin._known = self.pin, self.pin_height, self.params, dict(self._known)
+        twin._best = self._best
         return twin
 
     def all(self) -> list[tuple[int, Header]]:
@@ -234,7 +240,7 @@ class Chain:
     @property
     def tip(self) -> Header:
         """The end of the chain with the most work. Between equals, the first one seen, as Bitcoin does."""
-        return max(self._known.values(), key=lambda k: k.chain_work).header
+        return self._known[self._best].header
 
     def height(self, h: bytes) -> int:
         return self._known[h].height
@@ -285,34 +291,48 @@ def header_from_esplora(block: dict) -> Header:
 
 class Esplora:
     """Block headers from an Esplora server, such as mempool.space or blockstream.info. Nothing it sends is
-    trusted: the chain checks every header against Bitcoin's rules."""
+    trusted: the chain checks every header against Bitcoin's rules. Each answer must arrive whole within
+    ``seconds`` and be at most ``limit`` bytes, so a source that trickles or floods cannot hold anything up."""
 
-    def __init__(self, base: str, http):
-        self.base, self.http = base.rstrip("/"), http
+    def __init__(self, base: str, http, *, seconds: float = 30.0, limit: int = 1 << 20):
+        self.base, self.http, self.seconds, self.limit = base.rstrip("/"), http, seconds, limit
+
+    def _get(self, path: str) -> bytes:
+        end = time.monotonic() + self.seconds
+        body = bytearray()
+        with self.http.stream("GET", self.base + path) as r:
+            r.raise_for_status()
+            for chunk in r.iter_bytes():
+                body += chunk
+                if len(body) > self.limit:
+                    raise HeaderError(f"the source sent more than {self.limit} bytes")
+                if time.monotonic() > end:
+                    raise HeaderError(f"the source took more than {self.seconds:g} seconds")
+        return bytes(body)
 
     def tip_height(self) -> int:
-        r = self.http.get(f"{self.base}/blocks/tip/height")
-        r.raise_for_status()
-        return int(r.text.strip())
+        return int(self._get("/blocks/tip/height").decode().strip())
 
     def page(self, height: int) -> list[tuple[int, Header]]:
         """Up to ten blocks, from this height down, as (height, header), lowest first."""
-        r = self.http.get(f"{self.base}/blocks/{int(height)}")
-        r.raise_for_status()
-        return sorted(((int(b["height"]), header_from_esplora(b)) for b in r.json()), key=lambda x: x[0])
+        blocks = json.loads(self._get(f"/blocks/{int(height)}"))
+        if not isinstance(blocks, list) or len(blocks) > 50:
+            raise HeaderError("the source did not send a list of blocks")
+        return sorted(((int(b["height"]), header_from_esplora(b)) for b in blocks), key=lambda x: x[0])
 
 
-def follow(chain: Chain, source, *, now: int | None = None, pages: int = 100) -> int:
+def follow(chain: Chain, source, *, now: int | None = None, pages: int = 100, until: float | None = None) -> int:
     """Add the headers a source has beyond the chain's tip. It starts one page below the tip, so that a short
     reorganisation shows. Returns how many headers were new. Raises HeaderError when the source breaks a rule,
-    puts a block at the wrong height, or its chain parts from this one further back than that page."""
+    puts a block at the wrong height, or its chain parts from this one further back than that page. ``until`` is a
+    time.monotonic() after which it asks for no more pages: what it has added stays."""
     top = source.tip_height()
     if top < chain.pin_height:
         raise HeaderError(f"the source's newest block, at height {top}, is below the pinned block")
     at = max(chain.height(chain.tip.hash) - 9, chain.pin_height + 1)
     new = 0
     for _ in range(pages):
-        if at > top:
+        if at > top or (until is not None and time.monotonic() > until):
             break
         page = [(n, h) for n, h in source.page(min(at + 9, top)) if n >= at]
         if not page:
