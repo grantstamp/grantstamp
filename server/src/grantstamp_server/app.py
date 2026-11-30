@@ -181,7 +181,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     features = [f for f in FEATURES if (f != "terms" or s.terms_version) and (f != "check-map" or s.map_enabled)
                 and (f != "arbiter-decisions" or arbiters)]
     app.state.settings = s
-    app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery; also run every minute by requests
+    app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery. API and log requests also run
+    # it, at most once a minute.
     app.state.store = store
     app.state.log_tree = tree
     app.state.maps = maps
@@ -197,14 +198,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > s.max_body:
             return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
-        # Health checks, from the host and from uptime monitors, must not wake the database: on a free plan its
-        # compute is counted by the hour. Any other request runs the sweep, at most once a minute.
-        if request.url.path != "/healthz":
-            try:  # notices the owner let pass suspend the stamp; a failure here must never fail the request
-                cached("sweep", 60, sweep)
-            except Exception:  # noqa: BLE001
-                logger.exception("sweep failed")
-                cache["sweep"] = (time.monotonic(), [])
+        # On a free plan the database's compute is counted by the hour it is awake. Only requests that need the
+        # database anyway count as work and run the sweep, at most once a minute, in a worker thread so that other
+        # requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
+        if uses_database(request.url.path):
+            cache["work"] = (time.monotonic(), None)
+            await run_in_threadpool(sweep_if_due)
+        elif not app.state.database_sleeps and request.url.path != "/healthz":
+            await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
         response = await call_next(request)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
@@ -215,6 +216,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     if (site / "assets").exists():
         app.mount("/assets", StaticFiles(directory=str(site / "assets")), name="assets")
 
+    def uses_database(path: str) -> bool:
+        """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats
+        or the API's own documentation."""
+        return path.startswith(("/v1/", "/log/", "/s/")) and path not in ("/v1/status", "/v1/stats", "/v1/docs",
+                                                                           "/v1/openapi.json")
+
+    sweep_lock = threading.Lock()
+    app.state.sweep_lock = sweep_lock
+
+    def sweep_if_due() -> None:
+        """One sweep at a time. A request that finds one running goes on without it."""
+        if not sweep_lock.acquire(blocking=False):
+            return
+        try:  # notices the owner let pass suspend the stamp. A failure here must never fail the request.
+            cached("sweep", 60, sweep)
+        except Exception:  # noqa: BLE001
+            logger.exception("sweep failed")
+            cache["sweep"] = (time.monotonic(), [])
+        finally:
+            sweep_lock.release()
+
     def sweep() -> list[dict[str, Any]]:
         lapsed = store.lapse_overdue_notices()
         store.apply_due_recoveries()
@@ -224,7 +246,53 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             threading.Thread(target=tree.push, daemon=True).start()
         if s.map_enabled:  # a new generation of the check map when stamps changed
             threading.Thread(target=maps.refresh, daemon=True).start()
+        renew_snapshots()
         return lapsed
+
+    # Every page of the website asks for the status, and the status page asks every minute. So status and stats
+    # must not keep the database awake. They read it only within a minute of real work: an API, log or stamp
+    # page request, or the start. Their own reads never count as work. Otherwise they answer from the newest
+    # snapshot that is under 45 minutes old and healthy. If there is none, they read the database, and run the
+    # sweep if it is due. The sweep takes a snapshot during real work, and the project's jobs do real work every
+    # 30 minutes. A database file never sleeps, so with SQLite they always read it, as before.
+    WORK_SECONDS = 60          # status and stats read the database only this soon after real work
+    SNAPSHOT_SECONDS = 2700    # the oldest snapshot they answer from
+    app.state.database_sleeps = store.db.dialect == "postgres"
+
+    def snapshot(name: str, fresh: float, make):
+        work = cache.get("work")
+        if app.state.database_sleeps and (work is None or time.monotonic() - work[0] > WORK_SECONDS):
+            taken = [c for c in (cache.get(name), cache.get(name + ":swept")) if c]
+            newest = max(taken, key=lambda c: c[0], default=None)
+            if newest and time.monotonic() - newest[0] < SNAPSHOT_SECONDS \
+                    and newest[1].get("database", {}).get("ok", True):
+                return newest[1]
+            sweep_if_due()   # this read wakes the database, so the sweep's work, if due, goes with it
+        return cached(name, fresh, make)
+
+    def renew_snapshots() -> None:
+        for name, make in (("status", lambda: status_facts("features:swept")), ("stats", stats_facts)):
+            try:
+                cache[name + ":swept"] = (time.monotonic(), make())
+            except Exception:  # noqa: BLE001  (the next sweep tries again)
+                logger.exception("could not take the %s snapshot", name)
+
+    def status_facts(features_key: str = "features") -> dict[str, Any]:
+        t0 = time.perf_counter()
+        try:
+            head = store.db.one("SELECT seq, hash, ts FROM log ORDER BY seq DESC LIMIT 1")
+            db = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": store.db.dialect,
+                  "bytes": store.database_bytes()}
+            held = cached(features_key, 60, store.features_stored)   # the sweep keeps its own count
+            db["features"] = held["total"]
+            db["features_limit"] = s.quota_features_total or None
+        except Exception:  # noqa: BLE001
+            head, db = None, {"ok": False, "engine": store.db.dialect}
+        db["checked"] = now()   # when the registry last asked its database
+        return {"database": db, "log": {"seq": head["seq"], "hash": head["hash"], "ts": head["ts"]} if head else None}
+
+    def stats_facts() -> dict[str, Any]:
+        return {**store.stats(), "counted": now()}
 
     # ================================================================ helpers
     def client_ip(request: Request) -> str:
@@ -685,6 +753,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {"ok": True, "version": __version__, "commit": s.commit or None, "started": started}
 
     cache: dict[str, tuple[float, Any]] = {}
+    app.state.cache = cache   # name -> (time.monotonic() when made, value)
 
     def cached(name: str, seconds: float, make):
         hit = cache.get(name)
@@ -696,24 +765,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/v1/status")
     def status():
-        """What the status page shows: is the database answering, and where the log stands."""
-        def make():
-            t0 = time.perf_counter()
-            try:
-                head = store.db.one("SELECT seq, hash, ts FROM log ORDER BY seq DESC LIMIT 1")
-                db = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": store.db.dialect,
-                      "bytes": store.database_bytes()}
-                held = cached("features", 60, store.features_stored)
-                db["features"] = held["total"]
-                db["features_limit"] = s.quota_features_total or None
-            except Exception:  # noqa: BLE001
-                head, db = None, {"ok": False, "engine": store.db.dialect}
-            return {"ok": db["ok"], "version": __version__, "protocol": PROTOCOL_VERSION, "features": features,
-                    "terms_version": s.terms_version or None, "terms_url": terms_link if s.terms_version else None,
-                    "commit": s.commit or None,
-                    "started": started, "now": now(), "database": db,
-                    "log": {"seq": head["seq"], "hash": head["hash"], "ts": head["ts"]} if head else None}
-        return cached("status", 10, make)
+        """What the status page shows: is the database answering, and where the log stands. Those two come from
+        the registry's last look, at most 10 seconds old while the database is awake. database.checked says when."""
+        facts = snapshot("status", 10, status_facts)
+        return {"ok": facts["database"]["ok"], "version": __version__, "protocol": PROTOCOL_VERSION,
+                "features": features, "terms_version": s.terms_version or None,
+                "terms_url": terms_link if s.terms_version else None, "commit": s.commit or None,
+                "started": started, "now": now(), **facts}
 
     @app.get("/v1/whoami")
     async def whoami(request: Request):
@@ -757,7 +815,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/v1/stats")
     def stats():
-        return cached("stats", 30, store.stats)
+        """Counts from the registry's last look, at most 30 seconds old while the database is awake. counted
+        says when."""
+        return snapshot("stats", 30, stats_facts)
 
     @app.get("/v1/pow")
     def pow_challenge():
@@ -2437,7 +2497,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/robots.txt", include_in_schema=False)
     def robots():
-        return Response("User-agent: *\nAllow: /\nDisallow: /v1/\n", media_type="text/plain")
+        return Response("User-agent: *\nAllow: /\nDisallow: /v1/\nDisallow: /log/\n", media_type="text/plain")
 
     # Answer HEAD wherever GET is served, as HTTP requires (RFC 9110 §9.3.2).
     # Uptime monitors and link checkers send HEAD; the server drops the body.
@@ -2445,6 +2505,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if isinstance(route, APIRoute) and "GET" in route.methods:
             route.methods.add("HEAD")
 
+    cache["work"] = (time.monotonic(), None)   # the start uses the database
+    renew_snapshots()                          # so a page view soon after it needs none
     return app
 
 

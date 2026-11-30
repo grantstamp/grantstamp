@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.2 (2026-11-30)
+
+The website's pages and its status page no longer keep the database awake. No protocol changes.
+
+- **Status and stats come from a snapshot when there is no real work.** Every page of the website asks the registry for its status, for the build line at the bottom, and the status page asks every minute. Each of those requests used to read the database, so page views and an open status page kept it awake. Now status and stats read the database only within a minute of real work: an API, log or stamp page request, or the registry's start. Otherwise they answer from the newest snapshot that is under 45 minutes old and healthy. The sweep takes one during real work. With SQLite nothing changes, because a database file never sleeps.
+- **Only real work runs the sweep:** API, log and stamp page requests. It runs in a worker thread, one at a time, so other requests do not wait for it. The registry's copy of the website, its files, robots.txt and health checks do not run it. Status and stats run it only when they have to read the database, because no healthy snapshot under 45 minutes old exists. With SQLite, every request but a health check runs it, as before.
+- **The answers say how old they are.** `GET /v1/status` gains `database.checked`, when the registry last asked its database, and `GET /v1/stats` gains `counted`. While the database sleeps, `ok` and the log head can be up to 45 minutes old. A monitor can read `database.checked` to see how old they are. The status page shows it.
+- **The Stamps page shows the newest stamps from the website's mirror,** refreshed every 30 minutes, so a visit does not wake the database. A search asks the registry itself.
+- robots.txt asks crawlers to keep out of `/log/`, which is for witnesses and mirrors.
+- The project's witnesses and mirrors now run every 30 minutes, on one timer, so the database wakes once for all of them.
+
 ## 0.6.1 (2026-11-30)
 
 The registry lets its database sleep, and one erratum. No protocol or API changes.

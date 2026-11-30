@@ -135,3 +135,36 @@ def test_postgres_0_1_database_is_upgraded_in_place():
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_status_polls_let_the_database_sleep():
+    """On Postgres the database sleeps when idle. After real work, a status page that polls every minute reads it
+    only within the first minute, and its polls never count as work."""
+    import psycopg
+    from fastapi.testclient import TestClient
+
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
+    try:
+        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False))
+        http, cache, db = TestClient(app), app.state.cache, app.state.store.db
+        assert app.state.database_sleeps is True
+        assert http.get("/v1/log/head").status_code == 200       # real work
+        reads, real = [], db.query
+        db.query = lambda *a, **k: reads.append(a[0]) or real(*a, **k)
+        work = cache["work"][0]
+        for _ in range(10):                                        # ten polls, a minute apart
+            for name in ("work", "status", "status:swept", "stats", "stats:swept"):
+                if name in cache:
+                    cache[name] = (cache[name][0] - 61, cache[name][1])
+            assert http.get("/v1/status").json()["database"]["ok"]
+            assert http.get("/v1/stats").status_code == 200
+        assert reads == [] and cache["work"][0] < work - 600
+    finally:
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")

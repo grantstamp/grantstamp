@@ -77,7 +77,7 @@ Storage is what fills first. It was measured at about 76 KB of database per regi
 3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `"ok": true` and the version you expect. `GET /v1/whoami` shows how the registry sees you. The `caller` value must stay the same when you add a made-up `X-Forwarded-For` header. On Render the registry reads `CF-Connecting-IP` for this without any setting.
 4. Settings > Custom Domains > add `registry.grantstamp.io`, then create the CNAME from 5.3.
 
-**Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours. Health checks never touch the database, so its compute can sleep between real requests: Neon's free plan counts compute by the hour, and suspends a project that uses up its monthly allowance.
+**Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours. Neon's free plan counts the database's compute by the hour, and suspends a project that uses up its monthly allowance. So the registry lets the database sleep when there is no real work. Real work is an API, log or stamp page request. Health checks and the website's pages and files do not touch the database, except a search on the Stamps page. Status and stats answer from the last snapshot, up to 45 minutes old, and read the database only within a minute of real work. If there is no healthy snapshot, they read it, and run the sweep.
 
 For always-on with no cold starts, move to a paid instance (about $7 a month).
 
@@ -230,7 +230,7 @@ grantstamp admin resolve <case> rejected --note "the owner showed a dated source
 - `notice` prints the owner's contacts and an email ready to send. Send it to the address you gave as `--sent-to`.
 - Once arbiters are listed, an arbiter acts instead, with their own key: `grantstamp --registry URL arbiter notice <case> --days 14 --sent-to ADDRESS`, then `arbiter decide`, `arbiter appeal` and `arbiter decide-appeal`. The notice names only a salted digest of the address. Keep the salt it prints, to show later where the notice went.
 - Only a notice with a recorded address can lapse. One that passes its date unanswered suspends the stamp on its own and tells the owner.
-- Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request. Health checks do not count, so it can take until the next witness or mirror job, within half an hour.
+- Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next API, log or stamp page request. Health checks and the website's pages do not count, so it can take until the next witness or mirror job, usually within half an hour.
 - `resolve ... upheld` needs an answered or lapsed notice first (`--without-notice` when the owner agrees). A decided case changes only with `--reopen`.
 
 The rules are in [Who can stamp, and conflicts](accountability.md) and the [case policy](DISPUTES.md).
