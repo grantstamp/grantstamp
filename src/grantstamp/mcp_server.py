@@ -87,7 +87,8 @@ def check_ownership(path: str, intended_use: Use = "analyze", purpose: Optional[
         path: file or folder to check (fingerprinted locally; content is never uploaded).
         intended_use: one of analyze, decompile, modify, port, extract, redistribute, train.
         purpose: optional declared purpose the owner may accept: interoperability, security-research,
-            preservation, accessibility, education, personal-backup.
+            preservation, accessibility, education, personal-backup. A purpose unlocks only the uses it
+            needs, and never port, redistribute or train.
         license_token: optional licence token the user received from the owner.
     """
     if intended_use not in USES:

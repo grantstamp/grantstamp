@@ -51,6 +51,10 @@ def test_policy_allows_analyze_and_purpose(registry, owner, builds):
     assert anon.check(q, use="analyze")["verdict"]["decision"] == "allow"
     res = anon.check(q, use="decompile", purpose="security-research")
     assert res["verdict"]["decision"] == "allow" and res["matches"][0]["decision"]["via"] == "purpose"
+    # a purpose the owner accepts still cannot unlock a use it does not cover, such as porting
+    res = anon.check(q, use="port", purpose="interoperability")
+    assert res["verdict"]["decision"] == "deny" and res["matches"][0]["decision"]["purpose_covers_use"] is False
+    assert "does not cover 'port'" in res["verdict"]["guidance"]
 
 
 def test_license_token_unblocks(registry, owner, builds):

@@ -16,7 +16,7 @@ Grantstamp lets content owners publish verifiable ownership claims and per-use p
 - **Agent**: a principal that checks content, identified by an Ed25519 key, or anonymous.
 - **Band**: the strength of evidence. One of `exact`, `high`, `medium`, `low`, `none`.
 - **Use**: one of `analyze`, `decompile`, `modify`, `port`, `extract`, `redistribute`, `train`.
-- **Purpose**: one of `interoperability`, `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`.
+- **Purpose**: one of `interoperability`, `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`. Each purpose can unlock only the uses listed for it in Section 5.
 
 ## 3. Bundle format
 
@@ -120,8 +120,21 @@ Implementations SHOULD remove the published background features (`background_*_v
 To evaluate a use:
 
 1. A valid licence token covering the use (or `*`) gives `allow` via `license`.
-2. Otherwise the use's action applies. If that action is not `allow` and the declared purpose is in `accept_purposes`, the result is `allow` via `purpose`.
+2. Otherwise the use's action applies. If that action is not `allow`, the declared purpose is in `accept_purposes`, and the use is in that purpose's scope (below), the result is `allow` via `purpose`. If the owner accepts the purpose but its scope does not include the use, the decision carries `"purpose_covers_use": false`.
 3. Registries MUST NOT return a hard `deny` for a `medium` match. They MUST return `ask` via `evidence`, keeping the owner's action as `owner_action`.
+
+The scope of each purpose is a protocol constant. No purpose unlocks `port`, `redistribute` or `train`: those need a licence token.
+
+| Purpose | Can unlock |
+| --- | --- |
+| `interoperability` | `analyze`, `decompile` |
+| `security-research` | `analyze`, `decompile`, `modify` |
+| `preservation` | `analyze`, `decompile`, `extract` |
+| `accessibility` | `analyze`, `modify`, `extract` |
+| `education` | `analyze`, `decompile` |
+| `personal-backup` | `analyze`, `extract` |
+
+Before registry version 0.6, an accepted purpose unlocked any use. Registries that apply scopes list the feature `purpose-scopes` in their descriptor.
 
 ## 6. Check
 
@@ -267,7 +280,7 @@ Recipes, publisher signatures and the evidence they give are defined in the [att
 
 ## 12. Discovery
 
-`GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.
+`GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose.
 
 Domain verification uses either:
 

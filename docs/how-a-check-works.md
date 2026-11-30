@@ -8,7 +8,7 @@ Starfall Studio fingerprints its game, Starfall Courier 0.9.4, on its own machin
 
 - That policy allows analysis.
 - It denies decompiling, changing, extracting, porting, redistributing and training.
-- It lets a caller through who declares one of two purposes: interoperability or security research. The registry does not check a declared purpose. It records it in the receipt.
+- It lets a caller through who declares one of two purposes, interoperability or security research, but only for the uses each one needs, such as decompiling. No purpose unlocks porting. The registry does not check a declared purpose. It records it in the receipt.
 
 Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.
 
@@ -49,9 +49,9 @@ For a match of medium or above, the registry looks up the owner's rule for the u
 
 - **Exact and high** follow the owner's policy as written.
 - **Medium** turns a deny into ask, so only strong evidence can stop a tool outright.
-- **A licence token** from the owner, or a declared **purpose** the owner accepts, lets the caller through.
+- **A licence token** from the owner lets the caller through. So does a declared **purpose** the owner accepts, for the uses that purpose needs.
 
-Starfall's policy denies porting. Nobody sent a licence token or an accepted purpose. The decision is deny.
+Starfall's policy denies porting, and no purpose unlocks porting. Nobody sent a licence token. The decision is deny.
 
 ## 5. The answer, and the alert
 

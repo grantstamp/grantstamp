@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- **A declared purpose unlocks only the uses it needs.** Until now, a purpose the owner accepted unlocked any use. Under the `standard` policy, a caller who declared interoperability could port a build. Now interoperability unlocks only analysing and decompiling, and no purpose unlocks porting, redistributing or training. The registry's descriptor lists the scopes under `purpose_uses`, and a decision says when a declared purpose does not cover the use.
+
 ## 0.5.0 (2026-11-29)
 
 The story, told plainly, and the rules for running the project. No protocol or API changes.

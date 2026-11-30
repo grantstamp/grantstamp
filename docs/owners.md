@@ -133,7 +133,16 @@ A policy sets allow, ask or deny for each use.
 | `modding-friendly` | allow | ask | allow | ask | deny | deny | deny | those two, plus preservation and accessibility |
 | `open` | allow | allow | allow | allow | allow | allow | ask | all six |
 
-An accepted purpose lets a caller through, for any use that would otherwise be denied, when the caller declares that purpose. The registry does not check the declaration. It records it in the receipt, so accept a purpose only if you are content to take the caller's word. The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.
+An accepted purpose lets a caller through when the caller declares it, but only for the uses that purpose needs. No purpose unlocks porting, redistributing or training. Those need a licence token from you. The registry does not check a declaration. It records it in the receipt.
+
+| Purpose | Can unlock |
+| --- | --- |
+| `interoperability` | `analyze`, `decompile` |
+| `security-research` | `analyze`, `decompile`, `modify` |
+| `preservation` | `analyze`, `decompile`, `extract` |
+| `accessibility` | `analyze`, `modify`, `extract` |
+| `education` | `analyze`, `decompile` |
+| `personal-backup` | `analyze`, `extract` | The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.
 
 Change it at any time:
 

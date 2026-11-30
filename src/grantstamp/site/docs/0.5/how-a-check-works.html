@@ -40,7 +40,7 @@
 <ul>
 <li>That policy allows analysis.</li>
 <li>It denies decompiling, changing, extracting, porting, redistributing and training.</li>
-<li>It lets a caller through who declares one of two purposes: interoperability or security research. The registry does not check a declared purpose. It records it in the receipt.</li>
+<li>It lets a caller through who declares one of two purposes, interoperability or security research, but only for the uses each one needs, such as decompiling. No purpose unlocks porting. The registry does not check a declared purpose. It records it in the receipt.</li>
 </ul>
 <p>Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.</p>
 <h2 id="2-the-ai-tool-fingerprints-the-file-it-was-asked-to-touch">2. The AI tool fingerprints the file it was asked to touch<a class="anchor" href="#2-the-ai-tool-fingerprints-the-file-it-was-asked-to-touch" title="Link to this section">#</a></h2>
@@ -173,9 +173,9 @@
 <ul>
 <li><strong>Exact and high</strong> follow the owner's policy as written.</li>
 <li><strong>Medium</strong> turns a deny into ask, so only strong evidence can stop a tool outright.</li>
-<li><strong>A licence token</strong> from the owner, or a declared <strong>purpose</strong> the owner accepts, lets the caller through.</li>
+<li><strong>A licence token</strong> from the owner lets the caller through. So does a declared <strong>purpose</strong> the owner accepts, for the uses that purpose needs.</li>
 </ul>
-<p>Starfall's policy denies porting. Nobody sent a licence token or an accepted purpose. The decision is deny.</p>
+<p>Starfall's policy denies porting, and no purpose unlocks porting. Nobody sent a licence token. The decision is deny.</p>
 <h2 id="5-the-answer-and-the-alert">5. The answer, and the alert<a class="anchor" href="#5-the-answer-and-the-alert" title="Link to this section">#</a></h2>
 <p>The registry answers with the owner, the owner's public contact, the band, the decision and guidance in fixed wording. It signs a receipt that the tool can keep. Because the match is high, it also alerts the owner: a high match on a port request.</p>
 <p>The tool tells the user that it will not port the file, why, and how to reach the owner. If the studio set a webhook, it knows within seconds.</p>

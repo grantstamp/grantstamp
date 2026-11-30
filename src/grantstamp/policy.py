@@ -31,6 +31,16 @@ PURPOSES = (
     "education",
     "personal-backup",
 )
+# What each declared purpose can unlock. A purpose lifts a deny or an ask only for the uses it needs.
+# No purpose unlocks porting, redistributing or training: those need the owner's licence.
+PURPOSE_USES: dict[str, tuple[str, ...]] = {
+    "interoperability": ("analyze", "decompile"),
+    "security-research": ("analyze", "decompile", "modify"),
+    "preservation": ("analyze", "decompile", "extract"),
+    "accessibility": ("analyze", "modify", "extract"),
+    "education": ("analyze", "decompile"),
+    "personal-backup": ("analyze", "extract"),
+}
 
 PRESETS: dict[str, dict[str, Any]] = {
     "all-rights-reserved": {
@@ -135,7 +145,8 @@ def evaluate(
     """Decide what the owner's policy says for ``use``.
 
     Returns {action, via, use, message?, contact?, license_url?, request_url?}
-    ``via`` is "license", "purpose" or "policy".
+    ``via`` is "license", "purpose" or "policy". A declared purpose that the owner accepts unlocks only the
+    uses listed for it in ``PURPOSE_USES``.
     """
     if use not in USES:
         raise PolicyError(f"unknown use {use!r}")
@@ -144,11 +155,13 @@ def evaluate(
     via = "policy"
     if licensed_uses and (use in licensed_uses or "*" in licensed_uses):
         action, via = "allow", "license"
-    elif action != "allow" and purpose and purpose in p["accept_purposes"]:
+    elif action != "allow" and purpose and purpose in p["accept_purposes"] and use in PURPOSE_USES[purpose]:
         action, via = "allow", "purpose"
     out: dict[str, Any] = {"action": action, "via": via, "use": use}
     if purpose:
         out["purpose"] = purpose
+        if action != "allow" and purpose in p["accept_purposes"]:
+            out["purpose_covers_use"] = False  # accepted by the owner, but not for this use
     for field in ("message", "contact", "license_url", "request_url"):
         if field in p:
             out[field] = p[field]

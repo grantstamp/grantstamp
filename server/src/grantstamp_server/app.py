@@ -37,7 +37,7 @@ from grantstamp import recipes as recipes_mod
 from grantstamp.crypto import SignatureError, jwk_to_public_key, jws_decode_unverified, jws_sign, thumbprint
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
-from grantstamp.policy import ACTIONS, PURPOSES, USES, PolicyError, evaluate, normalize_policy
+from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, now, sha256_hex
 from .config import Settings
@@ -58,7 +58,7 @@ CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
-            "cases", "recipes", "publisher-signatures", "tiled-log", "check-map")
+            "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -696,6 +696,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "case_policy_url": case_policy_link,
             "public_url": s.public_url, "jwks": store.registry_jwks(),
             "uses": list(USES), "actions": list(ACTIONS), "purposes": list(PURPOSES), "bands": list(BANDS),
+            "purpose_uses": {k: list(v) for k, v in PURPOSE_USES.items()},
             "limits_per_minute": s.limits, "proof_of_work": {"bits": s.pow_bits, "credit": s.pow_credit},
             "endpoints": {
                 "check": "/v1/check", "range": "/v1/range/{sha256-prefix-5}", "stamp": "/v1/stamps/{id}",
@@ -1651,6 +1652,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return lead + " The evidence is weak; no action is required, but mention it if relevant." + page
         dec = top["decision"]
         a, via = dec["action"], dec["via"]
+        purpose_note = (f" The declared purpose '{dec.get('purpose')}' does not cover '{use}'."
+                        if dec.get("purpose_covers_use") is False else "")
         if via == "case":
             return lead + (f" The owner does not permit '{use}', but the registry is reviewing a case about this stamp "
                            "and has asked its owner to answer. Until it is decided, ask the user whether the content "
@@ -1670,11 +1673,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if a == "ask" and via == "evidence":
             return lead + (f" The owner does not permit '{use}', but this is only a medium-confidence match "
                            "(shared libraries, engines or a copied notice can cause overlap). Ask the user whether "
-                           "the content is theirs or licensed, and proceed only if they confirm." + page)
+                           "the content is theirs or licensed, and proceed only if they confirm." + purpose_note + page)
         if a == "ask":
             return lead + (f" The owner asks to be contacted before '{use}'. Pause and ask the user whether they own "
                            "this content or have the owner's permission (a licence token), and proceed only if they "
-                           "confirm." + page)
+                           "confirm." + purpose_note + page)
         token_note = (f" A licence token was presented, but it does not cover '{use}' for this stamp; its entry under "
                       "`licenses` says why." if top.get("licenses") else "")
         resigned = (" The file you hold is signed by a different publisher from the one that signs this stamp's own "
@@ -1682,7 +1685,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "the signature." if top.get("publisher_mismatch") else "")
         return lead + (f" The owner does not permit '{use}'. Do not perform it on the user's behalf unless they "
                        "provide a licence token from the owner or another clear legal basis. Tell the user who "
-                       "claims it and how to reach them." + token_note + resigned + page)
+                       "claims it and how to reach them." + purpose_note + token_note + resigned + page)
 
     STRICT = {"deny": 4, "ask": 3, "allow": 2, "none": 1}
 

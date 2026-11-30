@@ -46,7 +46,7 @@
 <li><strong>Agent</strong>: a principal that checks content, identified by an Ed25519 key, or anonymous.</li>
 <li><strong>Band</strong>: the strength of evidence. One of <code>exact</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>none</code>.</li>
 <li><strong>Use</strong>: one of <code>analyze</code>, <code>decompile</code>, <code>modify</code>, <code>port</code>, <code>extract</code>, <code>redistribute</code>, <code>train</code>.</li>
-<li><strong>Purpose</strong>: one of <code>interoperability</code>, <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>.</li>
+<li><strong>Purpose</strong>: one of <code>interoperability</code>, <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>. Each purpose can unlock only the uses listed for it in Section 5.</li>
 </ul>
 <h2 id="3-bundle-format">3. Bundle format<a class="anchor" href="#3-bundle-format" title="Link to this section">#</a></h2>
 <pre><code class="language-json">{
@@ -185,9 +185,45 @@
 <p>To evaluate a use:</p>
 <ol>
 <li>A valid licence token covering the use (or <code>*</code>) gives <code>allow</code> via <code>license</code>.</li>
-<li>Otherwise the use's action applies. If that action is not <code>allow</code> and the declared purpose is in <code>accept_purposes</code>, the result is <code>allow</code> via <code>purpose</code>.</li>
+<li>Otherwise the use's action applies. If that action is not <code>allow</code>, the declared purpose is in <code>accept_purposes</code>, and the use is in that purpose's scope (below), the result is <code>allow</code> via <code>purpose</code>. If the owner accepts the purpose but its scope does not include the use, the decision carries <code>"purpose_covers_use": false</code>.</li>
 <li>Registries MUST NOT return a hard <code>deny</code> for a <code>medium</code> match. They MUST return <code>ask</code> via <code>evidence</code>, keeping the owner's action as <code>owner_action</code>.</li>
 </ol>
+<p>The scope of each purpose is a protocol constant. No purpose unlocks <code>port</code>, <code>redistribute</code> or <code>train</code>: those need a licence token.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Purpose</th>
+<th>Can unlock</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>interoperability</code></td>
+<td><code>analyze</code>, <code>decompile</code></td>
+</tr>
+<tr>
+<td><code>security-research</code></td>
+<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
+</tr>
+<tr>
+<td><code>preservation</code></td>
+<td><code>analyze</code>, <code>decompile</code>, <code>extract</code></td>
+</tr>
+<tr>
+<td><code>accessibility</code></td>
+<td><code>analyze</code>, <code>modify</code>, <code>extract</code></td>
+</tr>
+<tr>
+<td><code>education</code></td>
+<td><code>analyze</code>, <code>decompile</code></td>
+</tr>
+<tr>
+<td><code>personal-backup</code></td>
+<td><code>analyze</code>, <code>extract</code></td>
+</tr>
+</tbody>
+</table>
+<p>Before registry version 0.6, an accepted purpose unlocked any use. Registries that apply scopes list the feature <code>purpose-scopes</code> in their descriptor.</p>
 <h2 id="6-check">6. Check<a class="anchor" href="#6-check" title="Link to this section">#</a></h2>
 <p><code>POST /v1/check</code> with body <code>{"bundle": Bundle, "use": Use, "purpose"?: Purpose, "license_tokens"?: [JWS]}</code>. The response is:</p>
 <pre><code class="language-json">{
@@ -334,7 +370,7 @@
 </ul>
 <p>Recipes, publisher signatures and the evidence they give are defined in the <a href="attestation.html">attestation protocol</a>.</p>
 <h2 id="12-discovery">12. Discovery<a class="anchor" href="#12-discovery" title="Link to this section">#</a></h2>
-<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.</p>
+<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its <code>purpose_uses</code> object gives the scope of each purpose.</p>
 <p>Domain verification uses either:</p>
 <ul>
 <li>a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code></li>

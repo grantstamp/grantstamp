@@ -162,7 +162,7 @@ If you call the HTTP API yourself, you get exact and built-in similarity matches
 
 ## Declaring a purpose or a licence
 
-- `--purpose interoperability` (or `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`) is honoured when the owner's policy accepts that purpose. The registry does not check it, and the receipt records what was declared. Declare a purpose only when it is true.
+- `--purpose interoperability` (or `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`) is honoured when the owner's policy accepts that purpose, and only for the uses it needs. No purpose unlocks `port`, `redistribute` or `train`. When the owner accepts the purpose but it does not cover the use, the decision carries `purpose_covers_use: false` and the guidance says so. The scopes are in the registry's descriptor, under `purpose_uses`. The registry does not check a declared purpose, and the receipt records what was declared. Declare a purpose only when it is true.
 - `--token <jws>` presents a licence token from the owner. Tokens saved as `~/.grantstamp/licenses/*.jws` are sent automatically, to the stamps they were issued for.
 
 ## Stamps under review

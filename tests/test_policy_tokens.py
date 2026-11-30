@@ -1,7 +1,7 @@
 import pytest
 
 from grantstamp.crypto import SignatureError, generate_key, thumbprint
-from grantstamp.policy import PolicyError, evaluate, normalize_policy
+from grantstamp.policy import PRESETS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
 from grantstamp.tokens import issue_license, verify_license
 
 
@@ -22,6 +22,32 @@ def test_evaluate_license_and_purpose():
     assert r["action"] == "allow" and r["via"] == "purpose"
     assert evaluate(p, "port", purpose="preservation")["action"] == "deny"
 
+
+
+def test_a_purpose_unlocks_only_the_uses_it_needs():
+    standard = normalize_policy({"preset": "standard"})
+    # the leak case: declaring interoperability must not let a port through
+    r = evaluate(standard, "port", purpose="interoperability")
+    assert r["action"] == "deny" and r["via"] == "policy" and r["purpose_covers_use"] is False
+    assert evaluate(standard, "modify", purpose="security-research")["via"] == "purpose"
+    assert evaluate(standard, "extract", purpose="interoperability")["action"] == "deny"
+    # a purpose the owner does not accept is not flagged as out of scope: it was never in play
+    assert "purpose_covers_use" not in evaluate(standard, "port", purpose="preservation")
+    modding = normalize_policy({"preset": "modding-friendly"})
+    assert evaluate(modding, "extract", purpose="preservation")["via"] == "purpose"
+    assert evaluate(modding, "port", purpose="preservation")["action"] == "deny"
+    # open asks before training, and no purpose changes that
+    assert all(evaluate(normalize_policy({"preset": "open"}), "train", purpose=x)["action"] == "ask" for x in PURPOSES)
+    # an allowed use stays allowed, with no out-of-scope flag
+    assert "purpose_covers_use" not in evaluate(standard, "analyze", purpose="education")
+
+
+def test_purpose_scopes_cover_every_purpose_and_never_the_hard_uses():
+    assert set(PURPOSE_USES) == set(PURPOSES)
+    for purpose, uses in PURPOSE_USES.items():
+        assert set(uses) <= set(USES) and "analyze" in uses, purpose
+        assert not {"port", "redistribute", "train"} & set(uses), purpose
+    assert all(set(p["accept_purposes"]) <= set(PURPOSES) for p in PRESETS.values())
 
 def test_tokens():
     key = generate_key()
