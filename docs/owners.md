@@ -135,16 +135,18 @@ A policy sets allow, ask or deny for each use.
 | `modding-friendly` | allow | ask | allow | ask | deny | deny | deny | those two, plus preservation and accessibility |
 | `open` | allow | allow | allow | allow | allow | allow | ask | all six |
 
-An accepted purpose lets a caller through when the caller declares it, but only for the uses that purpose needs. No purpose unlocks porting, redistributing or training. Those need a licence token from you. The registry does not check a declaration. It records it in the receipt.
+An accepted purpose lets a caller through when the caller declares it, but only for reading and decompiling, and for changes that serve accessibility. No purpose unlocks extracting, porting, redistributing or training. Those need a licence token from you. The registry does not check a declaration. It records it in the receipt, so accept a purpose only if you are content to take the caller's word.
 
 | Purpose | Can unlock |
 | --- | --- |
 | `interoperability` | `analyze`, `decompile` |
-| `security-research` | `analyze`, `decompile`, `modify` |
-| `preservation` | `analyze`, `decompile`, `extract` |
-| `accessibility` | `analyze`, `modify`, `extract` |
+| `security-research` | `analyze`, `decompile` |
+| `preservation` | `analyze`, `decompile` |
+| `accessibility` | `analyze`, `decompile`, `modify` |
 | `education` | `analyze`, `decompile` |
-| `personal-backup` | `analyze`, `extract` | The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.
+| `personal-backup` | `analyze` |
+
+The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.
 
 Change it at any time:
 

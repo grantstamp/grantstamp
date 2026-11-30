@@ -31,15 +31,16 @@ PURPOSES = (
     "education",
     "personal-backup",
 )
-# What each declared purpose can unlock. A purpose lifts a deny or an ask only for the uses it needs.
-# No purpose unlocks porting, redistributing or training: those need the owner's licence.
+# What each declared purpose can unlock. Nobody checks a declaration, so a purpose lifts a deny or an ask only
+# for reading and decompiling, plus modifying for accessibility work. No purpose unlocks extracting, porting,
+# redistributing or training: those need the owner's licence.
 PURPOSE_USES: dict[str, tuple[str, ...]] = {
     "interoperability": ("analyze", "decompile"),
-    "security-research": ("analyze", "decompile", "modify"),
-    "preservation": ("analyze", "decompile", "extract"),
-    "accessibility": ("analyze", "modify", "extract"),
+    "security-research": ("analyze", "decompile"),
+    "preservation": ("analyze", "decompile"),
+    "accessibility": ("analyze", "decompile", "modify"),
     "education": ("analyze", "decompile"),
-    "personal-backup": ("analyze", "extract"),
+    "personal-backup": ("analyze",),
 }
 
 PRESETS: dict[str, dict[str, Any]] = {

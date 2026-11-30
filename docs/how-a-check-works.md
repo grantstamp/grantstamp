@@ -8,7 +8,7 @@ Starfall Studio fingerprints its game, Starfall Courier 0.9.4, on its own machin
 
 - That policy allows analysis.
 - It denies decompiling, changing, extracting, porting, redistributing and training.
-- It lets a caller through who declares one of two purposes, interoperability or security research, but only for the uses each one needs, such as decompiling. No purpose unlocks porting. The registry does not check a declared purpose. It records it in the receipt.
+- It lets a caller through who declares one of two purposes, interoperability or security research, but only for reading and decompiling. No purpose unlocks porting. The registry does not check a declared purpose. It records it in the receipt.
 
 Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.
 

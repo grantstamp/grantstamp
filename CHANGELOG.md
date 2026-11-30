@@ -2,7 +2,9 @@
 
 ## 0.6.0 (unreleased)
 
-- **A declared purpose unlocks only the uses it needs.** Until now, a purpose the owner accepted unlocked any use. Under the `standard` policy, a caller who declared interoperability could port a build. Now interoperability unlocks only analysing and decompiling, and no purpose unlocks porting, redistributing or training. The registry's descriptor lists the scopes under `purpose_uses`, and a decision says when a declared purpose does not cover the use.
+- **A declared purpose unlocks only reading and decompiling, plus changes for accessibility.** Until now, a purpose the owner accepted unlocked any use. Under the `standard` policy, a caller who declared interoperability could port a build, and one who declared security research could patch it. No purpose now unlocks extracting, porting, redistributing or training. The registry lists the scopes in its descriptor under `purpose_uses` and announces the feature `purpose-scopes`. A decision says when a declared purpose does not cover the use, and an owner's alert names the purpose a caller declared.
+  - What changes for existing policies: under `open`, a purpose no longer turns `train: ask` into allow. Under `modding-friendly`, extracting stays ask whatever the purpose. Custom policies that relied on a purpose for porting, extracting or changing now need licence tokens.
+  - Receipts issued before this change can show `via: purpose` for uses that are now out of scope. A client older than 0.6 that checks through mirrors still applies the old rule on its own machine.
 
 - **A refusal is signed.** When a registration conflicts with an earlier stamp, the registry's answer carries a refusal signed with its key. It names the refused owner, the earlier stamps it cites and why, and a digest of the files sent. The client saves it in `~/.grantstamp/refusals/`.
 

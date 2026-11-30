@@ -84,7 +84,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 **What holds: policies, purposes and licence tokens.**
 
 - A policy per use (analyze, decompile, modify, port, extract, redistribute, train), each set to allow, ask or deny, with presets.
-- **Accepted purposes**: the owner can allow interoperability, security research, preservation, accessibility, education or personal backup even where a use is otherwise denied. The caller declares the purpose and the receipt records it.
+- **Accepted purposes**: the owner can let callers who declare interoperability, security research, preservation, accessibility, education or personal backup read and decompile where those uses are otherwise denied, and make changes for accessibility. The caller declares the purpose and the receipt records it.
 - **Licence tokens**: the owner signs a token for a licensee, naming the stamps, uses and expiry. Agents send it, and *deny* becomes *allow (licensed)*. Tokens can be revoked.
 - **Evidence-proportional enforcement**: only high or exact matches can produce a hard deny. A medium match turns deny into ask, because shared engines and libraries can cause overlap.
 - The registry reports the owner's claim and policy. It does not decide legality, and the guidance text says so.

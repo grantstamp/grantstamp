@@ -29,25 +29,45 @@ def test_a_purpose_unlocks_only_the_uses_it_needs():
     # the leak case: declaring interoperability must not let a port through
     r = evaluate(standard, "port", purpose="interoperability")
     assert r["action"] == "deny" and r["via"] == "policy" and r["purpose_covers_use"] is False
-    assert evaluate(standard, "modify", purpose="security-research")["via"] == "purpose"
-    assert evaluate(standard, "extract", purpose="interoperability")["action"] == "deny"
+    # nor may "security research" patch a build the owner forbids changing
+    assert evaluate(standard, "modify", purpose="security-research")["action"] == "deny"
+    assert evaluate(standard, "decompile", purpose="security-research")["via"] == "purpose"
     # a purpose the owner does not accept is not flagged as out of scope: it was never in play
     assert "purpose_covers_use" not in evaluate(standard, "port", purpose="preservation")
     modding = normalize_policy({"preset": "modding-friendly"})
-    assert evaluate(modding, "extract", purpose="preservation")["via"] == "purpose"
-    assert evaluate(modding, "port", purpose="preservation")["action"] == "deny"
+    r = evaluate(modding, "extract", purpose="preservation")
+    assert r["action"] == "ask" and r["purpose_covers_use"] is False
+    assert evaluate(modding, "decompile", purpose="accessibility")["via"] == "purpose"
     # open asks before training, and no purpose changes that
-    assert all(evaluate(normalize_policy({"preset": "open"}), "train", purpose=x)["action"] == "ask" for x in PURPOSES)
-    # an allowed use stays allowed, with no out-of-scope flag
-    assert "purpose_covers_use" not in evaluate(standard, "analyze", purpose="education")
+    open_ = normalize_policy({"preset": "open"})
+    assert all(evaluate(open_, "train", purpose=x)["action"] == "ask" for x in PURPOSES)
+    # a use the policy already allows stays allowed, with no out-of-scope flag
+    r = evaluate(open_, "port", purpose="interoperability")
+    assert r["action"] == "allow" and r["via"] == "policy" and "purpose_covers_use" not in r
+    # a licence token still opens what no purpose can
+    assert evaluate(standard, "port", purpose="interoperability", licensed_uses={"port"})["via"] == "license"
 
 
 def test_purpose_scopes_cover_every_purpose_and_never_the_hard_uses():
     assert set(PURPOSE_USES) == set(PURPOSES)
     for purpose, uses in PURPOSE_USES.items():
         assert set(uses) <= set(USES) and "analyze" in uses, purpose
-        assert not {"port", "redistribute", "train"} & set(uses), purpose
+        assert not {"extract", "port", "redistribute", "train"} & set(uses), purpose
+        assert "modify" not in uses or purpose == "accessibility", purpose
     assert all(set(p["accept_purposes"]) <= set(PURPOSES) for p in PRESETS.values())
+
+
+def test_scopes_only_ever_take_permission_away():
+    order = {"deny": 0, "ask": 1, "allow": 2}
+    for name in PRESETS:
+        p = normalize_policy({"preset": name})
+        for use in USES:
+            for purpose in PURPOSES:
+                old = "allow" if purpose in p["accept_purposes"] else p["uses"][use]   # the rule before scopes
+                new = evaluate(p, use, purpose=purpose)["action"]
+                assert order[new] <= order[old], (name, use, purpose)
+                if use in ("extract", "port", "redistribute", "train"):
+                    assert new == p["uses"][use], (name, use, purpose)
 
 def test_tokens():
     key = generate_key()

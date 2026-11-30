@@ -174,7 +174,7 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
 
     n_files = int(stamp.get("files") or 0)
     purposes = ", ".join(p.replace("-", " ") for p in pol.get("accept_purposes") or [])
-    purposes_line = (f"<b>Purposes the owner accepts:</b> {_e(purposes)}. A caller who declares one of these is let through."
+    purposes_line = (f"<b>Purposes the owner accepts:</b> {_e(purposes)}. A caller who declares one of these is let through for reading and decompiling, and for accessibility changes, never for extracting, porting, redistributing or training."
                      if purposes else "The owner accepts no declared purpose as a reason to let a caller through.")
     contact = pol.get("contact") or owner.get("url") or ""
     ident = owner.get("identity")

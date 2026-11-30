@@ -171,7 +171,7 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 </tr>
 </tbody>
 </table>
-<p>An accepted purpose lets a caller through when the caller declares it, but only for the uses that purpose needs. No purpose unlocks porting, redistributing or training. Those need a licence token from you. The registry does not check a declaration. It records it in the receipt.</p>
+<p>An accepted purpose lets a caller through when the caller declares it, but only for reading and decompiling, and for changes that serve accessibility. No purpose unlocks extracting, porting, redistributing or training. Those need a licence token from you. The registry does not check a declaration. It records it in the receipt, so accept a purpose only if you are content to take the caller's word.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -186,15 +186,15 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 </tr>
 <tr>
 <td><code>security-research</code></td>
-<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
+<td><code>analyze</code>, <code>decompile</code></td>
 </tr>
 <tr>
 <td><code>preservation</code></td>
-<td><code>analyze</code>, <code>decompile</code>, <code>extract</code></td>
+<td><code>analyze</code>, <code>decompile</code></td>
 </tr>
 <tr>
 <td><code>accessibility</code></td>
-<td><code>analyze</code>, <code>modify</code>, <code>extract</code></td>
+<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
 </tr>
 <tr>
 <td><code>education</code></td>
@@ -202,10 +202,11 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 </tr>
 <tr>
 <td><code>personal-backup</code></td>
-<td><code>analyze</code>, <code>extract</code></td>
+<td><code>analyze</code></td>
 </tr>
 </tbody>
 </table>
+<p>The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.</p>
 <p>Change it at any time:</p>
 <pre><code class="language-bash">grantstamp policy stamp_... --preset modding-friendly --request-url https://starfall.example/mods
 </code></pre>

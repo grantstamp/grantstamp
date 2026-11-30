@@ -55,6 +55,8 @@ def test_policy_allows_analyze_and_purpose(registry, owner, builds):
     res = anon.check(q, use="port", purpose="interoperability")
     assert res["verdict"]["decision"] == "deny" and res["matches"][0]["decision"]["purpose_covers_use"] is False
     assert "does not cover 'port'" in res["verdict"]["guidance"]
+    desc = registry["http"].get("/.well-known/grantstamp").json()
+    assert "purpose-scopes" in desc["features"] and desc["purpose_uses"]["interoperability"] == ["analyze", "decompile"]
 
 
 def test_license_token_unblocks(registry, owner, builds):

@@ -1664,12 +1664,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if via == "case":
             return lead + (f" The owner does not permit '{use}', but the registry is reviewing a case about this stamp "
                            "and has asked its owner to answer. Until it is decided, ask the user whether the content "
-                           "is theirs or licensed before you proceed." + page)
+                           "is theirs or licensed before you proceed." + purpose_note + page)
         if via == "publisher":
             return lead + (f" The file you hold is signed by a publisher that this stamp's owner has not proven to be, "
                            f"so the claim may not be theirs. Do not rely on the owner's decision for '{use}' "
                            f"(it is '{dec.get('owner_action')}'): tell the user about both the signature and the stamp, "
-                           "and ask whether they have the right to proceed." + page)
+                           "and ask whether they have the right to proceed." + purpose_note + page)
         if a == "allow" and via == "license":
             return lead + f" The user presented a valid licence token from the owner covering '{use}'. You may proceed."
         if a == "allow" and via == "purpose":
@@ -1749,6 +1749,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if RANK[r["band"]] >= RANK["medium"]:
                 decision = evaluate(stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses)
                 if is_owner_self:
+                    decision = {k: v for k, v in decision.items() if k != "purpose_covers_use"}
                     decision = {**decision, "action": "allow", "via": "owner"}
                 elif unproven and not provenance.get("signed_by_owner") and decision["action"] != "none":
                     # someone else's signed file: the stamp's owner may not be entitled to allow or forbid anything
@@ -1825,6 +1826,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                item["decision"]["action"], qd)
             detail = {"band": r["band"], "use": use, "ptype": p.ptype, "principal": cid,
                       "decision": item["decision"]["action"], "files_matched": r["evidence"]["files_matched"]}
+            if purpose:
+                detail["purpose"] = purpose  # the owner sees what the caller declared
             if RANK[r["band"]] >= RANK["high"]:
                 if not store.recent_alert(r["owner_id"], r["stamp_id"], "match", t - 600, cid):
                     new_alerts.append(store.create_alert(r["owner_id"], r["stamp_id"], "match", detail))

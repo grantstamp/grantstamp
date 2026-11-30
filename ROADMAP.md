@@ -14,7 +14,7 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 ## 0.6: owners keep their place in line
 
-- A declared purpose unlocks only the uses it needs. No purpose unlocks porting, redistributing or training.
+- A declared purpose unlocks only reading and decompiling, plus changes for accessibility. No purpose unlocks extracting, porting, redistributing or training.
 - A refusal is signed, with its reason and the earlier stamps it cites.
 - An owner can export their stamps with their proofs and take them to another registry. A stamp keeps its place in line when it moves.
 - Identity becomes a signed statement that the owner carries, checked by rule.

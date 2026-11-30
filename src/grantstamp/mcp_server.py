@@ -87,8 +87,8 @@ def check_ownership(path: str, intended_use: Use = "analyze", purpose: Optional[
         path: file or folder to check (fingerprinted locally; content is never uploaded).
         intended_use: one of analyze, decompile, modify, port, extract, redistribute, train.
         purpose: optional declared purpose the owner may accept: interoperability, security-research,
-            preservation, accessibility, education, personal-backup. A purpose unlocks only the uses it
-            needs, and never port, redistribute or train.
+            preservation, accessibility, education, personal-backup. On a registry with purpose scopes
+            (0.6 and later), a purpose unlocks only analyze and decompile, plus modify for accessibility.
         license_token: optional licence token the user received from the owner.
     """
     if intended_use not in USES:
@@ -136,7 +136,7 @@ def check_ownership(path: str, intended_use: Use = "analyze", purpose: Optional[
         out["stamp"] = {"id": top["stamp"]["id"], "page": top["stamp"]["page"], "status": top["stamp"]["status"],
                         "case": top["stamp"].get("case")}
         out["accountability"] = top["owner"].get("identity")
-        out["policy_for_use"] = {k: v2 for k, v2 in top["decision"].items() if k in ("action", "via", "owner_action", "use")}
+        out["policy_for_use"] = {k: v2 for k, v2 in top["decision"].items() if k in ("action", "via", "owner_action", "use", "purpose", "purpose_covers_use")}
         for key in ("publisher_mismatch", "publisher_match", "publisher_proven_by", "licenses"):
             if top.get(key):
                 out[key] = top[key]

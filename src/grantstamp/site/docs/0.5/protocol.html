@@ -185,10 +185,10 @@
 <p>To evaluate a use:</p>
 <ol>
 <li>A valid licence token covering the use (or <code>*</code>) gives <code>allow</code> via <code>license</code>.</li>
-<li>Otherwise the use's action applies. If that action is not <code>allow</code>, the declared purpose is in <code>accept_purposes</code>, and the use is in that purpose's scope (below), the result is <code>allow</code> via <code>purpose</code>. If the owner accepts the purpose but its scope does not include the use, the decision carries <code>"purpose_covers_use": false</code>.</li>
+<li>Otherwise the use's action applies. If that action is not <code>allow</code>, the declared purpose is in <code>accept_purposes</code>, and the use is in that purpose's scope (below), the result is <code>allow</code> via <code>purpose</code>. If the owner accepts the purpose, its scope does not include the use, and the use is still not allowed, the decision carries <code>"purpose_covers_use": false</code>.</li>
 <li>Registries MUST NOT return a hard <code>deny</code> for a <code>medium</code> match. They MUST return <code>ask</code> via <code>evidence</code>, keeping the owner's action as <code>owner_action</code>.</li>
 </ol>
-<p>The scope of each purpose is a protocol constant. No purpose unlocks <code>port</code>, <code>redistribute</code> or <code>train</code>: those need a licence token.</p>
+<p>The scope of each purpose is a protocol constant. Nobody checks a declaration, so no purpose unlocks <code>extract</code>, <code>port</code>, <code>redistribute</code> or <code>train</code>, and only <code>accessibility</code> unlocks <code>modify</code>. Those uses need a licence token.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -203,15 +203,15 @@
 </tr>
 <tr>
 <td><code>security-research</code></td>
-<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
+<td><code>analyze</code>, <code>decompile</code></td>
 </tr>
 <tr>
 <td><code>preservation</code></td>
-<td><code>analyze</code>, <code>decompile</code>, <code>extract</code></td>
+<td><code>analyze</code>, <code>decompile</code></td>
 </tr>
 <tr>
 <td><code>accessibility</code></td>
-<td><code>analyze</code>, <code>modify</code>, <code>extract</code></td>
+<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
 </tr>
 <tr>
 <td><code>education</code></td>
@@ -219,11 +219,11 @@
 </tr>
 <tr>
 <td><code>personal-backup</code></td>
-<td><code>analyze</code>, <code>extract</code></td>
+<td><code>analyze</code></td>
 </tr>
 </tbody>
 </table>
-<p>Before registry version 0.6, an accepted purpose unlocked any use. Registries that apply scopes list the feature <code>purpose-scopes</code> in their descriptor.</p>
+<p>Registries that apply these scopes list the feature <code>purpose-scopes</code> in their descriptor. A registry without it lets an accepted purpose unlock any use.</p>
 <h2 id="6-check">6. Check<a class="anchor" href="#6-check" title="Link to this section">#</a></h2>
 <p><code>POST /v1/check</code> with body <code>{"bundle": Bundle, "use": Use, "purpose"?: Purpose, "license_tokens"?: [JWS]}</code>. The response is:</p>
 <pre><code class="language-json">{

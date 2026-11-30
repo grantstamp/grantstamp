@@ -36,8 +36,10 @@
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
 <h2 id="060-unreleased">0.6.0 (unreleased)<a class="anchor" href="#060-unreleased" title="Link to this section">#</a></h2>
 <ul>
+<li><strong>A declared purpose unlocks only reading and decompiling, plus changes for accessibility.</strong> Until now, a purpose the owner accepted unlocked any use. Under the <code>standard</code> policy, a caller who declared interoperability could port a build, and one who declared security research could patch it. No purpose now unlocks extracting, porting, redistributing or training. The registry lists the scopes in its descriptor under <code>purpose_uses</code> and announces the feature <code>purpose-scopes</code>. A decision says when a declared purpose does not cover the use, and an owner's alert names the purpose a caller declared.</li>
+<li>What changes for existing policies: under <code>open</code>, a purpose no longer turns <code>train: ask</code> into allow. Under <code>modding-friendly</code>, extracting stays ask whatever the purpose. Custom policies that relied on a purpose for porting, extracting or changing now need licence tokens.</li>
 <li>
-<p><strong>A declared purpose unlocks only the uses it needs.</strong> Until now, a purpose the owner accepted unlocked any use. Under the <code>standard</code> policy, a caller who declared interoperability could port a build. Now interoperability unlocks only analysing and decompiling, and no purpose unlocks porting, redistributing or training. The registry's descriptor lists the scopes under <code>purpose_uses</code>, and a decision says when a declared purpose does not cover the use.</p>
+<p>Receipts issued before this change can show <code>via: purpose</code> for uses that are now out of scope. A client older than 0.6 that checks through mirrors still applies the old rule on its own machine.</p>
 </li>
 <li>
 <p><strong>A refusal is signed.</strong> When a registration conflicts with an earlier stamp, the registry's answer carries a refusal signed with its key. It names the refused owner, the earlier stamps it cites and why, and a digest of the files sent. The client saves it in <code>~/.grantstamp/refusals/</code>.</p>
