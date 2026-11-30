@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.1 (2026-11-29)
+## 0.6.1 (2026-11-30)
 
 The registry lets its database sleep, and one erratum. No protocol or API changes.
 
