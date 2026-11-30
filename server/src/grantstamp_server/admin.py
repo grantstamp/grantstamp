@@ -128,7 +128,7 @@ def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] not in ("open", "answered"):
-        raise SystemExit(f"case is {d['status']}; only open or answered cases can be noticed")
+        raise SystemExit(f"case is {d['status']}. Only open or answered cases can be noticed")
     if require_signed and not signed:
         raise SystemExit(UNSIGNED)
     if not sent_to.strip():
@@ -156,8 +156,9 @@ def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "
 
 def record_appeal(store: Store, dispute_id: str, by: str, statement: str, evidence: list[str], *,
                   appeal_days: int = 30, signed: tuple[str, str] | None = None) -> dict[str, Any]:
-    """Either side may appeal a decision once, within ``appeal_days``. The decision stays in effect until
-    the appeal is decided. The stamp's owner appeals with their key, a claimant through an arbiter."""
+    """The side that lost may appeal a decision once, within ``appeal_days``: the owner an upheld or lapsed
+    case, the claimant a rejected one. The decision stays in effect until the appeal is decided. The stamp's
+    owner appeals with their key, a claimant through an arbiter."""
     from grantstamp.util import now
 
     if by not in ("owner", "claimant"):
@@ -166,9 +167,11 @@ def record_appeal(store: Store, dispute_id: str, by: str, statement: str, eviden
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d.get("appeal"):
-        raise SystemExit(f"case {dispute_id} was appealed already; a case can be appealed once")
+        raise SystemExit(f"case {dispute_id} was appealed already. A case can be appealed once")
     if d["status"] not in ("upheld", "rejected", "lapsed"):
         raise SystemExit(f"case {dispute_id} is {d['status']}: only a decided case can be appealed")
+    if (by == "owner") != (d["status"] in ("upheld", "lapsed")):
+        raise SystemExit(f"case {dispute_id} was decided for the {by}: only the side that lost can appeal")
     if now() > int(d["resolved"] or 0) + appeal_days * 86400:
         raise SystemExit(f"the {appeal_days} days to appeal case {dispute_id} have passed")
     statement = statement.strip()
@@ -210,10 +213,9 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
         store.decide_appeal(dispute_id, status, resolution, signed)
         if status == "upheld" and stamp and stamp["status"] != "suspended":
             store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
-        if status == "rejected" and before in ("upheld", "lapsed") and stamp.get("status") == "suspended":
+        if status == "rejected" and before in ("upheld", "lapsed") and stamp.get("status") == "suspended" \
+                and not store.other_suspending_cases(d["stamp_id"], dispute_id):
             store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
-            print(f"note: stamp {d['stamp_id']} is active again. Check that nobody registered the same content "
-                  "while it was suspended.")
         if stamp:
             store.create_alert(stamp["owner_id"], d["stamp_id"], "appeal_decided",
                                {"case": dispute_id, "status": status, "note": resolution})
@@ -233,7 +235,8 @@ def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]
 
 def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str, *,
                     without_notice: bool = False, reopen: bool = False,
-                    signed: tuple[str, str] | None = None, require_signed: bool = False) -> dict[str, Any]:
+                    signed: tuple[str, str] | None = None, require_signed: bool = False,
+                    appeal_days: int = 30) -> dict[str, Any]:
     """Decide a case. Upholding suspends the stamp; it needs an answered or lapsed notice first, unless
     ``without_notice`` (for example when the owner agrees). A decided case changes only with ``reopen``."""
     if status not in ("upheld", "rejected", "withdrawn"):
@@ -246,15 +249,22 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
     if d["status"] == "appealed":
         raise SystemExit(f"case {dispute_id} is under appeal: decide the appeal instead")
     if d.get("appeal_decided"):
-        raise SystemExit(f"case {dispute_id} was decided on appeal; that decision is final")
+        raise SystemExit(f"case {dispute_id} was decided on appeal. That decision is final")
     if d["status"] in ("upheld", "rejected", "withdrawn") and not reopen:
-        raise SystemExit(f"case {dispute_id} was already decided ({d['status']}); add --reopen to change it")
+        raise SystemExit(f"case {dispute_id} was already decided ({d['status']}). Add --reopen to change it")
     if status == "upheld" and d["status"] not in ("answered", "lapsed") and not without_notice:
         raise SystemExit(f"case {dispute_id} is {d['status']}: issue a notice and wait for the answer or the date "
                          "before upholding it, or add --without-notice")
+    restore = False
     if status == "rejected" and d["status"] == "lapsed":
-        print("note: the stamp stays suspended. Restore it with `grantstamp admin stamp-status "
-              f"{d['stamp_id']} active` after checking that nobody else has registered the content since.")
+        # the owner answered late and won. While the lapse still holds the stamp nobody else could take its
+        # content, so it can stand again. Later, others may have registered it: then a person checks first.
+        if store.holding_case(d["stamp_id"], appeal_days) is not None \
+                and not store.other_suspending_cases(d["stamp_id"], dispute_id):
+            restore = True
+        else:
+            print("note: the stamp stays suspended. Restore it with `grantstamp admin stamp-status "
+                  f"{d['stamp_id']} active` after checking that nobody else has registered the content since.")
     reopened = d["status"] in ("upheld", "rejected", "withdrawn")
     stamp = store.stamp(d["stamp_id"]) or {}
     with store.db.transaction():
@@ -262,6 +272,8 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
                               without_notice=status == "upheld" and not d.get("notice_at"), signed=signed)
         if status == "upheld":  # the claimant showed proof and the stamp's owner did not: the stamp stops matching
             store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
+        if restore:
+            store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
         if stamp:
             store.create_alert(stamp["owner_id"], d["stamp_id"], "decided",
                                {"case": dispute_id, "status": status, "note": resolution})

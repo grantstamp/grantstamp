@@ -281,6 +281,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <li>
 <p><strong>The Pages mirror.</strong> <code>.github/workflows/pages.yml</code> copies the log and the listed stamps to <code>https://grantstamp.io/registry/</code> each time it runs, checking everything against the pinned key. List it in <code>GRANTSTAMP_LOG_MIRRORS</code> so clients know where else to fetch. When the registry is asleep, the website reads the mirror instead.</p>
 </li>
+<li><strong>Bitcoin anchors (0.6).</strong> The <code>anchor</code> job in <code>.github/workflows/cosign.yml</code> runs after each cosignature and, once an hour while the log grows, timestamps the newest cosigned checkpoint with OpenTimestamps. It keeps the anchors on the <code>anchors</code> branch, which it creates on its first run, and the Pages mirror publishes them at <code>https://grantstamp.io/registry/anchors</code>. Set <code>GRANTSTAMP_ANCHORS_URL</code> to that address, so the registry's descriptor names it. The job refuses to anchor a checkpoint that does not extend the last anchor, and fails where you can see it.</li>
 </ol>
 <h2 id="social-automation-optional">Social automation (optional)<a class="anchor" href="#social-automation-optional" title="Link to this section">#</a></h2>
 <p>Add these repository secrets (Settings &gt; Secrets &gt; Actions), and <code>.github/workflows/announce.yml</code> posts each release automatically:</p>
@@ -452,6 +453,26 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <td>10</td>
 <td>Seconds one upload may spend fetching revocation lists. After that, revocation is recorded as not checked. A list that could not be fetched is not tried again for 15 minutes.</td>
 </tr>
+<tr>
+<td><code>GRANTSTAMP_ARBITER_KEYS</code></td>
+<td>empty</td>
+<td>The public keys of the arbiters, as a JSON list of JWKs. Each arbiter makes a key with <code>grantstamp keygen --role arbiter</code> and sends you the line <code>grantstamp arbiter key</code> prints. From then on the registry refuses a notice or decision no arbiter signed, and so do <code>admin notice</code> and <code>admin resolve</code>. The list is logged whenever it changes.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_APPEAL_DAYS</code></td>
+<td>30</td>
+<td>Days the side that lost has to appeal a decision.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_PEERS</code></td>
+<td>empty</td>
+<td>Registries this one takes moved stamps and identity attestations from: a JSON list of <code>{"url", "policy", "jwks"}</code>, with the text each peer serves at <code>/v1/log/policy</code> and the <code>jwks</code> from its <code>/.well-known/grantstamp</code>. Check both against a copy you trust before you list a peer.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_ANCHORS_URL</code></td>
+<td>empty</td>
+<td>Where this log's Bitcoin anchors are published (see 5.9).</td>
+</tr>
 </tbody>
 </table>
 <p><strong>Before you announce the registry</strong>, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:</p>
@@ -473,6 +494,7 @@ grantstamp admin resolve &lt;case&gt; rejected --note &quot;the owner showed a d
 <li><code>verify-identity</code> is the route for owners who cannot or will not use LinkedIn. The name you record is published on their stamps.</li>
 <li><code>notice</code> gives the owner 14 days unless you pass <code>--days</code>, or set <code>GRANTSTAMP_NOTICE_DAYS</code> where you run it.</li>
 <li><code>notice</code> prints the owner's contacts and an email ready to send. Send it to the address you gave as <code>--sent-to</code>.</li>
+<li>Once arbiters are listed, an arbiter acts instead, with their own key: <code>grantstamp --registry URL arbiter notice &lt;case&gt; --days 14 --sent-to ADDRESS</code>, then <code>arbiter decide</code>, <code>arbiter appeal</code> and <code>arbiter decide-appeal</code>. The notice names only a salted digest of the address. Keep the salt it prints, to show later where the notice went.</li>
 <li>Only a notice with a recorded address can lapse. One that passes its date unanswered suspends the stamp on its own and tells the owner.</li>
 <li>Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request, within about a minute.</li>
 <li><code>resolve ... upheld</code> needs an answered or lapsed notice first (<code>--without-notice</code> when the owner agrees). A decided case changes only with <code>--reopen</code>.</li>

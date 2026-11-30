@@ -79,7 +79,10 @@ By design, no single party. Today the project runs every part, so for now you al
 - The registry puts stamps in order in one public log and signs it.
 - Witnesses cosign the log only when it extends what they saw, so the registry cannot rewrite history once a witness is run by someone else.
 - Mirrors serve copies from any web host. Every reader checks them, so a mirror cannot change, hide or add anything without being caught. It can only go silent or lag behind.
-- `grantstamp audit stamp_...` checks the log, the daily copies and the owner's signature, and fails if anything is off. With `--from <mirror>` it also checks the witnesses' cosignatures.
+- Every hour while the log grows, its newest cosigned checkpoint is anchored in Bitcoin, which nobody here controls.
+- Cases are decided by arbiters who sign each decision with their own key. The side that lost can appeal once.
+- Owners can leave: each stamp can move to another registry with proof of when it was first logged.
+- `grantstamp audit stamp_...` checks the log, the daily copies and the owner's signature, and fails if anything is off. With `--from <mirror>` it also checks the witnesses' cosignatures, and `--anchors` checks the Bitcoin anchors.
 
 Today the project runs the registry, two witnesses and two mirrors. All of them are its own. The software takes more witnesses and mirrors, run by anyone. To run one, see [Run a mirror or a witness](docs/join.md).
 

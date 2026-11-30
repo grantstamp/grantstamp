@@ -79,7 +79,7 @@ class Settings:
     # Public keys of the arbiters who decide cases (JSON list of Ed25519 JWKs, see arbiter.py). When set,
     # notices and decisions must be signed by one of them.
     arbiter_keys: str = ""
-    appeal_days: int = 30          # how long either side has to appeal a decision
+    appeal_days: int = 30          # how long the side that lost has to appeal a decision
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory

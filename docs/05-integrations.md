@@ -146,6 +146,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
     See [Mirrors and witnesses](design/0.4-untrusted-nodes.md).
 
 5. **The Pages mirror.** `.github/workflows/pages.yml` copies the log and the listed stamps to `https://grantstamp.io/registry/` each time it runs, checking everything against the pinned key. List it in `GRANTSTAMP_LOG_MIRRORS` so clients know where else to fetch. When the registry is asleep, the website reads the mirror instead.
+6. **Bitcoin anchors (0.6).** The `anchor` job in `.github/workflows/cosign.yml` runs after each cosignature and, once an hour while the log grows, timestamps the newest cosigned checkpoint with OpenTimestamps. It keeps the anchors on the `anchors` branch, which it creates on its first run, and the Pages mirror publishes them at `https://grantstamp.io/registry/anchors`. Set `GRANTSTAMP_ANCHORS_URL` to that address, so the registry's descriptor names it. The job refuses to anchor a checkpoint that does not extend the last anchor, and fails where you can see it.
 
 ## 5.10 Social automation (optional)
 
@@ -201,6 +202,10 @@ Run these from your own machine with the Neon connection string. Each one is wri
 | `GRANTSTAMP_RECOVERY_DAYS` | 7 | Days between proving a lost-key recovery and the new key taking over. The current key can cancel in that time. |
 | `GRANTSTAMP_MAX_SIGNATURES` | 500 | Publisher signatures verified per upload. Files beyond this are stored without a verified publisher. |
 | `GRANTSTAMP_REVOCATION_BUDGET` | 10 | Seconds one upload may spend fetching revocation lists. After that, revocation is recorded as not checked. A list that could not be fetched is not tried again for 15 minutes. |
+| `GRANTSTAMP_ARBITER_KEYS` | empty | The public keys of the arbiters, as a JSON list of JWKs. Each arbiter makes a key with `grantstamp keygen --role arbiter` and sends you the line `grantstamp arbiter key` prints. From then on the registry refuses a notice or decision no arbiter signed, and so do `admin notice` and `admin resolve`. The list is logged whenever it changes. |
+| `GRANTSTAMP_APPEAL_DAYS` | 30 | Days the side that lost has to appeal a decision. |
+| `GRANTSTAMP_PEERS` | empty | Registries this one takes moved stamps and identity attestations from: a JSON list of `{"url", "policy", "jwks"}`, with the text each peer serves at `/v1/log/policy` and the `jwks` from its `/.well-known/grantstamp`. Check both against a copy you trust before you list a peer. |
+| `GRANTSTAMP_ANCHORS_URL` | empty | Where this log's Bitcoin anchors are published (see 5.9). |
 
 **Before you announce the registry**, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:
 
@@ -223,6 +228,7 @@ grantstamp admin resolve <case> rejected --note "the owner showed a dated source
 - `verify-identity` is the route for owners who cannot or will not use LinkedIn. The name you record is published on their stamps.
 - `notice` gives the owner 14 days unless you pass `--days`, or set `GRANTSTAMP_NOTICE_DAYS` where you run it.
 - `notice` prints the owner's contacts and an email ready to send. Send it to the address you gave as `--sent-to`.
+- Once arbiters are listed, an arbiter acts instead, with their own key: `grantstamp --registry URL arbiter notice <case> --days 14 --sent-to ADDRESS`, then `arbiter decide`, `arbiter appeal` and `arbiter decide-appeal`. The notice names only a salted digest of the address. Keep the salt it prints, to show later where the notice went.
 - Only a notice with a recorded address can lapse. One that passes its date unanswered suspends the stamp on its own and tells the owner.
 - Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request, within about a minute.
 - `resolve ... upheld` needs an answered or lapsed notice first (`--without-notice` when the owner agrees). A decided case changes only with `--reopen`.

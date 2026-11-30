@@ -132,11 +132,13 @@ def jws_verify(
     except ValueError as exc:
         raise SignatureError("token must have three parts") from exc
     try:
-        header = json.loads(b64url_decode(h_b64))
-        payload = json.loads(b64url_decode(p_b64))
-        sig = b64url_decode(s_b64)
+        raw = [b64url_decode(part) for part in (h_b64, p_b64, s_b64)]
+        header, payload, sig = json.loads(raw[0]), json.loads(raw[1]), raw[2]
     except Exception as exc:  # noqa: BLE001
         raise SignatureError(f"malformed token: {exc}") from exc
+    if [b64url(x) for x in raw] != [h_b64, p_b64, s_b64]:
+        # one token, one spelling: otherwise unused bits make many strings of one signed statement
+        raise SignatureError("malformed token: not in canonical base64url")
     if header.get("alg") != "EdDSA":
         raise SignatureError("unsupported alg")
     if typ is not None and header.get("typ") != typ:

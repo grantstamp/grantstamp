@@ -532,7 +532,7 @@ options:
   --every SECONDS  time between passes (default: 3600)
   --ots OTS        the OpenTimestamps client (pip install opentimestamps-client)
   --force          run a pass now, even if one ran within the hour
-  --check-due      only say, by the exit code, whether a pass is due
+  --check-due      only say whether a pass is due: exit code 0 if due, 3 if not, 1 on an error
 </code></pre>
 <h3 id="grantstamp-log"><code>grantstamp log</code><a class="anchor" href="#grantstamp-log" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp log [-h] {verify,pin,show} ...
@@ -791,7 +791,7 @@ positional arguments:
     notice              ask a stamp's owner to answer a case by a date
     decide              decide a case
     appeal              record an appeal that a claimant sent you
-    decide-appeal       decide an appeal; the result is final
+    decide-appeal       decide an appeal. The result is final
 
 options:
   -h, --help            show this help message and exit

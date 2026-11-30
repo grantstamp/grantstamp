@@ -65,8 +65,19 @@ jobs:
           fi
       - name: Hand the cosignature to the registry
         run: grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"
+
+  # A job of its own: it never holds up the witness, and a failure shows red instead of passing quietly.
+  anchor:
+    needs: cosign
+    if: vars.LOG_VKEY != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -q .
       - name: Anchor the log to Bitcoin, at most once an hour
-        continue-on-error: true      # anchoring must never stop the witness
         run: |
           registry="${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}"
           policy=src/grantstamp/logs/registry.grantstamp.io_log.policy
@@ -81,10 +92,11 @@ jobs:
               "Check them with: grantstamp audit --anchors" > README.md
             cd ..
           fi
-          if ! grantstamp anchor "$registry" --dir .anchors --policy "$policy" --check-due; then
-            echo "no anchoring pass due"; exit 0
-          fi
-          pip install -q opentimestamps-client
+          rc=0
+          grantstamp anchor "$registry" --dir .anchors --policy "$policy" --check-due || rc=$?
+          if [ "$rc" -eq 3 ]; then echo "no anchoring pass due"; exit 0; fi
+          if [ "$rc" -ne 0 ]; then echo "cannot tell whether a pass is due: see above"; exit "$rc"; fi
+          pip install -q --require-hashes --only-binary :all: -r .github/anchor-requirements.txt
           grantstamp anchor "$registry" --dir .anchors --policy "$policy"
           cd .anchors
           git config user.name "grantstamp-witness"

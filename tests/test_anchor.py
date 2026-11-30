@@ -5,6 +5,7 @@
 import base64
 import json
 import sys
+import types
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -166,3 +167,28 @@ def test_a_checkpoint_is_kept_when_the_calendars_are_down_and_a_fork_is_refused(
     (folder / "index.json").write_text(json.dumps(index))
     with pytest.raises(anchor.AnchorError, match="FORK"):
         anchor.run("http://testserver", folder, log["policy"], ots=str(ots), http=http, force=True)
+    log["grow"]("Two")                  # a longer log must extend the anchored one, not merely be longer
+    with pytest.raises(anchor.AnchorError, match="does not extend"):
+        anchor.run("http://testserver", folder, log["policy"], ots=str(ots), http=http, force=True)
+    assert len(json.loads((folder / "index.json").read_text())["anchors"]) == 1
+
+
+def test_the_job_is_told_apart_due_not_due_and_broken(tmp_path, monkeypatch):
+    from grantstamp import cli
+
+    folder = tmp_path / "anchors"
+
+    def check_due():
+        with pytest.raises(SystemExit) as e:
+            cli.main(["anchor", "http://testserver", "--dir", str(folder), "--check-due"])
+        return e.value.code
+
+    assert check_due() == 0                                           # nothing anchored yet: due
+    folder.mkdir()
+    (folder / "index.json").write_text(json.dumps({"log": "x", "checked": 2_000_000_000, "anchors": [
+        {"size": 1, "root": "", "file": "1.checkpoint", "saved": 2_000_000_000, "bitcoin": None}]}))
+    monkeypatch.setattr(cli, "time", types.SimpleNamespace(time=lambda: 2_000_000_000 + 600))
+    assert check_due() == 3                                           # anchored ten minutes ago: not due
+    (folder / "index.json").write_text("{not json")
+    with pytest.raises(ValueError):                                   # broken: fails, never reads as "not due"
+        cli.main(["anchor", "http://testserver", "--dir", str(folder), "--check-due"])

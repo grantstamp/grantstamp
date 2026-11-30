@@ -591,8 +591,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, detail={"error": "features refer to recipes that are not published",
                                              "missing": missing, "next": "send the recipe documents in `recipes`"})
         if new and store.owner_recipes(oid) + len(new) > MAX_RECIPES_PER_OWNER:
-            raise HTTPException(403, f"an owner can publish at most {MAX_RECIPES_PER_OWNER} of their own procedures; "
-                                     "reuse one, or use the standard ones")
+            raise HTTPException(403, f"an owner can publish at most {MAX_RECIPES_PER_OWNER} of their own procedures. "
+                                     "Reuse one, or use the standard ones")
         return new
 
     def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
@@ -990,7 +990,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if store.key_info(kid):
             raise HTTPException(409, "this key is already registered")
         if len(store.open_recoveries(oid)) >= 5:
-            raise HTTPException(429, "too many open recoveries for this owner; write to the registry operator")
+            raise HTTPException(429, "too many open recoveries for this owner. Write to the registry operator")
         rec = store.create_recovery(oid, kid, jwk)
         exp = now() + 900
         domains = [{"domain": d["domain"], "name": f"{brand.DNS_LABEL}.{d['domain']}",
@@ -1161,7 +1161,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "stamps must list between 1 and 500 stamp ids")
         if p.kid not in {k["kid"] for k in store.keys_for(oid)}:
             raise HTTPException(403, "the key that signed this request is not current for this owner")
+        if store.open_recoveries(oid):
+            raise HTTPException(409, "a key recovery is open for this owner: no stamp can move until it is settled")
         refused: dict[str, str] = {}
+        movable: dict[str, dict[str, Any]] = {}
         for sid in sids:
             d = store.stamp(sid) if ID_RE.match(sid) else None
             regs = [c for c in store.claims_for(sid) if c["act"] == "register"] if d else []
@@ -1169,20 +1172,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 refused[sid] = "not a stamp of this owner"
             elif d["status"] != "active":
                 refused[sid] = f"it is {d['status']}"
-            elif store.case_for_stamp(sid):
-                refused[sid] = "a case about it is open, or was decided against it"
+            elif store.cases_not_final(sid, s.appeal_days):
+                refused[sid] = "a case about it is not final"
             elif d.get("origin"):
                 refused[sid] = "it was moved here from another registry, and a stamp moves once"
             elif not any("sent" in jws_decode_unverified(c["jws"])[1] for c in regs):
                 refused[sid] = "it was registered before 0.6, so its upload cannot be shown to match"
-        if refused:
-            raise HTTPException(409, detail={"error": "some stamps cannot move", "refused": refused})
+            else:   # what the stamp says now: the destination must apply this, not what the registration said
+                movable[sid] = {"policy": digest_json(d["policy"]), "listed": bool(d["listed"]),
+                                "exclusive": bool(d["exclusive"])}
+        if not movable:
+            raise HTTPException(409, detail={"error": "none of these stamps can move", "refused": refused})
+        keys = [{**k["jwk"], "kid": k["kid"]} for k in store.keys_for(oid) + store.former_keys(oid)]
         t = now()
         exp = t + portable.MOVE_DAYS * 86400
-        ticket = jws_sign({"iss": s.public_url, "sub": p.kid, "owner": oid, "to": to, "stamps": sorted(set(sids)),
-                           "iat": t, "exp": exp}, store.registry_key(), typ=portable.MOVE_TYP)
-        store.log_append("owner.move", oid, {"to": to, "stamps": digest_json(sorted(set(sids)))})
-        return {"ticket": ticket, "expires": exp}
+        ticket = jws_sign({"iss": s.public_url, "sub": p.kid, "owner": oid, "to": to, "stamps": movable,
+                           "keys": keys, "iat": t, "exp": exp}, store.registry_key(), typ=portable.MOVE_TYP)
+        store.log_append("owner.move", oid, {"to": to, "stamps": digest_json(sorted(movable))})
+        return {"ticket": ticket, "expires": exp, "refused": refused}
 
     @app.post("/v1/stamps/import", status_code=201)
     async def import_stamp(request: Request, tasks: BackgroundTasks):
@@ -1205,36 +1212,76 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             _h, ticket = jws_verify(str(data.get("ticket", "")), peer.key, typ=portable.MOVE_TYP)
         except SignatureError as exc:
             raise HTTPException(403, f"the move ticket does not verify with the peer's keys: {exc}") from exc
+        if str(ticket.get("iss", "")).rstrip("/") != peer.url:
+            raise HTTPException(403, "the move ticket was issued by another registry")
         if str(ticket.get("to", "")).rstrip("/") != s.public_url.rstrip("/"):
             raise HTTPException(403, "the move ticket names another destination")
         if ticket.get("sub") != p.kid:
             raise HTTPException(403, "the move ticket names another key than the one that signed this request")
-        if origin_sid not in (ticket.get("stamps") or []):
+        now_stamp = (ticket.get("stamps") or {}).get(origin_sid) if isinstance(ticket.get("stamps"), dict) else None
+        if not isinstance(now_stamp, dict):
             raise HTTPException(403, "the move ticket does not name this stamp")
-        if not isinstance(ticket.get("exp"), int) or ticket["exp"] <= now():
-            raise HTTPException(403, "the move ticket has expired: ask the stamp's registry for a new one")
-        earlier = store.moved_here(peer.url, origin_sid)
+        iat, exp = ticket.get("iat"), ticket.get("exp")
+        if not isinstance(iat, int) or not isinstance(exp, int) or exp <= now() or iat > now() + 300 \
+                or exp - iat > portable.MOVE_DAYS * 86400 + 300:
+            raise HTTPException(403, "the move ticket has expired or is not valid: ask the stamp's registry for a new one")
+        earlier = store.moved_here(peer.origin, origin_sid)
         if earlier:
             raise HTTPException(409, f"this stamp was moved here before, as {earlier}. A stamp can move here once.")
-        keys_here = {k["kid"]: jwk_to_public_key(k["jwk"]) for k in store.keys_for(oid)}
+        # the owner's claims may have been signed by a key the owner replaced at the origin: the ticket lists them
+        jwks = {k["kid"]: {f: k["jwk"][f] for f in ("kty", "crv", "x")} for k in store.keys_for(oid)}
+        claim_keys = {kid: jwk_to_public_key(pub) for kid, pub in jwks.items()}
+        for jwk in ticket.get("keys") or []:
+            try:
+                pub = {f: str(jwk[f]) for f in ("kty", "crv", "x")}
+                claim_keys[thumbprint(pub)] = jwk_to_public_key(pub)
+                jwks[thumbprint(pub)] = pub
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(400, "the move ticket lists a key that cannot be read") from None
         try:
-            got = portable.check_stamp(item, peer.policy, keys_here.get)
+            got = portable.check_stamp(item, peer.policy, claim_keys.get)
         except portable.MoveError as exc:
             raise HTTPException(400, f"the proof does not hold: {exc}") from exc
         if got.get("origin_owner") != ticket.get("owner"):
             raise HTTPException(400, "the proof is about another owner's stamp")
         require_stamper(oid)
+        # what the stamp says now, as the ticket binds it, reached through the owner's own signed claims
+        if got["policy_now"] != now_stamp.get("policy") or bool(got["listed_now"]) != bool(now_stamp.get("listed")):
+            raise HTTPException(400, "the owner's signed claims do not end at the policy and listing the stamp's "
+                                     "registry holds now")
+        if digest_json(item.get("policy")) != now_stamp.get("policy"):
+            raise HTTPException(400, "the stamp's policy differs from the one its registry holds now")
         try:
-            policy = normalize_policy(got["policy"])
+            policy = normalize_policy(item.get("policy"))
         except PolicyError as exc:
             raise HTTPException(400, str(exc)) from exc
+        listed, exclusive = now_stamp.get("listed") is not False, now_stamp.get("exclusive") is not False
+        title = one_line(got["title"], "title", 200) or ""
+        version = one_line(got.get("version"), "version", 60, required=False)
+        kind = one_line(item.get("kind"), "kind", 40, required=False)
+        description = one_line(item.get("description"), "description", 1000, required=False)
+        for b in got["bundles"]:
+            if len(b["files"]) > MAX_FILES_PER_UPLOAD or not all(
+                    isinstance(e, dict) and isinstance(e.get("sha256"), str) and len(e["sha256"]) == 64
+                    for e in b["files"]):
+                raise HTTPException(400, f"each upload holds at most {MAX_FILES_PER_UPLOAD} files, each with a 64-hex sha256")
         files = [f for b in got["bundles"] for f in b["files"]]
+        new_recipes: dict[str, Any] = {}
+        for b in got["bundles"]:
+            new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
         third = await take_signatures(files, oid)
-        found = coexist(oid, files, policy, bool(got["exclusive"]), ignore=third, refuse=False)
+        found = coexist(oid, files, policy, exclusive, ignore=third, refuse=False)
         first = got["uploads"][0]
+        anchored = first.get("anchor") or {}
+        # "witnessed" is the time the origin's own witnesses gave. The OpenTimestamps proof travels with the
+        # export, but this registry does not check it in 0.6: no block number is recorded from the request.
         origin = {"registry": peer.url, "log": peer.origin, "stamp": origin_sid, "seq": first["entry"]["seq"],
                   "hash": first["entry"]["hash"], "size": first["size"], "root": first["root"],
-                  "witnessed": got["witnessed"], "bitcoin": (first.get("anchor") or {}).get("bitcoin")}
+                  "witnessed": got["witnessed"],
+                  "anchored": anchored.get("size") == first["size"] and bool(anchored.get("ots")),
+                  # the keys that signed its claims there, so that anyone can check them here, from the log
+                  "keys": [{"kid": kid, "jwk": jwks[kid]}
+                           for kid in sorted({u["kid"] for u in got["uploads"]} | {c["kid"] for c in got["later"]})]}
         conflicting = [x for x in found if x["conflict"]]
         if conflicting:
             o = store.owner(oid) or {}
@@ -1247,10 +1294,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     cases.append(open_case["id"])
                     continue
                 when = iso(got["witnessed"]) if got["witnessed"] else "an unknown time"
-                reason = (f"Stamp {origin_sid} moved from {peer.url} conflicts with this stamp. It is entry "
-                          f"{origin['seq']} of that registry's log, in a checkpoint its witnesses had cosigned by "
-                          f"{when}" + (f", anchored in Bitcoin block {origin['bitcoin']}" if origin["bitcoin"] else "")
-                          + ". The registry checked that proof. A person decides which stamp stands.")
+                reason = (f"Stamp {origin_sid} moved from {peer.url} conflicts with this stamp. This registry "
+                          f"checked that it is entry {origin['seq']} of that registry's log, in a checkpoint signed by "
+                          f"that registry and cosigned by its own witnesses, who gave the time {when}. "
+                          + ("An OpenTimestamps proof came with it, which this registry did not check. "
+                             if origin["anchored"] else "") + "A person decides which stamp stands.")
                 d = store.create_dispute(x["stamp"], str(o.get("name") or oid)[:200],
                                          str(o.get("public_contact") or o.get("contact") or oid)[:200], reason,
                                          [f"{peer.url}/s/{origin_sid}"])
@@ -1270,21 +1318,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "existing": conflicting, "cases": cases, "refusal": refusal})
         fair_use(oid, stamps=1, files=files)
         with store.db.transaction():
-            sid = store.create_stamp(oid, got["title"], got["version"], None, None, policy, bool(got["listed"]),
-                                     bool(got["exclusive"]))
+            for rid, doc in new_recipes.items():
+                store.publish_recipe(oid, rid, doc)
+            sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
             counts = store.add_files(sid, oid, files)
             digest = digest_json(got["bundles"][0])
             store.set_stamp_digest(sid, digest, first["opening"]["sent"])
             store.record_move(sid, origin)
             store.add_claim(sid, "register", first["kid"], first["claim"])
             entry = store.log_append("stamp.registered", sid, {
-                "owner": oid, "title": got["title"], "bundle": digest, "sent": first["opening"]["sent"],
+                "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
                 "policy": policy, "claim": first["opening"]["claim"], "origin": origin})
             for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
                 store.add_claim(sid, "files", u["kid"], u["claim"])
                 store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
                                                       "claim": u["opening"]["claim"],
                                                       "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"]}})
+            for c in got["later"]:
+                store.add_claim(sid, c["act"], c["kid"], c["claim"])
         for x in found:
             if not x["conflict"] and not x.get("outranked"):
                 store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
@@ -1340,7 +1391,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "the attestation has expired or is dated in the future")
         if att.get("sub") not in {k["kid"] for k in store.keys_for(oid)}:
             raise HTTPException(403, "the attestation names a key that this owner does not hold here")
-        if att.get("level") not in LEVELS or not isinstance(att.get("owner"), str):
+        if att.get("level") not in ("publisher", "identity", "operator", "account") or not isinstance(att.get("owner"), str):
             raise HTTPException(400, "the attestation names no identity level")
         subject = f"{peer.url}#{att['owner']}"
         holder = store.identity_holder("attested", subject)
@@ -1542,8 +1593,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         bundle = data.get("bundle") or {"files": []}
         files = bundle.get("files") if isinstance(bundle, dict) else None
         if not isinstance(files, list) or len(files) > MAX_FILES_PER_UPLOAD:
-            raise HTTPException(400, f"bundle.files must be a list of at most {MAX_FILES_PER_UPLOAD} files; "
-                                     "upload more with POST /v1/stamps/{id}/files")
+            raise HTTPException(400, f"bundle.files must be a list of at most {MAX_FILES_PER_UPLOAD} files. "
+                                     "Upload more with POST /v1/stamps/{id}/files")
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
@@ -1876,6 +1927,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         "publisher": "The owner has proven, with a code-signing certificate, that they are a software publisher.",
         "identity": "LinkedIn verified the identity of the person behind the owner account.",
         "operator": "The registry operator checked who stands behind the owner account.",
+        "attested": "Another registry checked who stands behind the owner account. This registry did not.",
         "account": "Only a LinkedIn sign-in stands behind the owner account; nobody has checked who they are.",
         None: "The owner has no identity on record; nobody has checked who they are.",
     }
@@ -2200,10 +2252,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         who decided what. Statements and answers by the parties stay with the parties."""
         out = {k: d[k] for k in ("id", "stamp_id", "status", "resolution", "created", "resolved", "notice_at",
                                  "respond_by", "responded_at")}
-        for col, key in (("notice_jws", "notice"), ("decision_jws", "decision"), ("appeal_jws", "appeal_recorded"),
-                         ("appeal_decision_jws", "appeal_decision")):
+        for col, key in (("notice_jws", "notice"), ("decision_jws", "decision"), ("appeal_decision_jws", "appeal_decision")):
             if d.get(col):
                 out[key] = d[col]
+        if d.get("appeal_jws"):   # a claimant's appeal holds their words: only its digest is public, as in the log
+            out["appeal_recorded"] = "sha256:" + sha256_hex(d["appeal_jws"].encode())
         appeal = json.loads(d["appeal"]) if d.get("appeal") else None
         if appeal:
             out["appeal"] = {"by": appeal["by"], "at": appeal["at"], "from": appeal["from"]}
@@ -2252,31 +2305,42 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "no such case")
         if st.get("stamp") != d["stamp_id"]:
             raise HTTPException(403, "the statement names another stamp")
-        used = "sha256:" + sha256_hex(token.encode())
-        if store.statement_used(used):
-            raise HTTPException(409, "this statement was used before")
+        used = "sha256:" + sha256_hex(token.rsplit(".", 1)[0].encode())   # what was signed, not how it is spelled
         if st["stage"] != d["status"]:
             raise HTTPException(409, f"the case is {d['status']} now, not {st['stage']}: sign a new statement")
+        days = st.get("days", s.notice_days)
+        if st["act"] == "notice" and (not isinstance(days, int) or not 1 <= days <= 90):
+            raise HTTPException(400, "days must be between 1 and 90")
+        evidence = [str(x) for x in st["evidence"]] if isinstance(st.get("evidence"), list) else []
+        if store.statement_used(used):
+            raise HTTPException(409, "this statement was used before")
+        try:
+            store.use_statement(used, dsp)        # first: a second copy arriving at the same time is refused
+        except Exception:  # noqa: BLE001  (the digest is the primary key)
+            if store.statement_used(used):
+                raise HTTPException(409, "this statement was used before") from None
+            raise
         signed, extra = (kid, token), {}
         try:
             if st["act"] == "notice":
-                days = st.get("days", s.notice_days)
-                if not isinstance(days, int) or not 1 <= days <= 90:
-                    raise HTTPException(400, "days must be between 1 and 90")
                 res = admin_ops.issue_notice(store, dsp, days, str(st.get("sent_to", "")), signed=signed)
-                extra = {"owner_contacts": res["owner_contacts"], "email": res["email"]}
+                extra = {"public_contact": res["owner_contacts"]["public_contact"], "email": res["email"]}
             elif st["act"] == "decide":
                 admin_ops.resolve_dispute(store, dsp, str(st.get("status")), str(st.get("reason", "")),
-                                          without_notice=st.get("without_notice") is True, signed=signed)
+                                          without_notice=st.get("without_notice") is True, signed=signed,
+                                          appeal_days=s.appeal_days)
             elif st["act"] == "appeal":
-                admin_ops.record_appeal(store, dsp, "claimant", str(st.get("statement", "")),
-                                        list(st.get("evidence") or []), appeal_days=s.appeal_days, signed=signed)
+                admin_ops.record_appeal(store, dsp, "claimant", str(st.get("statement", "")), evidence,
+                                        appeal_days=s.appeal_days, signed=signed)
             else:
                 admin_ops.decide_appeal(store, dsp, str(st.get("status")), str(st.get("reason", "")),
                                         signed=signed, arbiters=len(arbiters))
         except SystemExit as exc:
+            store.unuse_statement(used)       # not applied, so not used: the same statement may be handed in again
             raise HTTPException(409, str(exc)) from exc
-        store.use_statement(used, dsp)
+        except BaseException:
+            store.unuse_statement(used)
+            raise
         return {"case": case_view(store.dispute(dsp) or {}), **extra}
 
     @app.post("/v1/disputes/{dsp}/appeal")

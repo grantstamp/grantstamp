@@ -102,7 +102,43 @@ def test_a_statement_works_only_for_its_case_its_registry_and_for_a_day(court, b
     assert post(case, good).status_code == 409                                         # used before
 
 
-def test_either_side_appeals_once_and_another_arbiter_decides_for_good(court, builds):
+def malleate(token):
+    """The same signature spelt another way: the last base64url character carries bits nobody reads."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    head, sig = token.rsplit(".", 1)
+    return f"{head}.{sig[:-1]}{alphabet[alphabet.index(sig[-1]) ^ 1]}"
+
+
+def test_a_statement_has_one_spelling_and_counts_once_across_a_second_notice(court):
+    reg, case, sid = court["reg"], court["case"], court["sid"]
+    a1 = court["keys"][0]
+
+    def post(token):
+        return reg["http"].post(f"/v1/disputes/{case}/arbiter", json={"statement": token})
+
+    def notice(stage):
+        return claims.sign_statement(a1, "http://testserver", case, sid, "notice", days=14,
+                                     sent_to="sha256:" + "0" * 64, stage=stage)
+
+    res = post(notice("open"))
+    assert res.status_code == 200 and "legal@starfall.example" not in res.text          # no private contact
+    court["owner"].respond(case, "It is ours.")
+    second = notice("answered")
+    assert post(second).status_code == 200                                 # a second notice, after an answer
+    court["owner"].respond(case, "Still ours.")
+    assert reg["store"].dispute(case)["status"] == "answered"              # the stage the second notice names
+    assert post(second).status_code == 409                                 # used, however often the stage returns
+    same = malleate(second)
+    assert same != second and post(same).status_code == 403                # the same signature, spelt another way
+    assert reg["store"].dispute(case)["status"] == "answered"
+    bad_days = claims.sign_statement(a1, "http://testserver", case, sid, "notice", days=400,
+                                     sent_to="sha256:" + "0" * 64, stage="answered")
+    assert post(bad_days).status_code == 400
+    assert not reg["store"].statement_used(                                # refused before it was counted as used
+        "sha256:" + __import__("hashlib").sha256(bad_days.rsplit(".", 1)[0].encode()).hexdigest())
+
+
+def test_the_owner_appeals_once_and_another_arbiter_decides_for_good(court, builds):
     reg, case, sid = court["reg"], court["case"], court["sid"]
     store = reg["store"]
     court["a1"].arbiter_statement(case, "decide", status="upheld", reason="Agreed by the owner.", without_notice=True)
@@ -135,19 +171,50 @@ def test_either_side_appeals_once_and_another_arbiter_decides_for_good(court, bu
     assert e.value.status == 409
 
 
-def test_a_claimant_appeals_through_an_arbiter_within_the_window(court):
+def test_only_the_side_that_lost_appeals_and_only_within_the_window(court):
     reg, case, sid = court["reg"], court["case"], court["sid"]
     store = reg["store"]
     court["a1"].arbiter_statement(case, "decide", status="rejected", reason="No proof was shown.")
+    with pytest.raises(RegistryError) as e:              # the owner won: they cannot use up the claimant's appeal
+        court["owner"].appeal(case, "Let me appeal first, so the claimant cannot.")
+    assert e.value.status == 409 and "lost" in str(e.value.detail)
     res = court["a2"].arbiter_statement(case, "appeal", statement="Here is the proof.", evidence=["https://x.example"])
-    assert res["case"]["appeal"]["by"] == "claimant" and "appeal_recorded" in res["case"]
+    assert res["case"]["appeal"]["by"] == "claimant" and res["case"]["appeal_recorded"].startswith("sha256:")
+    assert "Here is the proof." not in json.dumps(reg["http"].get(f"/v1/disputes/{case}").json())
     kinds = [a["kind"] for a in court["owner"].alerts()["alerts"]]
     assert "appealed" in kinds
 
     late = make_client(reg).dispute(sid, "Another", "another@example.org", "Mine too.")["id"]
-    court["a1"].arbiter_statement(late, "decide", status="rejected", reason="No proof.")
+    court["a1"].arbiter_statement(late, "decide", status="upheld", reason="Both sides agree.", without_notice=True)
+    assert store.stamp(sid)["status"] == "suspended"
     store.db.execute("UPDATE disputes SET resolved = resolved - ? WHERE id = ?", (31 * 86400, late))
     with pytest.raises(RegistryError) as e:
         court["owner"].appeal(late, "Too late?")
     assert e.value.status == 409 and "passed" in str(e.value.detail)
     assert reg["http"].get(f"/v1/disputes/{late}").json()["final"] is True
+
+
+def test_every_case_that_suspended_a_stamp_keeps_it_held_and_suspended(court):
+    reg, first, sid = court["reg"], court["case"], court["sid"]
+    store = reg["store"]
+    second = make_client(reg).dispute(sid, "Another", "another@example.org", "Mine too.")["id"]
+    court["a1"].arbiter_statement(first, "decide", status="upheld", reason="Agreed.", without_notice=True)
+    court["a1"].arbiter_statement(second, "decide", status="upheld", reason="Agreed too.", without_notice=True)
+    court["owner"].appeal(first, "We never agreed.")
+    store.db.execute("UPDATE disputes SET resolved = resolved + 5 WHERE id = ?", (second,))   # the newer decision
+    court["owner"].appeal(second, "Nor here.")
+    court["a2"].arbiter_statement(second, "decide-appeal", status="upheld", reason="It stands.")   # final
+    assert store.holding_case(sid, 30)["id"] == first              # the first case's appeal still holds the stamp
+    court["a2"].arbiter_statement(first, "decide-appeal", status="rejected", reason="There was no agreement.")
+    assert store.stamp(sid)["status"] == "suspended"               # the second case still suspends it
+
+
+def test_a_late_answer_that_wins_restores_the_stamp_while_the_lapse_holds_it(court):
+    reg, case, sid = court["reg"], court["case"], court["sid"]
+    store = reg["store"]
+    court["a1"].arbiter_statement(case, "notice", days=14, sent_to="sha256:" + "0" * 64)
+    store.db.execute("UPDATE disputes SET respond_by = 1 WHERE id = ?", (case,))
+    reg["app"].state.sweep()
+    assert store.dispute(case)["status"] == "lapsed" and store.stamp(sid)["status"] == "suspended"
+    court["a1"].arbiter_statement(case, "decide", status="rejected", reason="The owner answered late, with proof.")
+    assert store.stamp(sid)["status"] == "active"

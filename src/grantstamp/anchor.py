@@ -116,6 +116,19 @@ def run(registry: str, folder: str | Path, policy: note.Policy, *, every: int = 
         raise AnchorError(f"the registry shows {cp.size} entries, fewer than the {last['size']} anchored before")
     if last is not None and cp.size == int(last["size"]) and root != last.get("root"):
         raise AnchorError(f"FORK: the checkpoint at {cp.size} entries has a different root from the one anchored before")
+    if last is not None and cp.size > int(last["size"]):
+        # a larger log must extend the one anchored before: checked against the registry's own tiles
+        from .mirror import Source
+
+        try:
+            tree = tlog.TileTree(cp.size, Source(registry.rstrip("/") + "/log", http=h).get, cp.root).tree()
+            proof = tree.consistency_proof(int(last["size"]))
+            consistent = tlog.verify_consistency(int(last["size"]), cp.size, base64.b64decode(last["root"]),
+                                                 cp.root, proof)
+        except (OSError, ValueError, httpx.HTTPError) as exc:
+            raise AnchorError(f"cannot check that the log extends the last anchor: {exc}") from exc
+        if not consistent:
+            raise AnchorError(f"FORK: the log at {cp.size} entries does not extend the one anchored at {last['size']}")
     if last is None or cp.size > int(last["size"]):
         name = f"{cp.size}.checkpoint"
         folder.mkdir(parents=True, exist_ok=True)

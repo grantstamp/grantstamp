@@ -21,7 +21,7 @@ Grantstamp is built so that you can check most of what the registry says, instea
 - **A mirror cannot change, hide or add anything without being caught.** Every file it serves must add up to the log head that the registry signed and the witnesses cosigned. A mirror can still go silent, or answer checks from a copy up to 2 hours old. A silent mirror is skipped.
 - **A check through a mirror shows the mirror no fingerprints.** It sees only which parts of the map are fetched. This path is experimental and off by default. The mirror holds keyed tokens, and only the registry's token service can turn a file's fingerprints into tokens. A token that is missing is proven missing, so a mirror cannot hide a match.
 
-- **Nobody can decide a case without an arbiter's signature.** Each notice and decision is signed by an arbiter's own key, which the registry never holds, and shown with the case. Either side can appeal once.
+- **Nobody can decide a case without an arbiter's signature.** Each notice and decision is signed by an arbiter's own key, which the registry never holds, and shown with the case. The side that lost can appeal once.
 - **An owner can leave with their place in line.** Each stamp can be exported with proof of where and when it was logged, and moved to another registry that lists this one as a peer.
 
 ## Check it yourself

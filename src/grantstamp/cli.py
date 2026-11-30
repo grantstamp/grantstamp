@@ -79,7 +79,7 @@ def owner_id(args: argparse.Namespace) -> str:
         first = (cfg.get("registry") or default_registry()).rstrip("/")
         oid = (cfg.get("owners") or {}).get(reg) or (cfg.get("owner_id") if first == reg else None)
     if not oid:
-        sys.exit("no owner account at this registry; run `grantstamp owner create` there first or pass --owner")
+        sys.exit("no owner account at this registry. Run `grantstamp owner create` there first, or pass --owner")
     return oid
 
 
@@ -448,8 +448,14 @@ def cmd_register(args):
         _print_owners(others)
         if not args.yes and input("\nRegister as a co-owner? [y/N] ").strip().lower() != "y":
             sys.exit("nothing was registered")
+    def keep(sid: str, i: int, upload: dict) -> None:
+        # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
+        bdir = home_dir() / "bundles" / sid
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / f"{i}.json").write_text(json.dumps(upload, separators=(",", ":")) + "\n")
+
     try:
-        res = c.register(b, **kw)
+        res = c.register(b, keep=None if args.dry_run else keep, **kw)
     except RegistryError as exc:
         if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
             sys.exit(_needs_text(exc.detail))
@@ -461,11 +467,6 @@ def cmd_register(args):
         rdir = home_dir() / "receipts"
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / f"{stamp['id']}.jws").write_text(res["receipt"] + "\n")
-    if res.get("sent"):   # the uploads exactly as sent: an export needs them to move the stamp with its place in line
-        bdir = home_dir() / "bundles" / stamp["id"]
-        bdir.mkdir(parents=True, exist_ok=True)
-        for i, part in enumerate(res["sent"]):
-            (bdir / f"{i}.json").write_text(json.dumps(part, separators=(",", ":")) + "\n")
     cfg = load_config()
     cfg.setdefault("stamps", {})[stamp["id"]] = {"title": stamp["title"], "version": stamp.get("version")}
     save_config(cfg)
@@ -541,19 +542,33 @@ def cmd_owner_move(args):
     from . import portable
     from .client import Client, RegistryError
 
+    from .crypto import jws_decode_unverified
+
     origin = client(args, "owner")
     oid = owner_id(args)
+    dest = Client(args.to, load_key("owner"))
+    # first ask the destination, so that nothing is asked of, or logged at, the origin for a move that cannot happen
+    listed = [str(p.get("url", "")).rstrip("/") for p in dest.descriptor().get("peers") or []]
+    if origin.base.rstrip("/") not in listed:
+        sys.exit(f"{args.to} does not list {origin.base} as a peer registry, so it cannot check stamps from there. "
+                 "Nothing was moved and nothing was asked of either registry.")
     doc = portable.build_export(origin, oid, anchors=args.anchors, bundles=home_dir() / "bundles",
                                 stamps=args.stamp or None)
     movable = [s for s in doc["stamps"] if s["status"] == "active"]
     if not movable:
         sys.exit("no active stamp to move")
     try:
-        ticket = origin.move_ticket(oid, args.to, [s["stamp"] for s in movable])["ticket"]
+        got = origin.move_ticket(oid, args.to, [s["stamp"] for s in movable])
     except RegistryError as exc:
-        sys.exit(f"the registry would not let these stamps move: {exc.detail}")
-    dest = Client(args.to, load_key("owner"))
-    for s in movable:
+        d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
+        for sid, why in (d.get("refused") or {}).items():
+            print(f"{sid} cannot move: {why}")
+        sys.exit(f"the registry would not let these stamps move: {d.get('error')}")
+    for sid, why in (got.get("refused") or {}).items():
+        print(f"{sid} cannot move: {why}")
+    ticket = got["ticket"]
+    allowed = set(jws_decode_unverified(ticket)[1].get("stamps") or {})
+    for s in [s for s in movable if s["stamp"] in allowed]:
         try:
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
@@ -701,9 +716,13 @@ def cmd_arbiter(args):
         return
     c = client(args, "arbiter")
     if args.arbiter_cmd == "notice":
+        import secrets
+
+        salt = secrets.token_hex(16)    # keep it to show later where the notice went; without it the digest says nothing
         res = c.arbiter_statement(args.case, "notice", days=args.days,
-                                  sent_to="sha256:" + sha256_hex(args.sent_to.strip().encode()))
+                                  sent_to="sha256:" + sha256_hex(f"{salt}:{args.sent_to.strip()}".encode()))
         print(res["email"])
+        print(f"notice address commitment: salt {salt}, address {args.sent_to.strip()}", file=sys.stderr)
         print(f"\nnotice recorded. Send the text above to {args.sent_to} now.", file=sys.stderr)
         return
     if args.arbiter_cmd == "decide":
@@ -977,8 +996,8 @@ def cmd_anchor(args):
     from . import anchor
 
     folder = Path(args.dir)
-    if args.check_due:
-        sys.exit(EXIT_OK if anchor.due(anchor.load_index(folder), int(time.time()), args.every) else EXIT_ERROR)
+    if args.check_due:   # 0: due, 3: not due, anything else: something is wrong and must be seen
+        sys.exit(EXIT_OK if anchor.due(anchor.load_index(folder), int(time.time()), args.every) else EXIT_ASK)
     args.registry = args.registry_url
     try:
         done = anchor.run(args.registry_url, folder, _log_policy(args), every=args.every, ots=args.ots,
@@ -1513,7 +1532,8 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--every", type=int, default=3600, metavar="SECONDS", help="time between passes (default: 3600)")
     an.add_argument("--ots", default="ots", help="the OpenTimestamps client (pip install opentimestamps-client)")
     an.add_argument("--force", action="store_true", help="run a pass now, even if one ran within the hour")
-    an.add_argument("--check-due", action="store_true", help="only say, by the exit code, whether a pass is due")
+    an.add_argument("--check-due", action="store_true",
+                    help="only say whether a pass is due: exit code 0 if due, 3 if not, 1 on an error")
     an.set_defaults(func=cmd_anchor)
 
     lg = sub.add_parser("log", help="the registry's transparency log").add_subparsers(dest="log_cmd", required=True)
@@ -1641,7 +1661,7 @@ def build_parser() -> argparse.ArgumentParser:
     aa.add_argument("--statement", required=True)
     aa.add_argument("--evidence", action="append")
     aa.set_defaults(func=cmd_arbiter)
-    da = ar.add_parser("decide-appeal", help="decide an appeal; the result is final")
+    da = ar.add_parser("decide-appeal", help="decide an appeal. The result is final")
     da.add_argument("case")
     da.add_argument("status", choices=["upheld", "rejected"])
     da.add_argument("--reason", required=True)

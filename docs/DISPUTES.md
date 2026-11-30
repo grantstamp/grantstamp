@@ -33,7 +33,7 @@ Effective 30 November 2026. This policy applies to the registry at registry.gran
 7. **No answer by the date:** the stamp is suspended, and the owner is told.
 8. **An answer:** the arbiter reads both sides. If only the claimant has shown proof, the case is upheld and the stamp is suspended. Otherwise the case is rejected and the stamp stays.
 9. The outcome is recorded in the public log with a short note and the digest of the arbiter's signed decision. The claimant's name and contact are not published.
-10. **Appeal:** either side can appeal once, within 30 days of the decision. The stamp's owner appeals with `grantstamp appeal <case> --statement "..." --evidence <link>`. A claimant writes to legal@grantstamp.io, and an arbiter records the appeal. The decision stays in effect until the appeal is decided. Where the registry lists more than one arbiter, a different arbiter decides the appeal. The decision on the appeal is final.
+10. **Appeal:** the side that lost can appeal once, within 30 days of the decision. For the owner that is a case upheld or lapsed, for the claimant a case rejected. The stamp's owner appeals with `grantstamp appeal <case> --statement "..." --evidence <link>`. A claimant writes to legal@grantstamp.io, and an arbiter records the appeal. The decision stays in effect until the appeal is decided. Where the registry lists more than one arbiter, a different arbiter decides the appeal. The decision on the appeal is final.
 
 **What suspension means:** the stamp stops matching. Once the case is final, after the 30 days to appeal or after an appeal is decided, it no longer blocks other owners, so the claimant can then register. The stamp's owner cannot register the same content again. They can write to the registry.
 

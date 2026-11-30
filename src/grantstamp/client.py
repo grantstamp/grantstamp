@@ -348,7 +348,15 @@ class Client:
         for e in proof["log"]:
             opening = (proof.get("openings") or {}).get(str(e["seq"]))
             if e["kind"] == "stamp.registered" and isinstance(opening, dict) and digest_json(opening) == e["digest"]:
-                names.add(str((opening.get("origin") or {}).get("stamp") or sid))
+                origin = opening.get("origin") if isinstance(opening.get("origin"), dict) else {}
+                names.add(str(origin.get("stamp") or sid))
+                for k in origin.get("keys") or []:   # the keys that signed its claims at its first registry
+                    try:
+                        if thumbprint(k["jwk"]) != k["kid"]:
+                            raise ValueError("id")
+                        owner_keys[k["kid"]] = jwk_to_public_key(k["jwk"])
+                    except (KeyError, TypeError, ValueError):
+                        res["problems"].append("a key logged with the stamp's origin does not match its id")
         for c in proof["claims"]:
             try:
                 kid, payload = claims.verify(c["jws"], owner_keys.get)
@@ -531,10 +539,12 @@ class Client:
     def register(self, bundle: dict[str, Any], *, title: str, policy: dict[str, Any] | None = None,
                  version: str | None = None, kind: str | None = None,
                  description: str | None = None, listed: bool = True, exclusive: bool = True,
-                 dry_run: bool = False) -> dict[str, Any]:
+                 dry_run: bool = False,
+                 keep: Callable[[str, int, dict[str, Any]], None] | None = None) -> dict[str, Any]:
         """Register a stamp. ``exclusive=False`` shares the content with other owners who use the same
         policy. ``dry_run=True`` stores nothing and returns who else already stamps this content; a
-        conflicting earlier stamp raises RegistryError 409 either way."""
+        conflicting earlier stamp raises RegistryError 409 either way. ``keep(stamp_id, i, upload)`` is
+        called as each upload is accepted, so an upload that went in is kept even if a later one fails."""
         if dry_run and not self.supports("dry-run"):
             # an older registry would ignore the flag and register for real
             raise RegistryError(501, "this registry does not support dry runs (it runs an older version)")
@@ -563,6 +573,8 @@ class Client:
         if dry_run:
             return res
         sid = res["stamp"]["id"]
+        if keep:
+            keep(sid, 0, first)
         for part in parts[1:]:
             sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
             more = self._request("POST", f"/v1/stamps/{sid}/files", {
@@ -570,6 +582,8 @@ class Client:
                 "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
                                      sent=digest_json(sent_parts[-1])),
             }, sign=True)
+            if keep:
+                keep(sid, len(sent_parts) - 1, sent_parts[-1])
             res["stored"]["files"] += more["stored"]["files"]
             res["stored"]["features"] += more["stored"]["features"]
             res["conflicts"].extend(more["conflicts"])

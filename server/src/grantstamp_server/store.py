@@ -23,11 +23,12 @@ from grantstamp.fingerprint.background import is_background
 from .db import Database
 
 # What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
-LEVELS = ("publisher", "identity", "operator", "account")
+LEVELS = ("publisher", "identity", "operator", "attested", "account")
 LEVEL_LABEL = {
     "publisher": "Publisher proven with a code-signing certificate",
     "identity": "Identity verified through LinkedIn",
     "operator": "Identity checked by the registry operator",
+    "attested": "Identity checked by another registry, not by this one",
     "account": "A LinkedIn sign-in stands behind this account. Identity not checked.",
 }
 PUBLIC_NAME_LEVELS = ("publisher", "operator")  # names the registry checked; LinkedIn names stay private
@@ -49,7 +50,7 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 # stamp entries whose payload is kept beside the log (log_openings). The payloads hold nothing that is
 # not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
-                          "stamp.listing"})
+                          "stamp.listing", "registry.arbiters"})
 
 
 def salted_digest(payload: Any, salt: str | None) -> str:
@@ -57,8 +58,8 @@ def salted_digest(payload: Any, salt: str | None) -> str:
 
 
 def identity_level(provider: str, categories: list[str]) -> str:
-    if provider == "attested":  # what a peer registry checked, carried here by the owner: its level, as signed
-        return categories[0] if categories and categories[0] in LEVELS else "account"
+    if provider == "attested":  # what a peer registry checked, carried here by the owner: never more than that
+        return "attested"
     if provider == "publisher":
         return "publisher"
     if provider == "operator":
@@ -280,8 +281,10 @@ class Store:
                                "name": top["name"] if top["level"] in PUBLIC_NAME_LEVELS else None,
                                "label": LEVEL_LABEL[top["level"]]}
         if top["provider"] == "attested":
-            out["attested_by"] = top["note"]
-            out["label"] = f"{LEVEL_LABEL[top['level']]} Attested by {top['note']}."
+            checked = top["categories"][0] if top["categories"] and top["categories"][0] in LEVEL_LABEL else "account"
+            out.update(attested_by=top["note"], attested_level=checked,
+                       name=top["name"] or None if checked in PUBLIC_NAME_LEVELS else None,
+                       label=f"{LEVEL_LABEL[checked].rstrip('.')}, at {top['note']}. This registry did not check it.")
         elif top["level"] == "publisher":
             out["issuer"] = top["note"]
             out["label"] = f"{LEVEL_LABEL['publisher']} from {top['note'] or 'a certificate authority'}"
@@ -295,8 +298,10 @@ class Store:
                 if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
 
     def erase_identity(self, oid: str, provider: str | None = None) -> int:
-        """Delete identity records (all, or one provider's), for example on a deletion request."""
-        rows = [r for r in self.identities(oid) if provider in (None, r["provider"])]
+        """Delete identity records (all, or one provider's), for example on a deletion request. Expired ones
+        go too: they still hold a name and a link to another registry."""
+        rows = [r for r in self.db.query("SELECT provider FROM identities WHERE owner_id = ?", (oid,))
+                if provider in (None, r["provider"])]
         with self.db.transaction():
             for r in rows:
                 self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, r["provider"]))
@@ -479,12 +484,24 @@ class Store:
     def record_move(self, sid: str, origin: dict[str, Any]) -> None:
         """A stamp moved here: where it came from, kept with it. Each origin stamp can move here once, ever."""
         self.db.execute("INSERT INTO moves (origin_registry, origin_stamp, stamp_id, at) VALUES (?, ?, ?, ?)",
-                        (origin["registry"], origin["stamp"], sid, now()))
+                        (origin["log"], origin["stamp"], sid, now()))   # keyed by the log, whatever its address
         self.db.execute("UPDATE stamps SET origin = ? WHERE id = ?", (json.dumps(origin, sort_keys=True), sid))
 
-    def moved_here(self, registry: str, origin_stamp: str) -> str | None:
+    def cases_not_final(self, sid: str, appeal_days: int) -> list[dict[str, Any]]:
+        """Every case about this stamp that could still change it: open, noticed, answered or appealed, or
+        decided within the time to appeal."""
+        out = []
+        for d in self.db.query("SELECT * FROM disputes WHERE stamp_id = ?", (sid,)):
+            if d["status"] in ("open", "noticed", "answered", "appealed"):
+                out.append(d)
+            elif d["status"] in ("upheld", "rejected", "lapsed") and not d.get("appeal_decided") and \
+                    now() <= int(d["resolved"] or 0) + appeal_days * 86400:
+                out.append(d)
+        return out
+
+    def moved_here(self, log: str, origin_stamp: str) -> str | None:
         row = self.db.one("SELECT stamp_id FROM moves WHERE origin_registry = ? AND origin_stamp = ?",
-                          (registry, origin_stamp))
+                          (log, origin_stamp))
         return row["stamp_id"] if row else None
 
     # ------------------------------------------------------------ publisher signatures
@@ -700,22 +717,44 @@ class Store:
                         "WHERE id = ?", (status, conflict_with, now(), sid))
         self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
 
+    def arbiters_logged(self) -> list[dict[str, Any]]:
+        """The arbiters' keys as the log last recorded them. The operator's own commands follow the log, not
+        whatever the operator's shell happens to say."""
+        row = self.db.one("SELECT o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                          "WHERE l.kind = 'registry.arbiters' ORDER BY l.seq DESC LIMIT 1")
+        return json.loads(row["payload"]).get("arbiters", {}).get("keys", []) if row else []
+
     def statement_used(self, digest: str) -> bool:
         return self.db.one("SELECT 1 AS x FROM used_statements WHERE digest = ?", (digest,)) is not None
 
     def use_statement(self, digest: str, case_id: str) -> None:
         self.db.execute("INSERT INTO used_statements (digest, case_id, at) VALUES (?, ?, ?)", (digest, case_id, now()))
 
+    def unuse_statement(self, digest: str) -> None:
+        self.db.execute("DELETE FROM used_statements WHERE digest = ?", (digest,))
+
     def holding_case(self, sid: str, appeal_days: int) -> dict[str, Any] | None:
-        """The case that suspended this stamp, while it is not final: under appeal, or decided within the
-        time to appeal. While it holds, the suspended stamp still blocks conflicting registrations."""
-        row = self.db.one("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
-                          "ORDER BY resolved DESC LIMIT 1", (sid,))
-        if not row or row.get("appeal_decided"):
-            return None
-        if row["status"] == "appealed" or now() <= int(row["resolved"] or 0) + appeal_days * 86400:
-            return row
+        """A case that suspended this stamp and is not final yet: under appeal, or decided within the time to
+        appeal. While any one holds, the suspended stamp still blocks conflicting registrations."""
+        for row in self.db.query("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
+                                 "ORDER BY resolved DESC", (sid,)):
+            if row.get("appeal_decided"):
+                continue
+            if row["status"] == "appealed" and json.loads(row["appeal"] or "{}").get("from") == "rejected":
+                continue          # the claimant appeals a rejection: this case never suspended the stamp
+            if row["status"] == "appealed" or now() <= int(row["resolved"] or 0) + appeal_days * 86400:
+                return row
         return None
+
+    def other_suspending_cases(self, sid: str, except_case: str) -> list[str]:
+        """Other cases whose outcome keeps this stamp suspended: upheld or lapsed, or under appeal from one."""
+        out = []
+        for row in self.db.query("SELECT id, status, appeal FROM disputes WHERE stamp_id = ? AND id != ?",
+                                 (sid, except_case)):
+            if row["status"] in ("upheld", "lapsed") or (
+                    row["status"] == "appealed" and json.loads(row["appeal"] or "{}").get("from") in ("upheld", "lapsed")):
+                out.append(row["id"])
+        return out
 
     def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]]) -> dict[str, int]:
         """Store file records and their features. Background features are dropped."""

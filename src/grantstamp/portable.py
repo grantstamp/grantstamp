@@ -33,6 +33,7 @@ MOVE_TYP = "grantstamp-move+jws"
 MOVE_DAYS = 7
 LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
 UPLOAD_KINDS = ("stamp.registered", "stamp.files")
+LATER_ACTS = ("policy", "listing")   # the owner's claims that change a stamp after its uploads
 
 
 class MoveError(ValueError):
@@ -100,8 +101,13 @@ def build_export(client: Any, owner_id: str, *, anchors: str | None = None, bund
                 "checkpoint": cp_text, "inclusion": inclusion, "anchor": anchored,
                 "bundle": json.loads(kept.read_text()) if kept and kept.is_file() else None,
             })
+        record = client.stamp(s["id"])
         out["stamps"].append({"stamp": s["id"], "title": s["title"], "version": s.get("version"),
-                              "status": s["status"], "listed": s.get("listed", True), "uploads": uploads})
+                              "status": s["status"], "listed": s.get("listed", True), "policy": record.get("policy"),
+                              "kind": record.get("kind"), "description": record.get("description"),
+                              "uploads": uploads,
+                              # the owner's later changes, as they signed them: the stamp moves as it is now
+                              "claims": [c["jws"] for c in proof.get("claims", []) if c.get("act") in LATER_ACTS]})
     return out
 
 
@@ -174,6 +180,24 @@ def check_stamp(item: dict[str, Any], policy: note.Policy,
             raise MoveError("a files claim names another stamp")
         out["uploads"].append({**got, "claim": token, "kid": kid})
         out["bundles"].append(bundle)
+    # the owner's later policy and listing claims, in the order they were made: where they end is the stamp now
+    later = item.get("claims") or []
+    if not isinstance(later, list) or len(later) > 1000:
+        raise MoveError("claims must list the owner's later policy and listing claims")
+    out["later"], policy_now, listed_now = [], digest_json(out["policy"]), out["listed"]
+    for token in later:
+        try:
+            kid, claimed = claims.verify(str(token), owner_key)
+        except SignatureError as exc:
+            raise MoveError(f"a later claim of the owner does not verify: {exc}") from exc
+        if claimed.get("act") not in LATER_ACTS or claimed.get("stamp") != sid:
+            raise MoveError("a later claim is not about this stamp's policy or listing")
+        if claimed["act"] == "policy":
+            policy_now = claimed.get("policy")
+        else:
+            listed_now = claimed.get("listed")
+        out["later"].append({"kid": kid, "act": claimed["act"], "claim": str(token)})
+    out["policy_now"], out["listed_now"] = policy_now, listed_now
     times = [u["witnessed"] for u in out["uploads"]]
     out["witnessed"] = max(times) if all(t is not None for t in times) else None
     return out
