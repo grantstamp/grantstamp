@@ -11,13 +11,17 @@ There are two kinds of signed document.
   list before it. A client never accepts a list with a lower number than one it has accepted, or one that does
   not follow from it.
 
+Every root and every list must also be in the project's log, under a checkpoint its witnesses cosigned. So the
+project cannot show one list to some users and another to the rest without leaving both in its log. The caller
+says how it checked that, with ``logged``.
+
 A user's own additions and drops stay on the user's machine, on top of the signed list.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .crypto import jwk_to_public_key, sign_bytes, thumbprint, verify_bytes
@@ -117,9 +121,9 @@ def first_root(envelope: dict[str, Any]) -> Root:
     return root
 
 
-def walk_roots(trusted: Root, newer: list[dict[str, Any]]) -> Root:
+def walk_roots(trusted: Root, newer: list[dict[str, Any]], *, logged: Callable[[str], bool]) -> Root:
     """Move from a trusted root through newer ones, one version at a time. Each must be signed by enough keys of
-    the root before it, and by enough of its own."""
+    the root before it, and by enough of its own, and be in the project's witnessed log."""
     current = trusted
     for envelope in newer:
         new = Root.parse(envelope)
@@ -127,18 +131,22 @@ def walk_roots(trusted: Root, newer: list[dict[str, Any]]) -> Root:
             raise ListError(f"root {new.version} does not follow root {current.version}")
         _signed_by(envelope, current.root_keys, current.root_threshold, f"root {new.version}, by root {current.version}")
         _signed_by(envelope, new.root_keys, new.root_threshold, f"root {new.version}, by itself")
+        if not logged(digest(envelope)):
+            raise ListError(f"root {new.version} is not in the project's witnessed log")
         current = new
     return current
 
 
 @dataclass(frozen=True)
 class Registry:
+    """What a client pins for one registry. A registry is known by its log: two entries may not share one. Its
+    token key is not here. The registry signs that with one of its keys, and logs it."""
     url: str
     log: dict[str, Any]          # what the registry's descriptor says under "log": origin, vkey, witnesses, quorum
     keys: list[dict[str, Any]]   # the keys it signs with
     next_keys: list[dict[str, Any]]
     anchors: str                 # where its anchors are published
-    retired: bool                # its token key is not here: the registry signs it with one of its keys, and logs it
+    retired: bool
 
     @classmethod
     def parse(cls, d: Any) -> "Registry":
@@ -151,6 +159,11 @@ class Registry:
         log = d.get("log")
         if not isinstance(log, dict) or not log.get("origin") or not log.get("vkey"):
             raise ListError(f"{url}: the log's origin and key are needed")
+        witnesses, quorum = log.get("witnesses"), log.get("quorum")
+        if not isinstance(witnesses, dict) or not witnesses or not all(isinstance(v, str) for v in witnesses.values()):
+            raise ListError(f"{url}: the log's witnesses are needed, by name and key")
+        if not isinstance(quorum, int) or isinstance(quorum, bool) or not 1 <= quorum <= len(witnesses):
+            raise ListError(f"{url}: the log's quorum must be between 1 and the number of witnesses")
         anchors = str(d.get("anchors") or "").rstrip("/")
         if anchors and urlparse(anchors).scheme != "https":
             raise ListError(f"{url}: the anchors address must be https")
@@ -177,8 +190,8 @@ class RegistryList:
         if not isinstance(regs, list):
             raise ListError("the list holds no registries")
         parsed = tuple(Registry.parse(r) for r in regs)
-        if len({r.url for r in parsed}) != len(parsed):
-            raise ListError("the same registry twice")
+        if len({r.url for r in parsed}) != len(parsed) or len({r.log["origin"] for r in parsed}) != len(parsed):
+            raise ListError("the same registry twice, by its address or by its log")
         prev = d.get("previous")
         if prev is not None and not (isinstance(prev, str) and prev.startswith("sha256:")):
             raise ListError("previous must be the hash of the list before")
@@ -189,14 +202,17 @@ class RegistryList:
 
 
 def accept(envelope: dict[str, Any], root: Root, seen: RegistryList | None = None,
-           between: list[dict[str, Any]] = (), newest_known: int = 0) -> RegistryList:
+           between: list[dict[str, Any]] = (), newest_known: int = 0, *,
+           logged: Callable[[str], bool]) -> RegistryList:
     """Check a new list against the current root and the last list accepted.
 
-    It must be signed by enough list keys, not be older than the newest list this release knows, and follow from
-    the list already accepted, through every list between the two. The lists between need no signatures: the
-    new list's signature covers the hash of the one before it, and so on back."""
+    It must be signed by enough list keys, be in the project's witnessed log, not be older than the newest list
+    this release knows, and follow from the list already accepted, through every list between the two. The lists
+    between need no signatures: the new list's signature covers the hash of the one before it, and so on back."""
     new = RegistryList.parse(envelope)
     _signed_by(envelope, root.list_keys, root.list_threshold, f"list {new.version}")
+    if not logged(new.digest):
+        raise ListError(f"list {new.version} is not in the project's witnessed log")
     if new.version < newest_known:
         raise ListError(f"list {new.version} is older than list {newest_known}, which this release knows")
     if seen is None:
@@ -222,10 +238,10 @@ def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Re
     local = local or {}
     drops = {str(u).rstrip("/") for u in local.get("drop", [])}
     out = [r for r in lst.registries if not r.retired and r.url not in drops]
-    have = {r.url for r in out}
+    have = {r.url for r in out} | {r.log["origin"] for r in out}
     for d in local.get("add", []):
         r = Registry.parse(d)
-        if r.url not in have and r.url not in drops:
+        if r.url not in have and r.log["origin"] not in have and r.url not in drops:
             out.append(r)
-            have.add(r.url)
+            have |= {r.url, r.log["origin"]}
     return out

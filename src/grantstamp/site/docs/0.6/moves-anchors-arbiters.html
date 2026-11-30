@@ -35,6 +35,7 @@
 <!-- chrome:banner slug="moves-anchors-arbiters" --><!-- /chrome:banner -->
 <h1 id="06-owners-keep-their-place-in-line">0.6: owners keep their place in line<a class="anchor" href="#06-owners-keep-their-place-in-line" title="Link to this section">#</a></h1>
 <p>Status: design for version 0.6, revised after an independent security review of the design and another of the code. Parts marked "0.7" are described so that the formats do not change later.</p>
+<p>Later: the plans this design names for 0.7 changed. In the 0.7 design, clients work out order across registries, not registries. Refusing conflicts across registries, and moving a stamp signed with a replaced key, wait for 0.8. See 0.7-more-than-one-registry.md.</p>
 <p>An owner should not depend on one registry to prove that they were first. In 0.6 the proof travels with the owner. A stamp can leave a registry with everything needed to show when it was logged. Another registry checks that proof by rule. Where the proof meets a conflict, a person decides with the proof in hand.</p>
 <h2 id="1-what-first-means">1. What "first" means<a class="anchor" href="#1-what-first-means" title="Link to this section">#</a></h2>
 <p>Clocks can be wrong, and a registry could lie about its own clock. So "first" is defined by order in a log, and by clocks that the registry does not control.</p>

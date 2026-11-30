@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import statistics
+import time
 from dataclasses import dataclass, field
 
 HEADER_SIZE = 80
@@ -168,7 +169,10 @@ class Chain:
         return k
 
     def add(self, header: Header, now: int | None = None) -> bool:
-        """Check one header against the rules and keep it. False if it was known already."""
+        """Check one header against the rules and keep it. False if it was known already. ``now`` is this
+        machine's clock unless the caller gives another, for the rule that no block is dated more than two hours
+        ahead."""
+        now = int(time.time()) if now is None else now
         h = header.hash
         if h in self._known:
             return False
@@ -191,7 +195,7 @@ class Chain:
             k = self._known.get(k.parent) if k.parent else None
         if header.time <= statistics.median_low(sorted(times)) and len(times) == 11:
             raise HeaderError(f"block {header.id} is not later than the median of the 11 before it")
-        if now is not None and header.time > now + MAX_FUTURE:
+        if header.time > now + MAX_FUTURE:
             raise HeaderError(f"block {header.id} is dated more than two hours ahead")
         self._known[h] = _Known(header, height, parent.chain_work + work(header.bits), parent.header.hash)
         return True
@@ -208,12 +212,27 @@ class Chain:
     def height(self, h: bytes) -> int:
         return self._known[h].height
 
+    def fork_point(self, h: bytes) -> Header:
+        """Where block h's branch meets the chain with the most work: block h itself when it is on that chain."""
+        if h not in self._known:
+            raise HeaderError("that block is not known to this chain")
+        a, b = self._known[h], self._known[self.tip.hash]
+        while b.height > a.height:
+            b = self._known[b.parent]
+        while a.height > b.height:
+            a = self._known[a.parent]
+        while a.header.hash != b.header.hash:
+            a, b = self._known[a.parent], self._known[b.parent]
+        return a.header
+
     def since(self, h: bytes) -> list[Header]:
-        """The headers after block h, up to the tip, oldest first. A beacon logs these."""
+        """The headers after block h, up to the tip, oldest first. A beacon logs these, with h the block the
+        beacon before it named. After Bitcoin reorganises, h may have left the chain with the most work. Then the
+        headers start after the point where the two branches part, which an earlier beacon holds. So the headers in
+        a log's beacons always link up, and no reorganisation stops the next beacon."""
+        stop = self.fork_point(h).hash
         out, k = [], self._known[self.tip.hash]
-        while k.header.hash != h:
+        while k.header.hash != stop:
             out.append(k.header)
-            if k.parent is None:
-                raise HeaderError("that block is not on the chain with the most work")
             k = self._known[k.parent]
         return out[::-1]

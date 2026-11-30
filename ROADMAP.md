@@ -24,11 +24,11 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 ## 0.7: more than one registry, to read
 
-- Tools check against every registry on a list that the project signs and publishes, reading each one through its map. A check sends fingerprints only to the user's own registry, and only for what a map cannot check. A check that cannot reach a registry does not allow.
-- When two uploads at two registries are hours apart, and both logs kept their anchors and beacons, anyone can check from Bitcoin which came first. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
-- When the order cannot be shown, a check asks, and names both owners. Registries never open cases by themselves.
+- Tools check against every registry on a list that the project signs and publishes, reading each one through its map. Maps hold the fingerprint layers for code and text. Images, recipes, publisher signatures and licences are checked only at the user's own registry, which sees what it is sent, and every answer says which layers it could not check. A check that cannot reach a registry does not allow.
+- When two uploads at two registries are about ten hours apart, and both logs kept fresh beacons and anchors, anyone can check from Bitcoin which came first. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files, and the proof opens them from hosts. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs. An anchor counts only for a log that a witness outside its registry cosigns.
+- When the order cannot be shown, a check that would deny asks instead, and names both owners. Registries never open cases by themselves.
 - Blinded tokens: a token service learns nothing about the features it is sent, and cannot make one match a map entry it does not match.
-- Token, map and tile reads leave the registry's database asleep.
+- Token, map and tile reads, and order proofs, leave the registry's database asleep.
 - A registry is skipped only when the list retires it or its own log says it has closed. A registry that cannot be reached is named in every check, and the check cannot allow.
 
 ## 0.8: more than one registry, to register

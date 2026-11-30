@@ -100,6 +100,9 @@ def test_a_chain_checks_links_work_difficulty_and_time():
     more = blocks[-1:]
     with pytest.raises(HeaderError, match="two hours"):
         chain.add(mine(more[-1], more[-1].time + 3 * 3600, more[-1].bits), now=more[-1].time)
+    import time
+    with pytest.raises(HeaderError, match="two hours"):                # with no clock given, this machine's
+        chain.add(mine(more[-1], int(time.time()) + 3 * 3600, more[-1].bits))
 
 
 def test_the_tip_is_the_branch_with_the_most_work():
@@ -111,10 +114,13 @@ def test_the_tip_is_the_branch_with_the_most_work():
     assert chain.tip == b[-1]
     assert chain.since(base[-1].hash) == b
     links([base[-1], *chain.since(base[-1].hash)])
-    with pytest.raises(HeaderError):
-        chain.since(a[0].hash)                                          # not on the chain with the most work
+    assert chain.fork_point(a[-1].hash) == base[-1]                    # a beacon named a's end, then b won
+    assert chain.since(a[-1].hash) == b                                # the next beacon starts where they part
     longer = grow(chain, a[-1], 2, tag=1)                               # branch a overtakes b
     assert chain.tip == longer[-1] and chain.since(base[-1].hash) == [*a, *longer]
+    assert chain.since(b[-1].hash) == [*a, *longer] and chain.since(a[-1].hash) == longer
+    with pytest.raises(HeaderError, match="not known"):
+        chain.since(b"\0" * 32)
     tie = grow(chain, b[-1], 1, tag=3)                                  # b draws level: the first one seen stays
     assert chain.tip == longer[-1] and tie
 
