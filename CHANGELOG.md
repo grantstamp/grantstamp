@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 (unreleased)
+
+The registry lets its database sleep, and one erratum. No protocol or API changes.
+
+- **Health checks no longer wake the database.** Every request ran a sweep of the database at most once a minute, health checks included. The host's health check and the uptime monitors kept the database awake about half the day. Neon's free plan counts compute by the hour and suspends a project that uses up its monthly allowance, and at that pace the registry would have run out near the end of each month. Other requests still run the sweep, so alerts and lapses go out with the next real request.
+- **Erratum to Section 13 of the protocol.** The lower bound it gives for an entry's time does not hold: an anchor proves a checkpoint existed before a block, not that a later entry did not exist yet. No version 0.2 registry orders stamps across registries, so nothing depended on it. Version 0.7 replaces it with beacons.
+- The anchor audit says "1 checkpoint" and "is", where it said "1 checkpoints" and "are".
+
 ## 0.6.0 (2026-11-29)
 
 Owners keep their place in line. Protocol 0.2. The design, and how an independent review changed it, is in docs/design/0.6-place-in-line.md.

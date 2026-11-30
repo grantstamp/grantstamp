@@ -301,6 +301,8 @@ Across registries, a registry's own witnesses do not give an independent clock: 
 - from above, by the first block that commits to an anchored checkpoint containing the entry
 - from below, by the last block that commits to an anchored checkpoint without it.
 
+Erratum (release 0.6.1): the second bound does not hold. An anchor proves that a checkpoint existed before a block. It cannot prove that a later entry did not exist yet, and a timestamp is confirmed hours after it is made, at a pace the registry does not control. Version 0.7 bounds an entry from below with beacons instead: recent block hashes written into the log, which prove that every later entry was logged after that block. No version 0.2 registry orders stamps across registries, so nothing in this version depends on the lower bound.
+
 Entry A is first over entry B in another log when A's upper bound comes before B's lower bound. When the two windows overlap, a case decides. A version 0.2 export carries, with each entry, the earliest anchor whose checkpoint contains it. The destination records only whether one came with it, and does not verify it. Registries implementing version 0.2 do not order stamps across registries: a conflict across registries goes to a case (Section 15).
 
 ## 14. Anchors

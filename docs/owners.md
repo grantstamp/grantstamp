@@ -180,7 +180,7 @@ You are alerted when:
 - another owner registers as a co-owner of your shared content, or proposes a new shared policy
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
-If you set a webhook, every alert also goes there: alerts about checks within seconds, the others within about a minute. Callers appear under an id that is different for each owner and changes every day.
+If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles a request, within half an hour. Callers appear under an id that is different for each owner and changes every day.
 
 ## If someone opens a case
 

@@ -197,11 +197,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > s.max_body:
             return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
-        try:  # notices the owner let pass suspend the stamp; a failure here must never fail the request
-            cached("sweep", 60, sweep)
-        except Exception:  # noqa: BLE001
-            logger.exception("sweep failed")
-            cache["sweep"] = (time.monotonic(), [])
+        # Health checks, from the host and from uptime monitors, must not wake the database: on a free plan its
+        # compute is counted by the hour. Any other request runs the sweep, at most once a minute.
+        if request.url.path != "/healthz":
+            try:  # notices the owner let pass suspend the stamp; a failure here must never fail the request
+                cached("sweep", 60, sweep)
+            except Exception:  # noqa: BLE001
+                logger.exception("sweep failed")
+                cache["sweep"] = (time.monotonic(), [])
         response = await call_next(request)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
