@@ -69,6 +69,8 @@ def test_only_a_listed_arbiter_can_notice_and_decide_and_anyone_can_check_it(cou
     from grantstamp.util import digest_json
     assert len(listed) == 1 and listed[0]["digest"] == digest_json(
         {"arbiters": reg["http"].get("/.well-known/grantstamp").json()["arbiters"]})
+    # the operator's own commands follow the log, whatever their shell's settings say
+    assert store.arbiters_logged() == reg["http"].get("/.well-known/grantstamp").json()["arbiters"]["keys"]
 
 
 def test_a_statement_works_only_for_its_case_its_registry_and_for_a_day(court, builds):

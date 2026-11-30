@@ -1272,7 +1272,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         third = await take_signatures(files, oid)
         found = coexist(oid, files, policy, exclusive, ignore=third, refuse=False)
         first = got["uploads"][0]
-        anchored = first.get("anchor") or {}
+        anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
         # "witnessed" is the time the origin's own witnesses gave. The OpenTimestamps proof travels with the
         # export, but this registry does not check it in 0.6: no block number is recorded from the request.
         origin = {"registry": peer.url, "log": peer.origin, "stamp": origin_sid, "seq": first["entry"]["seq"],

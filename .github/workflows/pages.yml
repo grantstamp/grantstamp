@@ -46,10 +46,12 @@ jobs:
       - name: Copy the log's Bitcoin anchors into /registry/anchors/
         run: |
           if git fetch -q --depth 1 origin anchors 2>/dev/null; then
+            tmp=$(mktemp -d)
+            git archive FETCH_HEAD | tar -x -C "$tmp"
             mkdir -p src/grantstamp/site/registry/anchors
             # only what an anchor is made of: nothing else on that branch is published
-            git archive FETCH_HEAD index.json $(git ls-tree --name-only FETCH_HEAD | grep -E '^[0-9]+\.checkpoint(\.ots)?$') \
-              | tar -x -C src/grantstamp/site/registry/anchors
+            find "$tmp" -maxdepth 1 -type f -regextype posix-extended \
+              -regex '.*/(index\.json|[0-9]+\.checkpoint(\.ots)?)' -exec cp -t src/grantstamp/site/registry/anchors {} +
           else
             echo "no anchors yet"
           fi
