@@ -2,11 +2,12 @@
 
 ## 0.6.2 (unreleased)
 
-The website and crawlers no longer wake the database. No protocol changes.
+The website's pages and its status page no longer keep the database awake. No protocol changes.
 
-- **Status and stats come from a snapshot while the database sleeps.** Every page of the website asks the registry for its status, for the build line at the bottom. Each of those requests woke the database for at least 5 minutes, so a few hundred page views a day could use Neon's free allowance on their own. While the database is awake, status and stats are cached for a few seconds, as before. While it sleeps, they come from the last snapshot, up to 45 minutes old. The registry takes one when it starts, and the sweep takes one whenever the database is awake for other work.
-- **Only API and log requests run the sweep.** The registry's own copy of the website, its files, robots.txt and health checks never touch the database.
-- **The answers say how old they are.** `GET /v1/status` gains `database.checked`, and `GET /v1/stats` gains `counted`. The status page shows when the database last answered.
+- **Status and stats come from a snapshot when there is no real work.** Every page of the website asks the registry for its status, for the build line at the bottom, and the status page asks every minute. Each of those requests used to read the database, so page views and an open status page kept it awake. Now status and stats read the database only within a minute of real work: an API, log or stamp page request, or the registry's start. Otherwise they answer from the newest snapshot that is under 45 minutes old and healthy. The sweep takes one during real work. With SQLite nothing changes, because a database file never sleeps.
+- **Only real work runs the sweep:** API, log and stamp page requests. It runs in a worker thread, one at a time, so other requests do not wait for it. The registry's copy of the website, its files, robots.txt, health checks, status and stats do not run it.
+- **The answers say how old they are.** `GET /v1/status` gains `database.checked`, when the registry last asked its database, and `GET /v1/stats` gains `counted`. While the database sleeps, `ok` and the log head can be up to 45 minutes old. A monitor can read `database.checked` to see how old they are. The status page shows it.
+- robots.txt asks crawlers to keep out of `/log/`, which is for witnesses and mirrors.
 - The project's witnesses and mirrors now run every 30 minutes, on one timer, so the database wakes once for all of them.
 
 ## 0.6.1 (2026-11-30)

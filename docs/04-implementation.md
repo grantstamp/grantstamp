@@ -127,8 +127,8 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `GET /v1/recipes`, `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log`, `GET /v1/log/head` | none | transparency log |
 | `GET /v1/pow`, `GET /healthz` | none | utilities |
-| `GET /v1/stats` | none | counts of owners, stamps, files and checks. `counted` says when they were taken. |
-| `GET /v1/status` | none | version, build commit, database health and size, log head. `database.checked` says when the database answered. |
+| `GET /v1/stats` | none | counts of owners, stamps, files and checks. `counted` says when they were taken, up to 45 minutes before. |
+| `GET /v1/status` | none | version, build commit, database health and size, log head. `database.checked` says when the registry last asked its database. The answer can be up to 45 minutes old while the database sleeps. |
 | `GET /v1/whoami` | optional | the caller's class and rate limit, as the registry sees it |
 | `GET /v1/docs` | none | OpenAPI UI (it was at `/docs` in 0.1, and `/docs/` now serves this documentation) |
 

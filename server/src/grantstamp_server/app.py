@@ -198,15 +198,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > s.max_body:
             return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
-        # On a free plan the database's compute is counted by the hour it is awake. So only the requests that use
-        # the database anyway run the sweep, at most once a minute. Pages, files, health checks, status and
-        # stats never wake it.
+        # On a free plan the database's compute is counted by the hour it is awake. Only requests that need the
+        # database anyway count as work and run the sweep, at most once a minute, in a worker thread so that other
+        # requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
         if uses_database(request.url.path):
-            try:  # notices the owner let pass suspend the stamp; a failure here must never fail the request
-                cached("sweep", 60, sweep)
-            except Exception:  # noqa: BLE001
-                logger.exception("sweep failed")
-                cache["sweep"] = (time.monotonic(), [])
+            cache["work"] = (time.monotonic(), None)
+            await run_in_threadpool(sweep_if_due)
         response = await call_next(request)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
@@ -218,9 +215,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         app.mount("/assets", StaticFiles(directory=str(site / "assets")), name="assets")
 
     def uses_database(path: str) -> bool:
-        """The requests that need the database anyway: the API and the log, but not status and stats."""
-        return path.startswith(("/v1/", "/log/")) and path not in ("/v1/status", "/v1/stats", "/v1/docs",
-                                                                     "/v1/openapi.json")
+        """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats
+        or the API's own documentation."""
+        return path.startswith(("/v1/", "/log/", "/s/")) and path not in ("/v1/status", "/v1/stats", "/v1/docs",
+                                                                           "/v1/openapi.json")
+
+    sweep_lock = threading.Lock()
+    app.state.sweep_lock = sweep_lock
+
+    def sweep_if_due() -> None:
+        """One sweep at a time. A request that finds one running goes on without it."""
+        if not sweep_lock.acquire(blocking=False):
+            return
+        try:  # notices the owner let pass suspend the stamp. A failure here must never fail the request.
+            cached("sweep", 60, sweep)
+        except Exception:  # noqa: BLE001
+            logger.exception("sweep failed")
+            cache["sweep"] = (time.monotonic(), [])
+        finally:
+            sweep_lock.release()
 
     def sweep() -> list[dict[str, Any]]:
         lapsed = store.lapse_overdue_notices()
@@ -234,19 +247,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         renew_snapshots()
         return lapsed
 
-    # The website asks for the status on every page, so status and stats must never wake the database. While it
-    # is awake they are cached for a few seconds, as before. While it sleeps they come from the newest snapshot,
-    # if it is under 45 minutes old. The sweep takes one while the database is awake for other work, and the
-    # project's jobs wake it every 30 minutes.
-    AWAKE_SECONDS = 240        # a hosted Postgres sleeps after 5 idle minutes: within 4 it is surely still awake
-    SNAPSHOT_SECONDS = 2700    # the longest a snapshot is kept while the database sleeps
+    # Every page of the website asks for the status, and the status page asks every minute. So status and stats
+    # must not keep the database awake. They read it only within a minute of real work: an API, log or stamp
+    # page request, or the start. Their own reads never count as work. Otherwise they answer from the newest
+    # snapshot that is under 45 minutes old and healthy. The sweep takes one during real work, and the project's jobs do real work every 30 minutes. A
+    # database file never sleeps, so with SQLite they always read it, as before.
+    WORK_SECONDS = 60          # status and stats read the database only this soon after real work
+    SNAPSHOT_SECONDS = 2700    # the oldest snapshot they answer from
+    app.state.database_sleeps = store.db.dialect == "postgres"
 
     def snapshot(name: str, fresh: float, make):
-        if store.db.idle_seconds() > AWAKE_SECONDS:
+        work = cache.get("work")
+        if app.state.database_sleeps and (work is None or time.monotonic() - work[0] > WORK_SECONDS):
             taken = [c for c in (cache.get(name), cache.get(name + ":swept")) if c]
             newest = max(taken, key=lambda c: c[0], default=None)
-            if newest and time.monotonic() - newest[0] < SNAPSHOT_SECONDS:
+            if newest and time.monotonic() - newest[0] < SNAPSHOT_SECONDS \
+                    and newest[1].get("database", {}).get("ok", True):
                 return newest[1]
+            sweep_if_due()   # this read wakes the database, so the sweep's work, if due, goes with it
         return cached(name, fresh, make)
 
     def renew_snapshots() -> None:
@@ -2476,7 +2494,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/robots.txt", include_in_schema=False)
     def robots():
-        return Response("User-agent: *\nAllow: /\nDisallow: /v1/\n", media_type="text/plain")
+        return Response("User-agent: *\nAllow: /\nDisallow: /v1/\nDisallow: /log/\n", media_type="text/plain")
 
     # Answer HEAD wherever GET is served, as HTTP requires (RFC 9110 §9.3.2).
     # Uptime monitors and link checkers send HEAD; the server drops the body.
@@ -2484,7 +2502,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if isinstance(route, APIRoute) and "GET" in route.methods:
             route.methods.add("HEAD")
 
-    renew_snapshots()   # the database is awake for the start anyway, so a page view right after it needs none
+    cache["work"] = (time.monotonic(), None)   # the start uses the database
+    renew_snapshots()                          # so a page view soon after it needs none
     return app
 
 

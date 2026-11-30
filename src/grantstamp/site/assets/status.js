@@ -90,7 +90,9 @@
       var last = JSON.parse(lines[lines.length - 1]);
       var age = Date.now() / 1000 - last.at;
       var detail = lines.length + (lines.length === 1 ? " head" : " heads") + " saved. The newest is from " + G.day(last.at) + " and covers entry " + last.seq;
-      if (s && s.log && last.seq > s.log.seq) row("witness", "down", "Mismatch", "The witness is ahead of the log: entries were removed");
+      // the log head can be a snapshot: compare only with a witness head saved before the registry last looked
+      var looked = s && s.database && s.database.checked ? s.database.checked : Infinity;
+      if (s && s.log && last.seq > s.log.seq && last.at <= looked) row("witness", "down", "Mismatch", "The witness is ahead of the log: entries were removed");
       else row("witness", age > 129600 ? "warn" : "up", age > 129600 ? "Stale" : "Operational", detail);
     }).catch(function () { row("witness", "warn", "Unknown", "Could not read the witness file from GitHub"); });
   }
