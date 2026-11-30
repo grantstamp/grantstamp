@@ -4,18 +4,51 @@ on:
     branches: [main]
     paths: ["src/grantstamp/site/**", "docs/**", "spec/**", "CHANGELOG.md", "scripts/build_site.py",
             ".github/workflows/pages.yml"]
-  schedule:
-    - cron: "*/10 * * * *"   # refresh the registry mirror every 10 minutes (GitHub skips many scheduled runs)
+  # The project's Cloudflare timer starts this workflow every 30 minutes to refresh the registry mirror. The
+  # witnesses and the other mirror start on the same tick, so the registry's database wakes once for all of them.
   workflow_dispatch:
+  # GitHub's own timer is the backup, because it skips runs, sometimes for hours. The clock job lets a
+  # scheduled run work only when the timer has not started one in the last 45 minutes.
+  schedule:
+    - cron: "*/30 * * * *"
 permissions:
   contents: read
   pages: write
   id-token: write
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # A newer build replaces an older one. A run from the backup schedule waits instead, so it never cancels a
+  # run that does the work.
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 jobs:
+  # Whose tick is this? The job reads only the list of recent runs, so its token may read Actions and nothing else.
+  clock:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      due: ${{ steps.check.outputs.due }}
+    steps:
+      - name: Leave the tick to the timer when it is working
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/pages.yml/runs?event=workflow_dispatch&per_page=1
+        run: |
+          due=true
+          if [ "$EVENT" = schedule ]; then
+            last=$(gh api "$RUNS" --jq '.workflow_runs[0].created_at // ""') || last=""
+            if [ -n "$last" ] && started=$(date -d "$last" +%s) && [ $(( $(date +%s) - started )) -lt 2700 ]; then
+              echo "The timer started a run at $last. This tick is left to it."
+              due=false
+            fi
+          fi
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: clock
+    if: needs.clock.outputs.due == 'true'
     runs-on: ubuntu-latest
     env:
       PYTHONPATH: ${{ github.workspace }}/src   # grantstamp runs from the checkout: only pinned tools are installed

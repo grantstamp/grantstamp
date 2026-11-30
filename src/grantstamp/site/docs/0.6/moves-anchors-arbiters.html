@@ -48,7 +48,7 @@
 <p>In 0.6 these bounds are recorded and carried with every stamp that moves, but registries do not yet order stamps by them. A conflict across registries goes to a case. Ordering by Bitcoin, checked by the registry itself, comes in 0.7.</p>
 <p><strong>When a stamp moves.</strong> Its record keeps where and when it was first logged. In 0.6 a stamp moves once: a stamp that was moved cannot move again with its first place in line.</p>
 <h2 id="2-an-anchor-every-hour">2. An anchor every hour<a class="anchor" href="#2-an-anchor-every-hour" title="Link to this section">#</a></h2>
-<p>The project's cosign job runs every 5 minutes. Once an hour, if the log has grown since the last anchor, it saves the newest cosigned checkpoint as <code>&lt;size&gt;.checkpoint</code>, timestamps it with OpenTimestamps, and lists it in <code>index.json</code>. It also upgrades the timestamps still pending. The files live on the <code>anchors</code> branch and are copied to <code>https://grantstamp.io/registry/anchors/</code>.</p>
+<p>The project's cosign job runs every 30 minutes. Once an hour, if the log has grown since the last anchor, it saves the newest cosigned checkpoint as <code>&lt;size&gt;.checkpoint</code>, timestamps it with OpenTimestamps, and lists it in <code>index.json</code>. It also upgrades the timestamps still pending. The files live on the <code>anchors</code> branch and are copied to <code>https://grantstamp.io/registry/anchors/</code>.</p>
 <ul>
 <li>A checkpoint is kept even when the timestamp calendars cannot be reached. The next pass stamps it.</li>
 <li>A checkpoint with the same size as an anchor but a different root is a fork. The job refuses it and fails loudly.</li>
