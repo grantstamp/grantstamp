@@ -23,6 +23,11 @@ on:
   # same tick, so the registry's database wakes once for all of them and sleeps in between. A check through
   # mirrors needs a cosignature under 2 hours old. A run that finds nothing new only refreshes the cosignature.
   workflow_dispatch:
+    inputs:
+      wait:
+        description: "If the registry rests, wait for it to open (a run from the timer leaves the work to the next tick)"
+        type: boolean
+        default: false
   # GitHub's own timer is the backup, because it skips runs, sometimes for hours. The clock job lets a
   # scheduled run work only when the timer has not started one in the last 45 minutes.
   schedule:
@@ -48,6 +53,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           RUNS: repos/${{ github.repository }}/actions/workflows/cosign.yml/runs?event=workflow_dispatch&per_page=1
+          REGISTRY: ${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}
+          WAIT: ${{ inputs.wait || false }}
         run: |
           due=true
           if [ "$EVENT" = schedule ]; then
@@ -55,6 +62,25 @@ jobs:
             if [ -n "$last" ] && started=$(date -d "$last" +%s) && [ $(( $(date +%s) - started )) -lt 2700 ]; then
               echo "The timer started a run at $last. This tick is left to it."
               due=false
+            fi
+          fi
+          # While the registry rests to stay within its database's free plan, it opens for a few minutes after
+          # each tick. A backup run waits for the next opening, and so does a run started by hand with "wait". A
+          # run from the timer that started too late leaves the work to the next tick. A push does its work: it
+          # reads only what it can reach. A step that finds the registry closed after all leaves its work too.
+          if [ "$due" = true ] && [ "$EVENT" != push ]; then
+            opens=$(curl -fsS --max-time 30 "$REGISTRY/v1/status" | jq -r '.resting.until // empty') || opens=""
+            case "$opens" in ''|*[!0-9]*) opens="" ;; esac
+            if [ -n "$opens" ] && [ "$opens" -gt "$(date +%s)" ]; then
+              at=$(date -u -d "@$opens" +%H:%M)
+              if [ "$EVENT" = schedule ] || [ "$WAIT" = true ]; then
+                echo "The registry rests until $at UTC. This run waits for it."
+                left=$(( opens - $(date +%s) + 10 ))
+                sleep $(( left > 1900 ? 1900 : left ))
+              else
+                echo "The registry rests until $at UTC. The next tick does this work."
+                due=false
+              fi
             fi
           fi
           echo "due=$due" >> "$GITHUB_OUTPUT"
@@ -84,12 +110,18 @@ jobs:
       # The order matters. The cosignature must not leave this job before the new state is saved,
       # or a failed save would let the next run cosign a different history from the old state.
       - name: Check and cosign (not handed in yet)
+        id: cosign
         env:
           GRANTSTAMP_WITNESS_KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
         run: |
+          rc=0
           python -m grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
-            --state .state/state.json --log "${{ vars.LOG_VKEY }}" --no-submit --save "$RUNNER_TEMP/cosigned.txt"
+            --state .state/state.json --log "${{ vars.LOG_VKEY }}" --no-submit --save "$RUNNER_TEMP/cosigned.txt" || rc=$?
+          # 75: the registry closed before this step reached it. Nothing was cosigned or saved. The next run does it.
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. Nothing was cosigned in this run."; echo "closed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          exit "$rc"
       - name: Save the state when the log grew
+        if: steps.cosign.outputs.closed != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -102,7 +134,13 @@ jobs:
             git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:witness-state
           fi
       - name: Hand the cosignature to the registry
-        run: python -m grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"
+        if: steps.cosign.outputs.closed != 'true'
+        run: |
+          rc=0
+          python -m grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt" || rc=$?
+          # 75: the registry closed in the meantime. The next run cosigns the newest checkpoint and hands that in.
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. The cosignature was not handed in."; exit 0; fi
+          exit "$rc"
 
   # A job of its own: it never holds up the witness, and a failure shows red instead of passing quietly.
   anchor:
@@ -142,7 +180,11 @@ jobs:
           if [ "$rc" -eq 3 ]; then echo "no anchoring pass due"; exit 0; fi
           if [ "$rc" -ne 0 ]; then echo "cannot tell whether a pass is due: see above"; exit "$rc"; fi
           pip install -q --require-hashes --only-binary :all: -r .github/anchor-requirements.txt
-          python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy"
+          rc=0
+          python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy" || rc=$?
+          # 75: the registry closed before this step reached it. The next run anchors, when it is due.
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. Nothing was anchored in this run."; exit 0; fi
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           cd .anchors
           git config user.name "grantstamp-witness"
           git config user.email "witness@users.noreply.github.com"

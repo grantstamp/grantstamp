@@ -402,8 +402,9 @@ def test_only_real_work_runs_the_sweep(registry, monkeypatch):
     app, http = registry["app"], registry["http"]
     monkeypatch.setattr(app.state, "database_sleeps", True)    # as on a hosted Postgres
     swept, worked = [], []
-    for path in ("/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000", "/v1/status", "/v1/stats",
-                 "/v1/docs", "/v1/openapi.json", "/", "/robots.txt", "/healthz", "/assets/style.css"):
+    for path in ("/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000", "/map/latest.json", "/v1/status",
+                 "/v1/stats", "/v1/docs", "/v1/openapi.json", "/map/1/notice.json", "/", "/robots.txt", "/healthz",
+                 "/assets/style.css"):
         monkeypatch.setattr(app.state.store, "lapse_overdue_notices", lambda p=path: swept.append(p) or [])
         app.state.cache.pop("sweep", None)       # the sweep runs at most once a minute
         _age(app.state.cache, 600, "work")
@@ -411,7 +412,7 @@ def test_only_real_work_runs_the_sweep(registry, monkeypatch):
         http.get(path)
         if app.state.cache["work"][0] != before:
             worked.append(path)
-    assert swept == worked == ["/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000"]
+    assert swept == worked == ["/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000", "/map/latest.json"]
     assert "Disallow: /log/" in http.get("/robots.txt").text
 
 

@@ -168,3 +168,87 @@ def test_postgres_status_polls_let_the_database_sleep():
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_wake_budget_counts_saves_and_survives_a_restart():
+    """On Postgres the registry counts its database's awake time from its own uses, saves the count with the
+    sweep, takes it up again after a restart, and rests when the day's share is spent: in the middleware for
+    requests, and in the database layer for a request that waits past the window before its first use."""
+    import calendar
+    import json
+    import time
+
+    import psycopg
+    from fastapi.testclient import TestClient
+
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
+    settings = Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False)
+    try:
+        app = create_app(settings)
+        http, meter, db = TestClient(app), app.state.wake, app.state.store.db
+        assert db.on_use is not None and db.may_use is not None
+        g = time.gmtime()                                     # nothing was saved: an even share so far is assumed
+        days = calendar.monthrange(g.tm_year, g.tm_mon)[1]
+        assert meter.before_today == pytest.approx(app.state.budget.month_seconds * (g.tm_mday - 1) / days)
+        assert meter.day_seconds >= app.state.budget.idle   # and the start counted
+        app.state.cache.pop("sweep", None)
+        assert http.get("/v1/log/head").status_code == 200                           # real work, and a sweep
+        saved = json.loads(app.state.store.meta_get("wake"))
+        assert saved["day_seconds"] >= app.state.budget.idle and saved["month"] == meter.month
+
+        # A clock the test turns: 10:07 UTC on the fifth of next month.
+        y, m = (g.tm_year + 1, 1) if g.tm_mon == 12 else (g.tm_year, g.tm_mon + 1)
+        ten = calendar.timegm((y, m, 5, 10, 0, 0))
+        now = [ten + 7 * 60]
+        app.state.clock = lambda: now[0]
+        app.state.cache.pop("work", None)
+        app.state.cache["sweep"] = (1e18, [])                 # no sweep: each request uses only what it asks
+        idle = app.state.budget.idle
+        assert http.get("/v1/log/head").status_code == 200
+        assert meter.day_seconds == pytest.approx(idle, abs=2)              # a new day: woken once
+        now[0] += 1000                                         # asleep again: the next request wakes it
+        assert http.get("/v1/log/head").status_code == 200
+        assert meter.day_seconds == pytest.approx(2 * idle, abs=2)
+        now[0] += 10                                           # still awake: only the time since counts
+        assert http.get("/v1/log/head").status_code == 200
+        assert meter.day_seconds == pytest.approx(2 * idle + 10, abs=2)
+
+        meter.day_seconds = 20 * 3600                          # the day's share spent
+        r = http.get("/v1/log/head")                           # 10:23:50, between windows
+        assert r.status_code == 503 and r.json()["resting"]["until"] == ten + 1800
+        now[0] = ten + 1800 + 60                               # 10:31, in the window
+        assert http.get("/v1/log/head").status_code == 200
+        now[0] = ten + 1800 + 179                              # let in at 10:32:59, its first use at 10:33:35
+
+        def late(real=db._ensure_connection):
+            now[0] = ten + 1800 + 215
+            return real()
+
+        db._ensure_connection = late
+        try:
+            r = http.get("/v1/log/head", headers={"origin": "https://grantstamp.io"})
+        finally:
+            del db._ensure_connection
+        assert r.status_code == 503 and r.json()["resting"]["until"] == ten + 3600
+        assert r.headers["access-control-allow-origin"] == "*"
+
+        today = time.gmtime()                                  # a saved count that no assumption could give
+        mine = {"day": time.strftime("%Y-%m-%d", today), "day_seconds": 77777.0, "month": time.strftime("%Y-%m", today),
+                "month_seconds": 999999.0, "before_today": 922222.0, "awake_until": 0}
+        db.may_use = None                                      # this app's clock rests: write past its gate
+        app.state.store.meta_set("wake", json.dumps(mine))
+        again = create_app(settings)                                                  # a restart takes it up
+        assert again.state.wake.before_today == 922222 and again.state.wake.day_seconds >= 77777
+        assert again.state.wake.month_seconds >= 999999
+        off = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False,
+                                  db_budget_cu_hours=0))
+        assert off.state.store.db.on_use is None and off.state.store.db.may_use is None   # no budget: no count
+    finally:
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")

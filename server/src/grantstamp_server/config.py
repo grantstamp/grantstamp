@@ -4,15 +4,47 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 from dataclasses import dataclass, field
 
 from grantstamp.util import env
 
+logger = logging.getLogger("grantstamp.server")
+
 
 def _int(name: str, default: int) -> int:
     v = env(name)
     return int(v) if v not in (None, "") else default
+
+
+def _number(name: str, default: float, low: float, high: float = math.inf) -> float:
+    """A setting the registry must not fail to start over. A value that is not a number, not finite or below
+    zero is reported, and the default is used. Otherwise it is kept between ``low`` and ``high``."""
+    v = env(name)
+    if v in (None, ""):
+        return default
+    try:
+        n = float(v)
+    except ValueError:
+        n = math.nan
+    if not math.isfinite(n) or n < 0:
+        logger.warning("GRANTSTAMP_%s=%r is not a number the registry can use. Using %s.", name, v, default)
+        return default
+    kept = min(high, max(low, n))
+    if kept != n:
+        logger.warning("GRANTSTAMP_%s=%r is out of range. Using %s.", name, v, kept)
+    return kept
+
+
+def _tick_minutes() -> int:
+    """The project's jobs run at every tick, counted from midnight UTC, so a tick must divide the day."""
+    n = int(_number("TICK_MINUTES", 30, 2, 1440))
+    if 1440 % n:
+        logger.warning("GRANTSTAMP_TICK_MINUTES=%s does not divide a day. Using 30.", n)
+        return 30
+    return n
 
 
 @dataclass
@@ -83,6 +115,13 @@ class Settings:
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
+    # The wake budget (wake.py), for a Postgres that sleeps when idle and is counted by the hour, as on Neon's free
+    # plan. The registry spends this many CU-hours a month evenly by day, and when today's share is spent, it
+    # rests between the project's jobs. 0 = no budget, for a database that is not counted this way.
+    db_budget_cu_hours: float = 75.0
+    db_cu: float = 0.25          # the database's compute size. On Neon, set its autoscaling maximum to this.
+    tick_minutes: int = 30       # the project's jobs run every tick, counted from midnight UTC
+    open_minutes: int = 3        # while resting, how long after each tick requests are let in
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -133,6 +172,10 @@ class Settings:
             appeal_days=max(1, _int("APPEAL_DAYS", 30)),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
+            db_budget_cu_hours=_number("DB_BUDGET_CU_HOURS", 75.0, 0.0),
+            db_cu=_number("DB_CU", 0.25, 0.0625),
+            tick_minutes=_tick_minutes(),
+            open_minutes=int(_number("OPEN_MINUTES", 3, 1, 1440)),
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),
             notice_days=max(1, _int("NOTICE_DAYS", 14)),
             recovery_days=max(1, _int("RECOVERY_DAYS", 7)),

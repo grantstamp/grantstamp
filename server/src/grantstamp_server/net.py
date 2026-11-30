@@ -5,10 +5,12 @@ agent key-directory fetches and webhook delivery."""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import json
 import re
 import socket
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -55,6 +57,36 @@ def check_url(url: str, *, dev: bool = False) -> None:
         raise ValueError("URL must resolve to a public address")
 
 
+def within(seconds: float, call: Callable[..., Awaitable[Any]], /, *args: Any, **kwargs: Any) -> Any:
+    """Run a call to a server that a caller named, and end it after ``seconds``, however slowly that server answers.
+    httpx bounds each read, not the whole call, so a server that sends a byte at a time could otherwise hold a request,
+    and the database uses after it, for hours. The call runs on an event loop of its own, in this thread. When the
+    time is up it is cancelled, which closes its connection, so nothing is left running and nothing waits for a slot.
+    Call this from a worker thread, never from the server's own event loop."""
+    async def bounded() -> Any:
+        return await asyncio.wait_for(call(*args, **kwargs), seconds)
+
+    try:
+        return asyncio.run(bounded())
+    except (TimeoutError, asyncio.TimeoutError):   # one class from Python 3.11 on, two before
+        raise TimeoutError(f"no complete answer within {seconds:g} seconds") from None
+
+
+async def _read(url: str, headers: dict[str, str], *, timeout: float, limit: int,
+                cut: bool = False) -> tuple[int, bytes]:
+    """GET a URL: its status, and its body up to ``limit`` bytes. A longer body is cut there, or refused."""
+    body = bytearray()
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream("GET", url, headers=headers) as r:
+            async for chunk in r.aiter_bytes():
+                body += chunk
+                if len(body) > limit:
+                    if cut:
+                        return r.status_code, bytes(body[:limit])
+                    raise ValueError(f"{url} sent more than {limit} bytes")
+            return r.status_code, bytes(body)
+
+
 class Verifier:
     """Looks up the DNS TXT record and the HTTPS .well-known file for a domain."""
 
@@ -62,9 +94,10 @@ class Verifier:
         """When the domain was registered, if its registry publishes that."""
         return domain_registered(domain, self.timeout)
 
-    def __init__(self, *, dev: bool = False, timeout: float = 5.0):
+    def __init__(self, *, dev: bool = False, timeout: float = 5.0, deadline: float = 10.0):
         self.dev = dev
         self.timeout = timeout
+        self.deadline = deadline   # for the whole of a fetch from the domain's own server
 
     def txt_records(self, name: str) -> list[str]:
         out: list[str] = []
@@ -84,14 +117,13 @@ class Verifier:
         return out
 
     def fetch_text(self, url: str) -> str | None:
+        """The first 4 KB of a file on the domain's own server, which must answer in full within the deadline."""
         try:
             check_url(url, dev=self.dev)
-            with httpx.Client(timeout=self.timeout, follow_redirects=False) as client:
-                r = client.get(url, headers={"user-agent": f"{brand.BRAND}-verifier/1"})
-                if r.status_code != 200:
-                    return None
-                return r.text[:4096]
-        except (httpx.HTTPError, ValueError):
+            status, body = within(self.deadline, _read, url, {"user-agent": f"{brand.BRAND}-verifier/1"},
+                                  timeout=self.timeout, limit=4096, cut=True)
+            return body.decode("utf-8", "replace") if status == 200 else None
+        except (httpx.HTTPError, ValueError, TimeoutError):
             return None
 
     def verify(self, domain: str, challenge: str) -> str | None:
@@ -106,24 +138,37 @@ class Verifier:
         return None
 
 
-def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5.0) -> list[dict[str, Any]]:
-    """Fetch a Web Bot Auth key directory (JWKS) from an agent's origin."""
+def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5.0, deadline: float = 10.0,
+                        limit: int = 64 * 1024) -> list[dict[str, Any]]:
+    """Fetch a Web Bot Auth key directory (JWKS) from an agent's origin. Each read may take ``timeout``
+    seconds, and the body must be in within ``deadline`` seconds and under ``limit`` bytes, so that a slow or
+    endless answer cannot hold the request."""
     url = agent_url.rstrip("/") + "/.well-known/http-message-signatures-directory"
     check_url(url, dev=dev)
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
-        r = client.get(url, headers={"accept": "application/http-message-signatures-directory+json"})
-        r.raise_for_status()
-        keys = r.json().get("keys", [])
+    try:
+        status, body = within(deadline, _read, url, {"accept": "application/http-message-signatures-directory+json"},
+                              timeout=timeout, limit=limit)
+    except ValueError:
+        raise ValueError(f"key directory larger than {limit} bytes") from None
+    except TimeoutError:
+        raise TimeoutError(f"key directory took longer than {deadline:g} seconds") from None
+    if status != 200:
+        raise ValueError(f"key directory answered {status}")
+    keys = json.loads(body).get("keys", [])
     return [k for k in keys if isinstance(k, dict)]
 
 
-def post_webhook(url: str, payload: dict[str, Any], headers: dict[str, str], *, dev: bool = False) -> bool:
+def post_webhook(url: str, payload: dict[str, Any], headers: dict[str, str], *, dev: bool = False,
+                 deadline: float = 10.0) -> bool:
+    """Deliver an alert to an owner's webhook, which must answer within the deadline."""
+    async def post() -> int:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            return (await client.post(url, json=payload, headers=headers)).status_code
+
     try:
         check_url(url, dev=dev)
-        with httpx.Client(timeout=5.0, follow_redirects=False) as client:
-            r = client.post(url, json=payload, headers=headers)
-            return 200 <= r.status_code < 300
-    except (httpx.HTTPError, ValueError):
+        return 200 <= within(deadline, post) < 300
+    except (httpx.HTTPError, ValueError, TimeoutError):
         return False
 
 

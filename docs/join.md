@@ -66,6 +66,8 @@ Run one or the other, not both from the same account. A witness that is also a h
 
 A fork never copies secrets or state. Your witness starts with its own key and an empty history.
 
+A registry on a free plan may rest between ticks, to stay within its plan. Then it is open only for a few minutes after each tick, on the hour and the half hour. `grantstamp` exits with code 75 when it finds the registry resting, and the workflow takes that as "next time", with a warning. So start your witness on the tick.
+
 ### Pick a timer
 
 The workflow runs when something starts it. It does not keep time by itself. Pick one of these.

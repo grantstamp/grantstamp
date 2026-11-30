@@ -1761,15 +1761,34 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+RESTING = 75   # EX_TEMPFAIL: the registry rests to stay within its free plan. Try again when it opens.
+
+
+def _resting(until: int) -> None:
+    at = time.strftime("%H:%M", time.gmtime(until))
+    print(f"The registry is resting to stay within its database's free plan. It opens again at {at} UTC. "
+          "Nothing was done. A job can leave this to its next run.", file=sys.stderr)
+    sys.exit(RESTING)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
-    from .client import RegistryError
+    import httpx
+
+    from .client import RegistryError, resting_until
 
     try:
         args.func(args)
     except RegistryError as exc:
+        if exc.resting:
+            _resting(exc.resting)
         sys.exit(f"registry error {exc.status}: {exc.detail}")
+    except httpx.HTTPStatusError as exc:
+        until = resting_until(exc.response)
+        if until:
+            _resting(until)
+        raise
     except FileNotFoundError as exc:
         sys.exit(f"not found: {exc}")
     except KeyboardInterrupt:

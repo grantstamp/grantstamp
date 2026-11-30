@@ -7,6 +7,11 @@ on:
   # The project's Cloudflare timer starts this workflow every 30 minutes to refresh the registry mirror. The
   # witnesses and the other mirror start on the same tick, so the registry's database wakes once for all of them.
   workflow_dispatch:
+    inputs:
+      wait:
+        description: "If the registry rests, wait for it to open (a run from the timer leaves the work to the next tick)"
+        type: boolean
+        default: false
   # GitHub's own timer is the backup, because it skips runs, sometimes for hours. The clock job lets a
   # scheduled run work only when the timer has not started one in the last 45 minutes.
   schedule:
@@ -35,6 +40,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           RUNS: repos/${{ github.repository }}/actions/workflows/pages.yml/runs?event=workflow_dispatch&per_page=1
+          REGISTRY: ${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}
+          WAIT: ${{ inputs.wait || false }}
         run: |
           due=true
           if [ "$EVENT" = schedule ]; then
@@ -42,6 +49,25 @@ jobs:
             if [ -n "$last" ] && started=$(date -d "$last" +%s) && [ $(( $(date +%s) - started )) -lt 2700 ]; then
               echo "The timer started a run at $last. This tick is left to it."
               due=false
+            fi
+          fi
+          # While the registry rests to stay within its database's free plan, it opens for a few minutes after
+          # each tick. A backup run waits for the next opening, and so does a run started by hand with "wait". A
+          # run from the timer that started too late leaves the work to the next tick. A push does its work: it
+          # reads only what it can reach. A step that finds the registry closed after all leaves its work too.
+          if [ "$due" = true ] && [ "$EVENT" != push ]; then
+            opens=$(curl -fsS --max-time 30 "$REGISTRY/v1/status" | jq -r '.resting.until // empty') || opens=""
+            case "$opens" in ''|*[!0-9]*) opens="" ;; esac
+            if [ -n "$opens" ] && [ "$opens" -gt "$(date +%s)" ]; then
+              at=$(date -u -d "@$opens" +%H:%M)
+              if [ "$EVENT" = schedule ] || [ "$WAIT" = true ]; then
+                echo "The registry rests until $at UTC. This run waits for it."
+                left=$(( opens - $(date +%s) + 10 ))
+                sleep $(( left > 1900 ? 1900 : left ))
+              else
+                echo "The registry rests until $at UTC. The next tick does this work."
+                due=false
+              fi
             fi
           fi
           echo "due=$due" >> "$GITHUB_OUTPUT"
