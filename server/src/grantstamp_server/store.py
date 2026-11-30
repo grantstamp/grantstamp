@@ -56,6 +56,8 @@ def salted_digest(payload: Any, salt: str | None) -> str:
 
 
 def identity_level(provider: str, categories: list[str]) -> str:
+    if provider == "attested":  # what a peer registry checked, carried here by the owner: its level, as signed
+        return categories[0] if categories and categories[0] in LEVELS else "account"
     if provider == "publisher":
         return "publisher"
     if provider == "operator":
@@ -276,7 +278,10 @@ class Store:
         out: dict[str, Any] = {"provider": top["provider"], "level": top["level"], "verified_at": top["verified_at"],
                                "name": top["name"] if top["level"] in PUBLIC_NAME_LEVELS else None,
                                "label": LEVEL_LABEL[top["level"]]}
-        if top["level"] == "publisher":
+        if top["provider"] == "attested":
+            out["attested_by"] = top["note"]
+            out["label"] = f"{LEVEL_LABEL[top['level']]} Attested by {top['note']}."
+        elif top["level"] == "publisher":
             out["issuer"] = top["note"]
             out["label"] = f"{LEVEL_LABEL['publisher']} from {top['note'] or 'a certificate authority'}"
         return out

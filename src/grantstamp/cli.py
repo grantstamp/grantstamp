@@ -509,6 +509,22 @@ def cmd_owner_contact(args):
     print(f"public contact set to {args.contact}; it is shown on every stamp you register")
 
 
+def cmd_owner_attestation(args):
+    c = client(args, "owner")
+    oid = owner_id(args)
+    if args.present:
+        res = c.present_attestation(oid, Path(args.present).read_text().strip())
+        print(f"identity on record here: {res['identity']['label']}")
+        return
+    res = c.identity_attestation(oid)
+    host = c.base.split("://", 1)[-1].replace("/", "_")
+    path = Path(args.out) if args.out else home_dir() / "attestations" / f"{host}.jws"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(res["attestation"] + "\n")
+    print(f"identity attestation saved to {path}. It is valid until {time.strftime('%Y-%m-%d', time.gmtime(res['expires']))}. "
+          "Show it to another registry with: grantstamp --registry URL owner attestation --present FILE")
+
+
 def cmd_owner_identity(args):
     from .client import RegistryError
 
@@ -1247,6 +1263,11 @@ def build_parser() -> argparse.ArgumentParser:
     octc.add_argument("contact")
     octc.add_argument("--owner")
     octc.set_defaults(func=cmd_owner_contact)
+    oat = o.add_parser("attestation", help="get this registry's signed statement of who stands behind you, or show one to it")
+    oat.add_argument("--out", help="where to save it (default: ~/.grantstamp/attestations/<registry>.jws)")
+    oat.add_argument("--present", metavar="FILE", help="show this registry an attestation that another registry signed")
+    oat.add_argument("--owner")
+    oat.set_defaults(func=cmd_owner_attestation)
     oid_ = o.add_parser("sign-in", aliases=["verify-identity"],
                         help="go on record with a one-time LinkedIn sign-in; needed before stamping")
     oid_.add_argument("--owner")

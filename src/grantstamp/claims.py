@@ -40,6 +40,7 @@ from .util import digest_json, now, sha256_hex
 CLAIM_TYP = "grantstamp-claim+jws"
 REGISTRATION_TYP = "grantstamp-registration+jws"
 REFUSAL_TYP = "grantstamp-refusal+jws"  # a registration the registry refused, and the earlier stamps it cites
+IDENTITY_TYP = "grantstamp-identity+jws"  # what a registry checked about who stands behind an owner key
 ACTS = ("register", "files", "policy", "listing", "withdraw", "attest")
 MAX_SKEW = 600  # seconds a claim's iat may differ from the registry's clock
 

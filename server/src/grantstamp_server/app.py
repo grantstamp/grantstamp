@@ -34,7 +34,7 @@ from grantstamp import claims, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
-from grantstamp.crypto import SignatureError, jwk_to_public_key, jws_decode_unverified, jws_sign, thumbprint
+from grantstamp.crypto import SignatureError, jwk_to_public_key, jws_decode_unverified, jws_sign, jws_verify, thumbprint
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
@@ -48,7 +48,8 @@ from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
-from .store import LEVEL_LABEL, RECEIPT_TYP, Store, identity_level
+from .peers import describe as describe_peers, parse_peers
+from .store import LEVEL_LABEL, LEVELS, RECEIPT_TYP, Store, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 MAX_RECIPES_PER_STAMP = 4
@@ -58,7 +59,8 @@ CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
-            "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes")
+            "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
+            "signed-refusals", "identity-attestations")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -145,6 +147,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.registry_key(s.registry_key_pem)
     store.secret()
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
+    peers = parse_peers(s.peers)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
     maps = MapService(store, map_dir)
@@ -715,6 +718,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "signatures": "RFC 9421 HTTP Message Signatures, Ed25519, keyid = RFC 7638 JWK thumbprint",
             "log": tree.describe(),
             **({"anchors": s.anchors_url} if s.anchors_url else {}),
+            **({"peers": describe_peers(peers)} if peers else {}),
             **({"map": {"tokens": "/v1/tokens", "prefix": "/map", "latest": "/map/latest.json",
                         "epoch_seconds": EPOCH_SECONDS, "grace_seconds": GRACE_SECONDS}} if s.map_enabled else {}),
         }
@@ -1110,6 +1114,60 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def _publisher_challenge(oid: str, exp: int) -> str:
         tag = hmac.new(store.secret(), f"pub|{oid}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
         return f"grantstamp-publisher:{oid}:{exp}:{tag}"
+
+    @app.get("/v1/owners/{oid}/identity/attestation")
+    async def identity_attestation(oid: str, request: Request):
+        """What this registry checked about who stands behind the owner, signed so that the owner can carry it
+        to another registry. It names the key that signed this request, and never a name LinkedIn supplied."""
+        p = await principal(request, b"")
+        require_owner(p, oid)
+        ident = store.identity(oid)
+        if not ident:
+            raise HTTPException(404, "no identity is on record for this owner yet")
+        t = now()
+        payload = {"iss": s.public_url, "sub": p.kid, "owner": oid, "level": ident["level"],
+                   "provider": ident["provider"], "verified_at": ident["verified_at"], "iat": t,
+                   "exp": t + s.attestation_days * 86400}
+        for field in ("name", "issuer", "attested_by"):
+            if ident.get(field):
+                payload[field] = ident[field]
+        return {"attestation": jws_sign(payload, store.registry_key(), typ=claims.IDENTITY_TYP),
+                "expires": payload["exp"]}
+
+    @app.post("/v1/owners/{oid}/identity/attestation")
+    async def present_attestation(oid: str, request: Request):
+        """An identity attestation from a peer registry, presented by the owner it names. Checked by rule:
+        a listed peer signed it with a key this registry pinned, it names a key of this owner, and it is current."""
+        body = await request.body()
+        p = await principal(request, body)
+        require_owner(p, oid)
+        ratelimit(request, p, cost=5)
+        token = str(parse_json(body).get("attestation", ""))
+        try:
+            _h, claimed = jws_decode_unverified(token)
+        except SignatureError as exc:
+            raise HTTPException(400, f"not an attestation: {exc}") from exc
+        peer = peers.get(str(claimed.get("iss", "")).rstrip("/"))
+        if peer is None:
+            raise HTTPException(400, "this registry does not list the registry that signed the attestation as a peer")
+        try:
+            _h, att = jws_verify(token, peer.key, typ=claims.IDENTITY_TYP)
+        except SignatureError as exc:
+            raise HTTPException(400, f"the attestation does not verify with the peer's keys: {exc}") from exc
+        t = now()
+        if not isinstance(att.get("exp"), int) or att["exp"] <= t or not isinstance(att.get("iat"), int) \
+                or att["iat"] > t + 300:
+            raise HTTPException(400, "the attestation has expired or is dated in the future")
+        if att.get("sub") not in {k["kid"] for k in store.keys_for(oid)}:
+            raise HTTPException(403, "the attestation names a key that this owner does not hold here")
+        if att.get("level") not in LEVELS or not isinstance(att.get("owner"), str):
+            raise HTTPException(400, "the attestation names no identity level")
+        subject = f"{peer.url}#{att['owner']}"
+        holder = store.identity_holder("attested", subject)
+        if holder and holder != oid:
+            raise HTTPException(409, "another owner account here already carries this attestation")
+        store.set_identity(oid, "attested", subject, str(att.get("name") or ""), None, [att["level"]], note=peer.url)
+        return {"owner": store.owner_public(oid), "identity": store.identity(oid)}
 
     @app.post("/v1/owners/{oid}/identity/publisher")
     async def publisher_start(oid: str, request: Request):

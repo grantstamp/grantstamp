@@ -456,6 +456,15 @@ class Client:
         """A link to open in a browser to verify the owner's identity with LinkedIn."""
         return self._request("POST", f"/v1/owners/{owner_id}/identity/linkedin", {}, sign=True)
 
+    def identity_attestation(self, owner_id: str) -> dict[str, Any]:
+        """What this registry checked about who stands behind the owner, signed for another registry."""
+        return self._request("GET", f"/v1/owners/{owner_id}/identity/attestation", sign=True)
+
+    def present_attestation(self, owner_id: str, attestation: str) -> dict[str, Any]:
+        """Show this registry an identity attestation that a peer registry signed for this owner's key."""
+        return self._request("POST", f"/v1/owners/{owner_id}/identity/attestation",
+                             {"attestation": attestation}, sign=True)
+
     def publisher_challenge(self, owner_id: str) -> dict[str, Any]:
         """Text to sign with a code-signing certificate, to prove the owner is that publisher."""
         return self._request("POST", f"/v1/owners/{owner_id}/identity/publisher", {}, sign=True)
