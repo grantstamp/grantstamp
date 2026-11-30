@@ -44,9 +44,10 @@ class Beacons:
         self._http: httpx.Client | None = None
         self._chain: Chain | None = None
         self._stored: set[bytes] = set()
-        self._lock = threading.Lock()          # guards the chain in use
+        # Guards the chain in use. It is never held while the database is used: an upload logs its beacon inside
+        # the request's transaction, which holds the database's lock, so the two locks must not wait on each other.
+        self._lock = threading.Lock()
         self._refreshing = threading.Lock()    # one refresh at a time
-        self._logging = threading.Lock()       # one beacon at a time
         self.report: dict[str, Any] = {}       # what each source said at the last refresh
 
     @property
@@ -62,16 +63,18 @@ class Beacons:
     def chain(self) -> Chain:
         """The chain the registry follows, read from the database once. It starts where the stored headers start,
         or at the pinned block when there are none."""
-        with self._lock:
+        if self._chain is not None:
+            return self._chain
+        rows = self.store.db.query("SELECT height, raw FROM btc_headers ORDER BY height")
+        if rows:
+            chain = Chain(Header.from_hex(rows[0]["raw"]), int(rows[0]["height"]), self.params)
+            for r in rows[1:]:
+                chain.add(Header.from_hex(r["raw"]), now=int(self.clock()))
+        else:
+            chain = Chain(self.pin[1], self.pin[0], self.params)
+            self._store([(self.pin[0], self.pin[1])])
+        with self._lock:   # two threads may both have read it: the first one in is kept
             if self._chain is None:
-                rows = self.store.db.query("SELECT height, raw FROM btc_headers ORDER BY height")
-                if rows:
-                    chain = Chain(Header.from_hex(rows[0]["raw"]), int(rows[0]["height"]), self.params)
-                    for r in rows[1:]:
-                        chain.add(Header.from_hex(r["raw"]), now=int(self.clock()))
-                else:
-                    chain = Chain(self.pin[1], self.pin[0], self.params)
-                    self._store([(self.pin[0], self.pin[1])])
                 self._stored = {h.hash for _, h in chain.all()}
                 self._chain = chain
             return self._chain
@@ -123,8 +126,8 @@ class Beacons:
     def log(self, *, hourly: bool = False) -> dict[str, Any] | None:
         """Log a beacon when the newest block changed since the last one. In the sweep (hourly), only when the
         last beacon is about an hour old. Returns the log entry, or None."""
-        chain = self.chain()
-        with self._logging:
+        with self.store.db.transaction():   # one at a time, and in the same order of locks as an upload
+            chain = self.chain()
             if not self.holds_pin(chain):
                 logger.error("the chain the registry follows does not hold the pinned block: no beacon")
                 return None

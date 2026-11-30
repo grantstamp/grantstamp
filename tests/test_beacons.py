@@ -230,3 +230,24 @@ def test_the_environment_turns_beacons_on_by_default(monkeypatch):
     from grantstamp_server.config import _sources
     assert _sources(None) == "https://mempool.space/api,https://blockstream.info/api"
     assert _sources("off") == "" and _sources(" https://x/api ") == "https://x/api"
+
+
+def test_the_chain_lock_is_never_held_while_the_database_is_used(world, monkeypatch):
+    """An upload logs its beacon inside its own transaction, which holds the database's lock. If the beacons held
+    their own lock while they waited for the database, an upload and the sweep could wait for each other forever."""
+    db = world["store"].db
+    fresh = Beacons(world["store"], ["http://a"], pin=(800, PIN.raw.hex()), params=EASY,
+                    open_source=lambda u: world["sources"][u], clock=lambda: world["clock"]["now"])
+    held = []
+    for name in ("one", "query", "execute", "transaction"):
+        real = getattr(db, name)
+
+        def wrapped(*a, _real=real, **k):
+            held.append(fresh._lock.locked())
+            return _real(*a, **k)
+        monkeypatch.setattr(db, name, wrapped)
+    fresh.chain()
+    fresh.refresh()
+    fresh.log()
+    fresh.before_upload()
+    assert held and not any(held)
