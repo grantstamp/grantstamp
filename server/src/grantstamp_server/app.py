@@ -48,6 +48,8 @@ from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
+from . import admin as admin_ops
+from . import arbiter as arbiter_mod
 from .peers import describe as describe_peers, parse_peers
 from .store import LEVEL_LABEL, LEVELS, RECEIPT_TYP, Store, identity_level
 
@@ -60,7 +62,7 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
-            "signed-refusals", "identity-attestations")
+            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -148,6 +150,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.secret()
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     peers = parse_peers(s.peers)
+    arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
     maps = MapService(store, map_dir)
@@ -165,7 +168,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     terms_link = s.terms_url or f"{s.public_url}/docs/latest/terms.html"
     privacy_link = s.privacy_url or f"{s.public_url}/docs/latest/privacy.html"
     case_policy_link = s.case_policy_url or f"{s.public_url}/docs/latest/case-policy.html"
-    features = [f for f in FEATURES if (f != "terms" or s.terms_version) and (f != "check-map" or s.map_enabled)]
+    features = [f for f in FEATURES if (f != "terms" or s.terms_version) and (f != "check-map" or s.map_enabled)
+                and (f != "arbiter-decisions" or arbiters)]
     app.state.settings = s
     app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery; also run every minute by requests
     app.state.store = store
@@ -719,6 +723,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "log": tree.describe(),
             **({"anchors": s.anchors_url} if s.anchors_url else {}),
             **({"peers": describe_peers(peers)} if peers else {}),
+            **({"arbiters": arbiter_mod.jwks(arbiters)} if arbiters else {}),
+            "appeal_days": s.appeal_days,
             **({"map": {"tokens": "/v1/tokens", "prefix": "/map", "latest": "/map/latest.json",
                         "epoch_seconds": EPOCH_SECONDS, "grace_seconds": GRACE_SECONDS}} if s.map_enabled else {}),
         }
@@ -2002,6 +2008,26 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         "contacted at the address you gave. Policy: "
                         f"{case_policy_link}"}
 
+    def case_view(d: dict[str, Any]) -> dict[str, Any]:
+        """A case as anyone may see it, with every arbiter statement that shaped it, so that anyone can check
+        who decided what. Statements and answers by the parties stay with the parties."""
+        out = {k: d[k] for k in ("id", "stamp_id", "status", "resolution", "created", "resolved", "notice_at",
+                                 "respond_by", "responded_at")}
+        for col, key in (("notice_jws", "notice"), ("decision_jws", "decision"), ("appeal_jws", "appeal_recorded"),
+                         ("appeal_decision_jws", "appeal_decision")):
+            if d.get(col):
+                out[key] = d[col]
+        appeal = json.loads(d["appeal"]) if d.get("appeal") else None
+        if appeal:
+            out["appeal"] = {"by": appeal["by"], "at": appeal["at"], "from": appeal["from"]}
+        window_ends = int(d.get("resolved") or 0) + s.appeal_days * 86400
+        if d["status"] in ("upheld", "rejected", "lapsed") and not appeal:
+            out["appeal_by"] = window_ends
+        out["final"] = bool(d.get("appeal_decided")) or d["status"] == "withdrawn" or \
+            (d["status"] in ("upheld", "rejected", "lapsed") and not appeal and now() > window_ends)
+        out["arbiters"] = bool(arbiters)
+        return out
+
     @app.get("/v1/disputes/{dsp}")
     async def get_dispute(dsp: str, request: Request):
         """A case's status for anyone. Once the registry has issued a notice, the stamp's owner (signing the
@@ -2010,8 +2036,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.dispute(dsp)
         if not d:
             raise HTTPException(404, "no such case")
-        out = {k: d[k] for k in ("id", "stamp_id", "status", "resolution", "created", "resolved", "notice_at",
-                                 "respond_by", "responded_at")}
+        out = case_view(d)
         if "signature-input" in request.headers:
             p = await principal(request, b"")
             stamp = store.stamp(d["stamp_id"]) or {}
@@ -2021,6 +2046,65 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if d.get("response"):
                     out["your_answer"] = json.loads(d["response"])
         return out
+
+    @app.post("/v1/disputes/{dsp}/arbiter")
+    async def arbiter_statement(dsp: str, request: Request):
+        """An arbiter's signed statement about a case: a notice, a decision, a claimant's appeal, or the
+        decision on an appeal. The signature is the only credential, and it names this registry and case."""
+        check_id(dsp)
+        body = await request.body()
+        p = await principal(request, body)
+        ratelimit(request, p)          # one signature check: cheap, and arbiters act rarely
+        token = str(parse_json(body).get("statement", ""))
+        try:
+            kid, st = arbiter_mod.verify(token, arbiters, s.public_url, dsp)
+        except ValueError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        d = store.dispute(dsp)
+        if not d:
+            raise HTTPException(404, "no such case")
+        if st.get("stamp") != d["stamp_id"]:
+            raise HTTPException(403, "the statement names another stamp")
+        signed, extra = (kid, token), {}
+        try:
+            if st["act"] == "notice":
+                days = st.get("days", s.notice_days)
+                if not isinstance(days, int) or not 1 <= days <= 90:
+                    raise HTTPException(400, "days must be between 1 and 90")
+                res = admin_ops.issue_notice(store, dsp, days, str(st.get("sent_to", "")), signed=signed)
+                extra = {"owner_contacts": res["owner_contacts"], "email": res["email"]}
+            elif st["act"] == "decide":
+                admin_ops.resolve_dispute(store, dsp, str(st.get("status")), str(st.get("reason", "")),
+                                          without_notice=st.get("without_notice") is True, signed=signed)
+            elif st["act"] == "appeal":
+                admin_ops.record_appeal(store, dsp, "claimant", str(st.get("statement", "")),
+                                        list(st.get("evidence") or []), appeal_days=s.appeal_days, signed=signed)
+            else:
+                admin_ops.decide_appeal(store, dsp, str(st.get("status")), str(st.get("reason", "")),
+                                        signed=signed, arbiters=len(arbiters))
+        except SystemExit as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"case": case_view(store.dispute(dsp) or {}), **extra}
+
+    @app.post("/v1/disputes/{dsp}/appeal")
+    async def appeal_case(dsp: str, request: Request):
+        """The stamp's owner appeals a decision, once, within the appeal window. The decision stays in
+        effect until an arbiter decides the appeal."""
+        check_id(dsp)
+        body = await request.body()
+        p = await principal(request, body)
+        d = store.dispute(dsp)
+        if not d:
+            raise HTTPException(404, "no such case")
+        own_stamp(p, d["stamp_id"])
+        ratelimit(request, p, cost=5)
+        data = parse_json(body)
+        try:
+            admin_ops.record_appeal(store, dsp, "owner", str(data.get("statement", "")),
+                                    [str(x) for x in (data.get("evidence") or [])], appeal_days=s.appeal_days)
+        except SystemExit as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return case_view(store.dispute(dsp) or {})
 
     @app.post("/v1/disputes/{dsp}/response")
     async def answer_notice(dsp: str, request: Request):

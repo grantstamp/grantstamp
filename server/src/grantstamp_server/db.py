@@ -261,6 +261,12 @@ COLUMNS = [
     ("disputes", "respond_by", "BIGINT"),
     ("disputes", "response", "TEXT"),
     ("disputes", "responded_at", "BIGINT"),
+    ("disputes", "notice_jws", "TEXT"),
+    ("disputes", "decision_jws", "TEXT"),
+    ("disputes", "appeal", "TEXT"),
+    ("disputes", "appeal_jws", "TEXT"),
+    ("disputes", "appeal_decision_jws", "TEXT"),
+    ("disputes", "appeal_decided", "BIGINT"),
 ]
 
 AUTOID = {

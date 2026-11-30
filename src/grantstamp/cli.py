@@ -632,6 +632,37 @@ def cmd_case(args):
         print(f"decision: {res['resolution']}")
 
 
+def cmd_appeal(args):
+    res = client(args, "owner").appeal(args.case, args.statement, args.evidence)
+    print(f"appeal recorded for {res['id']}. The decision stays in effect until an arbiter decides the appeal.")
+
+
+def cmd_arbiter(args):
+    from .crypto import public_jwk
+    from .util import sha256_hex
+
+    if args.arbiter_cmd == "key":
+        key = load_key("arbiter")
+        print(json.dumps({**public_jwk(key), "kid": thumbprint(key)}))
+        print("add this key to the registry's GRANTSTAMP_ARBITER_KEYS list", file=sys.stderr)
+        return
+    c = client(args, "arbiter")
+    if args.arbiter_cmd == "notice":
+        res = c.arbiter_statement(args.case, "notice", days=args.days,
+                                  sent_to="sha256:" + sha256_hex(args.sent_to.strip().encode()))
+        print(res["email"])
+        print(f"\nnotice recorded. Send the text above to {args.sent_to} now.", file=sys.stderr)
+        return
+    if args.arbiter_cmd == "decide":
+        res = c.arbiter_statement(args.case, "decide", status=args.status, reason=args.reason,
+                                  **({"without_notice": True} if args.without_notice else {}))
+    elif args.arbiter_cmd == "appeal":
+        res = c.arbiter_statement(args.case, "appeal", statement=args.statement, evidence=args.evidence or [])
+    else:
+        res = c.arbiter_statement(args.case, "decide-appeal", status=args.status, reason=args.reason)
+    out(res["case"], True)
+
+
 def cmd_respond(args):
     res = client(args, "owner").respond(args.case, args.statement, args.evidence)
     print(f"answer recorded for {res['id']}; the registry operator will decide and tell you")
@@ -1211,7 +1242,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     k = sub.add_parser("keygen", help="create an Ed25519 key (owner or agent)")
-    k.add_argument("--role", choices=["owner", "agent"], default="owner")
+    k.add_argument("--role", choices=["owner", "agent", "arbiter"], default="owner")
     k.add_argument("--force", action="store_true")
     k.set_defaults(func=cmd_keygen)
 
@@ -1519,6 +1550,37 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("case")
     cs.add_argument("--json", action="store_true")
     cs.set_defaults(func=cmd_case)
+
+    ap = sub.add_parser("appeal", help="appeal a decision on one of your stamps, once, within the appeal window")
+    ap.add_argument("case")
+    ap.add_argument("--statement", required=True)
+    ap.add_argument("--evidence", action="append", help="link to supporting material (repeatable)")
+    ap.set_defaults(func=cmd_appeal)
+
+    ar = sub.add_parser("arbiter", help="decide cases with an arbiter key (keygen --role arbiter)").add_subparsers(
+        dest="arbiter_cmd", required=True)
+    ar.add_parser("key", help="print the public key to list in GRANTSTAMP_ARBITER_KEYS").set_defaults(func=cmd_arbiter)
+    an_ = ar.add_parser("notice", help="ask a stamp's owner to answer a case by a date")
+    an_.add_argument("case")
+    an_.add_argument("--sent-to", required=True, help="the address you send the notice to")
+    an_.add_argument("--days", type=int, default=14)
+    an_.set_defaults(func=cmd_arbiter)
+    ad = ar.add_parser("decide", help="decide a case")
+    ad.add_argument("case")
+    ad.add_argument("status", choices=["upheld", "rejected", "withdrawn"])
+    ad.add_argument("--reason", required=True)
+    ad.add_argument("--without-notice", action="store_true", help="uphold without a notice, when the owner agrees")
+    ad.set_defaults(func=cmd_arbiter)
+    aa = ar.add_parser("appeal", help="record an appeal that a claimant sent you")
+    aa.add_argument("case")
+    aa.add_argument("--statement", required=True)
+    aa.add_argument("--evidence", action="append")
+    aa.set_defaults(func=cmd_arbiter)
+    da = ar.add_parser("decide-appeal", help="decide an appeal; the result is final")
+    da.add_argument("case")
+    da.add_argument("status", choices=["upheld", "rejected"])
+    da.add_argument("--reason", required=True)
+    da.set_defaults(func=cmd_arbiter)
 
     rs = sub.add_parser("respond", help="answer a notice the registry operator issued on one of your stamps")
     rs.add_argument("case")

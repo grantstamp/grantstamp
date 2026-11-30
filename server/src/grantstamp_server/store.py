@@ -42,7 +42,8 @@ def private_subject(subject: str) -> str:
 
 
 SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.contact": "public",
-                "owner.updated": "public", "owner.key_replaced": "public", "dispute.answered": "private"}
+                "owner.updated": "public", "owner.key_replaced": "public", "dispute.answered": "private",
+                "dispute.appealed": "private"}
 
 
 # stamp entries whose payload is kept beside the log (log_openings). The payloads hold nothing that is
@@ -815,14 +816,20 @@ class Store:
             row["evidence"] = json.loads(row["evidence"] or "[]")
         return row
 
-    def issue_notice(self, did: str, days: int, sent_to: str) -> dict[str, Any]:
+    @staticmethod
+    def _signed(signed: tuple[str, str] | None) -> dict[str, str]:
+        """What the log records about an arbiter's signed statement: who, and the statement's digest."""
+        return {"arbiter": signed[0], "statement": "sha256:" + sha256_hex(signed[1].encode())} if signed else {}
+
+    def issue_notice(self, did: str, days: int, sent_to: str, signed: tuple[str, str] | None = None) -> dict[str, Any]:
         """The operator found merit in a case and formally asks the stamp's owner to answer by a date.
         ``sent_to`` records where the operator sent the notice; a notice nobody was sent never lapses."""
         t = now()
-        self.db.execute("UPDATE disputes SET status = 'noticed', notice_at = ?, respond_by = ?, notice_sent_to = ? "
-                        "WHERE id = ?", (t, t + days * 86400, sent_to, did))
+        self.db.execute("UPDATE disputes SET status = 'noticed', notice_at = ?, respond_by = ?, notice_sent_to = ?, "
+                        "notice_jws = ? WHERE id = ?", (t, t + days * 86400, sent_to, signed[1] if signed else None, did))
         d = self.dispute(did)
-        self.log_append("dispute.notice", did, {"stamp": d["stamp_id"], "respond_by": d["respond_by"]})  # type: ignore[index]
+        self.log_append("dispute.notice", did, {"stamp": d["stamp_id"], "respond_by": d["respond_by"],  # type: ignore[index]
+                                                **self._signed(signed)})
         return d  # type: ignore[return-value]
 
     def record_response(self, did: str, statement: str, evidence: list[str]) -> None:
@@ -848,13 +855,25 @@ class Store:
         return rows
 
     def resolve_dispute(self, did: str, status: str, resolution: str, *, reopened: bool = False,
-                        without_notice: bool = False) -> None:
-        self.db.execute("UPDATE disputes SET status = ?, resolution = ?, resolved = ? WHERE id = ?",
-                        (status, resolution, now(), did))
-        logged: dict[str, Any] = {"status": status, "resolution": resolution}
+                        without_notice: bool = False, signed: tuple[str, str] | None = None) -> None:
+        self.db.execute("UPDATE disputes SET status = ?, resolution = ?, resolved = ?, decision_jws = ? WHERE id = ?",
+                        (status, resolution, now(), signed[1] if signed else None, did))
+        logged: dict[str, Any] = {"status": status, "resolution": resolution, **self._signed(signed)}
         if without_notice:
             logged["without_notice"] = True
         self.log_append("dispute.reopened" if reopened else "dispute.resolved", did, logged)
+
+    def record_appeal(self, did: str, appeal: dict[str, Any], signed: tuple[str, str] | None = None) -> None:
+        self.db.execute("UPDATE disputes SET status = 'appealed', appeal = ?, appeal_jws = ? WHERE id = ?",
+                        (json.dumps(appeal), signed[1] if signed else None, did))
+        self.log_append("dispute.appealed", did, {"by": appeal["by"], "statement": digest_json(appeal["statement"]),
+                                                  **self._signed(signed)})
+
+    def decide_appeal(self, did: str, status: str, resolution: str, signed: tuple[str, str] | None) -> None:
+        self.db.execute("UPDATE disputes SET status = ?, resolution = ?, appeal_decision_jws = ?, appeal_decided = ? "
+                        "WHERE id = ?", (status, resolution, signed[1] if signed else None, now(), did))
+        self.log_append("dispute.appeal_decided", did, {"status": status, "resolution": resolution,
+                                                        **self._signed(signed)})
 
     # ------------------------------------------------------------ stats
     def stats(self) -> dict[str, int]:

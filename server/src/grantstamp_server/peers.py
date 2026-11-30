@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
 """Peer registries: the other registries this one accepts identity attestations and imported stamps from.
 

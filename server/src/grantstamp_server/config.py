@@ -76,6 +76,10 @@ class Settings:
     # Other registries whose identity attestations and exported stamps this one accepts (JSON, see peers.py).
     peers: str = ""
     attestation_days: int = 365   # how long an identity attestation this registry signs stays valid
+    # Public keys of the arbiters who decide cases (JSON list of Ed25519 JWKs, see arbiter.py). When set,
+    # notices and decisions must be signed by one of them.
+    arbiter_keys: str = ""
+    appeal_days: int = 30          # how long either side has to appeal a decision
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
@@ -125,6 +129,8 @@ class Settings:
             log_mirrors=env("LOG_MIRRORS") or "",
             anchors_url=(env("ANCHORS_URL") or "").rstrip("/"),
             peers=env("PEERS") or "",
+            arbiter_keys=env("ARBITER_KEYS") or "",
+            appeal_days=max(1, _int("APPEAL_DAYS", 30)),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),

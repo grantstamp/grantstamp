@@ -41,6 +41,7 @@ CLAIM_TYP = "grantstamp-claim+jws"
 REGISTRATION_TYP = "grantstamp-registration+jws"
 REFUSAL_TYP = "grantstamp-refusal+jws"  # a registration the registry refused, and the earlier stamps it cites
 IDENTITY_TYP = "grantstamp-identity+jws"  # what a registry checked about who stands behind an owner key
+DECISION_TYP = "grantstamp-decision+jws"  # an arbiter's signed statement about a case
 ACTS = ("register", "files", "policy", "listing", "withdraw", "attest")
 MAX_SKEW = 600  # seconds a claim's iat may differ from the registry's clock
 
@@ -59,6 +60,12 @@ def sign(key: Ed25519PrivateKey, act: str, **fields: Any) -> str:
     if act not in ACTS:
         raise ValueError(f"unknown claim act {act!r}")
     return jws_sign({"act": act, **fields, "iat": now()}, key, typ=CLAIM_TYP)
+
+
+def sign_statement(key: Ed25519PrivateKey, registry: str, case: str, stamp: str, act: str, **fields: Any) -> str:
+    """An arbiter's statement about a case at one registry (see grantstamp_server/arbiter.py)."""
+    return jws_sign({"registry": registry.rstrip("/"), "case": case, "stamp": stamp, "act": act, **fields,
+                     "iat": now()}, key, typ=DECISION_TYP)
 
 
 def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *, act: str | None = None,

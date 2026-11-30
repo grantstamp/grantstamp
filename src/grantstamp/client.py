@@ -476,6 +476,19 @@ class Client:
         return self._request("POST", f"/v1/owners/{owner_id}/identity/publisher/verify",
                              {"signature": base64.b64encode(signature).decode()}, sign=True)
 
+    def appeal(self, case_id: str, statement: str, evidence: list[str] | None = None) -> dict[str, Any]:
+        """The stamp's owner appeals a decision on their stamp, once, within the appeal window."""
+        return self._request("POST", f"/v1/disputes/{case_id}/appeal",
+                             {"statement": statement, "evidence": evidence or []}, sign=True)
+
+    def arbiter_statement(self, case_id: str, act: str, **fields: Any) -> dict[str, Any]:
+        """Sign an arbiter's statement about a case with this client's key, and hand it in."""
+        if self.key is None:
+            raise ValueError("an arbiter statement needs the arbiter's key")
+        stamp = self._request("GET", f"/v1/disputes/{case_id}", sign=False)["stamp_id"]   # the key is not an owner's
+        token = claims.sign_statement(self.key, self.base, case_id, stamp, act, **fields)
+        return self._request("POST", f"/v1/disputes/{case_id}/arbiter", {"statement": token}, sign=False)
+
     def respond(self, case_id: str, statement: str, evidence: list[str] | None = None) -> dict[str, Any]:
         """Answer a notice the registry operator issued on one of your stamps."""
         return self._request("POST", f"/v1/disputes/{case_id}/response",

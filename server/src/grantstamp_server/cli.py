@@ -46,7 +46,9 @@ def admin(args) -> None:
     elif args.admin_cmd == "verify-identity":
         res = ops.verify_identity(store, args.owner, args.name, args.profile, args.note)
     elif args.admin_cmd == "notice":
-        res = ops.issue_notice(store, args.dispute, args.days or Settings.from_env().notice_days, args.sent_to or "")
+        env = Settings.from_env()
+        res = ops.issue_notice(store, args.dispute, args.days or env.notice_days, args.sent_to or "",
+                               require_signed=bool(env.arbiter_keys.strip()))
     elif args.admin_cmd == "purge-stamp":
         res = ops.purge_stamp(store, args.stamp, args.note)
     elif args.admin_cmd == "owner-status":
@@ -55,7 +57,8 @@ def admin(args) -> None:
         res = ops.list_disputes(store, args.status)
     elif args.admin_cmd == "resolve":
         res = ops.resolve_dispute(store, args.dispute, args.status, args.note,
-                                  without_notice=args.without_notice, reopen=args.reopen)
+                                  without_notice=args.without_notice, reopen=args.reopen,
+                                  require_signed=bool(Settings.from_env().arbiter_keys.strip()))
     elif args.admin_cmd == "queue":
         res = ops.queue(store)
     elif args.admin_cmd in ("build-map", "rotate-map-key"):
