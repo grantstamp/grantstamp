@@ -68,7 +68,7 @@ def within(seconds: float, call: Callable[..., Awaitable[Any]], /, *args: Any, *
 
     try:
         return asyncio.run(bounded())
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):   # one class from Python 3.11 on, two before
         raise TimeoutError(f"no complete answer within {seconds:g} seconds") from None
 
 
