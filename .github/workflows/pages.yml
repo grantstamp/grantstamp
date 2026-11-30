@@ -17,6 +17,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/src   # grantstamp runs from the checkout: only pinned tools are installed
     steps:
       - uses: actions/checkout@v6
       - name: Add custom domain file
@@ -27,7 +29,8 @@ jobs:
           python-version: "3.13"
       - name: Build the current version's docs and stamp the build details
         run: |
-          pip install -q markdown segno .
+          pip install -q --require-hashes --only-binary :all: -r .github/tools-requirements.txt \
+            -r .github/site-requirements.txt
           python scripts/build_site.py --build-info
       - name: Mirror the registry's log and listed stamps into /registry/
         # Every file is checked against the pinned log key before it is published. When the registry
@@ -40,8 +43,8 @@ jobs:
           curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$registry/healthz" || true
           published="https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}/registry"
           dest=src/grantstamp/site/registry
-          grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
-            || grantstamp mirror "$published" "$dest" --policy "$origin_file" \
+          python -m grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
+            || python -m grantstamp mirror "$published" "$dest" --policy "$origin_file" \
             || echo "no mirror in this deploy"
       - name: Copy the log's Bitcoin anchors into /registry/anchors/
         run: |

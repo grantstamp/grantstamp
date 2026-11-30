@@ -211,15 +211,16 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
     stamp = store.stamp(d["stamp_id"]) or {}
     with store.db.transaction():
         store.decide_appeal(dispute_id, status, resolution, signed)
-        if status == "upheld" and stamp and stamp["status"] != "suspended":
+        if status == "upheld" and stamp.get("status") in ("active", "conflict"):
             store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
-        if status == "rejected" and before in ("upheld", "lapsed") and stamp.get("status") == "suspended" \
+        if status == "rejected" and before in ("upheld", "lapsed") and store.suspended_by_a_case(d["stamp_id"]) \
                 and not store.other_suspending_cases(d["stamp_id"], dispute_id):
             store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
         if stamp:
             store.create_alert(stamp["owner_id"], d["stamp_id"], "appeal_decided",
                                {"case": dispute_id, "status": status, "note": resolution})
     return store.dispute(dispute_id) or {}
+
 
 def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]:
     """A suspended owner cannot register or change stamps, and their stamps leave search. Their stamps keep
@@ -256,21 +257,27 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
         raise SystemExit(f"case {dispute_id} is {d['status']}: issue a notice and wait for the answer or the date "
                          "before upholding it, or add --without-notice")
     restore = False
-    if status == "rejected" and d["status"] == "lapsed":
-        # the owner answered late and won. While the lapse still holds the stamp nobody else could take its
-        # content, so it can stand again. Later, others may have registered it: then a person checks first.
-        if store.holding_case(d["stamp_id"], appeal_days) is not None \
-                and not store.other_suspending_cases(d["stamp_id"], dispute_id):
+    if status in ("rejected", "withdrawn") and d["status"] in ("upheld", "lapsed"):
+        # This case had suspended the stamp, and now it no longer stands against it: the owner answered late
+        # and won, the claimant withdrew, or the case was reopened. While the case still held the stamp nobody
+        # else could take its content, so it stands again. Only a stamp a case suspended is restored: not one
+        # its owner withdrew or the operator suspended. Later, others may have registered the content: then
+        # a person checks first.
+        others = store.other_suspending_cases(d["stamp_id"], dispute_id)
+        if store.holding_case(d["stamp_id"], appeal_days) is not None and store.suspended_by_a_case(d["stamp_id"]) \
+                and not others:
             restore = True
-        else:
+        elif (store.stamp(d["stamp_id"]) or {}).get("status") == "suspended" and not others:
             print("note: the stamp stays suspended. Restore it with `grantstamp admin stamp-status "
-                  f"{d['stamp_id']} active` after checking that nobody else has registered the content since.")
+                  f"{d['stamp_id']} active` after checking why it is suspended, and that nobody else has "
+                  "registered the content since.")
     reopened = d["status"] in ("upheld", "rejected", "withdrawn")
     stamp = store.stamp(d["stamp_id"]) or {}
     with store.db.transaction():
         store.resolve_dispute(dispute_id, status, resolution, reopened=reopened,
                               without_notice=status == "upheld" and not d.get("notice_at"), signed=signed)
-        if status == "upheld":  # the claimant showed proof and the stamp's owner did not: the stamp stops matching
+        if status == "upheld" and stamp.get("status") in ("active", "conflict"):
+            # the claimant showed proof and the stamp's owner did not: the stamp stops matching
             store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
         if restore:
             store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
@@ -355,7 +362,7 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
     sids = [d["id"] for d in store.stamps_for_owner(owner_id)]
     return {
         "owner": {k: v for k, v in o.items() if k != "webhook_secret"},
-        "identities": store.identities(owner_id),
+        "identities": store.identities(owner_id, include_expired=True),   # expired ones still hold a name
         "domains": store.db.query("SELECT domain, method, verified_at, registered_at FROM domains WHERE owner_id = ?",
                                   (owner_id,)),
         "stamps": [store.stamp_public(sid) for sid in sids],

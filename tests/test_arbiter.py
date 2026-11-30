@@ -220,3 +220,73 @@ def test_a_late_answer_that_wins_restores_the_stamp_while_the_lapse_holds_it(cou
     assert store.dispute(case)["status"] == "lapsed" and store.stamp(sid)["status"] == "suspended"
     court["a1"].arbiter_statement(case, "decide", status="rejected", reason="The owner answered late, with proof.")
     assert store.stamp(sid)["status"] == "active"
+
+
+def lapse(court):
+    reg, case, sid = court["reg"], court["case"], court["sid"]
+    store = reg["store"]
+    court["a1"].arbiter_statement(case, "notice", days=14, sent_to="sha256:" + "0" * 64)
+    store.db.execute("UPDATE disputes SET respond_by = 1 WHERE id = ?", (case,))
+    reg["app"].state.sweep()
+    assert store.dispute(case)["status"] == "lapsed" and store.stamp(sid)["status"] == "suspended"
+    return reg, case, sid, store
+
+
+def test_a_case_restores_only_a_stamp_a_case_suspended(court):
+    reg, case, sid, store = lapse(court)
+    court["owner"].withdraw(sid)                                   # the owner gives the stamp up, signed
+    court["a1"].arbiter_statement(case, "decide", status="rejected", reason="Late answer, with proof.")
+    assert store.stamp(sid)["status"] == "withdrawn"               # a decision does not bring it back
+    assert not court["owner"].audit([sid], witness=None, check_dns=False)["stamps"][0]["problems"]
+
+
+def test_the_operator_suspension_stands_whatever_a_case_decides(court):
+    reg, case, sid, store = lapse(court)
+    admin.set_stamp_status(store, sid, "suspended")                # the operator suspends it, for another reason
+    court["a1"].arbiter_statement(case, "decide", status="rejected", reason="Late answer, with proof.")
+    assert store.stamp(sid)["status"] == "suspended"
+
+
+def test_a_lapsed_case_the_claimant_withdraws_restores_the_stamp(court, builds):
+    reg, case, sid, store = lapse(court)
+    court["a1"].arbiter_statement(case, "decide", status="withdrawn", reason="The claimant withdrew.")
+    assert store.stamp(sid)["status"] == "active"                  # nothing stands against it now
+    other = make_client(reg, generate_key())
+    other.create_owner("Copycat", "copy@example.org", None)
+    with pytest.raises(RegistryError) as e:                        # and the content is still the owner's
+        other.register(fingerprint(builds["release"]), title="Courier", policy={"preset": "standard"})
+    assert e.value.status == 409
+
+
+def test_a_statement_is_used_only_if_it_took_effect(court, monkeypatch):
+    reg, case, sid = court["reg"], court["case"], court["sid"]
+    store = reg["store"]
+    token = claims.sign_statement(court["keys"][0], "http://testserver", case, sid, "notice", days=14,
+                                  sent_to="sha256:" + "0" * 64, stage="open")
+
+    def broken(*args, **kw):
+        raise RuntimeError("the database went away half way")
+
+    monkeypatch.setattr(store, "create_alert", broken)             # fails after the notice was written
+    with pytest.raises(RuntimeError):
+        reg["http"].post(f"/v1/disputes/{case}/arbiter", json={"statement": token})
+    assert store.dispute(case)["status"] == "open"                 # nothing of it was kept
+    monkeypatch.undo()
+    assert reg["http"].post(f"/v1/disputes/{case}/arbiter", json={"statement": token}).status_code == 200
+    assert reg["http"].post(f"/v1/disputes/{case}/arbiter", json={"statement": token}).status_code == 409
+
+
+def test_the_operator_needs_a_signed_statement_once_any_list_of_arbiters_was_logged(tmp_path):
+    keys = json.dumps([public_jwk(generate_key())])
+    s = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                 require_identity=False, arbiter_keys=keys)
+    store = create_app(s, verifier=FakeVerifier()).state.store
+    assert store.arbiters_required()
+    # as an older release logged it: the entry, without its contents
+    store.db.execute("DELETE FROM log_openings WHERE seq IN (SELECT seq FROM log WHERE kind = 'registry.arbiters')")
+    assert store.arbiters_required()                               # unknown contents: fail closed
+    store = create_app(s, verifier=FakeVerifier()).state.store     # the upgraded server starts
+    assert store.arbiters_logged() and store.arbiters_required()   # and logs the list again, with its contents
+    store = create_app(Settings(db_url=s.db_url, public_url=s.public_url, dev=True, require_identity=False),
+                       verifier=FakeVerifier()).state.store       # the operator removes them: logged, for all to see
+    assert not store.arbiters_required()

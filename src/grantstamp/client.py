@@ -350,13 +350,6 @@ class Client:
             if e["kind"] == "stamp.registered" and isinstance(opening, dict) and digest_json(opening) == e["digest"]:
                 origin = opening.get("origin") if isinstance(opening.get("origin"), dict) else {}
                 names.add(str(origin.get("stamp") or sid))
-                for k in origin.get("keys") or []:   # the keys that signed its claims at its first registry
-                    try:
-                        if thumbprint(k["jwk"]) != k["kid"]:
-                            raise ValueError("id")
-                        owner_keys[k["kid"]] = jwk_to_public_key(k["jwk"])
-                    except (KeyError, TypeError, ValueError):
-                        res["problems"].append("a key logged with the stamp's origin does not match its id")
         for c in proof["claims"]:
             try:
                 kid, payload = claims.verify(c["jws"], owner_keys.get)

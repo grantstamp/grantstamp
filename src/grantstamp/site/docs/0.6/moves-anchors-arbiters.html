@@ -65,20 +65,21 @@
 <p>From 0.6 the owner's register and files claims also sign <code>sent</code>, the digest of each upload as sent. The client keeps every upload in <code>~/.grantstamp/bundles/</code>. A stamp registered before 0.6, or with no owner claim, cannot move with its place in line.</p>
 <h2 id="4-moving-a-stamp">4. Moving a stamp<a class="anchor" href="#4-moving-a-stamp" title="Link to this section">#</a></h2>
 <p>Two registries are involved: the origin and the destination. The destination lists the origin as a peer, with its address, log policy and signing keys pinned by its operator.</p>
-<p><strong>A move ticket from the origin.</strong> <code>grantstamp owner move --to URL</code> asks the origin for a ticket (<code>typ: grantstamp-move+jws</code>), signed with the origin's registry key. It names the owner's key, the destination, and each stamp with its policy and listing as they are now. It lists the owner's former keys too, so that stamps signed before a key recovery can move. The origin issues it only when the key is current and no recovery is open, and each stamp is active, has no case that is not final, and was not itself moved in. A ticket is valid for 7 days. This stops a stolen key from carrying stamps away once the owner has recovered their account, and it stops an owner from leaving with a stamp the origin has since suspended.</p>
+<p><strong>A move ticket from the origin.</strong> <code>grantstamp owner move --to URL</code> asks the origin for a ticket (<code>typ: grantstamp-move+jws</code>), signed with the origin's registry key. It names the owner's key, the destination, and each stamp with its policy and listing as they are now. The origin issues it only when the key is current, and while no proven recovery of the owner's key waits to take effect. Each stamp must be active, not part of a case an arbiter is acting on, and not itself moved in. A case nobody has reviewed yet, or a recovery merely requested, blocks nothing: anyone can open one. A ticket lasts an hour. So once an owner's recovery is proven, a stolen key can no longer carry their stamps away, and a stamp the origin suspends can leave only on a ticket issued in the hour before.</p>
 <p><strong>The import.</strong> <code>POST /v1/stamps/import</code>, signed with the same key, carries the ticket and one stamp from the export. The destination checks:</p>
 <ol>
-<li>the ticket: signed by a listed peer and naming it as the issuer, current and lasting at most 7 days, naming this registry, this key and this stamp</li>
-<li>each upload: its entry, rebuilt from its opening, is in the anchored checkpoint, which carries the peer's log signature and its witness quorum</li>
-<li>the claims: signed by the owner's key, naming the files and the digest of the upload as sent, which must match the upload in the request</li>
+<li>the ticket: signed by a listed peer and naming it as the issuer, current and lasting at most an hour, naming this registry, this key and this stamp</li>
+<li>each upload: its entry, rebuilt from its opening, is in the anchored checkpoint, which carries the peer's log signature and its witness quorum. Each upload is a separate entry, in log order</li>
+<li>the claims: signed by the owner's own keys at the destination, never by keys the peer names, and naming the files and the digest of the upload as sent, which must match the upload in the request</li>
 <li>that this origin stamp was never imported here before, keyed by the peer's log and not its address</li>
 <li>the owner's later policy and listing claims: signed by the same keys, and ending where the ticket says the stamp is now.</li>
 </ol>
 <p>Then the content is checked against the destination's stamps, as in a registration.</p>
 <ul>
-<li>With no conflict, the stamp is stored as it is now, with its origin: the registry, the entry's position and hash, whether an anchor came with it, and the keys that signed its claims. Its log entry names the origin, so an auditor checks those claims from this log. The destination does not check the OpenTimestamps proof in 0.6, so it records no block number.</li>
-<li>With a conflict, the import is refused with a signed refusal, and a case is opened against the conflicting stamp with the verified proof attached. An arbiter decides.</li>
+<li>With no conflict, the stamp is stored as it is now, with its origin: the registry, the entry's position and hash, when the witnesses cosigned it, and whether an anchor came with it. Its log entry names the origin. The destination does not check the OpenTimestamps proof in 0.6, so it records no block number.</li>
 </ul>
+<p>The owner's own keys at the destination are the ones that count: the current ones, and ones the destination itself saw replaced. A peer's word is never enough, or a peer could give an owner's stamp to another account. So a stamp signed with a key the owner has since replaced moves only to a registry that knew that key as the owner's.
+- With a conflict, the import is refused with a signed refusal, and a case is opened against the conflicting stamp with the verified proof attached. An arbiter decides.</p>
 <h2 id="5-identity-that-travels">5. Identity that travels<a class="anchor" href="#5-identity-that-travels" title="Link to this section">#</a></h2>
 <p>A registry signs what it checked about an owner (<code>typ: grantstamp-identity+jws</code>): the owner's key, the identity level, the name only where the name itself was checked, and an expiry 90 days later. It never includes a LinkedIn name, subject or profile. It does not attest identities that came from another registry.</p>
 <p>Another registry accepts it when a listed peer signed it, for a key the owner holds there, before it expires. It is shown as "attested by" that peer, it stops counting when it expires, and it never counts as proof of being a publisher.</p>
@@ -91,20 +92,22 @@
 <li>The side that lost can appeal once within 30 days. The decision stays in effect meanwhile. While a case is not final, a stamp it suspended still blocks conflicting registrations, so that a won appeal does not meet a newcomer. Where more than one arbiter is listed, another arbiter decides the appeal. Its decision is final.</li>
 </ul>
 <p>Today there is one arbiter, the maintainer. The case record says so.</p>
-<h2 id="7-what-the-code-review-changed">7. What the code review changed<a class="anchor" href="#7-what-the-code-review-changed" title="Link to this section">#</a></h2>
-<p>An independent review of the code made twenty findings before release, from security problems to missing tests. Each one is now fixed and tested, or, for one change older clients notice, written in the changelog. The main ones:</p>
+<h2 id="7-what-the-reviews-of-the-code-changed">7. What the reviews of the code changed<a class="anchor" href="#7-what-the-reviews-of-the-code-changed" title="Link to this section">#</a></h2>
+<p>Two independent reviews checked the code before release. The first made twenty findings, from security problems to missing tests. The second checked the fixes and found four more problems, one of them serious. All of them are fixed and tested, except one change that older clients notice, which the changelog describes. The main ones:</p>
 <ul>
 <li>A moved stamp took the policy it was registered with, not the one its owner set later. The ticket now binds the policy as it is now, and the owner's later claims travel with the stamp.</li>
-<li>Tickets were issued while a case was open, and while a key recovery was under way. Now neither.</li>
 <li>The block number of an anchor was taken from the request and quoted in the case. The destination now says only what it checked.</li>
-<li>A statement could be spelt in more than one way, and so used twice. A token now has one spelling, and its use is keyed by what was signed.</li>
+<li>A statement could be spelt in more than one way, and so used twice. A token now has one spelling, its use is keyed by what was signed, and it is used in the same step that applies it.</li>
 <li>The side that won a case could use up the loser's appeal. Now only the side that lost appeals.</li>
 <li>An identity attested by a peer read like one this registry checked. It now has a level and wording of its own.</li>
-<li>A stamp held by more than one case looked at only one of them. Every case now counts.</li>
-<li>The anchor job could pass quietly when it failed, and installed its tools unpinned. It now runs on its own, fails where it can be seen, checks that each anchor extends the last, and installs a client pinned by hash.</li>
+<li>A stamp held by more than one case looked at only one of them. Every case now counts. A case restores only a stamp a case suspended, never one its owner withdrew or the operator suspended.</li>
+<li>The first fix for stamps signed before a key recovery let the destination take the peer's word for the owner's old keys. The second review showed that a peer could then give an owner's stamp to another account. Now only the owner's keys at the destination count.</li>
+<li>The first fix also stopped a move while any case was open or any recovery requested. Since anyone can open one, that let anyone hold an owner's stamps in place. Now only a case an arbiter is acting on, or a proven recovery, stops a move.</li>
+<li>The jobs that push or deploy installed their tools unpinned, with the push token within reach. They now install only tools pinned by hash, run grantstamp from the checkout, and give the token only to the steps that push. The anchor job fails where it can be seen, and checks that each anchor extends the last.</li>
 </ul>
 <h2 id="8-outside-06">8. Outside 0.6<a class="anchor" href="#8-outside-06" title="Link to this section">#</a></h2>
 <ul>
+<li>Moving a stamp signed with a key the owner has since replaced to a registry that never knew that key: it needs proof the destination can check itself (0.7).</li>
 <li>Ordering across registries by Bitcoin anchors, checked by the registry itself (0.7).</li>
 <li>Registries that read each other's logs and refuse conflicts with all of them (0.7).</li>
 <li>Moving a stamp more than once with its first place in line.</li>

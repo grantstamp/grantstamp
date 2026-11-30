@@ -284,6 +284,7 @@ COLUMNS = [
     ("disputes", "appeal_jws", "TEXT"),
     ("disputes", "appeal_decision_jws", "TEXT"),
     ("disputes", "appeal_decided", "BIGINT"),
+    ("stamps", "status_cause", "TEXT"),
 ]
 
 AUTOID = {

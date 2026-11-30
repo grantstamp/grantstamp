@@ -30,7 +30,7 @@ from .util import canonical_json, digest_json, sha256_hex
 EXPORT_TYPE = "grantstamp-export"
 EXPORT_VERSION = 1
 MOVE_TYP = "grantstamp-move+jws"
-MOVE_DAYS = 7
+MOVE_SECONDS = 3600   # a ticket lasts an hour: `owner move` asks for one and uses it at once
 LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
 UPLOAD_KINDS = ("stamp.registered", "stamp.files")
 LATER_ACTS = ("policy", "listing")   # the owner's claims that change a stamp after its uploads
@@ -153,8 +153,12 @@ def check_stamp(item: dict[str, Any], policy: note.Policy,
     if not isinstance(uploads, list) or not uploads:
         raise MoveError("the export holds no upload for this stamp")
     out: dict[str, Any] = {"origin_stamp": sid, "uploads": [], "bundles": []}
+    last_seq = 0
     for n, up in enumerate(uploads):
         got = check_upload(up, policy, sid, "stamp.registered" if n == 0 else "stamp.files")
+        if got["entry"]["seq"] <= last_seq:    # each upload once, in the order the log holds them
+            raise MoveError("the uploads are not distinct entries in log order")
+        last_seq = got["entry"]["seq"]
         opening, token, bundle = got["opening"], up.get("claim"), up.get("bundle")
         if not isinstance(bundle, dict) or not isinstance(bundle.get("files"), list):
             raise MoveError("the export lacks an upload as it was sent: it was registered from another computer, "
@@ -164,7 +168,9 @@ def check_stamp(item: dict[str, Any], policy: note.Policy,
         try:
             kid, claimed = claims.verify(token, owner_key, act="register" if n == 0 else "files")
         except SignatureError as exc:
-            raise MoveError(f"the owner's claim does not verify with this owner's keys here: {exc}") from exc
+            raise MoveError(f"the owner's claim does not verify with this owner's keys here: {exc}. A stamp signed "
+                            "with a key you have since replaced moves only to a registry that knew that key as "
+                            "yours") from exc
         sent = digest_json(bundle)
         if opening.get("sent") != sent or claimed.get("sent") != sent:
             raise MoveError("the upload differs from the one the owner signed and the log records")

@@ -64,7 +64,12 @@ def parse_peers(text: str) -> dict[str, Peer]:
             keys[thumbprint(pub)] = jwk_to_public_key(pub)
         if not keys:
             raise ValueError(f"peer {url}: jwks names no key")
-        peers[url] = Peer(url, policy, keys)
+        if url in peers:
+            raise ValueError(f"peer {url} is listed twice")
+        peer = Peer(url, policy, keys)
+        if any(p.origin == peer.origin for p in peers.values()):   # moves are kept by log: one entry per log
+            raise ValueError(f"peer {url}: another peer serves the same log, {peer.origin}")
+        peers[url] = peer
     return peers
 
 

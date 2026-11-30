@@ -259,11 +259,13 @@ class Store:
         }
 
     # ------------------------------------------------------------ identity on record and contact
-    def identities(self, oid: str) -> list[dict[str, Any]]:
+    def identities(self, oid: str, *, include_expired: bool = False) -> list[dict[str, Any]]:
         """Everything on record about who stands behind an owner account, strongest first. Operator use only:
-        it includes names that LinkedIn supplied, which are never published."""
-        rows = self.db.query("SELECT provider, subject, name, profile_url, categories, verified_at, note FROM identities "
-                             "WHERE owner_id = ? AND (expires IS NULL OR expires > ?) ORDER BY verified_at", (oid, now()))
+        it includes names that LinkedIn supplied, which are never published. Expired attestations count for
+        nothing, and are left out unless asked for."""
+        rows = self.db.query("SELECT provider, subject, name, profile_url, categories, verified_at, note, expires "
+                             "FROM identities WHERE owner_id = ? AND (expires IS NULL OR expires > ? OR ?) "
+                             "ORDER BY verified_at", (oid, now(), include_expired))
         for row in rows:
             row["categories"] = json.loads(row["categories"])
             row["level"] = identity_level(row["provider"], row["categories"])
@@ -487,17 +489,11 @@ class Store:
                         (origin["log"], origin["stamp"], sid, now()))   # keyed by the log, whatever its address
         self.db.execute("UPDATE stamps SET origin = ? WHERE id = ?", (json.dumps(origin, sort_keys=True), sid))
 
-    def cases_not_final(self, sid: str, appeal_days: int) -> list[dict[str, Any]]:
-        """Every case about this stamp that could still change it: open, noticed, answered or appealed, or
-        decided within the time to appeal."""
-        out = []
-        for d in self.db.query("SELECT * FROM disputes WHERE stamp_id = ?", (sid,)):
-            if d["status"] in ("open", "noticed", "answered", "appealed"):
-                out.append(d)
-            elif d["status"] in ("upheld", "rejected", "lapsed") and not d.get("appeal_decided") and \
-                    now() <= int(d["resolved"] or 0) + appeal_days * 86400:
-                out.append(d)
-        return out
+    def cases_under_way(self, sid: str) -> list[dict[str, Any]]:
+        """Cases about this stamp that an arbiter is acting on: noticed, answered, or under appeal. A case
+        nobody has reviewed yet is not counted, since anyone can open one."""
+        return self.db.query("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('noticed', 'answered', "
+                             "'appealed')", (sid,))
 
     def moved_here(self, log: str, origin_stamp: str) -> str | None:
         row = self.db.one("SELECT stamp_id FROM moves WHERE origin_registry = ? AND origin_stamp = ?",
@@ -712,10 +708,29 @@ class Store:
 
     def set_stamp_status(self, sid: str, status: str, conflict_with: str | None = None,
                          cause: dict[str, Any] | None = None) -> None:
-        """``cause`` names the case and the arbiter's statement behind the change, when there is one."""
-        self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ? "
-                        "WHERE id = ?", (status, conflict_with, now(), sid))
+        """``cause`` names the case and the arbiter's statement behind the change, when there is one. It is
+        kept with the stamp too, so that a case restores only a stamp that a case suspended."""
+        self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
+                        "status_cause = ? WHERE id = ?",
+                        (status, conflict_with, now(), json.dumps(cause, sort_keys=True) if cause else None, sid))
         self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
+
+    def suspended_by_a_case(self, sid: str) -> bool:
+        """The stamp is suspended because of a case, not by the operator, a purge or its owner."""
+        d = self.stamp(sid) or {}
+        cause = json.loads(d.get("status_cause") or "null") or {}
+        return d.get("status") == "suspended" and bool(cause.get("case"))
+
+    def arbiters_required(self) -> bool:
+        """Whether the log's latest list of arbiters names any. A list whose contents were not kept counts as
+        naming some, so that the operator's commands fail closed."""
+        row = self.db.one("SELECT o.payload FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
+                          "WHERE l.kind = 'registry.arbiters' ORDER BY l.seq DESC LIMIT 1")
+        if not row:
+            return False
+        if row["payload"] is None:
+            return True
+        return bool(json.loads(row["payload"]).get("arbiters", {}).get("keys"))
 
     def arbiters_logged(self) -> list[dict[str, Any]]:
         """The arbiters' keys as the log last recorded them. The operator's own commands follow the log, not
@@ -729,9 +744,6 @@ class Store:
 
     def use_statement(self, digest: str, case_id: str) -> None:
         self.db.execute("INSERT INTO used_statements (digest, case_id, at) VALUES (?, ?, ?)", (digest, case_id, now()))
-
-    def unuse_statement(self, digest: str) -> None:
-        self.db.execute("DELETE FROM used_statements WHERE digest = ?", (digest,))
 
     def holding_case(self, sid: str, appeal_days: int) -> dict[str, Any] | None:
         """A case that suspended this stamp and is not final yet: under appeal, or decided within the time to
@@ -922,7 +934,8 @@ class Store:
             with self.db.transaction():
                 self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",
                                 ("no answer to the notice by the date given", now(), d["id"]))
-                self.set_stamp_status(d["stamp_id"], "suspended", cause={"case": d["id"], "lapsed": True})
+                if (self.stamp(d["stamp_id"]) or {}).get("status") in ("active", "conflict"):
+                    self.set_stamp_status(d["stamp_id"], "suspended", cause={"case": d["id"], "lapsed": True})
                 self.log_append("dispute.lapsed", d["id"], {"stamp": d["stamp_id"]})
                 stamp = self.stamp(d["stamp_id"])
                 if stamp:

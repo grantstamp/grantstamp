@@ -1,0 +1,3 @@
+# What scripts/build_site.py needs besides tools-requirements.txt, pinned to exact files.
+markdown==3.11.4 --hash=sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075
+segno==1.6.6 --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7

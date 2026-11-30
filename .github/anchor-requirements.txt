@@ -1,5 +1,5 @@
 # The OpenTimestamps client for the hourly anchor job in cosign.yml, pinned to exact files.
-# The job holds a token that can push, so nothing is installed that is not listed here.
+# Installed only when an anchoring pass is due, with --require-hashes --only-binary :all:.
 opentimestamps-client==0.8.0 --hash=sha256:dff3e7a0a6c22ce9ef841a51edc9251580c0c829aee4581c43107f4e428a8154
 opentimestamps==0.5.0 --hash=sha256:bbe386274469292b54bb1d2e3af29b3e17f30025f12516bfc4aea3474b12e848
 python-bitcoinlib==0.12.2 --hash=sha256:2f29a9f475f21c12169b3a6cc8820f34f11362d7ff1200a5703dce3e4e903a44

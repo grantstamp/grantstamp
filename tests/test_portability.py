@@ -82,8 +82,7 @@ def ticket_for(reg, key, oid, to, stamps, *, iat=None, exp=None, iss=None):
     """A ticket signed with a registry's own key, to test what a destination refuses."""
     t = now()
     payload = {"iss": iss or reg["url"], "sub": thumbprint(key), "owner": oid, "to": to, "stamps": stamps,
-               "keys": [{**public_jwk(key), "kid": thumbprint(key)}], "iat": t if iat is None else iat,
-               "exp": t + 3600 if exp is None else exp}
+               "iat": t if iat is None else iat, "exp": t + 3600 if exp is None else exp}
     return jws_sign(payload, reg["store"].registry_key(), typ=portable.MOVE_TYP)
 
 
@@ -224,7 +223,7 @@ def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_up
     t = now()
     for bad, words in (
             (ticket_for(a, key, oid_a, b["url"], bound, iat=t - 9 * 86400, exp=t - 86400), "expired"),
-            (ticket_for(a, key, oid_a, b["url"], bound, exp=t + 30 * 86400), "not valid"),     # too long
+            (ticket_for(a, key, oid_a, b["url"], bound, exp=t + 2 * 3600), "not valid"),       # over an hour
             (ticket_for(a, key, oid_a, b["url"], bound, iat=t + 3600, exp=t + 7200), "not valid"),   # from the future
             (ticket_for(a, key, oid_a, b["url"], bound, iss="http://elsewhere.test"), "another registry"),
             (ticket_for(a, key, oid_a, "http://c.test", bound), "another destination"),
@@ -256,38 +255,105 @@ def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_up
     second = register_and_keep(at_a, builds["debug_O0"], bundles, title="Starfall Courier (debug)",
                                policy={"preset": "standard"})
     case = at(a).dispute(second, "Someone", "someone@example.org", "This build is mine.")["id"]
-    got = at_a.move_ticket(oid_a, b["url"], [sid, second])           # a stamp with an open case stays behind
-    assert list(ticket_stamps(a, got["ticket"])) == [sid] and "not final" in got["refused"][second]
+    got = at_a.move_ticket(oid_a, b["url"], [sid, second])           # anyone can open a case: that alone blocks nothing
+    assert sorted(ticket_stamps(a, got["ticket"])) == sorted([sid, second]) and not got["refused"]
+    admin.issue_notice(a["store"], case, 14, "legal@starfall.example")
+    got = at_a.move_ticket(oid_a, b["url"], [sid, second])           # once an arbiter acts on it, the stamp stays
+    assert list(ticket_stamps(a, got["ticket"])) == [sid] and "under way" in got["refused"][second]
+    at_a.respond(case, "It is ours.")
     admin.resolve_dispute(a["store"], case, "rejected", "No proof was shown.")
-    assert "not final" in at_a.move_ticket(oid_a, b["url"], [sid, second])["refused"][second]   # time to appeal
+    assert not at_a.move_ticket(oid_a, b["url"], [sid, second])["refused"]   # decided for the owner
     admin.set_stamp_status(a["store"], sid, "suspended")           # the origin no longer lets it go
     with pytest.raises(RegistryError) as e:
         at_a.move_ticket(oid_a, b["url"], [sid])
     assert e.value.status == 409 and "suspended" in json.dumps(e.value.detail)
 
 
-def test_stamps_signed_before_a_key_recovery_still_move_but_not_during_one(pair, builds):
+def recover(reg, oid, new, *, wait=False):
+    """Replace an owner's key, as an operator who checked who asks would. With wait, the recovery is approved
+    and waits to take effect."""
+    c = at(reg, new)
+    rid = c.recovery_request(oid)["recovery"]["id"]
+    admin.approve_recovery(reg["store"], rid, "video call, showed the studio's registration", days=1 if wait else 0)
+    if not wait:
+        reg["app"].state.sweep()
+        assert c.recovery(rid)["status"] == "done"
+    return c, rid
+
+
+def test_stamps_signed_before_a_key_recovery_move_only_where_the_old_key_was_known(pair, builds):
     a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
     old, new = generate_key(), generate_key()
     at_a, oid_a = owner_at(a, old)
+    _, oid_b = owner_at(b, old)                                     # an account at B too, before the key was lost
     sid = register_and_keep(at_a, builds["release"], bundles, title="Starfall Courier", policy={"preset": "standard"})
     cosign(pair, a)
-    replacing = at(a, new)
-    rid = replacing.recovery_request(oid_a)["recovery"]["id"]
-    with pytest.raises(RegistryError) as e:                         # while a recovery is open, nothing moves
+    at(a, generate_key()).recovery_request(oid_a)                   # anyone can ask: that alone blocks nothing
+    assert at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    _, rid = recover(a, oid_a, new, wait=True)                      # proven, and waiting to take effect: blocks
+    with pytest.raises(RegistryError) as e:
         at_a.move_ticket(oid_a, b["url"], [sid])
     assert e.value.status == 409 and "recovery" in str(e.value.detail)
-    admin.approve_recovery(a["store"], rid, "video call, showed the studio's registration", days=0)
+    a["store"].db.execute("UPDATE recoveries SET effective = 1 WHERE id = ?", (rid,))
     a["app"].state.sweep()
+    replacing = at(a, new)
     assert replacing.recovery(rid)["status"] == "done"
+    recover(b, oid_b, new)                                          # B saw the old key replaced too
 
     item = portable.build_export(replacing, oid_a, bundles=bundles)["stamps"][0]
-    ticket = replacing.move_ticket(oid_a, b["url"], [sid])["ticket"]
-    at_b, _ = owner_at(b, new)
-    moved = at_b.import_stamp(a["url"], ticket, item)["stamp"]
-    assert [k["kid"] for k in moved["origin"]["keys"]] == [thumbprint(old)]   # the claims were signed by the old key
-    rep = at_b.audit([moved["id"]], witness=None, check_dns=False)
+    moved = at(b, new).import_stamp(a["url"], replacing.move_ticket(oid_a, b["url"], [sid])["ticket"], item)["stamp"]
+    assert "keys" not in moved["origin"]
+    rep = at(b, new).audit([moved["id"]], witness=None, check_dns=False)
     assert rep["ok"] and rep["stamps"][0]["owner_signed"] and not rep["stamps"][0]["problems"]
+
+    third = _registry(pair["tmp"], "c", peers=json.dumps([peer_entry(a)]))
+    owner_at(third, new)                                            # C never knew the old key as this owner's
+    with pytest.raises(RegistryError) as e:
+        at(third, new).import_stamp(a["url"], replacing.move_ticket(oid_a, third["url"], [sid])["ticket"], item)
+    assert e.value.status == 400 and "knew that key" in str(e.value.detail)
+
+
+def test_a_peer_cannot_give_an_owners_stamp_to_another_account(pair, builds):
+    """What a malicious or compromised peer could sign: a ticket for the thief's key, for the owner's stamp."""
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    victim, thief = generate_key(), generate_key()
+    at_a, victim_oid = owner_at(a, victim)
+    sid = register_and_keep(at_a, builds["release"], bundles, title="Starfall Courier", policy={"preset": "standard"})
+    cosign(pair, a)
+    item = portable.build_export(at_a, victim_oid, bundles=bundles)["stamps"][0]
+    bound = ticket_stamps(a, at_a.move_ticket(victim_oid, b["url"], [sid])["ticket"])
+    thief_at_b, _ = owner_at(b, thief, "Not Starfall")
+    forged = ticket_for(a, thief, victim_oid, b["url"], bound)
+    forged_keys = jws_sign({**json.loads(base64.urlsafe_b64decode(forged.split(".")[1] + "==")),
+                            "keys": [{**public_jwk(victim), "kid": thumbprint(victim)}]},
+                           a["store"].registry_key(), typ=portable.MOVE_TYP)
+    for ticket in (forged, forged_keys):                            # keys a peer names count for nothing
+        with pytest.raises(RegistryError) as e:
+            thief_at_b.import_stamp(a["url"], ticket, item)
+        assert e.value.status == 400 and "does not verify with this owner's keys here" in str(e.value.detail)
+    victim_at_b, _ = owner_at(b, victim)                            # and the owner can still move it there
+    assert victim_at_b.import_stamp(a["url"], at_a.move_ticket(victim_oid, b["url"], [sid])["ticket"], item)["stamp"]
+
+
+def test_each_upload_moves_once_and_in_log_order(pair, builds, monkeypatch):
+    import grantstamp.client as client_mod
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 1)
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = register_and_keep(at_a, game_folder(pair["tmp"], builds), bundles, title="Starfall Courier",
+                            policy={"preset": "standard"})
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    at_b, _ = owner_at(b, key)
+    ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    for uploads in (item["uploads"] + [item["uploads"][1]], [item["uploads"][0], item["uploads"][2], item["uploads"][1]]):
+        changed = {**item, "uploads": json.loads(json.dumps(uploads))}
+        with pytest.raises(RegistryError) as e:
+            at_b.import_stamp(a["url"], ticket, changed)
+        assert e.value.status == 400 and "log order" in str(e.value.detail)
+    assert at_b.import_stamp(a["url"], ticket, item)["stamp"]["files"] == 3
 
 
 def test_a_moved_stamp_that_meets_a_conflict_goes_to_a_case(pair, builds):
@@ -321,6 +387,32 @@ def test_a_moved_stamp_that_meets_a_conflict_goes_to_a_case(pair, builds):
     with pytest.raises(RegistryError) as e:                        # trying again opens no second case
         at_b.import_stamp(a["url"], ticket, item)
     assert e.value.detail["cases"] == detail["cases"]
+
+
+def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):
+    lone = _registry(tmp_path, "lone")                              # a peer whose log no witness cosigns
+    dest = _registry(tmp_path, "dest", peers=json.dumps([peer_entry(lone)]))
+    key, bundles = generate_key(), tmp_path / "bundles"
+    at_lone, oid = owner_at(lone, key)
+    sid = register_and_keep(at_lone, builds["release"], bundles, title="Starfall Courier", policy={"preset": "standard"})
+    item = portable.build_export(at_lone, oid, bundles=bundles)["stamps"][0]
+    early, _ = owner_at(dest, generate_key(), "Early Bird")
+    early.register(fingerprint(builds["release"]), title="Courier", policy={"preset": "standard"})
+    at_dest, _ = owner_at(dest, key)
+    with pytest.raises(RegistryError) as e:
+        at_dest.import_stamp(lone["url"], at_lone.move_ticket(oid, dest["url"], [sid])["ticket"], item)
+    reason = dest["store"].dispute(e.value.detail["cases"][0])["reason"]
+    assert "no witness had cosigned" in reason and "unknown time" not in reason
+
+
+def test_two_peers_for_one_log_are_refused(pair):
+    from grantstamp_server.peers import parse_peers
+
+    entry = peer_entry(pair["a"])
+    with pytest.raises(ValueError, match="same log"):
+        parse_peers(json.dumps([entry, {**entry, "url": "http://a-again.test"}]))
+    with pytest.raises(ValueError, match="twice"):
+        parse_peers(json.dumps([entry, entry]))
 
 
 def test_a_moved_stamp_is_tied_to_the_log_through_a_mirror_too(pair, builds):

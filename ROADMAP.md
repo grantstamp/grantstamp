@@ -28,6 +28,7 @@ Each version is proven by tests before it ships, including tests on real infrast
 - Order across registries comes from the Bitcoin anchors, checked by each registry. When the anchors cannot tell, a case decides. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
 - Clients read from every registry on a signed list, and can write to any of them.
 - Checks through mirrors no longer depend on one registry.
+- A stamp signed with a key its owner has since replaced can move to a registry that never knew that key, with proof the destination checks itself.
 
 ## 1.0: stable and tested
 

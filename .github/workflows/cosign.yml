@@ -33,8 +33,12 @@ jobs:
   cosign:
     if: vars.LOG_VKEY != ''
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/src   # grantstamp runs from the checkout: only pinned tools are installed
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # the token goes to the one step that pushes, and to nothing else
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
@@ -42,7 +46,9 @@ jobs:
         run: |
           git fetch -q origin witness-state
           git worktree add -q --detach .state FETCH_HEAD
-      - run: pip install -q .
+      - name: Install the tools, pinned by hash
+        run: |
+          pip install -q --require-hashes --only-binary :all: -r .github/tools-requirements.txt
       - name: Wake the registry (a free host sleeps when idle)
         run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}/healthz" || true
       # The order matters. The cosignature must not leave this job before the new state is saved,
@@ -51,9 +57,11 @@ jobs:
         env:
           GRANTSTAMP_WITNESS_KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
         run: |
-          grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
+          python -m grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
             --state .state/state.json --log "${{ vars.LOG_VKEY }}" --no-submit --save "$RUNNER_TEMP/cosigned.txt"
       - name: Save the state when the log grew
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cd .state
           git config user.name "grantstamp-witness"
@@ -61,23 +69,30 @@ jobs:
           git add state.json
           if ! git diff --cached --quiet; then
             git commit -qm "witness: cosigned up to $(python3 -c 'import json; print(max(v["size"] for v in json.load(open("state.json")).values()))') entries"
-            git push -q origin HEAD:witness-state
+            git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:witness-state
           fi
       - name: Hand the cosignature to the registry
-        run: grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"
+        run: python -m grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt"
 
   # A job of its own: it never holds up the witness, and a failure shows red instead of passing quietly.
   anchor:
     needs: cosign
     if: vars.LOG_VKEY != ''
     runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/src
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install -q .
+      - name: Install the tools, pinned by hash
+        run: |
+          pip install -q --require-hashes --only-binary :all: -r .github/tools-requirements.txt
       - name: Anchor the log to Bitcoin, at most once an hour
+        id: anchor
         run: |
           registry="${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}"
           policy=src/grantstamp/logs/registry.grantstamp.io_log.policy
@@ -93,16 +108,21 @@ jobs:
             cd ..
           fi
           rc=0
-          grantstamp anchor "$registry" --dir .anchors --policy "$policy" --check-due || rc=$?
+          python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy" --check-due || rc=$?
           if [ "$rc" -eq 3 ]; then echo "no anchoring pass due"; exit 0; fi
           if [ "$rc" -ne 0 ]; then echo "cannot tell whether a pass is due: see above"; exit "$rc"; fi
           pip install -q --require-hashes --only-binary :all: -r .github/anchor-requirements.txt
-          grantstamp anchor "$registry" --dir .anchors --policy "$policy"
+          python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy"
           cd .anchors
           git config user.name "grantstamp-witness"
           git config user.email "witness@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
             git commit -qm "anchor: $(python3 -c 'import json; a = json.load(open("index.json"))["anchors"]; print(a[-1]["size"] if a else 0)') entries"
-            git push -q origin HEAD:anchors
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Push the new anchors
+        if: steps.anchor.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git -C .anchors push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:anchors
