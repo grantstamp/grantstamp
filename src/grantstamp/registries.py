@@ -137,9 +137,8 @@ class Registry:
     log: dict[str, Any]          # what the registry's descriptor says under "log": origin, vkey, witnesses, quorum
     keys: list[dict[str, Any]]   # the keys it signs with
     next_keys: list[dict[str, Any]]
-    anchors: str
-    token_key: str | None
-    retired: bool
+    anchors: str                 # where its anchors are published
+    retired: bool                # its token key is not here: the registry signs it with one of its keys, and logs it
 
     @classmethod
     def parse(cls, d: Any) -> "Registry":
@@ -157,7 +156,7 @@ class Registry:
             raise ListError(f"{url}: the anchors address must be https")
         nxt = d.get("next_keys") or []
         return cls(url, log, _keys(d.get("keys"), url), _keys(nxt, url) if nxt else [], anchors,
-                   d.get("token_key") or None, bool(d.get("retired", False)))
+                   bool(d.get("retired", False)))
 
 
 @dataclass(frozen=True)
