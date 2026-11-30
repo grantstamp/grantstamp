@@ -537,6 +537,7 @@ class Client:
         claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
                             files=claims.files_digest(parts[0]), n=len(parts[0]), listed=listed,
                             exclusive=exclusive)
+        sent_parts = [first]
         res = self._request("POST", "/v1/stamps", {"title": title, "policy": policy, "version": version,
                                                   "kind": kind, "description": description, "bundle": first,
                                                   "listed": listed, "exclusive": exclusive, "claim": claim,
@@ -545,6 +546,7 @@ class Client:
             return res
         sid = res["stamp"]["id"]
         for part in parts[1:]:
+            sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
             more = self._request("POST", f"/v1/stamps/{sid}/files", {
                 "files": part, "recipes": bundle.get("recipes"),
                 "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part)),
@@ -554,6 +556,7 @@ class Client:
             res["conflicts"].extend(more["conflicts"])
         if len(parts) > 1:
             res["stamp"] = self.stamp(sid)
+        res["sent"] = sent_parts   # each upload exactly as sent: keep them to move the stamp later
         return res
 
     def set_policy(self, stamp_id: str, policy: dict[str, Any]) -> dict[str, Any]:

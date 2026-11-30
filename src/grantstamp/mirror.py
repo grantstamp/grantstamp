@@ -330,8 +330,9 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
     if len(reg) != 1:
         return problems + ["the log does not have exactly one registration for this stamp"]
     setters = [e for e in mine if e["kind"] in ("stamp.registered", "stamp.policy")]
-    base = {"owner": owner_id, "title": pub.get("title"), "bundle": (proof.get("stamp") or {}).get("bundle"),
-            "policy": pub.get("policy")}
+    st = proof.get("stamp") or {}
+    base = {"owner": owner_id, "title": pub.get("title"), "bundle": st.get("bundle"),
+            **({"sent": st["sent"]} if st.get("sent") else {}), "policy": pub.get("policy")}
     # Payloads are read for what they say, never assumed to equal a candidate: a host may add a genuine
     # payload of some other entry, and only its digest decides which entry it belongs to.
     registration = opened(reg[0], [base] + [{**base, "claim": h} for h, (_hd, p) in by_hash.items()

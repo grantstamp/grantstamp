@@ -453,6 +453,11 @@ def cmd_register(args):
         rdir = home_dir() / "receipts"
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / f"{stamp['id']}.jws").write_text(res["receipt"] + "\n")
+    if res.get("sent"):   # the uploads exactly as sent: an export needs them to move the stamp with its place in line
+        bdir = home_dir() / "bundles" / stamp["id"]
+        bdir.mkdir(parents=True, exist_ok=True)
+        for i, part in enumerate(res["sent"]):
+            (bdir / f"{i}.json").write_text(json.dumps(part, separators=(",", ":")) + "\n")
     cfg = load_config()
     cfg.setdefault("stamps", {})[stamp["id"]] = {"title": stamp["title"], "version": stamp.get("version")}
     save_config(cfg)

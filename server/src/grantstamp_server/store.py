@@ -668,7 +668,8 @@ class Store:
             if e["kind"] == "stamp.policy":
                 self.keep_opening(e, [d["policy"]])
             else:
-                base = {"owner": d["owner_id"], "title": d["title"], "bundle": d["digest"], "policy": d["policy"]}
+                base = {"owner": d["owner_id"], "title": d["title"], "bundle": d["digest"],
+                        **({"sent": d["sent"]} if d.get("sent") else {}), "policy": d["policy"]}
                 self.keep_opening(e, [base] + [{**base, "claim": "sha256:" + sha256_hex(c["jws"].encode())}
                                                for c in self.claims_for(sid) if c["act"] == "register"])
         self.db.execute("UPDATE stamps SET policy = ?, updated = ? WHERE id = ?", (json.dumps(policy), now(), sid))
@@ -727,8 +728,8 @@ class Store:
                             (len(files), added_bytes, now(), sid))
         return {"files": len(files), "features": n_feats}
 
-    def set_stamp_digest(self, sid: str, digest: str) -> None:
-        self.db.execute("UPDATE stamps SET digest = ? WHERE id = ?", (digest, sid))
+    def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None) -> None:
+        self.db.execute("UPDATE stamps SET digest = ?, sent = ? WHERE id = ?", (digest, sent, sid))
 
     def exact_suffixes(self, prefix: str, limit: int = 5000) -> list[str]:
         rows = self.db.query(

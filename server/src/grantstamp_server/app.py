@@ -1372,6 +1372,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
+        sent = digest_json(bundle)   # before the registry adds anything: what the owner can show again later
         listed = data.get("listed", True) is not False
         exclusive = data.get("exclusive", True) is not False
         expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
@@ -1400,8 +1401,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      policy, listed, exclusive)
             counts = store.add_files(sid, oid, files)
             digest = digest_json(bundle)
-            store.set_stamp_digest(sid, digest)
-            logged = {"owner": oid, "title": title, "bundle": digest, "policy": policy}
+            store.set_stamp_digest(sid, digest, sent)
+            logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "register", *claim)
@@ -1433,6 +1434,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
+        sent = digest_json({"files": files, "recipes": data.get("recipes")})
         claim = take_claim(data, d["owner_id"], "files", {"stamp": sid, "files": claims.files_digest(files),
                                                            "n": len(files)})
         require_stamper(d["owner_id"])
@@ -1444,7 +1446,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
             counts = store.add_files(sid, d["owner_id"], files)
-            logged = {"files": digest_json(files)}
+            logged = {"files": digest_json(files), "sent": sent}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "files", *claim)
@@ -1599,6 +1601,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "registry": s.public_url,
             "stamp": {"id": sid, "title": d["title"], "version": d["version"], "status": d["status"],
                       "listed": bool(d["listed"]), "files": d["files"], "bundle": d["digest"],
+                      **({"sent": d["sent"]} if d.get("sent") else {}),
                       "policy": digest_json(d["policy"]), "created": d["created"]},
             "owner": owner,
             "owner_signed": store.owner_signed(sid),

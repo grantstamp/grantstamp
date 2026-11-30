@@ -261,6 +261,7 @@ COLUMNS = [
     ("disputes", "respond_by", "BIGINT"),
     ("disputes", "response", "TEXT"),
     ("disputes", "responded_at", "BIGINT"),
+    ("stamps", "sent", "TEXT"),
     ("disputes", "notice_jws", "TEXT"),
     ("disputes", "decision_jws", "TEXT"),
     ("disputes", "appeal", "TEXT"),
