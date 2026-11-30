@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-11-29)
 
 Owners keep their place in line. Protocol 0.2. The design, and how an independent review changed it, is in docs/design/0.6-place-in-line.md.
 
