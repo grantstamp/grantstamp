@@ -24,12 +24,12 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 ## 0.7: more than one registry, to read
 
-- Tools check against every registry on a list that the project signs and publishes. A check sends fingerprints only to the user's own registry, and reads every other one through its map. A check that cannot reach a registry does not allow.
-- Anyone can prove which of two uploads, at two registries, came first, when they are hours apart. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
+- Tools check against every registry on a list that the project signs and publishes, reading each one through its map. A check sends fingerprints only to the user's own registry, and only for what a map cannot check. A check that cannot reach a registry does not allow.
+- When two uploads at two registries are hours apart, and both logs kept their anchors and beacons, anyone can check from Bitcoin which came first. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
 - When the order cannot be shown, a check asks, and names both owners. Registries never open cases by themselves.
 - Blinded tokens: a token service learns nothing about the features it is sent, and cannot make one match a map entry it does not match.
-- Token, map and tile reads leave the registry's database asleep, and a wake budget keeps a flood of requests from using up its free plan.
-- A registry is skipped only when no copy of its log anywhere is under 7 days old, and every check names it.
+- Token, map and tile reads leave the registry's database asleep.
+- A registry is skipped only when the list retires it or its own log says it has closed. A registry that cannot be reached is named in every check, and the check cannot allow.
 
 ## 0.8: more than one registry, to register
 

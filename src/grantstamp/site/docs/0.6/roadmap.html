@@ -56,12 +56,12 @@
 </ul>
 <h2 id="07-more-than-one-registry-to-read">0.7: more than one registry, to read<a class="anchor" href="#07-more-than-one-registry-to-read" title="Link to this section">#</a></h2>
 <ul>
-<li>Tools check against every registry on a list that the project signs and publishes. A check sends fingerprints only to the user's own registry, and reads every other one through its map. A check that cannot reach a registry does not allow.</li>
-<li>Anyone can prove which of two uploads, at two registries, came first, when they are hours apart. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.</li>
+<li>Tools check against every registry on a list that the project signs and publishes, reading each one through its map. A check sends fingerprints only to the user's own registry, and only for what a map cannot check. A check that cannot reach a registry does not allow.</li>
+<li>When two uploads at two registries are hours apart, and both logs kept their anchors and beacons, anyone can check from Bitcoin which came first. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.</li>
 <li>When the order cannot be shown, a check asks, and names both owners. Registries never open cases by themselves.</li>
 <li>Blinded tokens: a token service learns nothing about the features it is sent, and cannot make one match a map entry it does not match.</li>
-<li>Token, map and tile reads leave the registry's database asleep, and a wake budget keeps a flood of requests from using up its free plan.</li>
-<li>A registry is skipped only when no copy of its log anywhere is under 7 days old, and every check names it.</li>
+<li>Token, map and tile reads leave the registry's database asleep.</li>
+<li>A registry is skipped only when the list retires it or its own log says it has closed. A registry that cannot be reached is named in every check, and the check cannot allow.</li>
 </ul>
 <h2 id="08-more-than-one-registry-to-register">0.8: more than one registry, to register<a class="anchor" href="#08-more-than-one-registry-to-register" title="Link to this section">#</a></h2>
 <ul>
