@@ -64,10 +64,10 @@
     }).catch(function () {
       clearTimeout(waking);
       state("warn", "Not answering");
-      // the 10-minute mirror still has a signed checkpoint: show its size rather than nothing
+      // the mirror still has a signed checkpoint: show its size rather than nothing
       fetch(root + "registry/checkpoint").then(function (r) { if (!r.ok) throw r; return r.text(); }).then(function (cp) {
         var lines = cp.split("\n");
-        set("log", "#" + lines[1] + " (mirror)", "From the 10-minute mirror. The registry did not answer.");
+        set("log", "#" + lines[1] + " (mirror)", "From the mirror, refreshed every 30 minutes. The registry did not answer.");
       }).catch(function () { set("log", "not available"); });
     });
     if (document.querySelector('[data-live="stamps"]')) {
