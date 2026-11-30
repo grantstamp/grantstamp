@@ -307,4 +307,18 @@ def test_a_step_that_finds_the_registry_closed_leaves_its_work_to_the_next_run(t
         assert lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'", name
     anchor = step_script(flow, "Anchor the log to Bitcoin, at most once an hour")
     assert 'python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy" || rc=$?' in anchor
-    assert 'if [ "$rc" -eq 75 ]; then exit 0; fi' in anchor
+    assert re.search(r'if \[ "\$rc" -eq 75 \]; then echo "::warning::[^"]+"; exit 0; fi', anchor)
+    for script in (cosign, submit):                                  # a skipped step shows, so stale work is seen
+        assert "::warning::The registry was resting." in script
+    kit = ROOT / "integrations" / "join" / "witness.yml"             # what others run: the same handling
+    (stub / "grantstamp").write_text('#!/bin/sh\nexit "$PY_RC"\n')
+    (stub / "grantstamp").chmod(0o755)
+    k_cosign = step_script(kit, "Check and cosign (not handed in yet)")
+    k_submit = step_script(kit, "Hand the cosignature to the registry")
+    assert _bash(tmp_path, stub, k_cosign, PY_RC="75") == (0, "closed=true\n")
+    assert _bash(tmp_path, stub, k_cosign, PY_RC="1")[0] == 1
+    assert _bash(tmp_path, stub, k_submit, PY_RC="75")[0] == 0
+    kit_lines = [line.strip() for line in kit.read_text().splitlines()]
+    for name in ("Save the state when the log grew", "Hand the cosignature to the registry"):
+        at = kit_lines.index(f"- name: {name}")
+        assert kit_lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'", name

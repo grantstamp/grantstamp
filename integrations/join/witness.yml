@@ -55,11 +55,19 @@ jobs:
         run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$REGISTRY/healthz" || true
       # The order matters. A cosignature must not leave this job before the new state is saved,
       # or a failed save would let the next run cosign a different history from the old state.
+      # A registry on a free plan may rest between ticks. Then grantstamp exits with 75: nothing was cosigned, and
+      # the next run does it. Run this on the tick (every 30 minutes, on the hour and the half hour) to meet it open.
       - name: Check and cosign (not handed in yet)
+        id: cosign
         env:
           GRANTSTAMP_WITNESS_KEY: ${{ secrets.GRANTSTAMP_WITNESS_KEY }}
-        run: grantstamp witness cosign "$REGISTRY" --state .state/state.json --log "$LOG_VKEY" --no-submit --save "$RUNNER_TEMP/cosigned.txt"
+        run: |
+          rc=0
+          grantstamp witness cosign "$REGISTRY" --state .state/state.json --log "$LOG_VKEY" --no-submit --save "$RUNNER_TEMP/cosigned.txt" || rc=$?
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. Nothing was cosigned in this run."; echo "closed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          exit "$rc"
       - name: Save the state when the log grew
+        if: steps.cosign.outputs.closed != 'true'
         run: |
           cd .state
           git config user.name "grantstamp-witness"
@@ -70,4 +78,9 @@ jobs:
             git push -q origin HEAD:witness-state
           fi
       - name: Hand the cosignature to the registry
-        run: grantstamp witness submit "$REGISTRY" "$RUNNER_TEMP/cosigned.txt"
+        if: steps.cosign.outputs.closed != 'true'
+        run: |
+          rc=0
+          grantstamp witness submit "$REGISTRY" "$RUNNER_TEMP/cosigned.txt" || rc=$?
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. The cosignature was not handed in."; exit 0; fi
+          exit "$rc"

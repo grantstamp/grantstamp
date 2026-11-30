@@ -63,11 +63,12 @@
             (s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database") + looked);
       }
       if (s.log) row("log", "up", "Operational", "Head is entry " + s.log.seq + ", " + s.log.hash.slice(0, 16) + "..., added " + ago(s.now - s.log.ts));
+      else if (s.database.ok === null) row("log", "warn", "Unknown", "Not read while the registry rests");
       else row("log", "up", "Empty", "No entries yet");
       text("v-registry", s.version + (s.commit ? ", build " + s.commit.slice(0, 7) : ""));
       text("v-registry-since", "up since " + G.day(s.started));
       text("v-protocol", s.protocol);
-      if (s.database.bytes == null) fig("n-db", null, "Not reported by this registry");
+      if (s.database.bytes == null) fig("n-db", null, s.database.ok === null ? "Not read while the registry rests" : "Not reported by this registry");
       else fig("n-db", bytes(s.database.bytes));
       if (s.database.features != null) {
         var lim = s.database.features_limit;

@@ -67,15 +67,23 @@ class Source:
         return f.read_bytes() if f.is_file() else None
 
     def get(self, path: str, *, first_only: bool = False) -> bytes:
-        errors = []
+        from .client import RegistryError, resting_until
+
+        errors, resting = [], None
         for base in self.where[:1] if first_only else self.where:
             try:
                 data = self._one(base, path)
+            except httpx.HTTPStatusError as exc:
+                resting = resting_until(exc.response) or resting
+                errors.append(f"{base}: {exc}")
+                continue
             except (httpx.HTTPError, OSError) as exc:
                 errors.append(f"{base}: {exc}")
                 continue
             if data is not None:
                 return data
+        if resting is not None:   # a registry that rests to stay within its free plan: try again when it opens
+            raise RegistryError(503, f"{path}: the registry is resting", resting)
         raise FileNotFoundError(f"{path} not found" + (f" ({'; '.join(errors)})" if errors else ""))
 
     def maybe(self, path: str) -> bytes | None:

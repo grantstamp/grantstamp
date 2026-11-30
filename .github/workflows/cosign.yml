@@ -118,7 +118,7 @@ jobs:
           python -m grantstamp witness cosign "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" \
             --state .state/state.json --log "${{ vars.LOG_VKEY }}" --no-submit --save "$RUNNER_TEMP/cosigned.txt" || rc=$?
           # 75: the registry closed before this step reached it. Nothing was cosigned or saved. The next run does it.
-          if [ "$rc" -eq 75 ]; then echo "closed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. Nothing was cosigned in this run."; echo "closed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           exit "$rc"
       - name: Save the state when the log grew
         if: steps.cosign.outputs.closed != 'true'
@@ -139,7 +139,7 @@ jobs:
           rc=0
           python -m grantstamp witness submit "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" "$RUNNER_TEMP/cosigned.txt" || rc=$?
           # 75: the registry closed in the meantime. The next run cosigns the newest checkpoint and hands that in.
-          if [ "$rc" -eq 75 ]; then exit 0; fi
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. The cosignature was not handed in."; exit 0; fi
           exit "$rc"
 
   # A job of its own: it never holds up the witness, and a failure shows red instead of passing quietly.
@@ -183,7 +183,7 @@ jobs:
           rc=0
           python -m grantstamp anchor "$registry" --dir .anchors --policy "$policy" || rc=$?
           # 75: the registry closed before this step reached it. The next run anchors, when it is due.
-          if [ "$rc" -eq 75 ]; then exit 0; fi
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. Nothing was anchored in this run."; exit 0; fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           cd .anchors
           git config user.name "grantstamp-witness"

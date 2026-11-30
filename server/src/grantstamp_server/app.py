@@ -222,9 +222,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # the database anyway count as work and run the sweep, at most once a minute, in a worker thread so
             # that other requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
             if uses_database(request.url.path):
-                if request.method not in ("GET", "HEAD", "OPTIONS"):
-                    await request.body()   # all of it first: a body sent slowly cannot carry a request past a window
-                until = resting_until()
+                until = resting_until()            # a registry that rests reads nothing it would turn away
+                if until is None and request.method not in ("GET", "HEAD", "OPTIONS"):
+                    if not await read_body(request, s.max_body):
+                        return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+                    until = resting_until()        # asked again once all of it is in: a slow body cannot carry it past a window
                 if until is not None:
                     return resting_response(request, until)
                 cache["work"] = (time.monotonic(), None)
@@ -238,6 +240,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if remaining is not None:
             response.headers["ratelimit-remaining"] = str(remaining)
         return response
+
+    async def read_body(request: Request, limit: int) -> bool:
+        """Read a request's whole body, counting as it arrives, whether or not it said its length. False once it
+        is over the limit, without reading the rest. The handler then gets the body from memory: Starlette replays a
+        body that middleware has read (request._body, as Request.body() itself sets it)."""
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > limit:
+                return False
+            chunks.append(chunk)
+        request._body = b"".join(chunks)
+        return True
 
     # Added after the middleware above, so it is outside it: what that middleware answers itself, such as a
     # request turned away while the registry rests, carries the CORS headers too, and a browser can read it.

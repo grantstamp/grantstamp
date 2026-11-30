@@ -461,22 +461,22 @@ def test_a_slow_agent_key_directory_holds_up_no_other_request(registry, monkeypa
     from grantstamp.httpsig import sign_request
     from grantstamp_server import net
 
-    real = httpx.Client
+    real = httpx.AsyncClient
 
     def slow(**kw):
-        def body():
-            time.sleep(1.0)
+        async def body():
+            await asyncio.sleep(1.0)
             yield b'{"keys": []}'
         return real(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body())), **kw)
 
-    monkeypatch.setattr(net.httpx, "Client", slow)
+    monkeypatch.setattr(net.httpx, "AsyncClient", slow)
     app = registry["app"]
     app.state.cache["sweep"] = (1e18, [])
     signed = sign_request("GET", "http://testserver/v1/whoami", None, generate_key(),
                           signature_agent="https://agent.example")
 
     async def both() -> float:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+        async with real(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
             t0 = time.monotonic()
             agent = asyncio.create_task(c.get("/v1/whoami", headers=signed))
             await asyncio.sleep(0.2)                              # the agent's request is in its fetch
@@ -610,3 +610,55 @@ def _parser_calling(func):
     p = argparse.ArgumentParser()
     p.set_defaults(func=func)
     return p
+
+
+def test_a_resting_registry_reads_no_body_it_will_turn_away(registry, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    tick = T0 + 4 * DAY + 10 * 3600 + 30 * 60
+    app, db, now = _sleeping(registry, monkeypatch, tick + 600)
+    app.state.wake.used(tick + 600)
+    app.state.wake.day_seconds = 20 * 3600                       # resting, between windows
+    read = []
+
+    async def counting(scope, receive, send):
+        async def counted():
+            message = await receive()
+            if message["type"] == "http.request":
+                read.append(len(message.get("body", b"")))
+            return message
+        await app(scope, counted, send)
+
+    r = TestClient(counting).post("/v1/check", content=b"x" * 50_000)
+    assert r.status_code == 503 and read == []                    # turned away before a byte of it was read
+
+
+def test_a_body_without_its_length_is_counted_as_it_comes(registry, monkeypatch):
+    monkeypatch.setattr(registry["settings"], "max_body", 1000)
+
+    def chunks():
+        for _ in range(10):
+            yield b"y" * 300                                       # 3000 bytes, sent without a length
+
+    r = registry["http"].post("/v1/check", content=chunks())
+    assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]
+    ok = registry["http"].post("/v1/log/cosign", content=iter([b"not a ", b"cosignature"]))
+    assert ok.status_code == 422                                    # under the limit, the handler gets it all
+
+
+def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
+    import httpx
+
+    from grantstamp.client import RegistryError
+    from grantstamp.mirror import Source
+
+    opens = T0 + 4 * DAY + 11 * 3600
+    resting = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503, json={"detail": "resting", "resting": {"until": opens}})))
+    with pytest.raises(RegistryError) as out:
+        Source("https://registry.example/log", http=resting).get("tile/0/000")
+    assert out.value.resting == opens
+    copy = tmp_path / "copy"
+    (copy / "tile" / "0").mkdir(parents=True)
+    (copy / "tile" / "0" / "000").write_bytes(b"a tile")
+    assert Source("https://registry.example/log", str(copy), http=resting).get("tile/0/000") == b"a tile"

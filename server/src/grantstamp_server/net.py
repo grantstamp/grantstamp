@@ -5,13 +5,12 @@ agent key-directory fetches and webhook delivery."""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import re
 import socket
-import threading
-import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -58,52 +57,33 @@ def check_url(url: str, *, dev: bool = False) -> None:
         raise ValueError("URL must resolve to a public address")
 
 
-_CALLS_OUT = threading.BoundedSemaphore(32)   # calls to servers that callers name, given up on or not
+def within(seconds: float, call: Callable[..., Awaitable[Any]], /, *args: Any, **kwargs: Any) -> Any:
+    """Run a call to a server that a caller named, and end it after ``seconds``, however slowly that server answers.
+    httpx bounds each read, not the whole call, so a server that sends a byte at a time could otherwise hold a request,
+    and the database uses after it, for hours. The call runs on an event loop of its own, in this thread. When the
+    time is up it is cancelled, which closes its connection, so nothing is left running and nothing waits for a slot.
+    Call this from a worker thread, never from the server's own event loop."""
+    async def bounded() -> Any:
+        return await asyncio.wait_for(call(*args, **kwargs), seconds)
+
+    try:
+        return asyncio.run(bounded())
+    except TimeoutError:
+        raise TimeoutError(f"no complete answer within {seconds:g} seconds") from None
 
 
-def within(seconds: float, call: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    """Run a call to a server that a caller named, and give up on it after ``seconds``, however slowly
-    that server answers. httpx bounds each read, not the whole call, so a server that sends a byte at a time could
-    otherwise hold a request, and the database uses after it, for hours. A call given up on goes on in its own
-    thread until its own reads time out. It touches nothing but the network. At most 32 such calls run at once,
-    and past that a new one fails at once."""
-    if not _CALLS_OUT.acquire(blocking=False):
-        raise TimeoutError("too many calls to other servers at once")
-    done = threading.Event()
-    box: dict[str, Any] = {}
-
-    def run() -> None:
-        try:
-            box["value"] = call(*args, **kwargs)
-        except BaseException as exc:  # noqa: BLE001  (handed to the caller below)
-            box["error"] = exc
-        finally:
-            _CALLS_OUT.release()
-            done.set()
-
-    threading.Thread(target=run, daemon=True, name="call-out").start()
-    if not done.wait(seconds):
-        raise TimeoutError(f"no complete answer within {seconds:g} seconds")
-    if "error" in box:
-        raise box["error"]
-    return box["value"]
-
-
-def _read(url: str, headers: dict[str, str], *, timeout: float, deadline: float, limit: int,
-          cut: bool = False) -> tuple[int, bytes]:
+async def _read(url: str, headers: dict[str, str], *, timeout: float, limit: int,
+                cut: bool = False) -> tuple[int, bytes]:
     """GET a URL: its status, and its body up to ``limit`` bytes. A longer body is cut there, or refused."""
-    end = time.monotonic() + deadline
     body = bytearray()
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
-        with client.stream("GET", url, headers=headers) as r:
-            for chunk in r.iter_bytes():
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream("GET", url, headers=headers) as r:
+            async for chunk in r.aiter_bytes():
                 body += chunk
                 if len(body) > limit:
                     if cut:
                         return r.status_code, bytes(body[:limit])
                     raise ValueError(f"{url} sent more than {limit} bytes")
-                if time.monotonic() > end:
-                    raise TimeoutError(f"{url} took longer than {deadline:g} seconds")
             return r.status_code, bytes(body)
 
 
@@ -141,7 +121,7 @@ class Verifier:
         try:
             check_url(url, dev=self.dev)
             status, body = within(self.deadline, _read, url, {"user-agent": f"{brand.BRAND}-verifier/1"},
-                                  timeout=self.timeout, deadline=self.deadline, limit=4096, cut=True)
+                                  timeout=self.timeout, limit=4096, cut=True)
             return body.decode("utf-8", "replace") if status == 200 else None
         except (httpx.HTTPError, ValueError, TimeoutError):
             return None
@@ -167,7 +147,7 @@ def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5
     check_url(url, dev=dev)
     try:
         status, body = within(deadline, _read, url, {"accept": "application/http-message-signatures-directory+json"},
-                              timeout=timeout, deadline=deadline, limit=limit)
+                              timeout=timeout, limit=limit)
     except ValueError:
         raise ValueError(f"key directory larger than {limit} bytes") from None
     except TimeoutError:
@@ -181,9 +161,9 @@ def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5
 def post_webhook(url: str, payload: dict[str, Any], headers: dict[str, str], *, dev: bool = False,
                  deadline: float = 10.0) -> bool:
     """Deliver an alert to an owner's webhook, which must answer within the deadline."""
-    def post() -> int:
-        with httpx.Client(timeout=5.0, follow_redirects=False) as client:
-            return client.post(url, json=payload, headers=headers).status_code
+    async def post() -> int:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            return (await client.post(url, json=payload, headers=headers)).status_code
 
     try:
         check_url(url, dev=dev)

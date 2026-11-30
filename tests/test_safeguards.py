@@ -400,17 +400,19 @@ def test_an_agents_key_directory_must_come_quickly_and_small(monkeypatch):
 
     from grantstamp_server import net
 
-    real = httpx.Client
+    import asyncio
+
+    real = httpx.AsyncClient
 
     def serve(chunks, pause=0.0):
-        def stream():
+        async def stream():
             for c in chunks:
-                time.sleep(pause)
+                await asyncio.sleep(pause)
                 yield c
 
         def client(**kw):
             return real(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=stream())), **kw)
-        monkeypatch.setattr(net.httpx, "Client", client)
+        monkeypatch.setattr(net.httpx, "AsyncClient", client)
 
     key = {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
     serve([json.dumps({"keys": [key, "not a key"]}).encode()])
@@ -435,28 +437,35 @@ def _trickling_server(lines: list[bytes], pause: float):
     srv.listen(8)
     stop = threading.Event()
 
+    ended: list[float] = []
+
+    def one(conn):
+        with conn:
+            conn.recv(65536)
+            for b in b"".join(lines):
+                if stop.is_set():
+                    break
+                try:
+                    conn.sendall(bytes([b]))
+                except OSError:
+                    break
+                time.sleep(pause)
+        ended.append(time.monotonic())   # when this answer stopped: the caller hung up, or it was all sent
+
     def serve():
         while not stop.is_set():
             try:
                 conn, _ = srv.accept()
             except OSError:
                 return
-            with conn:
-                conn.recv(65536)
-                for b in b"".join(lines):
-                    if stop.is_set():
-                        break
-                    try:
-                        conn.sendall(bytes([b]))
-                    except OSError:
-                        break
-                    time.sleep(pause)
+            threading.Thread(target=one, args=(conn,), daemon=True).start()
 
     threading.Thread(target=serve, daemon=True).start()
 
     def close():
         stop.set()
         srv.close()
+    close.ended = ended
     return f"http://127.0.0.1:{srv.getsockname()[1]}", close
 
 
@@ -483,15 +492,58 @@ def test_a_verification_file_is_read_only_as_far_as_it_needs(monkeypatch):
 
     from grantstamp_server import net
 
-    real = httpx.Client
+    real = httpx.AsyncClient
 
     def endless(**kw):
-        def body():
+        async def body():
             yield b"challenge-token " * 300
             while True:
                 yield b"x" * 4096
         return real(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body())), **kw)
 
-    monkeypatch.setattr(net.httpx, "Client", endless)
+    monkeypatch.setattr(net.httpx, "AsyncClient", endless)
     text = net.Verifier(dev=True).fetch_text("https://example.test/.well-known/x")
     assert len(text) == 4096 and text.startswith("challenge-token")
+
+
+def test_a_call_given_up_on_ends_and_holds_nothing_back():
+    """A slow server must not keep a call alive after the registry gave up on it, nor starve other calls."""
+    import http.server
+    import threading
+
+    from grantstamp_server import net
+
+    slow, close = _trickling_server([b"HTTP/1.1 200 OK\r\n" + b"x" * 200], pause=0.1)
+
+    class Fast(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    fast = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fast)
+    threading.Thread(target=fast.serve_forever, daemon=True).start()
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            net.fetch_key_directory(slow, dev=True, deadline=0.5)
+        for _ in range(50):                                        # the slow server sees the call hang up
+            if close.ended:
+                break
+            time.sleep(0.05)
+        assert close.ended and close.ended[0] - t0 < 1.5
+        held = [threading.Thread(target=lambda: pytest.raises(TimeoutError, net.fetch_key_directory, slow, dev=True,
+                                                               deadline=1.5)) for _ in range(40)]
+        for h in held:
+            h.start()
+        time.sleep(0.3)                                            # forty slow calls at once
+        url = f"http://127.0.0.1:{fast.server_address[1]}/hook"
+        assert net.post_webhook(url, {"alert": 1}, {}, dev=True) is True   # an owner's webhook still goes out
+        for h in held:
+            h.join()
+    finally:
+        close()
+        fast.shutdown()
