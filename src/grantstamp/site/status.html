@@ -89,7 +89,7 @@
       <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
       <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
       <li>An owner who loses their key waits a week to replace it. Several keys per owner are planned.</li>
-      <li>A stamp can move to another registry with proof of when it was first logged. But stamps are not yet ordered across registries: a conflict there goes to a case. In 0.7 a client can work out from Bitcoin which of two uploads came first, when they are about ten hours apart. Registries refusing such conflicts themselves comes in 0.8.</li>
+      <li>A stamp can move to another registry with proof of when it was first logged. But stamps are not yet ordered across registries: a conflict there goes to a case. In 0.7 a client can work out from Bitcoin which of two uploads came first, when they are about ten hours apart, once a witness outside the project cosigns the earlier registry's log. Registries refusing such conflicts themselves comes in 0.8.</li>
       <li>An anchor bounds an entry's time to about an hour, plus the time Bitcoin takes to confirm.</li>
       <li>A tool asks only if its maker or its user added the check. The Claude Code hook lets a call through when the registry cannot be reached, unless it is set to block.</li>
       <li>A declared purpose is taken on the caller's word. It unlocks only reading and decompiling, plus changes for accessibility. Under the <code>standard</code> policy, a declared purpose still unlocks decompiling. The receipt records the purpose.</li>

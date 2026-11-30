@@ -6,7 +6,7 @@ go backwards."""
 import pytest
 
 from grantstamp.crypto import generate_key, public_jwk
-from grantstamp.registries import (LIST_TYPE, ROOT_TYPE, ListError, Registry, RegistryList, Root, accept, digest,
+from grantstamp.registries import (LIST_TYPE, ROOT_TYPE, ListError, Registry, RegistryList, Root, accept, closed, digest,
                                    effective, first_root, sign, walk_roots)
 
 ROOT_KEYS = [generate_key() for _ in range(3)]
@@ -20,8 +20,8 @@ def root_doc(version, root_keys, list_keys, root_threshold=2, list_threshold=2):
 
 
 def entry(host, **extra):
-    return {"url": f"https://{host}", "log": {"origin": f"{host}/log", "vkey": f"{host}+abcd+key",
-                                              "witnesses": {"w1": "w1+abcd+key"}, "quorum": 1},
+    return {"url": f"https://{host}", "operator": f"the people at {host}",
+            "log": {"origin": f"{host}/log", "vkey": f"{host}+abcd+key", "witnesses": {"w1": "w1+abcd+key"}, "quorum": 1},
             "keys": [public_jwk(generate_key())], "anchors": f"https://{host}/anchors", **extra}
 
 
@@ -120,7 +120,7 @@ def test_entries_are_checked():
 
 
 def test_the_users_own_changes_sit_on_top_of_the_signed_list():
-    lst = RegistryList.parse(sign(list_doc(1, None, [*REGS, entry("old.example", retired=True)]), LIST_KEYS[:2]))
+    lst = RegistryList.parse(sign(list_doc(1, None, [*REGS, entry("old.example", retired="closed")]), LIST_KEYS[:2]))
     assert [r.url for r in effective(lst)] == ["https://registry.example", "https://second.example"]
     mine = {"drop": ["https://second.example/"], "add": [entry("mine.example"), entry("registry.example"),
                                                         entry("second.example")]}
@@ -152,3 +152,34 @@ def test_a_registry_is_known_by_its_log_which_needs_its_witnesses():
         RegistryList.parse(sign(list_doc(1, None, [REGS[0], twin]), LIST_KEYS[:2]))
     lst = RegistryList.parse(sign(list_doc(1, None, REGS), LIST_KEYS[:2]))
     assert [r.url for r in effective(lst, {"add": [twin]})] == ["https://registry.example", "https://second.example"]
+
+
+def test_the_list_says_who_runs_a_registry_and_which_witnesses_are_outside_it():
+    with pytest.raises(ListError, match="who runs it"):
+        Registry.parse({k: v for k, v in entry("anon.example").items() if k != "operator"})
+    with pytest.raises(ListError, match="outside"):
+        Registry.parse(entry("o.example", outside=["w9"]))             # not one of its witnesses
+    with pytest.raises(ListError, match="outside"):
+        Registry.parse(entry("o.example", outside=["w1", "w1"]))
+    r = Registry.parse(entry("o.example", outside=["w1"]))
+    assert r.operator == "the people at o.example" and r.outside == ("w1",)
+    assert Registry.parse(entry("p.example")).outside == ()                 # no outside witness yet
+
+
+def test_a_registry_that_closed_is_still_read_and_one_retired_for_misbehaviour_is_not():
+    with pytest.raises(ListError, match="retired must be"):
+        Registry.parse(entry("x.example", retired=True))
+    lst = RegistryList.parse(sign(list_doc(1, None, [*REGS, entry("closed.example", retired="closed"),
+                                                     entry("bad.example", retired="misbehaviour")]), LIST_KEYS[:2]))
+    assert [r.url for r in effective(lst)] == ["https://registry.example", "https://second.example"]
+    assert [r.url for r in closed(lst)] == ["https://closed.example"]
+    assert closed(lst, {"drop": ["https://closed.example"]}) == []
+
+
+def test_every_list_between_must_be_in_the_log_too():
+    root = first_root(ROOT1)
+    l1, l2, l3 = lists(3)
+    seen = accept(l1, root, logged=ANY)
+    with pytest.raises(ListError, match="list 2 is not in the project's witnessed log"):
+        accept(l3, root, seen, between=[l2], logged=logged(l1, l3))
+    assert accept(l3, root, seen, between=[l2], logged=logged(l1, l2, l3)).version == 3

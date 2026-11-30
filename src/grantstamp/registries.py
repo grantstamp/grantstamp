@@ -137,16 +137,25 @@ def walk_roots(trusted: Root, newer: list[dict[str, Any]], *, logged: Callable[[
     return current
 
 
+RETIRED = ("closed", "misbehaviour")   # why a registry left the list
+
+
 @dataclass(frozen=True)
 class Registry:
     """What a client pins for one registry. A registry is known by its log: two entries may not share one. Its
-    token key is not here. The registry signs that with one of its keys, and logs it."""
+    token key is not here. The registry signs that with one of its keys, and logs it.
+
+    ``operator`` says who runs it: how common a feature is counts operators, not registries. ``outside`` names the
+    witnesses its operator does not run: only their cosignatures let its uploads be shown first. ``retired`` says
+    why it left the list, if it did: "closed" in good standing, or "misbehaviour"."""
     url: str
+    operator: str
     log: dict[str, Any]          # what the registry's descriptor says under "log": origin, vkey, witnesses, quorum
+    outside: tuple[str, ...]     # names of witnesses in log["witnesses"] that its operator does not run
     keys: list[dict[str, Any]]   # the keys it signs with
     next_keys: list[dict[str, Any]]
     anchors: str                 # where its anchors are published
-    retired: bool
+    retired: str | None
 
     @classmethod
     def parse(cls, d: Any) -> "Registry":
@@ -156,6 +165,9 @@ class Registry:
         p = urlparse(url)
         if p.scheme != "https" or not p.netloc or p.query or p.fragment:
             raise ListError(f"{url or 'a registry'}: the address must be https")
+        operator = d.get("operator")
+        if not isinstance(operator, str) or not operator.strip():
+            raise ListError(f"{url}: the list must say who runs it")
         log = d.get("log")
         if not isinstance(log, dict) or not log.get("origin") or not log.get("vkey"):
             raise ListError(f"{url}: the log's origin and key are needed")
@@ -164,12 +176,18 @@ class Registry:
             raise ListError(f"{url}: the log's witnesses are needed, by name and key")
         if not isinstance(quorum, int) or isinstance(quorum, bool) or not 1 <= quorum <= len(witnesses):
             raise ListError(f"{url}: the log's quorum must be between 1 and the number of witnesses")
+        outside = d.get("outside", [])
+        if not isinstance(outside, list) or any(n not in witnesses for n in outside) or len(set(outside)) != len(outside):
+            raise ListError(f"{url}: outside must name some of the log's witnesses, each once")
+        retired = d.get("retired")
+        if retired is not None and retired not in RETIRED:
+            raise ListError(f"{url}: retired must be one of {', '.join(RETIRED)}")
         anchors = str(d.get("anchors") or "").rstrip("/")
         if anchors and urlparse(anchors).scheme != "https":
             raise ListError(f"{url}: the anchors address must be https")
         nxt = d.get("next_keys") or []
-        return cls(url, log, _keys(d.get("keys"), url), _keys(nxt, url) if nxt else [], anchors,
-                   bool(d.get("retired", False)))
+        return cls(url, operator.strip(), log, tuple(outside), _keys(d.get("keys"), url), _keys(nxt, url) if nxt else [],
+                   anchors, retired)
 
 
 @dataclass(frozen=True)
@@ -228,13 +246,22 @@ def accept(envelope: dict[str, Any], root: Root, seen: RegistryList | None = Non
     for lst in chain:
         if lst.version != before.version + 1 or lst.previous != before.digest:
             raise ListError(f"list {lst.version} does not follow list {before.version}")
+        if not logged(lst.digest):
+            raise ListError(f"list {lst.version} is not in the project's witnessed log")
         before = lst
     return new
 
 
+def closed(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Registry]:
+    """Registries that closed in good standing. A check still reads their last map while their token services
+    answer, and a match there leads to "ask". One retired for misbehaviour is not here: it is skipped."""
+    drops = {str(u).rstrip("/") for u in (local or {}).get("drop", [])}
+    return [r for r in lst.registries if r.retired == "closed" and r.url not in drops]
+
+
 def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Registry]:
-    """The registries a check goes to: the signed list without retired registries and the user's drops, with the
-    user's own additions."""
+    """The registries a check goes to: the signed list without registries that left it and the user's drops,
+    with the user's own additions. Registries that closed in good standing are read as well (``closed``)."""
     local = local or {}
     drops = {str(u).rstrip("/") for u in local.get("drop", [])}
     out = [r for r in lst.registries if not r.retired and r.url not in drops]

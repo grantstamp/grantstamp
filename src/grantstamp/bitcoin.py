@@ -189,6 +189,8 @@ class Chain:
             raise HeaderError(f"block {header.id} has difficulty bits {header.bits:#010x}, not {expected:#010x}")
         if bits_to_target(header.bits) > self.params.pow_limit or not header.meets_target():
             raise HeaderError(f"block {header.id} lacks its proof of work")
+        # Bitcoin's median rule needs the 11 blocks before. For the first 10 blocks after the pin there are fewer,
+        # and the rule is skipped there: a later time than a smaller median would not be Bitcoin's rule.
         times, k = [], parent
         while k is not None and len(times) < 11:
             times.append(k.header.time)

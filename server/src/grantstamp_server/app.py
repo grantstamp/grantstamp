@@ -1348,7 +1348,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     async def move_ticket(oid: str, request: Request):
         """A ticket that lets the owner move stamps to another registry, signed by this registry. It is issued
         only for the key that signed this request while it is current, and only for stamps that are active,
-        free of any case and registered here first. It names the destination and lasts 7 days."""
+        free of any case and registered here first. It names the destination and lasts an hour (MOVE_SECONDS)."""
         body = await request.body()
         p = await principal(request, body)
         require_owner(p, oid)
