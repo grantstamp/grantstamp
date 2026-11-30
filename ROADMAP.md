@@ -33,5 +33,6 @@ Each version is proven by tests before it ships, including tests on real infrast
 ## 1.0: stable and tested
 
 - A frozen protocol.
+- Arbiters from outside the project, chosen under written rules, with a second arbiter so that appeals go to someone else.
 - An outside security review.
 - A test network of several registries, witnesses and mirrors, attacked on purpose, in the test suite.
