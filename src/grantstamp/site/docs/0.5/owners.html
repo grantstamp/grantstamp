@@ -217,6 +217,7 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 <pre><code class="language-bash">grantstamp owner webhook https://hooks.slack.com/services/... --format slack
 grantstamp alerts
 </code></pre>
+<p>The registry keeps your alerts. <code>grantstamp alerts</code> lists them at any time. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.</p>
 <p>You are alerted when:</p>
 <ul>
 <li>a check matches your stamp at high or exact</li>

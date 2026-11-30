@@ -167,6 +167,8 @@ grantstamp owner webhook https://hooks.slack.com/services/... --format slack
 grantstamp alerts
 ```
 
+The registry keeps your alerts. `grantstamp alerts` lists them at any time. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.
+
 You are alerted when:
 
 - a check matches your stamp at high or exact

@@ -2,6 +2,13 @@
 
 Every integration fingerprints files on the machine where the agent runs and sends only hashes, sizes and file types: not the files, their names or the folder's name. The default registry is `https://registry.grantstamp.io`. Set `GRANTSTAMP_REGISTRY` to use another.
 
+| Your tool | The way in | Effort |
+| --- | --- | --- |
+| An assistant that speaks MCP, such as Claude Desktop, Cursor or VS Code | [The MCP server](#mcp-server) | One command or one config entry |
+| Claude Code | [The hook](#claude-code-hook), which checks before each tool call | One setting |
+| A script, a build or CI | [The command line](#command-line) | One line |
+| A product in another language | [The HTTP API](#http), with fingerprints made as the [protocol](../spec/grantstamp-protocol-v0.1.md) defines them | The most work |
+
 ## MCP server
 
 The MCP server gives a model a `check_ownership` tool and instructions for when to call it.
@@ -81,7 +88,7 @@ res = Client().check(fingerprint("game.exe"), use="decompile")
 print(res["verdict"]["decision"], res["verdict"]["guidance"])
 ```
 
-The interactive API reference for the public registry is at [registry.grantstamp.io/v1/docs](https://registry.grantstamp.io/v1/docs).
+The interactive API reference for the public registry is at [registry.grantstamp.io/v1/docs](https://registry.grantstamp.io/v1/docs). To fingerprint without Python, follow the bundle format and the feature definitions in the [protocol](../spec/grantstamp-protocol-v0.1.md). The website's file checker does the exact hash and the strings in JavaScript, and a test proves it matches the Python client.
 
 ## What comes back
 
@@ -176,5 +183,7 @@ Anonymous callers get 30 requests a minute, coarse bands, and can earn more with
 1. `grantstamp keygen --role agent && grantstamp agent register --name "Your Product" --url https://your.domain`. Requests are now signed (RFC 9421 HTTP Message Signatures, compatible with Web Bot Auth) and limited to 600 a minute.
 2. Ask the registry operator to mark the agent as trusted to receive scores and per-layer evidence at 6,000 requests a minute.
 3. An AI provider checking at volume can ask for a limit of its own, set per agent by the operator.
+
+The public registry runs on one small server. In our benchmark one server process answered about 65 checks a second. A tool that needs more than that should run its own registry, or talk to us first.
 
 `GET /v1/whoami` shows how the registry sees a caller and its limit.

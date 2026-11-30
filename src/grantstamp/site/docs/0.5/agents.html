@@ -35,6 +35,37 @@
 <!-- chrome:banner slug="agents" --><!-- /chrome:banner -->
 <h1 id="connect-an-ai-tool">Connect an AI tool<a class="anchor" href="#connect-an-ai-tool" title="Link to this section">#</a></h1>
 <p>Every integration fingerprints files on the machine where the agent runs and sends only hashes, sizes and file types: not the files, their names or the folder's name. The default registry is <code>https://registry.grantstamp.io</code>. Set <code>GRANTSTAMP_REGISTRY</code> to use another.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Your tool</th>
+<th>The way in</th>
+<th>Effort</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>An assistant that speaks MCP, such as Claude Desktop, Cursor or VS Code</td>
+<td><a href="#mcp-server">The MCP server</a></td>
+<td>One command or one config entry</td>
+</tr>
+<tr>
+<td>Claude Code</td>
+<td><a href="#claude-code-hook">The hook</a>, which checks before each tool call</td>
+<td>One setting</td>
+</tr>
+<tr>
+<td>A script, a build or CI</td>
+<td><a href="#command-line">The command line</a></td>
+<td>One line</td>
+</tr>
+<tr>
+<td>A product in another language</td>
+<td><a href="#http">The HTTP API</a>, with fingerprints made as the <a href="protocol.html">protocol</a> defines them</td>
+<td>The most work</td>
+</tr>
+</tbody>
+</table>
 <h2 id="mcp-server">MCP server<a class="anchor" href="#mcp-server" title="Link to this section">#</a></h2>
 <p>The MCP server gives a model a <code>check_ownership</code> tool and instructions for when to call it.</p>
 <p><strong>Claude Code</strong></p>
@@ -87,7 +118,7 @@ from grantstamp.fingerprint import fingerprint
 res = Client().check(fingerprint(&quot;game.exe&quot;), use=&quot;decompile&quot;)
 print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&quot;guidance&quot;])
 </code></pre>
-<p>The interactive API reference for the public registry is at <a href="https://registry.grantstamp.io/v1/docs">registry.grantstamp.io/v1/docs</a>.</p>
+<p>The interactive API reference for the public registry is at <a href="https://registry.grantstamp.io/v1/docs">registry.grantstamp.io/v1/docs</a>. To fingerprint without Python, follow the bundle format and the feature definitions in the <a href="protocol.html">protocol</a>. The website's file checker does the exact hash and the strings in JavaScript, and a test proves it matches the Python client.</p>
 <h2 id="what-comes-back">What comes back<a class="anchor" href="#what-comes-back" title="Link to this section">#</a></h2>
 <figure class="diagram scroll-x" tabindex="0" role="region" aria-label="From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim. (scrolls sideways on a small screen)">
 <svg viewBox="0 0 720 318" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask.">
@@ -287,6 +318,7 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 <li>Ask the registry operator to mark the agent as trusted to receive scores and per-layer evidence at 6,000 requests a minute.</li>
 <li>An AI provider checking at volume can ask for a limit of its own, set per agent by the operator.</li>
 </ol>
+<p>The public registry runs on one small server. In our benchmark one server process answered about 65 checks a second. A tool that needs more than that should run its own registry, or talk to us first.</p>
 <p><code>GET /v1/whoami</code> shows how the registry sees a caller and its limit.</p>
 <nav class="pager" aria-label="Previous and next page"><a class="prev" href="accountability.html"><span>Previous</span>Who can stamp, and conflicts</a><a class="next" href="attestation.html"><span>Next</span>Attestation protocol</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/agents.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.5, licensed CC BY 4.0.</p>
