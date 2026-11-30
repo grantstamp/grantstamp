@@ -315,6 +315,7 @@ def test_an_open_status_page_does_not_keep_the_database_awake(registry, monkeypa
     _age(cache, 60, "work", *SNAPSHOTS)                        # 45 minutes: the snapshot is too old
     http.get("/v1/status")
     assert reads
+    assert abs(cache["work"][0] - (work - 45 * 60)) < 1e-6     # and even the read that woke it is not work
 
 
 def test_with_sqlite_status_and_stats_are_as_fresh_as_before(registry, monkeypatch):
@@ -399,6 +400,7 @@ def test_a_fresh_start_takes_the_snapshots(registry):
 
 def test_only_real_work_runs_the_sweep(registry, monkeypatch):
     app, http = registry["app"], registry["http"]
+    monkeypatch.setattr(app.state, "database_sleeps", True)    # as on a hosted Postgres
     swept, worked = [], []
     for path in ("/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000", "/v1/status", "/v1/stats",
                  "/v1/docs", "/v1/openapi.json", "/", "/robots.txt", "/healthz", "/assets/style.css"):
@@ -423,3 +425,26 @@ def test_one_sweep_at_a_time_and_no_request_waits_for_it(registry, monkeypatch):
     assert swept == []
     http.get("/v1/log/head")
     assert swept == [1]
+
+
+def test_with_sqlite_every_request_but_a_health_check_sweeps(registry, monkeypatch):
+    """A database file never sleeps, so a self-hosted registry without jobs still sends alerts with page views."""
+    app, http = registry["app"], registry["http"]
+    swept = []
+    for path in ("/", "/robots.txt", "/v1/status", "/healthz"):
+        monkeypatch.setattr(app.state.store, "lapse_overdue_notices", lambda p=path: swept.append(p) or [])
+        app.state.cache.pop("sweep", None)
+        http.get(path)
+    assert swept == ["/", "/robots.txt", "/v1/status"]
+
+
+def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
+    """The sweep reads the database and counts stamps. On the event loop it would hold up every other request."""
+    import threading
+    app, http = registry["app"], registry["http"]
+    where = []
+    monkeypatch.setattr(app.state.store, "lapse_overdue_notices",
+                        lambda: where.append(threading.current_thread().name) or [])
+    app.state.cache.pop("sweep", None)
+    http.get("/v1/log/head")
+    assert len(where) == 1 and where[0].startswith("AnyIO worker thread")

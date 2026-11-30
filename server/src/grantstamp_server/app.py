@@ -204,6 +204,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if uses_database(request.url.path):
             cache["work"] = (time.monotonic(), None)
             await run_in_threadpool(sweep_if_due)
+        elif not app.state.database_sleeps and request.url.path != "/healthz":
+            await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
         response = await call_next(request)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
@@ -250,8 +252,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # Every page of the website asks for the status, and the status page asks every minute. So status and stats
     # must not keep the database awake. They read it only within a minute of real work: an API, log or stamp
     # page request, or the start. Their own reads never count as work. Otherwise they answer from the newest
-    # snapshot that is under 45 minutes old and healthy. The sweep takes one during real work, and the project's jobs do real work every 30 minutes. A
-    # database file never sleeps, so with SQLite they always read it, as before.
+    # snapshot that is under 45 minutes old and healthy. If there is none, they read the database, and run the
+    # sweep if it is due. The sweep takes a snapshot during real work, and the project's jobs do real work every
+    # 30 minutes. A database file never sleeps, so with SQLite they always read it, as before.
     WORK_SECONDS = 60          # status and stats read the database only this soon after real work
     SNAPSHOT_SECONDS = 2700    # the oldest snapshot they answer from
     app.state.database_sleeps = store.db.dialect == "postgres"
