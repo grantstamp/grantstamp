@@ -203,6 +203,8 @@ The payload is `{"iss","iat","qd","use","purpose","band","stamp","decision","via
 
 From release 0.3 it also carries `owner`, `level` (the owner's identity level) and `policy` (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.
 
+From registry version 0.6, a registration refused because it conflicts with an earlier stamp carries `refusal` in its 409 response: a compact JWS (`typ: grantstamp-refusal+jws`) signed by the registry key. Its payload is `{"iss","iat","owner","reason","files_digest","earlier"}`. `reason` is `conflict`. `files_digest` is `sha256:` and the SHA-256 of the canonical JSON of `{"files": ...}` as submitted. `earlier` lists each earlier stamp the refusal cites, with `stamp`, `registered` and `why`. The refused owner can show it to another registry or in a case.
+
 ## 10. Manifests
 
 `grantstamp.json` at a distribution root contains `{"format":"grantstamp.manifest/1","stamp","owner","owner_name","registry","title","version"?,"issued","notice","jws"}`. Here `jws` (`typ: grantstamp-manifest+jws`) signs all the other fields, and verifiers MUST check that the visible fields equal the signed payload.

@@ -36,7 +36,12 @@
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
 <h2 id="060-unreleased">0.6.0 (unreleased)<a class="anchor" href="#060-unreleased" title="Link to this section">#</a></h2>
 <ul>
-<li><strong>A declared purpose unlocks only the uses it needs.</strong> Until now, a purpose the owner accepted unlocked any use. Under the <code>standard</code> policy, a caller who declared interoperability could port a build. Now interoperability unlocks only analysing and decompiling, and no purpose unlocks porting, redistributing or training. The registry's descriptor lists the scopes under <code>purpose_uses</code>, and a decision says when a declared purpose does not cover the use.</li>
+<li>
+<p><strong>A declared purpose unlocks only the uses it needs.</strong> Until now, a purpose the owner accepted unlocked any use. Under the <code>standard</code> policy, a caller who declared interoperability could port a build. Now interoperability unlocks only analysing and decompiling, and no purpose unlocks porting, redistributing or training. The registry's descriptor lists the scopes under <code>purpose_uses</code>, and a decision says when a declared purpose does not cover the use.</p>
+</li>
+<li>
+<p><strong>A refusal is signed.</strong> When a registration conflicts with an earlier stamp, the registry's answer carries a refusal signed with its key. It names the refused owner, the earlier stamps it cites and why, and a digest of the files sent. The client saves it in <code>~/.grantstamp/refusals/</code>.</p>
+</li>
 </ul>
 <h2 id="050-2026-11-29">0.5.0 (2026-11-29)<a class="anchor" href="#050-2026-11-29" title="Link to this section">#</a></h2>
 <p>The story, told plainly, and the rules for running the project. No protocol or API changes.</p>

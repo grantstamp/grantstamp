@@ -89,6 +89,8 @@ Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched.
 
+The refusal is signed by the registry. It names you, the earlier stamps it cites and why, and a digest of the files you sent. The client saves it in `~/.grantstamp/refusals/`. You can show it in a case, or to another registry.
+
 If those files are someone else's, such as a library or runtime you ship, leave them out with `--exclude` and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.
 
 Several owners can stamp the same content when all of them say so and all use the same policy:

@@ -4,6 +4,8 @@
 
 - **A declared purpose unlocks only the uses it needs.** Until now, a purpose the owner accepted unlocked any use. Under the `standard` policy, a caller who declared interoperability could port a build. Now interoperability unlocks only analysing and decompiling, and no purpose unlocks porting, redistributing or training. The registry's descriptor lists the scopes under `purpose_uses`, and a decision says when a declared purpose does not cover the use.
 
+- **A refusal is signed.** When a registration conflicts with an earlier stamp, the registry's answer carries a refusal signed with its key. It names the refused owner, the earlier stamps it cites and why, and a digest of the files sent. The client saves it in `~/.grantstamp/refusals/`.
+
 ## 0.5.0 (2026-11-29)
 
 The story, told plainly, and the rules for running the project. No protocol or API changes.

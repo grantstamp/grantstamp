@@ -161,7 +161,7 @@ def test_without_linkedin_set_up_the_owner_is_pointed_to_the_operator(tmp_path):
 def test_first_come_first_served_and_the_later_owner_is_told_who_and_why(strict, builds):
     first, _ = new_owner(strict, "Early Bird", contact="early@bird.example")
     first.register(bundle(builds), title="Starfall Courier", policy=STANDARD)
-    late, _ = new_owner(strict, "Rockstar")
+    late, late_id = new_owner(strict, "Rockstar")
 
     for variant in ("release", "stripped", "debug_O0"):                        # a recompiled copy conflicts too
         with pytest.raises(RegistryError) as e:
@@ -169,6 +169,13 @@ def test_first_come_first_served_and_the_later_owner_is_told_who_and_why(strict,
         assert e.value.status == 409
     x = e.value.detail["existing"][0]
     assert x["owner"]["identity"]["name"] == "Early Bird" and x["owner"]["public_contact"] == "early@bird.example"
+    # the refusal is signed by the registry, names the later owner, and cites the earlier stamp and the reason
+    from grantstamp import claims
+    from grantstamp.crypto import jwk_to_public_key, jws_verify
+    keys = {k["kid"]: jwk_to_public_key(k) for k in strict["http"].get("/.well-known/grantstamp").json()["jwks"]["keys"]}
+    _, refusal = jws_verify(e.value.detail["refusal"], keys.get, typ=claims.REFUSAL_TYP)
+    assert refusal["reason"] == "conflict" and refusal["owner"] == late_id and refusal["files_digest"].startswith("sha256:")
+    assert refusal["earlier"][0]["stamp"] == x["stamp"] and "exclusively" in refusal["earlier"][0]["why"][0]
     assert x["exclusive"] and "exclusively" in x["conflict"][0] and "/v1/disputes/new" in e.value.detail["next"]
     with pytest.raises(RegistryError):
         late.register(bundle(builds), title="Starfall Courier", policy=STANDARD, exclusive=False)

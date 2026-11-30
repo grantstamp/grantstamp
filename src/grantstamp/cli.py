@@ -473,6 +473,12 @@ def cmd_register(args):
 def _refused(detail: dict[str, Any]) -> None:
     print(f"NOT REGISTERED: {detail.get('error') or 'your claim conflicts with an earlier stamp'}.\n")
     _print_owners(detail["existing"])
+    if detail.get("refusal"):  # the registry's signed refusal: proof of what was refused, when, and why
+        rdir = home_dir() / "refusals"
+        rdir.mkdir(parents=True, exist_ok=True)
+        path = rdir / f"refusal-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.jws"
+        path.write_text(detail["refusal"] + "\n")
+        print(f"\nsigned refusal saved to {path}")
     sys.exit("\n" + detail.get("next", ""))
 
 

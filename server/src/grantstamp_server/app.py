@@ -474,9 +474,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "conflict": why,
             })
         if refuse and any(x["conflict"] for x in others):
+            refusal = jws_sign({  # signed, so the refused owner can show it to another registry or in a case
+                "iss": s.public_url, "iat": now(), "owner": oid, "reason": "conflict",
+                "files_digest": "sha256:" + digest_json({"files": files}),
+                "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
+                            for x in others if x["conflict"]],
+            }, store.registry_key(), typ=claims.REFUSAL_TYP)
             raise HTTPException(409, detail={
                 "error": "this content is already stamped and your claim conflicts with it",
                 "existing": others,
+                "refusal": refusal,
                 "next": "Earlier stamps take precedence. If the matched files are someone else's (a library or "
                         "runtime you ship), leave them out with --exclude and register again. Otherwise talk to the "
                         "owners listed, or open a case with the registry operator and show your proof: "
