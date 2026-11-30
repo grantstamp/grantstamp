@@ -44,7 +44,8 @@ jobs:
           python-version: "3.13"
       # The version of grantstamp is pinned in requirements.txt, and pip checks every file by hash. So what
       # this job runs changes only when the fork's owner changes that file. Nobody else can, the project included.
-      - run: pip install -q --require-hashes --only-binary :all: -r requirements.txt
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r requirements.txt
       - name: Load the state (the last log head this witness cosigned)
         run: |
           if git fetch -q origin witness-state 2>/dev/null; then

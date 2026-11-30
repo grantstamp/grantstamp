@@ -57,6 +57,15 @@ def test_the_pinned_lists_pin_every_line():
                 assert re.match(PINNED, line), (p.name, line)
 
 
+def test_every_workflow_file_reads_as_yaml():
+    """GitHub refuses a file it cannot read, and then nothing runs. A colon and a space in a plain line is enough."""
+    import yaml
+
+    for flow in FLOWS + sorted(KIT.glob("*.yml")):
+        doc = yaml.safe_load(flow.read_text())
+        assert isinstance(doc, dict) and doc.get("jobs") and (True in doc or "on" in doc), flow.name   # YAML reads "on" as True
+
+
 def test_a_fork_of_the_kit_runs_only_what_its_owner_pinned():
     """What others run. The project must not be able to change it by publishing a release."""
     pinned = [line for line in (KIT / "requirements.txt").read_text().splitlines() if line.startswith("grantstamp==")]
@@ -68,6 +77,11 @@ def test_a_fork_of_the_kit_runs_only_what_its_owner_pinned():
         for at, install in installs:
             assert install.split() == "pip install -q --require-hashes --only-binary :all: -r requirements.txt".split(), (name, install)
             assert any("uses: actions/checkout" in line for line in lines[:at]), (name, "the list is read before the checkout")
+        import yaml
+
+        steps = [s for job in yaml.safe_load((KIT / name).read_text())["jobs"].values() for s in job["steps"]]
+        runs = [s["run"].strip() for s in steps if "pip install" in s.get("run", "")]
+        assert runs == ["pip install -q --require-hashes --only-binary :all: -r requirements.txt"], (name, runs)
 
 
 def test_the_tests_job_holds_nothing_to_steal():
