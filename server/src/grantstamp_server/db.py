@@ -228,6 +228,12 @@ CREATE TABLE IF NOT EXISTS claims (
 );
 CREATE INDEX IF NOT EXISTS claims_stamp ON claims (stamp_id, id);
 
+CREATE TABLE IF NOT EXISTS used_statements (
+  digest TEXT PRIMARY KEY,
+  case_id TEXT NOT NULL,
+  at BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS disputes (
   id TEXT PRIMARY KEY,
   stamp_id TEXT NOT NULL,
@@ -262,6 +268,7 @@ COLUMNS = [
     ("disputes", "response", "TEXT"),
     ("disputes", "responded_at", "BIGINT"),
     ("stamps", "sent", "TEXT"),
+    ("identities", "expires", "BIGINT"),
     ("disputes", "notice_jws", "TEXT"),
     ("disputes", "decision_jws", "TEXT"),
     ("disputes", "appeal", "TEXT"),

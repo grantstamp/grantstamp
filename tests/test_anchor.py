@@ -34,6 +34,8 @@ import pathlib, sys
 cmd, f = sys.argv[1], pathlib.Path(sys.argv[2])
 here = pathlib.Path(__file__).parent
 if cmd == "stamp":
+    if (here / "down").exists():
+        sys.exit("calendars unreachable")
     pathlib.Path(str(f) + ".ots").write_text("verify PendingAttestation('https://calendar.example')\\n")
 elif cmd == "upgrade" and (here / "confirm").exists():
     f.write_text("verify BitcoinBlockHeaderAttestation(900123)\\n")
@@ -145,3 +147,22 @@ def test_the_ots_output_names_the_block():
     assert anchor.bitcoin_height("verify PendingAttestation('https://a.example')") is None
     assert anchor.bitcoin_height("x\nverify BitcoinBlockHeaderAttestation(900200)\n"
                                  "verify BitcoinBlockHeaderAttestation(900123)\n") == 900123
+
+
+def test_a_checkpoint_is_kept_when_the_calendars_are_down_and_a_fork_is_refused(log, tmp_path):
+    ots, folder, t0 = fake_ots(tmp_path), tmp_path / "anchors", 2_000_000_000
+    http = log["reg"]["http"]
+    log["grow"]("One")
+    (tmp_path / "down").write_text("")
+    first = anchor.run("http://testserver", folder, log["policy"], ots=str(ots), http=http, now=t0)
+    size = first["anchored"]
+    assert first["not_stamped"] == [size] and (folder / f"{size}.checkpoint").is_file()
+    (tmp_path / "down").unlink()
+    later = anchor.run("http://testserver", folder, log["policy"], ots=str(ots), http=http, now=t0 + HOUR)
+    assert later["not_stamped"] == [] and (folder / f"{size}.checkpoint.ots").is_file()
+
+    index = json.loads((folder / "index.json").read_text())
+    index["anchors"][-1]["root"] = base64.b64encode(b"\1" * 32).decode()     # as if another history was anchored
+    (folder / "index.json").write_text(json.dumps(index))
+    with pytest.raises(anchor.AnchorError, match="FORK"):
+        anchor.run("http://testserver", folder, log["policy"], ots=str(ots), http=http, force=True)

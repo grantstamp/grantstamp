@@ -51,7 +51,7 @@ from .ratelimit import RateLimiter
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import LEVEL_LABEL, LEVELS, RECEIPT_TYP, Store, identity_level
+from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 MAX_RECIPES_PER_STAMP = 4
@@ -151,6 +151,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
+    if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
+        listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
+        last = store.db.one("SELECT digest FROM log WHERE kind = 'registry.arbiters' ORDER BY seq DESC LIMIT 1")
+        if not last or last["digest"] != digest_json(listed):
+            store.log_append("registry.arbiters", "registry", listed)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
     maps = MapService(store, map_dir)
@@ -450,7 +455,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "next": "write to the registry operator"})
         others = []
         for r in found:
-            if r["owner_id"] == oid or r["status"] != "active" or RANK[r["band"]] < RANK["high"]:
+            # a stamp a case suspended still blocks while the case can be appealed: a won appeal must not
+            # meet a newcomer who registered the same content in the meantime
+            held = r["status"] == "suspended" and r["owner_id"] != oid and \
+                store.holding_case(r["stamp_id"], s.appeal_days) is not None
+            if r["owner_id"] == oid or (r["status"] != "active" and not held) or RANK[r["band"]] < RANK["high"]:
                 continue
             d = store.stamp(r["stamp_id"])
             if not d:
@@ -466,6 +475,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                "signed_by": sorted(signers)})
                 continue
             why = []
+            if held:
+                why.append("a case suspended it, and the case is not final yet")
             if d["exclusive"]:
                 why.append("its owner claims the content exclusively")
             if exclusive:
@@ -1127,14 +1138,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         to another registry. It names the key that signed this request, and never a name LinkedIn supplied."""
         p = await principal(request, b"")
         require_owner(p, oid)
-        ident = store.identity(oid)
-        if not ident:
-            raise HTTPException(404, "no identity is on record for this owner yet")
+        own = [r for r in store.identities(oid) if r["provider"] != "attested"]   # only what was checked here
+        if not own:
+            raise HTTPException(404, "this registry has checked no identity for this owner itself")
+        top = own[0]
+        ident = {"level": top["level"], "provider": top["provider"], "verified_at": top["verified_at"],
+                 **({"name": top["name"]} if top["level"] in PUBLIC_NAME_LEVELS and top["name"] else {}),
+                 **({"issuer": top["note"]} if top["level"] == "publisher" and top["note"] else {})}
         t = now()
         payload = {"iss": s.public_url, "sub": p.kid, "owner": oid, "level": ident["level"],
                    "provider": ident["provider"], "verified_at": ident["verified_at"], "iat": t,
                    "exp": t + s.attestation_days * 86400}
-        for field in ("name", "issuer", "attested_by"):
+        for field in ("name", "issuer"):
             if ident.get(field):
                 payload[field] = ident[field]
         return {"attestation": jws_sign(payload, store.registry_key(), typ=claims.IDENTITY_TYP),
@@ -1172,7 +1187,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         holder = store.identity_holder("attested", subject)
         if holder and holder != oid:
             raise HTTPException(409, "another owner account here already carries this attestation")
-        store.set_identity(oid, "attested", subject, str(att.get("name") or ""), None, [att["level"]], note=peer.url)
+        store.set_identity(oid, "attested", subject, str(att.get("name") or ""), None, [att["level"]], note=peer.url,
+                           expires=int(att["exp"]))
         return {"owner": store.owner_public(oid), "identity": store.identity(oid)}
 
     @app.post("/v1/owners/{oid}/identity/publisher")
@@ -2068,6 +2084,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "no such case")
         if st.get("stamp") != d["stamp_id"]:
             raise HTTPException(403, "the statement names another stamp")
+        used = "sha256:" + sha256_hex(token.encode())
+        if store.statement_used(used):
+            raise HTTPException(409, "this statement was used before")
+        if st["stage"] != d["status"]:
+            raise HTTPException(409, f"the case is {d['status']} now, not {st['stage']}: sign a new statement")
         signed, extra = (kid, token), {}
         try:
             if st["act"] == "notice":
@@ -2087,6 +2108,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                         signed=signed, arbiters=len(arbiters))
         except SystemExit as exc:
             raise HTTPException(409, str(exc)) from exc
+        store.use_statement(used, dsp)
         return {"case": case_view(store.dispute(dsp) or {}), **extra}
 
     @app.post("/v1/disputes/{dsp}/appeal")

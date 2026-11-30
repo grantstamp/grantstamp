@@ -344,13 +344,18 @@ class Client:
         signing_kids: set[str] = set()
         state: dict[str, Any] = {}
         withdrawn = False
+        names = {sid}       # a stamp moved here from another registry keeps the claims made there, under its old id
+        for e in proof["log"]:
+            opening = (proof.get("openings") or {}).get(str(e["seq"]))
+            if e["kind"] == "stamp.registered" and isinstance(opening, dict) and digest_json(opening) == e["digest"]:
+                names.add(str((opening.get("origin") or {}).get("stamp") or sid))
         for c in proof["claims"]:
             try:
                 kid, payload = claims.verify(c["jws"], owner_keys.get)
             except SignatureError as exc:
                 res["problems"].append(f"a stored claim does not verify: {exc}")
                 continue
-            if payload.get("stamp", sid) != sid:
+            if payload.get("stamp", sid) not in names:
                 res["problems"].append("a stored claim belongs to a different stamp")
                 continue
             res["claims"] += 1
@@ -485,8 +490,8 @@ class Client:
         """Sign an arbiter's statement about a case with this client's key, and hand it in."""
         if self.key is None:
             raise ValueError("an arbiter statement needs the arbiter's key")
-        stamp = self._request("GET", f"/v1/disputes/{case_id}", sign=False)["stamp_id"]   # the key is not an owner's
-        token = claims.sign_statement(self.key, self.base, case_id, stamp, act, **fields)
+        case = self._request("GET", f"/v1/disputes/{case_id}", sign=False)   # the key is not an owner's
+        token = claims.sign_statement(self.key, self.base, case_id, case["stamp_id"], act, stage=case["status"], **fields)
         return self._request("POST", f"/v1/disputes/{case_id}/arbiter", {"statement": token}, sign=False)
 
     def respond(self, case_id: str, statement: str, evidence: list[str] | None = None) -> dict[str, Any]:

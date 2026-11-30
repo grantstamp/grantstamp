@@ -62,8 +62,13 @@ def test_only_a_listed_arbiter_can_notice_and_decide_and_anyone_can_check_it(cou
     keys = {k["kid"]: jwk_to_public_key(k) for k in reg["http"].get("/.well-known/grantstamp").json()["arbiters"]["keys"]}
     header, decision = jws_verify(view["decision"], keys.get, typ=claims.DECISION_TYP)
     assert decision["act"] == "decide" and decision["case"] == case and decision["status"] == "upheld"
-    logged = [e for e in reg["http"].get("/v1/log").json()["entries"] if e["kind"] == "dispute.resolved"]
+    entries = reg["http"].get("/v1/log").json()["entries"]
+    logged = [e for e in entries if e["kind"] == "dispute.resolved"]
     assert logged and logged[-1]["subject"] == case
+    listed = [e for e in entries if e["kind"] == "registry.arbiters"]
+    from grantstamp.util import digest_json
+    assert len(listed) == 1 and listed[0]["digest"] == digest_json(
+        {"arbiters": reg["http"].get("/.well-known/grantstamp").json()["arbiters"]})
 
 
 def test_a_statement_works_only_for_its_case_its_registry_and_for_a_day(court, builds):
@@ -72,35 +77,50 @@ def test_a_statement_works_only_for_its_case_its_registry_and_for_a_day(court, b
     other_sid = court["owner"].register(fingerprint(builds["debug_O0"]), title="Starfall Tools",
                                         policy={"preset": "standard"})["stamp"]["id"]
     other_case = make_client(reg).dispute(other_sid, "Someone", "someone@example.org", "Also mine.")["id"]
-    good = claims.sign_statement(a1, "http://testserver", case, sid, "decide", status="withdrawn", reason="r")
+    good = claims.sign_statement(a1, "http://testserver", case, sid, "decide", status="withdrawn", reason="r",
+                                 stage="open")
 
     def post(c, token):
         return reg["http"].post(f"/v1/disputes/{c}/arbiter", json={"statement": token})
 
     assert post(other_case, good).status_code == 403                                  # another case
     assert post(case, claims.sign_statement(a1, "https://elsewhere.example", case, sid, "decide",
-                                            status="withdrawn", reason="r")).status_code == 403
+                                            status="withdrawn", reason="r", stage="open")).status_code == 403
     assert post(case, claims.sign_statement(a1, "http://testserver", case, other_sid, "decide",
-                                            status="withdrawn", reason="r")).status_code == 403
+                                            status="withdrawn", reason="r", stage="open")).status_code == 403
     assert post(case, claims.sign_statement(generate_key(), "http://testserver", case, sid, "decide",
-                                            status="withdrawn", reason="r")).status_code == 403
-    old = jws_sign({"registry": "http://testserver", "case": case, "stamp": sid, "act": "decide",
+                                            status="withdrawn", reason="r", stage="open")).status_code == 403
+    assert post(case, claims.sign_statement(a1, "http://testserver", case, sid, "decide",
+                                            status="withdrawn", reason="r")).status_code == 403   # no stage
+    old = jws_sign({"registry": "http://testserver", "case": case, "stamp": sid, "act": "decide", "stage": "open",
                     "status": "withdrawn", "reason": "r", "iat": 1_000_000_000}, a1, typ=claims.DECISION_TYP)
     assert post(case, old).status_code == 403                                          # too old: sign again
+    early = claims.sign_statement(a1, "http://testserver", case, sid, "notice", days=14, sent_to="sha256:x",
+                                  stage="answered")
+    assert post(case, early).status_code == 409                                        # not the case's stage
     assert post(case, good).status_code == 200
-    assert post(case, good).status_code == 409                                         # the case is decided
+    assert post(case, good).status_code == 409                                         # used before
 
 
-def test_either_side_appeals_once_and_another_arbiter_decides_for_good(court):
+def test_either_side_appeals_once_and_another_arbiter_decides_for_good(court, builds):
     reg, case, sid = court["reg"], court["case"], court["sid"]
     store = reg["store"]
     court["a1"].arbiter_statement(case, "decide", status="upheld", reason="Agreed by the owner.", without_notice=True)
     assert store.stamp(sid)["status"] == "suspended"
+    newcomer = make_client(reg, generate_key())
+    newcomer.create_owner("Newcomer", "new@example.org", None)
+    with pytest.raises(RegistryError) as e:                      # the case can still be appealed: it still blocks
+        newcomer.register(fingerprint(builds["release"]), title="Courier", policy={"preset": "standard"})
+    assert e.value.status == 409 and "not final" in json.dumps(e.value.detail)
+    proof = reg["http"].get(f"/v1/stamps/{sid}/proof").json()
+    status_entries = [e for e in proof["log"] if e["kind"] == "stamp.status"]
+    assert proof["openings"][str(status_entries[-1]["seq"])]["case"] == case     # the log cites the case
     with pytest.raises(RegistryError) as e:                                            # only the stamp's owner
         make_client(reg, generate_key()).appeal(case, "not mine to appeal")
     assert e.value.status in (401, 403)
     view = court["owner"].appeal(case, "We never agreed.", ["https://starfall.example/letter"])
     assert view["status"] == "appealed" and view["appeal"]["by"] == "owner" and store.stamp(sid)["status"] == "suspended"
+    assert reg["http"].get(f"/v1/stamps/{sid}").json()["case"]["status"] == "under_appeal"
     with pytest.raises(RegistryError) as e:
         court["owner"].appeal(case, "Again.")
     assert e.value.status == 409

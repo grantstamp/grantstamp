@@ -262,7 +262,7 @@ class Store:
         """Everything on record about who stands behind an owner account, strongest first. Operator use only:
         it includes names that LinkedIn supplied, which are never published."""
         rows = self.db.query("SELECT provider, subject, name, profile_url, categories, verified_at, note FROM identities "
-                             "WHERE owner_id = ? ORDER BY verified_at", (oid,))
+                             "WHERE owner_id = ? AND (expires IS NULL OR expires > ?) ORDER BY verified_at", (oid, now()))
         for row in rows:
             row["categories"] = json.loads(row["categories"])
             row["level"] = identity_level(row["provider"], row["categories"])
@@ -290,7 +290,9 @@ class Store:
     def proven_names(self, oid: str) -> list[tuple[str, str]]:
         """(level, name) for each name the registry has checked for this owner: certificate organisations and
         operator-checked identities. The owner account's own name is chosen by the owner and never counts."""
-        return [(r["level"], r["name"]) for r in self.identities(oid) if r["level"] in PUBLIC_NAME_LEVELS and r["name"]]
+        # an identity another registry attested is shown, never counted as proof: it was not checked here
+        return [(r["level"], r["name"]) for r in self.identities(oid)
+                if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
 
     def erase_identity(self, oid: str, provider: str | None = None) -> int:
         """Delete identity records (all, or one provider's), for example on a deletion request."""
@@ -314,13 +316,13 @@ class Store:
         return row["owner_id"] if row else None
 
     def set_identity(self, oid: str, provider: str, subject: str, name: str, profile_url: str | None,
-                     categories: list[str], note: str | None = None) -> None:
+                     categories: list[str], note: str | None = None, expires: int | None = None) -> None:
         with self.db.transaction():
             self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, provider))
             self.db.execute(
-                "INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, verified_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (oid, provider, subject, name, profile_url, json.dumps(sorted(categories)), note, now()))
+                "INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, verified_at, "
+                "expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (oid, provider, subject, name, profile_url, json.dumps(sorted(categories)), note, now(), expires))
             level = identity_level(provider, categories)
             logged: dict[str, Any] = {"provider": provider, "level": level}
             if level in PUBLIC_NAME_LEVELS:  # names from LinkedIn are not written to the public log, even hashed
@@ -503,6 +505,10 @@ class Store:
         if row:
             return {"id": row["id"], "status": "under_review", "respond_by": row["respond_by"],
                     "answered": row["status"] == "answered"}
+        row = self.db.one("SELECT id, appeal FROM disputes WHERE stamp_id = ? AND status = 'appealed' "
+                          "ORDER BY resolved DESC LIMIT 1", (sid,))
+        if row:
+            return {"id": row["id"], "status": "under_appeal", "appeal_by": json.loads(row["appeal"])["by"]}
         row = self.db.one("SELECT id, status, resolved FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed') "
                           "ORDER BY resolved DESC LIMIT 1", (sid,))
         if row:
@@ -675,10 +681,29 @@ class Store:
         self.db.execute("UPDATE stamps SET policy = ?, updated = ? WHERE id = ?", (json.dumps(policy), now(), sid))
         self.log_append("stamp.policy", sid, policy)
 
-    def set_stamp_status(self, sid: str, status: str, conflict_with: str | None = None) -> None:
+    def set_stamp_status(self, sid: str, status: str, conflict_with: str | None = None,
+                         cause: dict[str, Any] | None = None) -> None:
+        """``cause`` names the case and the arbiter's statement behind the change, when there is one."""
         self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ? "
                         "WHERE id = ?", (status, conflict_with, now(), sid))
-        self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with})
+        self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
+
+    def statement_used(self, digest: str) -> bool:
+        return self.db.one("SELECT 1 AS x FROM used_statements WHERE digest = ?", (digest,)) is not None
+
+    def use_statement(self, digest: str, case_id: str) -> None:
+        self.db.execute("INSERT INTO used_statements (digest, case_id, at) VALUES (?, ?, ?)", (digest, case_id, now()))
+
+    def holding_case(self, sid: str, appeal_days: int) -> dict[str, Any] | None:
+        """The case that suspended this stamp, while it is not final: under appeal, or decided within the
+        time to appeal. While it holds, the suspended stamp still blocks conflicting registrations."""
+        row = self.db.one("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
+                          "ORDER BY resolved DESC LIMIT 1", (sid,))
+        if not row or row.get("appeal_decided"):
+            return None
+        if row["status"] == "appealed" or now() <= int(row["resolved"] or 0) + appeal_days * 86400:
+            return row
+        return None
 
     def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]]) -> dict[str, int]:
         """Store file records and their features. Background features are dropped."""
@@ -846,7 +871,7 @@ class Store:
             with self.db.transaction():
                 self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",
                                 ("no answer to the notice by the date given", now(), d["id"]))
-                self.set_stamp_status(d["stamp_id"], "suspended")
+                self.set_stamp_status(d["stamp_id"], "suspended", cause={"case": d["id"], "lapsed": True})
                 self.log_append("dispute.lapsed", d["id"], {"stamp": d["stamp_id"]})
                 stamp = self.stamp(d["stamp_id"])
                 if stamp:

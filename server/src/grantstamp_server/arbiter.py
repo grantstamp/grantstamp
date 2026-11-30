@@ -7,15 +7,17 @@ The operator lists the arbiters' public keys in GRANTSTAMP_ARBITER_KEYS, as a JS
 signing a statement (``typ: grantstamp-decision+jws``) on their own machine:
 
     {"registry": "<this registry's public URL>", "case": "<case id>", "stamp": "<stamp id>",
-     "act": "notice" | "decide" | "appeal" | "decide-appeal", "iat": <unix time>, ...}
+     "act": "notice" | "decide" | "appeal" | "decide-appeal", "stage": "<the case's status when signed>",
+     "iat": <unix time>, ...}
 
     notice          days, sent_to (the SHA-256 of the address the notice went to)
     decide          status (upheld | rejected | withdrawn), reason, without_notice (optional)
     appeal          by ("claimant"), statement: an appeal the claimant sent the arbiter
     decide-appeal   status (upheld | rejected), reason
 
-A statement names the registry and the case, so it cannot be replayed elsewhere. It must be recent, and
-the case's state decides whether it applies at all. The registry stores each statement with the case and
+A statement names the registry and the case, so it cannot be replayed elsewhere. It names the stage of the
+case it answers, so it cannot be replayed once the case has moved on. It must be recent, and each statement
+is used once. The registry stores each statement with the case and
 logs its digest, so anyone can check who decided what.
 """
 
@@ -58,7 +60,7 @@ def parse_arbiters(text: str) -> dict[str, Ed25519PublicKey]:
 def jwks(arbiters: dict[str, Ed25519PublicKey]) -> dict[str, Any]:
     from grantstamp.crypto import public_jwk
 
-    return {"keys": [{**public_jwk(k), "kid": kid, "use": "sig", "alg": "EdDSA"} for kid, k in arbiters.items()]}
+    return {"keys": [{**public_jwk(arbiters[kid]), "kid": kid, "use": "sig", "alg": "EdDSA"} for kid in sorted(arbiters)]}
 
 
 def verify(token: str, arbiters: dict[str, Ed25519PublicKey], registry: str, case: str) -> tuple[str, dict[str, Any]]:
@@ -73,6 +75,8 @@ def verify(token: str, arbiters: dict[str, Ed25519PublicKey], registry: str, cas
         raise ValueError("the statement names another registry")
     if payload.get("case") != case:
         raise ValueError("the statement is about another case")
+    if not isinstance(payload.get("stage"), str):
+        raise ValueError("the statement does not name the stage of the case it answers")
     if payload.get("act") not in ACTS:
         raise ValueError(f"unknown act; expected one of {', '.join(ACTS)}")
     t, iat = now(), payload.get("iat")

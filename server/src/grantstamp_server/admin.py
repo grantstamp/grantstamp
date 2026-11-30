@@ -105,6 +105,13 @@ def case_policy_url() -> str:
     return own or f"{base}/docs/latest/case-policy.html"
 
 
+def _cause(case_id: str, signed: tuple[str, str] | None) -> dict[str, Any]:
+    """What a stamp's status change cites in the log: the case, and the arbiter's statement when signed."""
+    from grantstamp.util import sha256_hex
+
+    return {"case": case_id, **({"statement": "sha256:" + sha256_hex(signed[1].encode())} if signed else {})}
+
+
 UNSIGNED = ("this registry lists arbiters, so notices and decisions must be signed by one of them: "
             "use grantstamp arbiter notice or grantstamp arbiter decide")
 
@@ -202,9 +209,9 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
     with store.db.transaction():
         store.decide_appeal(dispute_id, status, resolution, signed)
         if status == "upheld" and stamp and stamp["status"] != "suspended":
-            store.set_stamp_status(d["stamp_id"], "suspended")
+            store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
         if status == "rejected" and before in ("upheld", "lapsed") and stamp.get("status") == "suspended":
-            store.set_stamp_status(d["stamp_id"], "active")
+            store.set_stamp_status(d["stamp_id"], "active", cause=_cause(dispute_id, signed))
             print(f"note: stamp {d['stamp_id']} is active again. Check that nobody registered the same content "
                   "while it was suspended.")
         if stamp:
@@ -254,7 +261,7 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
         store.resolve_dispute(dispute_id, status, resolution, reopened=reopened,
                               without_notice=status == "upheld" and not d.get("notice_at"), signed=signed)
         if status == "upheld":  # the claimant showed proof and the stamp's owner did not: the stamp stops matching
-            store.set_stamp_status(d["stamp_id"], "suspended")
+            store.set_stamp_status(d["stamp_id"], "suspended", cause=_cause(dispute_id, signed))
         if stamp:
             store.create_alert(stamp["owner_id"], d["stamp_id"], "decided",
                                {"case": dispute_id, "status": status, "note": resolution})

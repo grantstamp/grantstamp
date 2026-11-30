@@ -75,7 +75,7 @@ class Settings:
     anchors_url: str = ""
     # Other registries whose identity attestations and exported stamps this one accepts (JSON, see peers.py).
     peers: str = ""
-    attestation_days: int = 365   # how long an identity attestation this registry signs stays valid
+    attestation_days: int = 90    # how long an identity attestation this registry signs stays valid
     # Public keys of the arbiters who decide cases (JSON list of Ed25519 JWKs, see arbiter.py). When set,
     # notices and decisions must be signed by one of them.
     arbiter_keys: str = ""

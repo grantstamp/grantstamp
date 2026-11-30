@@ -109,27 +109,29 @@ def run(registry: str, folder: str | Path, policy: note.Policy, *, every: int = 
     if index.get("log") not in (None, cp.origin):
         raise AnchorError(f"this folder anchors {index['log']}, not {cp.origin}")
     index["log"] = cp.origin
-    done: dict[str, Any] = {"due": True, "anchored": None, "completed": []}
+    done: dict[str, Any] = {"due": True, "anchored": None, "completed": [], "not_stamped": []}
     last = index["anchors"][-1] if index["anchors"] else None
+    root = base64.b64encode(cp.root).decode()
     if last is not None and cp.size < int(last["size"]):
         raise AnchorError(f"the registry shows {cp.size} entries, fewer than the {last['size']} anchored before")
+    if last is not None and cp.size == int(last["size"]) and root != last.get("root"):
+        raise AnchorError(f"FORK: the checkpoint at {cp.size} entries has a different root from the one anchored before")
     if last is None or cp.size > int(last["size"]):
         name = f"{cp.size}.checkpoint"
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(text)
-        stamped = _ots(ots, "stamp", str(folder / name))
-        if stamped.returncode != 0:
-            (folder / name).unlink()
-            raise AnchorError(f"ots stamp failed: {(stamped.stderr or stamped.stdout).strip()[:300]}")
-        index["anchors"].append({"size": cp.size, "root": base64.b64encode(cp.root).decode(), "file": name,
-                                 "saved": t, "witnessed": quorum_time(verified.cosigned, policy), "bitcoin": None})
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)    # kept even if the timestamp fails below: the next pass stamps it
+        index["anchors"].append({"size": cp.size, "root": root, "file": name, "saved": t,
+                                 "witnessed": quorum_time(verified.cosigned, policy), "bitcoin": None})
         done["anchored"] = cp.size
     for a in index["anchors"]:
         if a.get("bitcoin") is not None:
             continue
         proof = folder / (a["file"] + ".ots")
         if not proof.is_file():
-            continue
+            stamped = _ots(ots, "stamp", str(folder / a["file"]))
+            if stamped.returncode != 0 or not proof.is_file():
+                done["not_stamped"].append(a["size"])
+                continue
         _ots(ots, "upgrade", str(proof))          # fails harmlessly while the calendars wait for Bitcoin
         for bak in folder.glob("*.bak"):
             bak.unlink()
