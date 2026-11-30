@@ -34,7 +34,7 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
-<h2 id="062-unreleased">0.6.2 (unreleased)<a class="anchor" href="#062-unreleased" title="Link to this section">#</a></h2>
+<h2 id="062-2026-11-30">0.6.2 (2026-11-30)<a class="anchor" href="#062-2026-11-30" title="Link to this section">#</a></h2>
 <p>The website's pages and its status page no longer keep the database awake. No protocol changes.</p>
 <ul>
 <li><strong>Status and stats come from a snapshot when there is no real work.</strong> Every page of the website asks the registry for its status, for the build line at the bottom, and the status page asks every minute. Each of those requests used to read the database, so page views and an open status page kept it awake. Now status and stats read the database only within a minute of real work: an API, log or stamp page request, or the registry's start. Otherwise they answer from the newest snapshot that is under 45 minutes old and healthy. The sweep takes one during real work. With SQLite nothing changes, because a database file never sleeps.</li>

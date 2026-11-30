@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.2 (unreleased)
+## 0.6.2 (2026-11-30)
 
 The website's pages and its status page no longer keep the database awake. No protocol changes.
 
