@@ -24,11 +24,12 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 ## 0.7: more than one registry
 
-- Registries read each other's logs and refuse a conflict with any of them.
-- Order across registries comes from the Bitcoin anchors, checked by each registry. When the anchors cannot tell, a case decides. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
-- Clients read from every registry on a signed list, and can write to any of them.
-- Checks through mirrors no longer depend on one registry.
-- A stamp signed with a key its owner has since replaced can move to a registry that never knew that key, with proof the destination checks itself.
+- Clients check against every registry on a list that the project signs and publishes, and can register at any of them.
+- Before it registers, an owner's client checks every registry, and the registry accepts only with their signed answers.
+- Order across registries comes from Bitcoin, and anyone can check it. Anchors show that an entry existed before a block. Beacons show that it did not exist yet. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
+- When Bitcoin cannot tell, both stamps apply until an owner asks for a case. Registries never open cases by themselves.
+- A check that cannot reach a registry does not allow.
+- A stamp signed with a key its owner has since replaced may move to a registry that never knew that key, with proof the destination checks itself.
 
 ## 1.0: stable and tested
 
