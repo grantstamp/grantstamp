@@ -995,9 +995,10 @@ def _audit_anchors(args, log_source: str, registry: str | None) -> bool:
     for prob in rep["problems"]:
         print(f"anchors: PROBLEM: {prob}")
     if rep["anchors"]:
-        print(f"anchors: {rep['anchors']} checkpoints anchored {iso(rep['first'])} to {iso(rep['last'])} are still in "
-              f"the log. {rep['bitcoin']} are confirmed in Bitcoin, {rep['pending']} are pending. "
-              "Check a block with: ots verify FILE.ots")
+        n, when = rep["anchors"], iso(rep["first"]) + (f" to {iso(rep['last'])}" if rep["last"] != rep["first"] else "")
+        print(f"anchors: {n} {'checkpoint' if n == 1 else 'checkpoints'}, anchored {when}, "
+              f"{'is' if n == 1 else 'are'} still in the log. {rep['bitcoin']} confirmed in Bitcoin, "
+              f"{rep['pending']} pending. Check a block with: ots verify FILE.ots")
     elif not rep["problems"]:
         print("anchors: none yet")
     return not rep["problems"]

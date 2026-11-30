@@ -8,4 +8,4 @@ Apache-2.0. Install with ``pip install grantstamp-server`` and run with
 ``grantstamp serve``.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"

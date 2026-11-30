@@ -210,7 +210,7 @@ git remote add origin https://github.com/&lt;org&gt;/grantstamp.git &amp;&amp; g
 </li>
 <li>Settings &gt; Custom Domains &gt; add <code>registry.grantstamp.io</code>, then create the CNAME from 5.3.</li>
 </ol>
-<p><strong>Free-plan behaviour:</strong> the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours.</p>
+<p><strong>Free-plan behaviour:</strong> the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours. Health checks never touch the database, so its compute can sleep between real requests: Neon's free plan counts compute by the hour, and suspends a project that uses up its monthly allowance.</p>
 <p>For always-on with no cold starts, move to a paid instance (about $7 a month).</p>
 <p><strong>Alternatives:</strong></p>
 <ul>
@@ -496,7 +496,7 @@ grantstamp admin resolve &lt;case&gt; rejected --note &quot;the owner showed a d
 <li><code>notice</code> prints the owner's contacts and an email ready to send. Send it to the address you gave as <code>--sent-to</code>.</li>
 <li>Once arbiters are listed, an arbiter acts instead, with their own key: <code>grantstamp --registry URL arbiter notice &lt;case&gt; --days 14 --sent-to ADDRESS</code>, then <code>arbiter decide</code>, <code>arbiter appeal</code> and <code>arbiter decide-appeal</code>. The notice names only a salted digest of the address. Keep the salt it prints, to show later where the notice went.</li>
 <li>Only a notice with a recorded address can lapse. One that passes its date unanswered suspends the stamp on its own and tells the owner.</li>
-<li>Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request, within about a minute.</li>
+<li>Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next request. Health checks do not count, so it can take until the next witness or mirror job, within half an hour.</li>
 <li><code>resolve ... upheld</code> needs an answered or lapsed notice first (<code>--without-notice</code> when the owner agrees). A decided case changes only with <code>--reopen</code>.</li>
 </ul>
 <p>The rules are in <a href="accountability.html">Who can stamp, and conflicts</a> and the <a href="case-policy.html">case policy</a>.</p>

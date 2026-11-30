@@ -243,3 +243,17 @@ def test_head_is_answered_wherever_get_is(registry, owner, builds):
         assert head.content == b"", path
         assert head.headers["content-type"] == get.headers["content-type"], path
     assert http.head("/v1/check").status_code == 405  # POST-only routes stay POST-only
+
+
+def test_a_health_check_does_not_wake_the_database(registry, monkeypatch):
+    """A free database is counted by the hour it is awake: the host's health checks and uptime monitors must not
+    wake it. Any other request still runs the sweep, so lapses and alerts go out with the next real request."""
+    store = registry["app"].state.store
+    calls = []
+    monkeypatch.setattr(store, "lapse_overdue_notices", lambda: calls.append("sweep") or [])
+    monkeypatch.setattr(store.db, "query", lambda *a, **k: calls.append("query") or [])   # any read of the database
+    monkeypatch.setattr(store.db, "one", lambda *a, **k: calls.append("query") or None)
+    for _ in range(3):
+        r = registry["http"].get("/healthz")
+        assert r.status_code == 200 and r.json()["ok"]
+    assert calls == []
