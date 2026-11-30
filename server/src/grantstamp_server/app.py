@@ -2484,6 +2484,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if isinstance(route, APIRoute) and "GET" in route.methods:
             route.methods.add("HEAD")
 
+    renew_snapshots()   # the database is awake for the start anyway, so a page view right after it needs none
     return app
 
 

@@ -276,6 +276,13 @@ def test_pages_files_status_and_stats_do_not_wake_a_sleeping_database(registry, 
     assert calls == []
 
 
+def test_a_fresh_start_takes_the_snapshots(registry):
+    """Right after a restart, before any job has called, a page view must not wake the database either."""
+    cache = registry["app"].state.cache
+    assert {"status:swept", "stats:swept"} <= set(cache)
+    assert cache["status:swept"][1]["database"]["ok"] and "counted" in cache["stats:swept"][1]
+
+
 def test_the_sweep_runs_only_for_the_api_and_the_log(registry, monkeypatch):
     app, http = registry["app"], registry["http"]
     swept = []
@@ -291,6 +298,8 @@ def test_status_and_stats_keep_a_snapshot_while_the_database_sleeps(registry, mo
     an older one wakes it. While it is awake, they are as fresh as before: 10 and 30 seconds."""
     app, http = registry["app"], registry["http"]
     store, cache = app.state.store, app.state.cache
+    cache.pop("status:swept")                     # start from these two answers alone: the sweep's come later
+    cache.pop("stats:swept")
     status, stats = http.get("/v1/status").json(), http.get("/v1/stats").json()
     assert status["database"]["ok"] and status["database"]["checked"] and stats["counted"]
     asleep = {"now": True}
