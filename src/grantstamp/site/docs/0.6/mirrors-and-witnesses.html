@@ -344,7 +344,7 @@
 <h2 id="deletion">Deletion<a class="anchor" href="#deletion" title="Link to this section">#</a></h2>
 <ol>
 <li>The owner signs a withdrawal. The registry logs it and deletes the stamp's fingerprints.</li>
-<li>The next map generation leaves the stamp out. The registry builds it about 10 minutes after a change, while it is awake.</li>
+<li>The next map generation leaves the stamp out. The registry builds it with the first request at least 10 minutes after the last build. The project's own jobs make such a request every 30 minutes.</li>
 <li>The token answer tells clients which generation is current. A host may serve the one before for at most 2 hours after it was made. After that, it is refused.</li>
 <li>Tokens come from a key that changes every week. The key can also be rotated at any time with <code>grantstamp admin rotate-map-key</code>. A copy kept by a host then matches nothing a client asks about.</li>
 <li>The withdrawal record itself stays in the log, as before. For unlisted stamps, the log names them only by a hash of their id.</li>
