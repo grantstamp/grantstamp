@@ -36,6 +36,8 @@ Run one or the other, not both from the same account. A witness that is also a h
 
 ## On GitHub
 
+A fork runs the version of grantstamp pinned in its `requirements.txt`, and pip checks every file by hash. So the project cannot change what your fork runs. You take a new version when you choose, with **Sync fork**.
+
 ### A mirror
 
 1. Fork [grantstamp/grantstamp-mirror](https://github.com/grantstamp/grantstamp-mirror).

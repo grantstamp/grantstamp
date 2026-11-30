@@ -43,14 +43,31 @@ def test_every_install_is_pinned_by_hash():
                 assert not rest.strip(), (flow.name, "installs something not in a pinned list:", rest.strip())
 
 
+PINNED = r"^[A-Za-z0-9_.-]+==[0-9][^ ]* (--hash=sha256:[0-9a-f]{64} ?)+$"
+KIT = ROOT / "integrations" / "join"
+
+
 def test_the_pinned_lists_pin_every_line():
     lists = sorted((ROOT / ".github").glob("*-requirements.txt"))
     assert {p.name for p in lists} >= {"tools-requirements.txt", "anchor-requirements.txt", "build-requirements.txt",
                                        "site-requirements.txt"}
-    for p in lists:
+    for p in lists + [KIT / "requirements.txt"]:
         for line in p.read_text().splitlines():
             if line.strip() and not line.startswith("#"):
-                assert re.match(r"^[A-Za-z0-9_.-]+==[0-9][^ ]* (--hash=sha256:[0-9a-f]{64} ?)+$", line), (p.name, line)
+                assert re.match(PINNED, line), (p.name, line)
+
+
+def test_a_fork_of_the_kit_runs_only_what_its_owner_pinned():
+    """What others run. The project must not be able to change it by publishing a release."""
+    pinned = [line for line in (KIT / "requirements.txt").read_text().splitlines() if line.startswith("grantstamp==")]
+    assert len(pinned) == 1, pinned
+    for name in ("witness.yml", "mirror.yml"):
+        lines = commands(KIT / name)
+        installs = [(i, x) for i, line in enumerate(lines) for x in re.findall(r"pip install[^;&|]*", line)]
+        assert installs, name
+        for at, install in installs:
+            assert install.split() == "pip install -q --require-hashes --only-binary :all: -r requirements.txt".split(), (name, install)
+            assert any("uses: actions/checkout" in line for line in lines[:at]), (name, "the list is read before the checkout")
 
 
 def test_the_tests_job_holds_nothing_to_steal():

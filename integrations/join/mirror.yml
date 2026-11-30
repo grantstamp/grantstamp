@@ -25,10 +25,15 @@ jobs:
   copy:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install -q grantstamp
+      # The version of grantstamp is pinned in requirements.txt, and pip checks every file by hash. So what
+      # this job runs changes only when the fork's owner changes that file. Nobody else can, the project included.
+      - run: pip install -q --require-hashes --only-binary :all: -r requirements.txt
       - id: pages
         uses: actions/configure-pages@v6
       - name: Copy and check

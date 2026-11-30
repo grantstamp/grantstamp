@@ -25,4 +25,4 @@ All timers, and how to run a mirror with no GitHub at all, are on the page [Run 
 
 ## Stay current
 
-When this repository changes, open your fork and click **Sync fork**.
+Your fork runs the version of grantstamp pinned in `requirements.txt`, and pip checks every file by hash. The project cannot change what your fork runs. When this repository changes, read what changed, then click **Sync fork** if you want it.

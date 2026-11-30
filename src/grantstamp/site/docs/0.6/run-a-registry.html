@@ -526,6 +526,7 @@ grantstamp admin resolve &lt;case&gt; rejected --note &quot;the owner showed a d
 <li>Merge the release branch into <code>main</code>. Render redeploys the registry.</li>
 <li>Wait until <code>GET https://registry.grantstamp.io/v1/status</code> reports the new version, and check the stamp page and a check.</li>
 <li>Then tag it: <code>git tag v0.3.1 &amp;&amp; git push origin v0.3.1</code>. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it. It builds both packages with the tools pinned in <code>.github/build-requirements.txt</code>, in a job that holds no credential, then publishes them from another job.</li>
+<li>Once the new version is on PyPI, run <code>python scripts/pin_kit.py 0.3.1</code> with CPython 3.13 on x86_64 Linux. Copy <code>integrations/join/requirements.txt</code> to the repositories <code>grantstamp-witness</code> and <code>grantstamp-mirror</code> as <code>requirements.txt</code>. Forks keep the version they have until their owners take the new one.</li>
 </ol>
 <nav class="pager" aria-label="Previous and next page"><a class="prev" href="join.html"><span>Previous</span>Run a mirror or a witness</a><a class="next" href="architecture.html"><span>Next</span>Architecture</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/05-integrations.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
