@@ -725,15 +725,19 @@ class Store:
                          cause: dict[str, Any] | None = None) -> None:
         """``cause`` names the case and the arbiter's statement behind the change, when there is one. It is
         kept with the stamp too, so that a case restores only a stamp that a case suspended."""
+        kept = cause or {"by": "registry"}   # never empty from 0.6.0 on: an empty cause means "before 0.6.0"
         self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
                         "status_cause = ? WHERE id = ?",
-                        (status, conflict_with, now(), json.dumps(cause, sort_keys=True) if cause else None, sid))
+                        (status, conflict_with, now(), json.dumps(kept, sort_keys=True), sid))
         self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
 
     def infer_status_causes(self) -> int:
         """Stamps suspended before 0.6.0 kept no cause. Where a case still keeps such a stamp suspended (upheld
         or lapsed, or under appeal from either), name that case, marked as inferred, so that the case can
-        restore the stamp if its owner wins. Returns how many were marked."""
+        restore the stamp if its owner wins. Runs once, when the registry first starts on 0.6.0: later changes
+        always record a cause. Returns how many were marked."""
+        if self.meta_get("status_causes_inferred"):
+            return 0
         n = 0
         for row in self.db.query("SELECT id FROM stamps WHERE status = 'suspended' AND status_cause IS NULL"):
             cases = self.other_suspending_cases(row["id"], "")
@@ -741,6 +745,7 @@ class Store:
                 self.db.execute("UPDATE stamps SET status_cause = ? WHERE id = ?",
                                 (json.dumps({"case": sorted(cases)[-1], "inferred": True}, sort_keys=True), row["id"]))
                 n += 1
+        self.meta_set("status_causes_inferred", str(now()))
         return n
 
     def suspended_by_a_case(self, sid: str) -> bool:

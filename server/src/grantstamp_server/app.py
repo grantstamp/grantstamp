@@ -1808,7 +1808,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = own_stamp(p, sid)
         claim = take_claim(parse_json(body), d["owner_id"], "withdraw", {"stamp": sid})
         with store.db.transaction():
-            store.set_stamp_status(sid, "withdrawn")
+            store.set_stamp_status(sid, "withdrawn", cause={"by": "owner"})
             store.purge_files(sid)  # the fingerprints go; the record and its log entries stay
             if claim:
                 store.add_claim(sid, "withdraw", *claim)

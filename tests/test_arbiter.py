@@ -295,7 +295,8 @@ def test_the_operator_needs_a_signed_statement_once_any_list_of_arbiters_was_log
 
 def test_a_stamp_suspended_before_the_upgrade_is_restored_when_its_owner_wins(court):
     reg, case, sid, store = lapse(court)
-    store.db.execute("UPDATE stamps SET status_cause = NULL WHERE id = ?", (sid,))   # as 0.5 left it: no cause
+    store.db.execute("UPDATE stamps SET status_cause = NULL WHERE id = ?", (sid,))   # as 0.5 left it: no cause,
+    store.db.execute("DELETE FROM meta WHERE k = 'status_causes_inferred'")           # and 0.6 never ran on it
     store = create_app(reg["settings"], verifier=FakeVerifier()).state.store         # the upgraded server starts
     assert json.loads(store.stamp(sid)["status_cause"]) == {"case": case, "inferred": True}
     admin.resolve_dispute(store, case, "rejected", "The owner answered late, with proof.")
@@ -307,3 +308,23 @@ def test_the_arbiter_hears_when_a_won_case_leaves_the_stamp_suspended(court):
     admin.set_stamp_status(store, sid, "suspended")                # the operator suspends it, for another reason
     res = court["a1"].arbiter_statement(case, "decide", status="rejected", reason="Late answer, with proof.")
     assert store.stamp(sid)["status"] == "suspended" and "stays suspended" in res["note"]
+
+
+@pytest.mark.parametrize("how", ["suspend", "purge"])
+def test_a_suspension_by_the_operator_is_never_taken_for_a_case_after_a_restart(court, how):
+    reg, case, sid, store = lapse(court)                           # suspended because the case lapsed
+    if how == "suspend":
+        admin.set_stamp_status(store, sid, "suspended")            # then the operator suspends it, for another reason
+    else:
+        admin.purge_stamp(store, sid, "junk")
+    store = create_app(reg["settings"], verifier=FakeVerifier()).state.store   # a later restart or deploy
+    assert json.loads(store.stamp(sid)["status_cause"])["by"] == "operator"
+    admin.resolve_dispute(store, case, "rejected", "Late answer, with proof.")
+    assert store.stamp(sid)["status"] == "suspended"
+
+
+def test_older_suspensions_are_named_once_at_the_upgrade_and_never_again(court):
+    reg, case, sid, store = lapse(court)
+    store.db.execute("UPDATE stamps SET status_cause = NULL WHERE id = ?", (sid,))
+    store = create_app(reg["settings"], verifier=FakeVerifier()).state.store   # a restart, long after the upgrade
+    assert store.stamp(sid)["status_cause"] is None                              # nothing is guessed a second time

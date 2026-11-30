@@ -71,7 +71,7 @@ def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]
         raise SystemExit("status must be active, conflict, suspended or withdrawn")
     if not store.stamp(stamp_id):
         raise SystemExit(f"no such stamp {stamp_id}")
-    store.set_stamp_status(stamp_id, status)
+    store.set_stamp_status(stamp_id, status, cause={"by": "operator"})
     return store.stamp_public(stamp_id) or {}
 
 
@@ -80,7 +80,7 @@ def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:
     if not store.stamp(stamp_id):
         raise SystemExit(f"no such stamp {stamp_id}")
     with store.db.transaction():
-        store.set_stamp_status(stamp_id, "suspended")
+        store.set_stamp_status(stamp_id, "suspended", cause={"by": "operator", "purged": True})
         store.purge_files(stamp_id)
         store.db.execute("UPDATE stamps SET files = 0, bytes = 0 WHERE id = ?", (stamp_id,))
         store.log_append("stamp.purged", stamp_id, {"note": note})

@@ -11,14 +11,29 @@ FLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 TESTS_ONLY = {"ci.yml"}           # runs the tests: no secrets, nothing written
 
 
+def commands(flow: Path) -> list[str]:
+    """The shell lines of a workflow, with lines continued by a backslash joined into one."""
+    out, cur = [], ""
+    for line in flow.read_text().splitlines():
+        if line.strip().startswith("#"):
+            continue
+        cur += line.rstrip("\\") + " " if line.rstrip().endswith("\\") else line
+        if not line.rstrip().endswith("\\"):
+            out.append(cur)
+            cur = ""
+    return out + ([cur] if cur else [])
+
+
 def test_every_install_is_pinned_by_hash():
     for flow in FLOWS:
         if flow.name in TESTS_ONLY:
             continue
-        for n, line in enumerate(flow.read_text().splitlines(), 1):
-            if re.search(r"\bpip install\b", line) and not line.strip().startswith("#"):
-                assert "--require-hashes" in line and "--only-binary :all:" in line, f"{flow.name}:{n}: {line.strip()}"
-                assert re.search(r"-r \.github/[a-z-]+-requirements\.txt", line), f"{flow.name}:{n}"
+        for line in commands(flow):
+            for install in re.findall(r"pip install[^;&|]*", line):
+                assert "--require-hashes" in install and "--only-binary :all:" in install, (flow.name, install)
+                rest = re.sub(r"(-r|--requirement) \.github/[a-z-]+-requirements\.txt|--?[a-z-]+(?: :all:)?|pip install",
+                              "", install)
+                assert not rest.strip(), (flow.name, "installs something not in a pinned list:", rest.strip())
 
 
 def test_the_pinned_lists_pin_every_line():
@@ -37,9 +52,11 @@ def test_the_tests_job_holds_nothing_to_steal():
 
 
 def test_a_job_that_pushes_gives_its_token_only_to_the_push():
-    for name in ("cosign.yml", "witness.yml"):
-        text = (ROOT / ".github" / "workflows" / name).read_text()
-        assert text.count("uses: actions/checkout") == text.count("persist-credentials: false"), name
-        for line in text.splitlines():
-            if "git push" in line and not line.strip().startswith("#"):
-                assert "x-access-token:${GH_TOKEN}" in line, (name, line.strip())
+    pushing = [f for f in FLOWS if any("git push" in line for line in commands(f))]
+    assert {f.name for f in pushing} >= {"cosign.yml", "witness.yml"}
+    for flow in pushing:
+        text = flow.read_text()
+        assert text.count("uses: actions/checkout") == text.count("persist-credentials: false"), flow.name
+        for line in commands(flow):
+            if "git push" in line:
+                assert "x-access-token:${GH_TOKEN}" in line, (flow.name, line.strip())
