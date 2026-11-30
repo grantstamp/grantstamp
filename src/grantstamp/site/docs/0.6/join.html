@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run a mirror or a witness | Grantstamp 0.6 docs</title>
+<meta name="description" content="Run a mirror or a witness: Grantstamp 0.6 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/join.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/join.html">0.5</a></li><li><a href="../0.4/join.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join" aria-current="page">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="join" --><!-- /chrome:banner -->
+<h1 id="run-a-mirror-or-a-witness">Run a mirror or a witness<a class="anchor" href="#run-a-mirror-or-a-witness" title="Link to this section">#</a></h1>
+<p>Grantstamp gets stronger with every mirror and witness that the project does not run. This page says what each one has to do, what it needs, and two ways to run it.</p>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="Who holds what: owners sign stamps, the registry orders them in a signed log, witnesses cosign it, mirrors copy it, and an agent verifies everything. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 372" role="img" aria-label="Who holds what. Owners sign stamps and send them to the registry. The registry puts them in order in a public log and signs it. Witnesses cosign the log only when it extends what they saw before. Mirrors copy the log, the public records and the check map. An agent, or anyone, reads from any mirror and verifies everything against the registry&#x27;s signature and the witnesses&#x27; cosignatures.">
+<rect class="bg" width="720" height="372" rx="10"/>
+<text class="tx" x="14" y="26">Who holds what</text>
+<rect class="fl-wash ln-stamp" x="14" y="132" width="132" height="96" rx="4"/>
+<text class="tx" x="26" y="153">Owner</text>
+<text class="tx-2" x="26" y="170">signs every stamp</text>
+<text class="tx-2" x="26" y="184">with a key only</text>
+<text class="tx-2" x="26" y="198">the owner holds</text>
+<path class="ln-ink" d="M148 180L196 180M189.0 176.2L196 180L189.0 183.8"/>
+<text class="tx-2" x="172" y="170" text-anchor="middle">stamp</text>
+<rect class="fl-sheet ln-ink" x="200" y="112" width="150" height="136" rx="4"/>
+<text class="tx" x="212" y="133">Registry</text>
+<text class="tx-2" x="212" y="150">puts writes in order</text>
+<text class="tx-2" x="212" y="164">in one public log,</text>
+<text class="tx-2" x="212" y="178">and signs it</text>
+<g class="ln-ink"><rect x="212" y="212" width="20" height="16"/><rect x="240" y="212" width="20" height="16"/><rect x="268" y="212" width="20" height="16"/><path d="M232 220H240M260 220H268M288 220H296"/></g><rect class="fl-ink" x="296" y="212" width="20" height="16"/>
+<rect class="fl-sheet ln-witness" x="422" y="40" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="416" y="46" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="410" y="52" width="136" height="88" rx="4"/>
+<text class="tx" x="422" y="73">Witnesses</text>
+<text class="tx-2" x="422" y="90">cosign the log only</text>
+<text class="tx-2" x="422" y="104">when it extends what</text>
+<text class="tx-2" x="422" y="118">they saw before</text>
+<path class="ln-ink" d="M352 150L406 112M398.1 112.9L406 112L402.5 119.2M359.9 149.1L352 150L355.5 142.8"/>
+<text class="tx-2" x="402" y="84" text-anchor="end">log head out,</text>
+<text class="tx-2" x="402" y="96" text-anchor="end">cosignature back</text>
+<rect class="fl-sheet ln-mirror" x="422" y="214" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="416" y="220" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="410" y="226" width="136" height="100" rx="4"/>
+<text class="tx" x="422" y="247">Mirrors</text>
+<text class="tx-2" x="422" y="264">copy the log, the public</text>
+<text class="tx-2" x="422" y="278">records and the check</text>
+<text class="tx-2" x="422" y="292">map. Any plain web</text>
+<text class="tx-2" x="422" y="306">host will do.</text>
+<path class="ln-ink" d="M352 214L406 252M402.5 244.8L406 252L398.1 251.1"/>
+<text class="tx-2" x="372" y="250" text-anchor="middle">copy</text>
+<rect class="fl-agentwash ln-agent" x="590" y="132" width="118" height="96" rx="4"/>
+<text class="tx" x="602" y="153">Agent, or you</text>
+<text class="tx-2" x="602" y="170">reads from any</text>
+<text class="tx-2" x="602" y="184">mirror and checks</text>
+<text class="tx-2" x="602" y="198">every byte</text>
+<path class="ln-ink" d="M560 262L628 232M620.0 231.3L628 232L623.1 238.3"/>
+<text class="tx-2" x="604" y="262">data</text>
+<path class="ln-dash" d="M560 96L628 128"/>
+<text class="tx-2" x="604" y="100">proof</text>
+<path class="ln-ink" d="M200 268V276H350V268"/>
+<text class="tx" x="275.0" y="293" text-anchor="middle">one, run by the project</text>
+<path class="ln-mirror" d="M410 340V348H558V340"/>
+<text class="tx-mi" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
+<text class="tx-2" x="14" y="300">A mirror can go silent. It cannot change,</text>
+<text class="tx-2" x="14" y="314">hide or add anything without being caught.</text>
+<text class="tx-2" x="14" y="336">The registry cannot show two histories.</text>
+<text class="tx-2" x="14" y="350">The witnesses would refuse to cosign.</text>
+</svg>
+</figure>
+<h2 id="what-each-one-does">What each one does<a class="anchor" href="#what-each-one-does" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>Mirror</th>
+<th>Witness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The job, every few minutes</td>
+<td>Copy the public log, the listed stamps and the check map. Check every file. Serve the copy.</td>
+<td>Fetch the newest log head. Check that it extends the last one you signed. Sign it. Hand it back.</td>
+</tr>
+<tr>
+<td>What it protects</td>
+<td>Availability. Checks keep working when the registry is slow or asleep.</td>
+<td>Integrity. The registry cannot show two histories.</td>
+</tr>
+<tr>
+<td>Holds a secret</td>
+<td>No. Every file is public.</td>
+<td>Yes. A signing key that only you hold.</td>
+</tr>
+<tr>
+<td>Trusted for</td>
+<td>Nothing. Every reader checks the copy.</td>
+<td>Not agreeing with the registry to sign a fork.</td>
+</tr>
+</tbody>
+</table>
+<p>Run one or the other, not both from the same account. A witness that is also a host could hide its own host's misbehaviour.</p>
+<h2 id="what-it-needs">What it needs<a class="anchor" href="#what-it-needs" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>Mirror</th>
+<th>Witness</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reachable from the internet</td>
+<td><strong>Yes.</strong> Agents fetch its files.</td>
+<td>No. It only makes outgoing calls.</td>
+</tr>
+<tr>
+<td>Runs on time</td>
+<td>Every 10 minutes or so. A stale mirror is skipped.</td>
+<td>Every 5 minutes or so. A check through mirrors refuses a cosignature older than 2 hours.</td>
+</tr>
+<tr>
+<td>Disk and network</td>
+<td>Small. It grows with the log.</td>
+<td>Tiny.</td>
+</tr>
+<tr>
+<td>Must never lose</td>
+<td>Nothing. It can be rebuilt.</td>
+<td>Its key and its state file.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="two-ways-to-run-one">Two ways to run one<a class="anchor" href="#two-ways-to-run-one" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>On GitHub</th>
+<th>On your own machine</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Where the work runs</td>
+<td>In a GitHub workflow in your fork</td>
+<td>In the <code>grantstamp</code> program on your machine</td>
+</tr>
+<tr>
+<td>Reachable address for a mirror</td>
+<td>GitHub Pages gives you one</td>
+<td>You provide one</td>
+</tr>
+<tr>
+<td>Where a witness key lives</td>
+<td>In GitHub's secret store</td>
+<td>On your disk</td>
+</tr>
+<tr>
+<td>What you keep running</td>
+<td>Only a timer</td>
+<td>The program itself</td>
+</tr>
+<tr>
+<td>Good for</td>
+<td>Most people</td>
+<td>People who want no third party</td>
+</tr>
+</tbody>
+</table>
+<h2 id="on-github">On GitHub<a class="anchor" href="#on-github" title="Link to this section">#</a></h2>
+<h3 id="a-mirror">A mirror<a class="anchor" href="#a-mirror" title="Link to this section">#</a></h3>
+<ol>
+<li>Fork <a href="https://github.com/grantstamp/grantstamp-mirror">grantstamp/grantstamp-mirror</a>.</li>
+<li>In your fork, open the Actions tab and enable workflows.</li>
+<li>Open Settings, then Pages, and set Source to <strong>GitHub Actions</strong>.</li>
+<li>Open Actions, pick <code>grantstamp-mirror</code>, and click <strong>Run workflow</strong>.</li>
+<li>
+<p>Check your mirror:</p>
+<pre><code>pip install grantstamp
+grantstamp audit --from https://&lt;you&gt;.github.io/grantstamp-mirror
+</code></pre>
+</li>
+<li>
+<p><a href="#pick-a-timer">Pick a timer</a>.</p>
+</li>
+</ol>
+<h3 id="a-witness">A witness<a class="anchor" href="#a-witness" title="Link to this section">#</a></h3>
+<ol>
+<li>Fork <a href="https://github.com/grantstamp/grantstamp-witness">grantstamp/grantstamp-witness</a>.</li>
+<li>In your fork, open the Actions tab and enable workflows.</li>
+<li>
+<p>On your own computer, make the key. The name is your fork's address.</p>
+<pre><code>pip install grantstamp
+grantstamp witness keygen github.com/&lt;you&gt;/grantstamp-witness --out witness.key
+</code></pre>
+<p>It prints one line that starts with that name. The line is public. Keep it.</p>
+</li>
+<li>
+<p>In your fork, open Settings, then Secrets and variables, then Actions. Add a secret named <code>GRANTSTAMP_WITNESS_KEY</code> with the contents of <code>witness.key</code>. Then delete the file.</p>
+</li>
+<li>Open Actions, pick <code>grantstamp-witness</code>, and click <strong>Run workflow</strong>. It should end with "cosigned ... entries".</li>
+<li><a href="#pick-a-timer">Pick a timer</a>.</li>
+</ol>
+<p>A fork never copies secrets or state. Your witness starts with its own key and an empty history.</p>
+<h3 id="pick-a-timer">Pick a timer<a class="anchor" href="#pick-a-timer" title="Link to this section">#</a></h3>
+<p>The workflow runs when something starts it. It does not keep time by itself. Pick one of these.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Timer</th>
+<th>Setup</th>
+<th>Stops when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Your machine's cron, set up by <code>grantstamp</code></td>
+<td>One command</td>
+<td>Your machine is off</td>
+</tr>
+<tr>
+<td>A hosted timer, such as a Cloudflare Worker</td>
+<td>About 10 minutes</td>
+<td>The service is down</td>
+</tr>
+<tr>
+<td>GitHub's own scheduler</td>
+<td>Two lines in the workflow</td>
+<td>GitHub skips runs, sometimes for hours</td>
+</tr>
+</tbody>
+</table>
+<p>All but the last need a GitHub token that can start the workflow and do nothing else.</p>
+<p><strong>Make the token.</strong> On GitHub, open Settings, then Developer settings, then Personal access tokens, then Fine-grained tokens.</p>
+<ul>
+<li>Repository access: only your fork.</li>
+<li>Permissions: Actions, set to Read and write.</li>
+<li>Note the expiry date. When the token expires, the timer stops.</li>
+</ul>
+<p><strong>Your machine's cron.</strong> This starts the workflow once, then every 5 minutes.</p>
+<pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --install
+</code></pre>
+<p>It asks for the token once, without showing it, and keeps it in a file only you can read. The token is never written into cron. Use <code>--every 600</code> for a mirror. Remove the schedule with <code>--uninstall</code>.</p>
+<p>No cron on your machine? Leave this running in a terminal instead:</p>
+<pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --every 300
+</code></pre>
+<p><strong>A hosted timer.</strong> The folder <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/join/timer">integrations/join/timer</a> holds a small Cloudflare Worker that does the same thing. Put your repositories in <code>wrangler.toml</code>, then:</p>
+<pre><code>npx wrangler secret put GITHUB_TOKEN
+npx wrangler deploy
+</code></pre>
+<p>Any service that can send one web request on a schedule works as well. The request is in <code>worker.js</code>.</p>
+<p><strong>GitHub's own scheduler.</strong> In your fork's workflow file, remove the <code>#</code> in front of the two <code>schedule</code> lines. It costs nothing and needs no token. Use it as a backup beside another timer, not alone.</p>
+<h2 id="on-your-own-machine">On your own machine<a class="anchor" href="#on-your-own-machine" title="Link to this section">#</a></h2>
+<p>No GitHub account and no token. You keep the program running, and for a mirror you provide the address.</p>
+<h3 id="a-witness_1">A witness<a class="anchor" href="#a-witness_1" title="Link to this section">#</a></h3>
+<pre><code>pip install grantstamp
+grantstamp witness keygen &lt;your-domain&gt;/witness --out witness.key
+grantstamp witness run https://registry.grantstamp.io --key witness.key --log "&lt;the log key&gt;"
+</code></pre>
+<ul>
+<li>The log key is the <code>log</code> line at <a href="https://registry.grantstamp.io/v1/log/policy">registry.grantstamp.io/v1/log/policy</a>.</li>
+<li>The program makes one pass every 5 minutes until you stop it. Change that with <code>--every</code>.</li>
+<li>It writes <code>witness-state.json</code> beside the key. Back up both. A witness that loses its state can no longer prove it never signed a fork.</li>
+</ul>
+<h3 id="a-mirror_1">A mirror<a class="anchor" href="#a-mirror_1" title="Link to this section">#</a></h3>
+<pre><code>pip install grantstamp
+grantstamp mirror https://registry.grantstamp.io/log ./mirror --serve 8080
+</code></pre>
+<p>The program updates the folder every 10 minutes and serves it on port 8080.</p>
+<p>That is not yet a mirror anyone can use. Agents must be able to reach it. You need all of these:</p>
+<ul>
+<li><strong>A public address.</strong> Forward a port on your router to this machine, or use a tunnel service.</li>
+<li><strong>A stable name.</strong> A domain name, or an address that does not change.</li>
+<li><strong>HTTPS.</strong> Put a web server or a tunnel in front that holds a certificate.</li>
+</ul>
+<p>Already have a web server? Leave out <code>--serve</code>, use <code>--every 600</code>, and point the server at the folder.</p>
+<h3 id="keep-it-running">Keep it running<a class="anchor" href="#keep-it-running" title="Link to this section">#</a></h3>
+<p>The program stops when you close the terminal or restart the machine. On Linux, a service keeps it up. Save this as <code>~/.config/systemd/user/grantstamp-witness.service</code>, with your own paths:</p>
+<pre><code>[Unit]
+Description=Grantstamp witness
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/grantstamp-witness
+ExecStart=%h/.local/bin/grantstamp witness run https://registry.grantstamp.io --key witness.key --log "&lt;the log key&gt;"
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+</code></pre>
+<p>Then run:</p>
+<pre><code>systemctl --user enable --now grantstamp-witness
+loginctl enable-linger $USER
+</code></pre>
+<p>The second line keeps the service running when you are logged out.</p>
+<h2 id="get-listed">Get listed<a class="anchor" href="#get-listed" title="Link to this section">#</a></h2>
+<p>Your mirror or witness works as soon as it runs. Agents use it only once the registry lists it.</p>
+<ul>
+<li><strong>A mirror.</strong> Send its address to contact@grantstamp.io.</li>
+<li><strong>A witness.</strong> Send the public line that <code>keygen</code> printed. Until the registry lists your witness, it does not keep your cosignatures. That is expected. Your witness still checks the log on every pass.</li>
+</ul>
+<h2 id="what-a-witness-promises">What a witness promises<a class="anchor" href="#what-a-witness-promises" title="Link to this section">#</a></h2>
+<p>It never cosigns a log that drops or changes anything it cosigned before. It saves its state before any cosignature leaves it, so a failed pass cannot be used to make it sign a different history.</p>
+<h2 id="if-something-looks-wrong">If something looks wrong<a class="anchor" href="#if-something-looks-wrong" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Your witness fails with "rewrote history".</strong> Do not delete its state. That failure is the witness doing its job. Write to security@grantstamp.io, and say so in public if you get no answer.</li>
+<li><strong>Your mirror's audit fails.</strong> Run it again. If it still fails, the registry served something that does not add up. Write to the same address.</li>
+<li><strong>A trigger fails with "refused the token".</strong> The token has expired. Make a new one and run <code>grantstamp trigger --set-token</code>.</li>
+</ul>
+<h2 id="for-the-registrys-operator">For the registry's operator<a class="anchor" href="#for-the-registrys-operator" title="Link to this section">#</a></h2>
+<p>The project follows this page too. Its own witness and mirrors are workflows on GitHub, started by a hosted timer, with GitHub's scheduler as a backup.</p>
+<p>When someone sends you a mirror or a witness:</p>
+<ul>
+<li><strong>A mirror.</strong> Check it with <code>grantstamp audit --from &lt;address&gt;</code>. Then add the address to <code>GRANTSTAMP_LOG_MIRRORS</code>, separated from the others by commas.</li>
+<li><strong>A witness.</strong> Add <code>witness &lt;short name&gt; &lt;their public line&gt;</code> to <code>GRANTSTAMP_WITNESS_POLICY</code>. Start with a quorum that any one witness can meet, for example <code>group either any github &lt;short name&gt;</code> and <code>quorum either</code>. Then one late witness cannot block checks.</li>
+<li><strong>Then pin the new list.</strong> Run <code>curl -s https://registry.grantstamp.io/v1/log/policy &gt; src/grantstamp/logs/registry.grantstamp.io_log.policy</code>, commit it and release. Clients trust a new witness only from that release on.</li>
+</ul>
+<p>Raise the quorum to "all" only when the witnesses have shown they run on time.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="solutions.html"><span>Previous</span>Design decisions</a><a class="next" href="run-a-registry.html"><span>Next</span>Run a registry</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/join.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

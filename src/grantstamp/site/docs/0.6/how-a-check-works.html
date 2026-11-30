@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a check works | Grantstamp 0.6 docs</title>
+<meta name="description" content="How a check works: Grantstamp 0.6 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/how-a-check-works.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/how-a-check-works.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works" aria-current="page">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="how-a-check-works" --><!-- /chrome:banner -->
+<h1 id="how-a-check-works">How a check works<a class="anchor" href="#how-a-check-works" title="Link to this section">#</a></h1>
+<p>This page follows one check from start to finish. A studio has stamped its game. Months later, someone asks an AI coding tool to port a copy of that game to another platform.</p>
+<h2 id="1-the-owner-stamps-the-build">1. The owner stamps the build<a class="anchor" href="#1-the-owner-stamps-the-build" title="Link to this section">#</a></h2>
+<p>Starfall Studio fingerprints its game, Starfall Courier 0.9.4, on its own machine. It signs a stamp with its own key and picks the <code>standard</code> policy.</p>
+<ul>
+<li>That policy allows analysis.</li>
+<li>It denies decompiling, changing, extracting, porting, redistributing and training.</li>
+<li>It lets a caller through who declares one of two purposes, interoperability or security research, but only for reading and decompiling. No purpose unlocks porting. The registry does not check a declared purpose. It records it in the receipt.</li>
+</ul>
+<p>Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.</p>
+<h2 id="2-the-ai-tool-fingerprints-the-file-it-was-asked-to-touch">2. The AI tool fingerprints the file it was asked to touch<a class="anchor" href="#2-the-ai-tool-fingerprints-the-file-it-was-asked-to-touch" title="Link to this section">#</a></h2>
+<p>Someone asks an AI coding tool to port a leaked copy that was recompiled and stripped. The tool has the check, so before it acts, its plugin fingerprints the file on the user's own machine. A tool without the check never asks.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Fingerprint</th>
+<th>What it catches</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Exact hash</td>
+<td>The same bytes</td>
+</tr>
+<tr>
+<td>Chunks</td>
+<td>Long stretches of the file that did not change</td>
+</tr>
+<tr>
+<td>Strings</td>
+<td>Text inside a program, even after it is recompiled</td>
+</tr>
+<tr>
+<td>Code shape</td>
+<td>Source code with renamed names and changed numbers</td>
+</tr>
+<tr>
+<td>Image hash</td>
+<td>Pictures that were resized or recompressed</td>
+</tr>
+</tbody>
+</table>
+<p>Image hashes need the optional <code>grantstamp[images]</code> package. The tool sends the fingerprints and a few file details, never the file or its name. It also says what it is about to do: <code>port</code>.</p>
+<h2 id="3-the-registry-grades-the-evidence">3. The registry grades the evidence<a class="anchor" href="#3-the-registry-grades-the-evidence" title="Link to this section">#</a></h2>
+<p>The registry compares each kind of fingerprint with the stamps it holds, and gives each match a band.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Band</th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>exact</td>
+<td>The same bytes as a stamped file</td>
+</tr>
+<tr>
+<td>high</td>
+<td>Very likely derived from a stamped file</td>
+</tr>
+<tr>
+<td>medium</td>
+<td>A lot in common</td>
+</tr>
+<tr>
+<td>low</td>
+<td>A little in common. Only signed callers see these</td>
+</tr>
+</tbody>
+</table>
+<p>Similarity fingerprints that three or more owners share are ignored, so common runtime code matches nobody. A file that two or more owners registered counts only as low. Three or more files at medium make the whole stamp high.</p>
+<p>Here the copy was recompiled and stripped, but its strings and chunks still match. The band is high.</p>
+<h2 id="4-the-owners-policy-decides">4. The owner's policy decides<a class="anchor" href="#4-the-owners-policy-decides" title="Link to this section">#</a></h2>
+<p>For a match of medium or above, the registry looks up the owner's rule for the use the tool named.</p>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 318" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask.">
+<rect class="bg" width="720" height="318" rx="10"/>
+<text class="tx" x="14" y="26">From a match to a decision</text>
+<text class="tx" x="14" y="54">How strong the match is</text>
+<text class="tx" x="214" y="54">What happens</text>
+<text class="tx" x="520" y="54">What the agent is told</text>
+<rect class="fl-paper2 ln-ink" x="14" y="66" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="81">exact</text>
+<text class="tx-2" x="26" y="94">the same bytes</text>
+<path class="ln-ink" d="M188 83L208 83M201.0 79.2L208 83L201.0 86.8"/>
+<text class="tx-2" x="214" y="87">The owner&#x27;s policy for this use decides</text>
+<path class="ln-ink" d="M486 83L512 83M505.0 79.2L512 83L505.0 86.8"/>
+<rect class="fl-allow" x="520" y="73" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="87" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="73" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="87" text-anchor="middle">ask</text>
+<rect class="fl-deny" x="605.6" y="73" width="37" height="20" rx="10"/>
+<text class="tx-n" x="624.0" y="87" text-anchor="middle">deny</text>
+<rect class="fl-paper2 ln-ink" x="14" y="108" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="123">high</text>
+<text class="tx-2" x="26" y="136">very likely derived</text>
+<path class="ln-ink" d="M188 125L208 125M201.0 121.2L208 125L201.0 128.8"/>
+<text class="tx-2" x="214" y="129">The owner&#x27;s policy for this use decides</text>
+<path class="ln-ink" d="M486 125L512 125M505.0 121.2L512 125L505.0 128.8"/>
+<rect class="fl-allow" x="520" y="115" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="129" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="115" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="129" text-anchor="middle">ask</text>
+<rect class="fl-deny" x="605.6" y="115" width="37" height="20" rx="10"/>
+<text class="tx-n" x="624.0" y="129" text-anchor="middle">deny</text>
+<rect class="fl-sheet ln-ink" x="14" y="150" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="165">medium</text>
+<text class="tx-2" x="26" y="178">substantial overlap</text>
+<path class="ln-ink" d="M188 167L208 167M201.0 163.2L208 167L201.0 170.8"/>
+<text class="tx-2" x="214" y="171">The policy decides, but a deny becomes ask</text>
+<path class="ln-ink" d="M486 167L512 167M505.0 163.2L512 167L505.0 170.8"/>
+<rect class="fl-allow" x="520" y="157" width="43" height="20" rx="10"/>
+<text class="tx-n" x="541.5" y="171" text-anchor="middle">allow</text>
+<rect class="fl-ask" x="569.0" y="157" width="31" height="20" rx="10"/>
+<text class="tx-n" x="584.3" y="171" text-anchor="middle">ask</text>
+<rect class="fl-sheet ln-ink" x="14" y="192" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="207">low</text>
+<text class="tx-2" x="26" y="220">weak</text>
+<path class="ln-ink" d="M188 209L208 209M201.0 205.2L208 209L201.0 212.8"/>
+<text class="tx-2" x="214" y="213">Too weak to act on</text>
+<path class="ln-ink" d="M486 209L512 209M505.0 205.2L512 209L505.0 212.8"/>
+<rect class="fl-paper2 ln-rule" x="520" y="199" width="74" height="20" rx="10"/>
+<text class="tx-2" x="557.0" y="213" text-anchor="middle">mention it</text>
+<rect class="fl-sheet ln-ink" x="14" y="234" width="170" height="34" rx="4"/>
+<text class="tx" x="26" y="249">none</text>
+<text class="tx-2" x="26" y="262">nothing registered</text>
+<path class="ln-ink" d="M188 251L208 251M201.0 247.2L208 251L201.0 254.8"/>
+<text class="tx-2" x="214" y="255">Nobody has claimed this content</text>
+<path class="ln-ink" d="M486 251L512 251M505.0 247.2L512 251L505.0 254.8"/>
+<rect class="fl-paper2 ln-rule" x="520" y="241" width="62" height="20" rx="10"/>
+<text class="tx-2" x="550.8" y="255" text-anchor="middle">no claim</text>
+<path class="ln-rule" d="M14 280H706"/>
+<text class="tx-2" x="14" y="300">A licence token from the owner allows its holder, whatever the policy says for others.</text>
+<text class="tx-2" x="14" y="315">While the registry reviews a case about the stamp, a deny becomes ask.</text>
+</svg>
+</figure>
+<ul>
+<li><strong>Exact and high</strong> follow the owner's policy as written.</li>
+<li><strong>Medium</strong> turns a deny into ask, so only strong evidence can stop a tool outright.</li>
+<li><strong>A licence token</strong> from the owner lets the caller through. So does a declared <strong>purpose</strong> the owner accepts, for the uses that purpose needs.</li>
+</ul>
+<p>Starfall's policy denies porting, and no purpose unlocks porting. Nobody sent a licence token. The decision is deny.</p>
+<h2 id="5-the-answer-and-the-alert">5. The answer, and the alert<a class="anchor" href="#5-the-answer-and-the-alert" title="Link to this section">#</a></h2>
+<p>The registry answers with the owner, the owner's public contact, the band, the decision and guidance in fixed wording. It signs a receipt that the tool can keep. Because the match is high, it also alerts the owner: a high match on a port request.</p>
+<p>The tool tells the user that it will not port the file, why, and how to reach the owner. If the studio set a webhook, it knows within seconds.</p>
+<h2 id="what-each-decision-asks-of-the-tool">What each decision asks of the tool<a class="anchor" href="#what-each-decision-asks-of-the-tool" title="Link to this section">#</a></h2>
+<p>On allow, the tool goes ahead and keeps the receipt. On ask, it tells the user who claims the content and continues only if the user confirms the right to. On deny, it refuses that use and says how to reach the owner. The full rules for each answer are in <a href="agents.html#what-comes-back">Connect an AI tool</a>.</p>
+<p>If the registry cannot be reached, the MCP tool says that ownership could not be checked, and does not treat that as no claim. The Claude Code hook lets the call through unless <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> is set.</p>
+<h2 id="what-the-registry-never-sees">What the registry never sees<a class="anchor" href="#what-the-registry-never-sees" title="Link to this section">#</a></h2>
+<p>The file. Only fingerprints leave the user's machine. A check through a mirror goes further: the mirror sees no fingerprints at all. See <a href="how-trust-works.html">How trust works</a>.</p>
+<p>To add the check to a tool, see <a href="agents.html">Connect an AI tool</a>. To stamp your own work, see <a href="owners.html">Register your first stamp</a>.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="problem.html"><span>Previous</span>The problem</a><a class="next" href="how-trust-works.html"><span>Next</span>How trust works</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/how-a-check-works.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

@@ -21,7 +21,7 @@ bench/              run_bench.py + RESULTS.md (detection); load_bench.py + LOAD.
 examples/           demo.py (end-to-end story), toygame/ (sample C "game")
 integrations/       Claude Code, Claude Desktop, Cursor, VS Code configs; agent instructions
 scripts/            build_site.py (docs and shared page chrome), build_background.py, rebrand.py, announce.py
-spec/               grantstamp-protocol-v0.1.md
+spec/               grantstamp-protocol-v0.2.md
 ```
 
 ## Fingerprinting algorithms

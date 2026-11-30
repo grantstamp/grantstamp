@@ -27,45 +27,14 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/agents.html" aria-current="page">0.5 (latest)</a></li><li><a href="../0.4/agents.html">0.4</a></li><li><a href="../0.3/agents.html">0.3</a></li><li><a href="../0.2/agents.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/agents.html">0.6 (latest)</a></li><li><a href="../0.5/agents.html" aria-current="page">0.5</a></li><li><a href="../0.4/agents.html">0.4</a></li><li><a href="../0.3/agents.html">0.3</a></li><li><a href="../0.2/agents.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
     <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents" aria-current="page">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="agents" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="agents" --><div class="old-version"><p>This is the documentation for version 0.5. <a href="../0.6/agents.html">Read this page for version 0.6</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="connect-an-ai-tool">Connect an AI tool<a class="anchor" href="#connect-an-ai-tool" title="Link to this section">#</a></h1>
 <p>Every integration fingerprints files on the machine where the agent runs and sends only hashes, sizes and file types: not the files, their names or the folder's name. The default registry is <code>https://registry.grantstamp.io</code>. Set <code>GRANTSTAMP_REGISTRY</code> to use another.</p>
-<table tabindex="0">
-<thead>
-<tr>
-<th>Your tool</th>
-<th>The way in</th>
-<th>Effort</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>An assistant that speaks MCP, such as Claude Desktop, Cursor or VS Code</td>
-<td><a href="#mcp-server">The MCP server</a></td>
-<td>One command or one config entry</td>
-</tr>
-<tr>
-<td>Claude Code</td>
-<td><a href="#claude-code-hook">The hook</a>, which checks before each tool call</td>
-<td>One setting</td>
-</tr>
-<tr>
-<td>A script, a build or CI</td>
-<td><a href="#command-line">The command line</a></td>
-<td>One line</td>
-</tr>
-<tr>
-<td>A product in another language</td>
-<td><a href="#http">The HTTP API</a>, with fingerprints made as the <a href="protocol.html">protocol</a> defines them</td>
-<td>The most work</td>
-</tr>
-</tbody>
-</table>
 <h2 id="mcp-server">MCP server<a class="anchor" href="#mcp-server" title="Link to this section">#</a></h2>
 <p>The MCP server gives a model a <code>check_ownership</code> tool and instructions for when to call it.</p>
 <p><strong>Claude Code</strong></p>
@@ -118,7 +87,7 @@ from grantstamp.fingerprint import fingerprint
 res = Client().check(fingerprint(&quot;game.exe&quot;), use=&quot;decompile&quot;)
 print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&quot;guidance&quot;])
 </code></pre>
-<p>The interactive API reference for the public registry is at <a href="https://registry.grantstamp.io/v1/docs">registry.grantstamp.io/v1/docs</a>. To fingerprint without Python, follow the bundle format and the feature definitions in the <a href="protocol.html">protocol</a>. The website's file checker does the exact hash and the strings in JavaScript, and a test proves it matches the Python client.</p>
+<p>The interactive API reference for the public registry is at <a href="https://registry.grantstamp.io/v1/docs">registry.grantstamp.io/v1/docs</a>.</p>
 <h2 id="what-comes-back">What comes back<a class="anchor" href="#what-comes-back" title="Link to this section">#</a></h2>
 <figure class="diagram scroll-x" tabindex="0" role="region" aria-label="From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim. (scrolls sideways on a small screen)">
 <svg viewBox="0 0 720 318" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask.">
@@ -306,7 +275,7 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 <p>If you call the HTTP API yourself, you get exact and built-in similarity matches without these steps. The <a href="attestation.html">attestation protocol</a> describes how to add them.</p>
 <h2 id="declaring-a-purpose-or-a-licence">Declaring a purpose or a licence<a class="anchor" href="#declaring-a-purpose-or-a-licence" title="Link to this section">#</a></h2>
 <ul>
-<li><code>--purpose interoperability</code> (or <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>) is honoured when the owner's policy accepts that purpose, and only for the uses it covers: <code>analyze</code> and <code>decompile</code>, plus <code>modify</code> for <code>accessibility</code>. No purpose unlocks <code>extract</code>, <code>port</code>, <code>redistribute</code> or <code>train</code>. When the owner accepts the purpose but it does not cover the use, and the use is still not allowed, the decision carries <code>purpose_covers_use: false</code> and the guidance says so. The scopes are in the registry's descriptor, under <code>purpose_uses</code>. The registry does not check a declared purpose, and the receipt records what was declared. Declare a purpose only when it is true.</li>
+<li><code>--purpose interoperability</code> (or <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>) is honoured when the owner's policy accepts that purpose. The registry does not check it, and the receipt records what was declared. Declare a purpose only when it is true.</li>
 <li><code>--token &lt;jws&gt;</code> presents a licence token from the owner. Tokens saved as <code>~/.grantstamp/licenses/*.jws</code> are sent automatically, to the stamps they were issued for.</li>
 </ul>
 <h2 id="stamps-under-review">Stamps under review<a class="anchor" href="#stamps-under-review" title="Link to this section">#</a></h2>
@@ -318,7 +287,6 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 <li>Ask the registry operator to mark the agent as trusted to receive scores and per-layer evidence at 6,000 requests a minute.</li>
 <li>An AI provider checking at volume can ask for a limit of its own, set per agent by the operator.</li>
 </ol>
-<p>The public registry runs on one small server. In our benchmark one server process answered about 65 checks a second. A tool that needs more than that should run its own registry, or talk to us first.</p>
 <p><code>GET /v1/whoami</code> shows how the registry sees a caller and its limit.</p>
 <nav class="pager" aria-label="Previous and next page"><a class="prev" href="accountability.html"><span>Previous</span>Who can stamp, and conflicts</a><a class="next" href="attestation.html"><span>Next</span>Attestation protocol</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/agents.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.5, licensed CC BY 4.0.</p>

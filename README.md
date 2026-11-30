@@ -102,7 +102,7 @@ The documentation is published, by version, at [grantstamp.io/docs](https://gran
 | [Who can stamp, and conflicts](docs/accountability.md) | Being on record, first come first served, cases |
 | [Architecture](docs/03-architecture.md) | The parts, what runs today, and how a check flows |
 | [Threat model](docs/threat-model.md) | Attacks, and what stops them |
-| [Protocol](spec/grantstamp-protocol-v0.1.md) and [attestation](spec/attestation.md) | The wire format, and what owners attest |
+| [Protocol](spec/grantstamp-protocol-v0.2.md) and [attestation](spec/attestation.md) | The wire format, and what owners attest |
 | [Run a registry](docs/05-integrations.md) | Every service a registry needs, step by step |
 | [How the project is run](GOVERNANCE.md) and [roadmap](ROADMAP.md) | Who decides what, and where it is going |
 

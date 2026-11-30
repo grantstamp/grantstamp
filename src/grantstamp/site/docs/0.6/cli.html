@@ -1,0 +1,1103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command reference | Grantstamp 0.6 docs</title>
+<meta name="description" content="Command reference: Grantstamp 0.6 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/cli.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/cli.html">0.5</a></li><li><a href="../0.4/cli.html">0.4</a></li><li><a href="../0.3/cli.html">0.3</a></li><li><a href="../0.2/cli.html">0.2</a></li><li><a href="../0.1/cli.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli" aria-current="page">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="cli" --><!-- /chrome:banner -->
+<h1 id="command-reference">Command reference<a class="anchor" href="#command-reference" title="Link to this section">#</a></h1>
+<p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
+<h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
+<pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
+                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
+
+Grantstamp: ownership registry for AI agents. Agents ask first.
+
+positional arguments:
+  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
+    keygen              create an Ed25519 key (owner or agent)
+    fingerprint         fingerprint a file or folder locally (no network)
+    check               check a file or folder against the registry
+    owner               owner account
+    register            fingerprint content and register a stamp
+    policy              replace a stamp's policy
+    withdraw            withdraw a stamp
+    alerts              matches and probing alerts for your stamps
+    token               licence tokens
+    marker              print a source snippet that embeds the ownership notice
+    manifest            write a signed grantstamp.json into a folder
+    show                show a stamp
+    search              search listed stamps by title, version, kind or owner
+    list                show a stamp in search
+    unlist              keep a stamp out of search
+    attest              add your signature to a stamp registered before 0.2
+    qr                  save a stamp's QR code (links to its public page)
+    audit               check the registry's log, its public witness and stamps, trusting
+                        nothing
+    anchor              anchor a log's cosigned checkpoints to Bitcoin, once an hour (for a
+                        scheduled job)
+    log                 the registry's transparency log
+    mirror              copy the log and the listed stamps into a folder any web host can
+                        serve
+    trigger             start a mirror or witness workflow on GitHub: once, in a loop, or from
+                        cron
+    witness             run a witness that cosigns the log
+    agent               agent identity
+    dispute             dispute a stamp
+    recipe              fingerprint procedures you define: list, show, test
+    case                a case's status; for the stamp's owner after a notice, the claim to
+                        answer
+    appeal              appeal a decision on one of your stamps, once, within the appeal
+                        window
+    arbiter             decide cases with an arbiter key (keygen --role arbiter)
+    respond             answer a notice the registry operator issued on one of your stamps
+    serve               run a registry server (needs: pip install grantstamp-server)
+    mcp                 run the MCP server (stdio) for AI agents
+    admin               registry operator commands (run on the server; needs grantstamp-
+                        server)
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
+  --registry REGISTRY   registry URL (default: config, $GRANTSTAMP_REGISTRY or
+                        https://registry.grantstamp.io)
+</code></pre>
+<h3 id="grantstamp-keygen"><code>grantstamp keygen</code><a class="anchor" href="#grantstamp-keygen" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp keygen [-h] [--role {owner,agent,arbiter}] [--force]
+
+options:
+  -h, --help            show this help message and exit
+  --role {owner,agent,arbiter}
+  --force
+</code></pre>
+<h3 id="grantstamp-fingerprint"><code>grantstamp fingerprint</code><a class="anchor" href="#grantstamp-fingerprint" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp fingerprint [-h] [--out OUT] [--full] [--json] path
+
+positional arguments:
+  path
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT   write the bundle JSON here
+  --full      registration-size feature caps
+  --json
+</code></pre>
+<h3 id="grantstamp-check"><code>grantstamp check</code><a class="anchor" href="#grantstamp-check" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp check [-h]
+                        [--use {analyze,decompile,modify,port,extract,redistribute,train}]
+                        [--purpose {interoperability,security-research,preservation,accessibility,education,personal-backup}]
+                        [--token TOKEN] [--anonymous] [--no-recipes] [--exit-code] [--json]
+                        [--via-hosts] [--host HOST] [--policy POLICY] [--max-age MAX_AGE]
+                        path
+
+positional arguments:
+  path
+
+options:
+  -h, --help            show this help message and exit
+  --use {analyze,decompile,modify,port,extract,redistribute,train}
+  --purpose {interoperability,security-research,preservation,accessibility,education,personal-backup}
+  --token TOKEN         licence token (repeatable); ~/.grantstamp/licenses/*.jws is read too
+  --anonymous           do not sign even if an agent key exists
+  --no-recipes          skip the fingerprint procedures that owners defined
+  --exit-code           exit 2 on deny, 3 on ask
+  --json
+  --via-hosts           experimental: answer from the check map on mirrors, verifying
+                        everything (needs grantstamp-server)
+  --host HOST           a mirror to read the check map from (repeatable; the registry is the
+                        fallback)
+  --policy POLICY       log policy file (default: the pinned one)
+  --max-age MAX_AGE     with --via-hosts: oldest witnessed checkpoint accepted, in seconds
+</code></pre>
+<h3 id="grantstamp-owner"><code>grantstamp owner</code><a class="anchor" href="#grantstamp-owner" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp owner [-h]
+                        {create,recover,terms,contact,export,move,attestation,sign-in,verify-identity,publisher,domain,verify,show,webhook} ...
+
+positional arguments:
+  {create,recover,terms,contact,export,move,attestation,sign-in,verify-identity,publisher,domain,verify,show,webhook}
+    recover             lost your owner key? let a new key take over the account, once proven
+    terms               read or accept the registry's Terms; needed before stamping
+    contact             set the public contact shown on your stamps
+    export              write your stamps and their proofs to one file
+    move                move your stamps to another registry, with proof of when they were
+                        logged here
+    attestation         get this registry's signed statement of who stands behind you, or show
+                        one to it
+    sign-in (verify-identity)
+                        go on record with a one-time LinkedIn sign-in; needed before stamping
+    publisher           prove you are a software publisher by signing a challenge with your
+                        code-signing certificate
+    domain              get a domain verification challenge
+    verify              ask the registry to check your DNS/.well-known challenge
+    webhook             send alerts to a URL (Slack/Discord incoming webhooks work)
+
+options:
+  -h, --help            show this help message and exit
+</code></pre>
+<h4 id="grantstamp-owner-create"><code>grantstamp owner create</code><a class="anchor" href="#grantstamp-owner-create" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner create [-h] --name NAME [--contact CONTACT]
+                               [--public-contact PUBLIC_CONTACT] [--accept-terms] [--url URL]
+
+options:
+  -h, --help            show this help message and exit
+  --name NAME
+  --contact CONTACT     private contact, seen by the registry operator only
+  --public-contact PUBLIC_CONTACT
+                        email or https link shown on your stamps, so anyone can reach you
+  --accept-terms        accept the registry's Terms without being asked
+  --url URL             your website, shown publicly with your stamps
+</code></pre>
+<h4 id="grantstamp-owner-recover"><code>grantstamp owner recover</code><a class="anchor" href="#grantstamp-owner-recover" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner recover [-h] [--domain DOMAIN] [--status] [--cancel RECOVERY]
+                                [owner_id]
+
+positional arguments:
+  owner_id
+
+options:
+  -h, --help         show this help message and exit
+  --domain DOMAIN    prove it with this verified domain (after adding the DNS record shown)
+  --status
+  --cancel RECOVERY  cancel a recovery (with your current key)
+</code></pre>
+<h4 id="grantstamp-owner-terms"><code>grantstamp owner terms</code><a class="anchor" href="#grantstamp-owner-terms" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner terms [-h] [--accept] [--owner OWNER]
+
+options:
+  -h, --help     show this help message and exit
+  --accept
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-contact"><code>grantstamp owner contact</code><a class="anchor" href="#grantstamp-owner-contact" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner contact [-h] [--owner OWNER] contact
+
+positional arguments:
+  contact
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-export"><code>grantstamp owner export</code><a class="anchor" href="#grantstamp-owner-export" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner export [-h] [--out OUT] [--stamp STAMP] [--anchors ANCHORS]
+                               [--owner OWNER]
+
+options:
+  -h, --help         show this help message and exit
+  --out OUT          the file to write (default: grantstamp-export-&lt;owner&gt;-&lt;date&gt;.json)
+  --stamp STAMP      only this stamp (repeatable)
+  --anchors ANCHORS  where the registry's anchors are (default: what its descriptor names)
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-move"><code>grantstamp owner move</code><a class="anchor" href="#grantstamp-owner-move" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner move [-h] --to TO [--stamp STAMP] [--anchors ANCHORS] [--owner OWNER]
+
+options:
+  -h, --help         show this help message and exit
+  --to TO            the destination registry, where you hold an account with the same key
+  --stamp STAMP      only this stamp (repeatable)
+  --anchors ANCHORS  where this registry's anchors are (default: what its descriptor names)
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-attestation"><code>grantstamp owner attestation</code><a class="anchor" href="#grantstamp-owner-attestation" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner attestation [-h] [--out OUT] [--present FILE] [--owner OWNER]
+
+options:
+  -h, --help      show this help message and exit
+  --out OUT       where to save it (default: ~/.grantstamp/attestations/&lt;registry&gt;.jws)
+  --present FILE  show this registry an attestation that another registry signed
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-sign-in"><code>grantstamp owner sign-in</code><a class="anchor" href="#grantstamp-owner-sign-in" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner sign-in [-h] [--owner OWNER]
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-verify-identity"><code>grantstamp owner verify-identity</code><a class="anchor" href="#grantstamp-owner-verify-identity" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner sign-in [-h] [--owner OWNER]
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-publisher"><code>grantstamp owner publisher</code><a class="anchor" href="#grantstamp-owner-publisher" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner publisher [-h] [--signed SIGNED] [--out OUT] [--owner OWNER]
+
+options:
+  -h, --help       show this help message and exit
+  --signed SIGNED  the signed challenge file (.p7); without it, a new challenge is written
+  --out OUT
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-domain"><code>grantstamp owner domain</code><a class="anchor" href="#grantstamp-owner-domain" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner domain [-h] [--owner OWNER] domain
+
+positional arguments:
+  domain
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-verify"><code>grantstamp owner verify</code><a class="anchor" href="#grantstamp-owner-verify" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner verify [-h] [--owner OWNER] domain
+
+positional arguments:
+  domain
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER
+</code></pre>
+<h4 id="grantstamp-owner-show"><code>grantstamp owner show</code><a class="anchor" href="#grantstamp-owner-show" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner show [-h] [--owner OWNER] [--json] [id]
+
+positional arguments:
+  id
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER
+  --json
+</code></pre>
+<h4 id="grantstamp-owner-webhook"><code>grantstamp owner webhook</code><a class="anchor" href="#grantstamp-owner-webhook" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp owner webhook [-h] [--format {json,slack,discord}] [--owner OWNER] url
+
+positional arguments:
+  url                   https URL, or 'none' to remove
+
+options:
+  -h, --help            show this help message and exit
+  --format {json,slack,discord}
+  --owner OWNER
+</code></pre>
+<h3 id="grantstamp-register"><code>grantstamp register</code><a class="anchor" href="#grantstamp-register" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp register [-h] --title TITLE [--version VERSION] [--kind KIND]
+                           [--description DESCRIPTION]
+                           [--preset {all-rights-reserved,modding-friendly,open,standard}]
+                           [--policy POLICY] [--contact CONTACT] [--message MESSAGE]
+                           [--license-url LICENSE_URL] [--request-url REQUEST_URL]
+                           [--exclude EXCLUDE] [--no-default-excludes] [--manifest]
+                           [--unlisted] [--recipe RECIPE] [--shared] [--yes] [--dry-run]
+                           path
+
+positional arguments:
+  path
+
+options:
+  -h, --help            show this help message and exit
+  --title TITLE
+  --version VERSION
+  --kind KIND           software, game, firmware, model, dataset, media, ...
+  --description DESCRIPTION
+  --preset {all-rights-reserved,modding-friendly,open,standard}
+  --policy POLICY       JSON policy file (overrides --preset)
+  --contact CONTACT
+  --message MESSAGE
+  --license-url LICENSE_URL
+  --request-url REQUEST_URL
+  --exclude EXCLUDE     glob of files to skip (repeatable)
+  --no-default-excludes
+                        also register common third-party runtimes
+  --manifest            write a signed grantstamp.json into the folder
+  --unlisted            keep the stamp out of search; it still matches checks and has a page
+  --recipe RECIPE       also fingerprint with this procedure: a standard name (see `grantstamp
+                        recipe list`) or your own JSON file (repeatable)
+  --shared              share the content with other owners who use the same policy (default:
+                        exclusive)
+  --yes                 do not ask before registering as a co-owner
+  --dry-run
+</code></pre>
+<h3 id="grantstamp-policy"><code>grantstamp policy</code><a class="anchor" href="#grantstamp-policy" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp policy [-h] [--preset {all-rights-reserved,modding-friendly,open,standard}]
+                         [--policy POLICY] [--contact CONTACT] [--message MESSAGE]
+                         [--license-url LICENSE_URL] [--request-url REQUEST_URL]
+                         stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help            show this help message and exit
+  --preset {all-rights-reserved,modding-friendly,open,standard}
+  --policy POLICY
+  --contact CONTACT
+  --message MESSAGE
+  --license-url LICENSE_URL
+  --request-url REQUEST_URL
+</code></pre>
+<h3 id="grantstamp-withdraw"><code>grantstamp withdraw</code><a class="anchor" href="#grantstamp-withdraw" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp withdraw [-h] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-alerts"><code>grantstamp alerts</code><a class="anchor" href="#grantstamp-alerts" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp alerts [-h] [--hours HOURS] [--json]
+
+options:
+  -h, --help     show this help message and exit
+  --hours HOURS
+  --json
+</code></pre>
+<h3 id="grantstamp-token"><code>grantstamp token</code><a class="anchor" href="#grantstamp-token" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp token [-h] {issue,verify,revoke} ...
+
+positional arguments:
+  {issue,verify,revoke}
+
+options:
+  -h, --help            show this help message and exit
+</code></pre>
+<h4 id="grantstamp-token-issue"><code>grantstamp token issue</code><a class="anchor" href="#grantstamp-token-issue" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp token issue [-h] --stamp STAMP --to TO --uses USES [--days DAYS]
+                              [--note NOTE] [--out OUT]
+
+options:
+  -h, --help     show this help message and exit
+  --stamp STAMP  stamp id (repeatable) or '*'
+  --to TO        licensee name or identifier
+  --uses USES    comma list: analyze,decompile,modify,port,extract,redistribute,train or *
+  --days DAYS
+  --note NOTE
+  --out OUT
+</code></pre>
+<h4 id="grantstamp-token-verify"><code>grantstamp token verify</code><a class="anchor" href="#grantstamp-token-verify" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp token verify [-h] [--stamp STAMP] [--json] token
+
+positional arguments:
+  token
+
+options:
+  -h, --help     show this help message and exit
+  --stamp STAMP
+  --json
+</code></pre>
+<h4 id="grantstamp-token-revoke"><code>grantstamp token revoke</code><a class="anchor" href="#grantstamp-token-revoke" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp token revoke [-h] jti
+
+positional arguments:
+  jti
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-marker"><code>grantstamp marker</code><a class="anchor" href="#grantstamp-marker" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp marker [-h] [--lang LANG] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help   show this help message and exit
+  --lang LANG  c, cpp, csharp, rust, python, js, text
+</code></pre>
+<h3 id="grantstamp-manifest"><code>grantstamp manifest</code><a class="anchor" href="#grantstamp-manifest" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp manifest [-h] --dir DIR stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+  --dir DIR
+</code></pre>
+<h3 id="grantstamp-show"><code>grantstamp show</code><a class="anchor" href="#grantstamp-show" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp show [-h] [--json] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+  --json
+</code></pre>
+<h3 id="grantstamp-search"><code>grantstamp search</code><a class="anchor" href="#grantstamp-search" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp search [-h] [--owner OWNER] [--limit LIMIT] [--json] [query ...]
+
+positional arguments:
+  query
+
+options:
+  -h, --help     show this help message and exit
+  --owner OWNER  only this owner's stamps (owner id)
+  --limit LIMIT
+  --json
+</code></pre>
+<h3 id="grantstamp-list"><code>grantstamp list</code><a class="anchor" href="#grantstamp-list" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp list [-h] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-unlist"><code>grantstamp unlist</code><a class="anchor" href="#grantstamp-unlist" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp unlist [-h] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-attest"><code>grantstamp attest</code><a class="anchor" href="#grantstamp-attest" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp attest [-h] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-qr"><code>grantstamp qr</code><a class="anchor" href="#grantstamp-qr" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp qr [-h] [--out OUT] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT   file to write; .svg (default) or .png
+</code></pre>
+<h3 id="grantstamp-audit"><code>grantstamp audit</code><a class="anchor" href="#grantstamp-audit" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp audit [-h] [--witness WITNESS] [--no-witness] [--no-dns] [--json]
+                        [--from SOURCE] [--policy POLICY] [--max-age MAX_AGE]
+                        [--anchors [URL_OR_FOLDER]]
+                        [stamp ...]
+
+positional arguments:
+  stamp                 stamp ids to check as well
+
+options:
+  -h, --help            show this help message and exit
+  --witness WITNESS     file or URL of saved log heads (default: the public witness)
+  --no-witness
+  --no-dns              skip the DNS lookups
+  --json
+  --from SOURCE         audit from a mirror (URL prefix or folder) instead of the registry
+  --policy POLICY       log policy file to check against (default: the pinned one)
+  --max-age MAX_AGE     refuse a checkpoint the witnesses have not cosigned in this many
+                        seconds
+  --anchors [URL_OR_FOLDER]
+                        also check the log's hourly Bitcoin anchors (default: the public
+                        log's, or the mirror's)
+</code></pre>
+<h3 id="grantstamp-anchor"><code>grantstamp anchor</code><a class="anchor" href="#grantstamp-anchor" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp anchor [-h] --dir DIR [--policy POLICY] [--every SECONDS] [--ots OTS]
+                         [--force] [--check-due]
+                         registry_url
+
+positional arguments:
+  registry_url
+
+options:
+  -h, --help       show this help message and exit
+  --dir DIR        the folder that holds the anchors and index.json
+  --policy POLICY  log policy file to check the checkpoint against (default: the pinned one)
+  --every SECONDS  time between passes (default: 3600)
+  --ots OTS        the OpenTimestamps client (pip install opentimestamps-client)
+  --force          run a pass now, even if one ran within the hour
+  --check-due      only say, by the exit code, whether a pass is due
+</code></pre>
+<h3 id="grantstamp-log"><code>grantstamp log</code><a class="anchor" href="#grantstamp-log" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp log [-h] {verify,pin,show} ...
+
+positional arguments:
+  {verify,pin,show}
+    verify           download the whole log from the registry and check its hash chain
+    pin              pin the registry's log key and witness policy (trust on first use)
+    show             check the newest checkpoint and print it
+
+options:
+  -h, --help         show this help message and exit
+</code></pre>
+<h4 id="grantstamp-log-verify"><code>grantstamp log verify</code><a class="anchor" href="#grantstamp-log-verify" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp log verify [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-log-pin"><code>grantstamp log pin</code><a class="anchor" href="#grantstamp-log-pin" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp log pin [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-log-show"><code>grantstamp log show</code><a class="anchor" href="#grantstamp-log-show" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp log show [-h] [--from SOURCE] [--policy POLICY] [--max-age MAX_AGE] [--json]
+
+options:
+  -h, --help         show this help message and exit
+  --from SOURCE      URL prefix or folder that serves the log (default: the registry)
+  --policy POLICY
+  --max-age MAX_AGE
+  --json
+</code></pre>
+<h3 id="grantstamp-mirror"><code>grantstamp mirror</code><a class="anchor" href="#grantstamp-mirror" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp mirror [-h] [--also ALSO] [--registry-records REGISTRY_RECORDS]
+                         [--no-records] [--policy POLICY] [--max-age MAX_AGE] [--json]
+                         [--every SECONDS] [--serve [HOST:]PORT]
+                         source dest
+
+positional arguments:
+  source                where to copy from: the registry's log
+                        (https://registry.grantstamp.io/log) or a mirror
+  dest                  folder to create or update
+
+options:
+  -h, --help            show this help message and exit
+  --also ALSO           the mirror's published copy (or another mirror): files that never
+                        change are taken from it first
+  --registry-records REGISTRY_RECORDS
+                        registry URL to fetch changed stamp records from
+  --no-records          copy only the log
+  --policy POLICY
+  --max-age MAX_AGE
+  --json
+  --every SECONDS       keep running: update again every so many seconds
+  --serve [HOST:]PORT   also serve the folder over HTTP (implies --every 600)
+</code></pre>
+<h3 id="grantstamp-trigger"><code>grantstamp trigger</code><a class="anchor" href="#grantstamp-trigger" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp trigger [-h] [--workflow FILE] [--ref REF] [--every SECONDS] [--install]
+                          [--uninstall] [--set-token] [--token-file TOKEN_FILE]
+                          [repo]
+
+positional arguments:
+  repo                  the repository that holds the workflow, as OWNER/NAME
+
+options:
+  -h, --help            show this help message and exit
+  --workflow FILE       workflow file to start (repeatable; default: the repository's
+                        mirror.yml or witness.yml)
+  --ref REF             branch to run on (default: main)
+  --every SECONDS       keep running: start it again every so many seconds
+  --install             put the schedule in this computer's cron instead (default: every 300
+                        seconds)
+  --uninstall           take this repository's line out of cron
+  --set-token           save a new GitHub token (hidden prompt)
+  --token-file TOKEN_FILE
+                        where the token is kept ($GRANTSTAMP_GITHUB_TOKEN wins)
+</code></pre>
+<h3 id="grantstamp-witness"><code>grantstamp witness</code><a class="anchor" href="#grantstamp-witness" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp witness [-h] {submit,keygen,serve,cosign,run} ...
+
+positional arguments:
+  {submit,keygen,serve,cosign,run}
+    submit              hand a saved cosigned checkpoint to the registry
+    keygen              make a cosigning key
+    serve               answer add-checkpoint requests over HTTP (c2sp.org/tlog-witness)
+    cosign              one pass for a scheduled job: fetch, check, cosign, hand in
+    run                 stay on this computer: one pass every so often, until stopped
+
+options:
+  -h, --help            show this help message and exit
+</code></pre>
+<h4 id="grantstamp-witness-submit"><code>grantstamp witness submit</code><a class="anchor" href="#grantstamp-witness-submit" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp witness submit [-h] registry_url file
+
+positional arguments:
+  registry_url
+  file
+
+options:
+  -h, --help    show this help message and exit
+</code></pre>
+<h4 id="grantstamp-witness-keygen"><code>grantstamp witness keygen</code><a class="anchor" href="#grantstamp-witness-keygen" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp witness keygen [-h] [--out OUT] name
+
+positional arguments:
+  name        the witness's name, for example example.org/witness
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT
+</code></pre>
+<h4 id="grantstamp-witness-serve"><code>grantstamp witness serve</code><a class="anchor" href="#grantstamp-witness-serve" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp witness serve [-h] [--host HOST] [--port PORT] [--key KEY] [--state STATE]
+                                --log LOG
+
+options:
+  -h, --help     show this help message and exit
+  --host HOST
+  --port PORT
+  --key KEY      private key file ($GRANTSTAMP_WITNESS_KEY wins)
+  --state STATE
+  --log LOG      verifier key of a log to witness
+</code></pre>
+<h4 id="grantstamp-witness-cosign"><code>grantstamp witness cosign</code><a class="anchor" href="#grantstamp-witness-cosign" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp witness cosign [-h] [--no-submit] [--save SAVE] [--key KEY] [--state STATE]
+                                 --log LOG
+                                 registry_url
+
+positional arguments:
+  registry_url
+
+options:
+  -h, --help     show this help message and exit
+  --no-submit    do not hand the cosignature in (save the state elsewhere first, then: witness
+                 submit)
+  --save SAVE    also write the cosigned checkpoint to this file
+  --key KEY      private key file ($GRANTSTAMP_WITNESS_KEY wins)
+  --state STATE
+  --log LOG      verifier key of a log to witness
+</code></pre>
+<h4 id="grantstamp-witness-run"><code>grantstamp witness run</code><a class="anchor" href="#grantstamp-witness-run" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp witness run [-h] [--every SECONDS] [--key KEY] [--state STATE] --log LOG
+                              registry_url
+
+positional arguments:
+  registry_url
+
+options:
+  -h, --help       show this help message and exit
+  --every SECONDS  time between passes (default: 300)
+  --key KEY        private key file ($GRANTSTAMP_WITNESS_KEY wins)
+  --state STATE
+  --log LOG        verifier key of a log to witness
+</code></pre>
+<h3 id="grantstamp-agent"><code>grantstamp agent</code><a class="anchor" href="#grantstamp-agent" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp agent [-h] {register} ...
+
+positional arguments:
+  {register}
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-agent-register"><code>grantstamp agent register</code><a class="anchor" href="#grantstamp-agent-register" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp agent register [-h] --name NAME [--url URL] [--contact CONTACT]
+
+options:
+  -h, --help         show this help message and exit
+  --name NAME
+  --url URL          your origin; enables Web Bot Auth key-directory discovery
+  --contact CONTACT
+</code></pre>
+<h3 id="grantstamp-dispute"><code>grantstamp dispute</code><a class="anchor" href="#grantstamp-dispute" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp dispute [-h] --claimant CLAIMANT --contact CONTACT --reason REASON
+                          [--evidence EVIDENCE]
+                          stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help           show this help message and exit
+  --claimant CLAIMANT
+  --contact CONTACT
+  --reason REASON
+  --evidence EVIDENCE
+</code></pre>
+<h3 id="grantstamp-recipe"><code>grantstamp recipe</code><a class="anchor" href="#grantstamp-recipe" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp recipe [-h] {list,show,test} ...
+
+positional arguments:
+  {list,show,test}
+    list            the standard procedures
+    show            print a procedure as JSON
+    test            run a procedure on a file and show the items it would fingerprint
+
+options:
+  -h, --help        show this help message and exit
+</code></pre>
+<h4 id="grantstamp-recipe-list"><code>grantstamp recipe list</code><a class="anchor" href="#grantstamp-recipe-list" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp recipe list [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-recipe-show"><code>grantstamp recipe show</code><a class="anchor" href="#grantstamp-recipe-show" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp recipe show [-h] recipe
+
+positional arguments:
+  recipe
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-recipe-test"><code>grantstamp recipe test</code><a class="anchor" href="#grantstamp-recipe-test" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp recipe test [-h] [--show SHOW] recipe file
+
+positional arguments:
+  recipe
+  file
+
+options:
+  -h, --help   show this help message and exit
+  --show SHOW
+</code></pre>
+<h3 id="grantstamp-case"><code>grantstamp case</code><a class="anchor" href="#grantstamp-case" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp case [-h] [--json] case
+
+positional arguments:
+  case
+
+options:
+  -h, --help  show this help message and exit
+  --json
+</code></pre>
+<h3 id="grantstamp-appeal"><code>grantstamp appeal</code><a class="anchor" href="#grantstamp-appeal" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp appeal [-h] --statement STATEMENT [--evidence EVIDENCE] case
+
+positional arguments:
+  case
+
+options:
+  -h, --help            show this help message and exit
+  --statement STATEMENT
+  --evidence EVIDENCE   link to supporting material (repeatable)
+</code></pre>
+<h3 id="grantstamp-arbiter"><code>grantstamp arbiter</code><a class="anchor" href="#grantstamp-arbiter" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp arbiter [-h] {key,notice,decide,appeal,decide-appeal} ...
+
+positional arguments:
+  {key,notice,decide,appeal,decide-appeal}
+    key                 print the public key to list in GRANTSTAMP_ARBITER_KEYS
+    notice              ask a stamp's owner to answer a case by a date
+    decide              decide a case
+    appeal              record an appeal that a claimant sent you
+    decide-appeal       decide an appeal; the result is final
+
+options:
+  -h, --help            show this help message and exit
+</code></pre>
+<h4 id="grantstamp-arbiter-key"><code>grantstamp arbiter key</code><a class="anchor" href="#grantstamp-arbiter-key" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp arbiter key [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-arbiter-notice"><code>grantstamp arbiter notice</code><a class="anchor" href="#grantstamp-arbiter-notice" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp arbiter notice [-h] --sent-to SENT_TO [--days DAYS] case
+
+positional arguments:
+  case
+
+options:
+  -h, --help         show this help message and exit
+  --sent-to SENT_TO  the address you send the notice to
+  --days DAYS
+</code></pre>
+<h4 id="grantstamp-arbiter-decide"><code>grantstamp arbiter decide</code><a class="anchor" href="#grantstamp-arbiter-decide" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp arbiter decide [-h] --reason REASON [--without-notice]
+                                 case {upheld,rejected,withdrawn}
+
+positional arguments:
+  case
+  {upheld,rejected,withdrawn}
+
+options:
+  -h, --help            show this help message and exit
+  --reason REASON
+  --without-notice      uphold without a notice, when the owner agrees
+</code></pre>
+<h4 id="grantstamp-arbiter-appeal"><code>grantstamp arbiter appeal</code><a class="anchor" href="#grantstamp-arbiter-appeal" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp arbiter appeal [-h] --statement STATEMENT [--evidence EVIDENCE] case
+
+positional arguments:
+  case
+
+options:
+  -h, --help            show this help message and exit
+  --statement STATEMENT
+  --evidence EVIDENCE
+</code></pre>
+<h4 id="grantstamp-arbiter-decide-appeal"><code>grantstamp arbiter decide-appeal</code><a class="anchor" href="#grantstamp-arbiter-decide-appeal" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp arbiter decide-appeal [-h] --reason REASON case {upheld,rejected}
+
+positional arguments:
+  case
+  {upheld,rejected}
+
+options:
+  -h, --help         show this help message and exit
+  --reason REASON
+</code></pre>
+<h3 id="grantstamp-respond"><code>grantstamp respond</code><a class="anchor" href="#grantstamp-respond" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp respond [-h] --statement STATEMENT [--evidence EVIDENCE] case
+
+positional arguments:
+  case
+
+options:
+  -h, --help            show this help message and exit
+  --statement STATEMENT
+  --evidence EVIDENCE   link to supporting material (repeatable)
+</code></pre>
+<h3 id="grantstamp-serve"><code>grantstamp serve</code><a class="anchor" href="#grantstamp-serve" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp serve [-h] [--host HOST] [--port PORT] [--db DB] [--public-url PUBLIC_URL]
+                        [--dev]
+
+options:
+  -h, --help            show this help message and exit
+  --host HOST
+  --port PORT
+  --db DB               sqlite:///path.db or postgresql://...
+  --public-url PUBLIC_URL
+  --dev                 allow http and private addresses (local testing only)
+</code></pre>
+<h3 id="grantstamp-mcp"><code>grantstamp mcp</code><a class="anchor" href="#grantstamp-mcp" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp mcp [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-admin"><code>grantstamp admin</code><a class="anchor" href="#grantstamp-admin" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp admin [-h] [--db DB]
+                        {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats} ...
+
+positional arguments:
+  {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats}
+    log-key             print the log's verifier key from the stored registry key (compare
+                        before pinning)
+    build-map           write and log a new generation of the check map now
+    rotate-map-key      change the token key: copies of older maps stop matching
+    verify-identity     record an identity you checked by hand
+    notice              after judging a case has merit: ask the stamp's owner to answer
+    queue               what is waiting for you: new cases, notices due, answers, lapses
+    export-owner        everything held about one owner, for an access request
+    erase-identity      delete an owner's identity records (deletion request)
+    purge-stamp         suspend a stamp and delete its fingerprints
+    owner-status        suspend an owner: no more changes, out of search (stamps still match)
+    approve-recovery    after checking who asks: let a new key take over an owner account
+    agent-limit         give one agent its own rate limit (requests a minute; 0 = its class's)
+    owner-edit          correct an owner's chosen name, website or private contact
+
+options:
+  -h, --help            show this help message and exit
+  --db DB
+</code></pre>
+<h4 id="grantstamp-admin-verify-domain"><code>grantstamp admin verify-domain</code><a class="anchor" href="#grantstamp-admin-verify-domain" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin verify-domain [-h] [--note NOTE] owner domain
+
+positional arguments:
+  owner
+  domain
+
+options:
+  -h, --help   show this help message and exit
+  --note NOTE
+</code></pre>
+<h4 id="grantstamp-admin-log-key"><code>grantstamp admin log-key</code><a class="anchor" href="#grantstamp-admin-log-key" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin log-key [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-build-map"><code>grantstamp admin build-map</code><a class="anchor" href="#grantstamp-admin-build-map" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin build-map [-h] [--out OUT]
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT   folder for the map files (default: GRANTSTAMP_MAP_DIR)
+</code></pre>
+<h4 id="grantstamp-admin-rotate-map-key"><code>grantstamp admin rotate-map-key</code><a class="anchor" href="#grantstamp-admin-rotate-map-key" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin rotate-map-key [-h] [--out OUT]
+
+options:
+  -h, --help  show this help message and exit
+  --out OUT   folder for the map files (default: GRANTSTAMP_MAP_DIR)
+</code></pre>
+<h4 id="grantstamp-admin-trust-agent"><code>grantstamp admin trust-agent</code><a class="anchor" href="#grantstamp-admin-trust-agent" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin trust-agent [-h] [--level {registered,trusted,blocked}] agent
+
+positional arguments:
+  agent
+
+options:
+  -h, --help            show this help message and exit
+  --level {registered,trusted,blocked}
+</code></pre>
+<h4 id="grantstamp-admin-stamp-status"><code>grantstamp admin stamp-status</code><a class="anchor" href="#grantstamp-admin-stamp-status" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin stamp-status [-h] stamp {active,conflict,suspended,withdrawn}
+
+positional arguments:
+  stamp
+  {active,conflict,suspended,withdrawn}
+
+options:
+  -h, --help            show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-verify-identity"><code>grantstamp admin verify-identity</code><a class="anchor" href="#grantstamp-admin-verify-identity" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin verify-identity [-h] --name NAME [--profile PROFILE] [--note NOTE]
+                                        owner
+
+positional arguments:
+  owner
+
+options:
+  -h, --help         show this help message and exit
+  --name NAME        the person or organisation, as it will be published
+  --profile PROFILE  public https profile or website
+  --note NOTE
+</code></pre>
+<h4 id="grantstamp-admin-notice"><code>grantstamp admin notice</code><a class="anchor" href="#grantstamp-admin-notice" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin notice [-h] [--days DAYS] --sent-to SENT_TO dispute
+
+positional arguments:
+  dispute
+
+options:
+  -h, --help         show this help message and exit
+  --days DAYS        days to answer (default: GRANTSTAMP_NOTICE_DAYS where you run this, or
+                     14)
+  --sent-to SENT_TO  the address you send the notice to
+</code></pre>
+<h4 id="grantstamp-admin-queue"><code>grantstamp admin queue</code><a class="anchor" href="#grantstamp-admin-queue" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin queue [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-export-owner"><code>grantstamp admin export-owner</code><a class="anchor" href="#grantstamp-admin-export-owner" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin export-owner [-h] owner
+
+positional arguments:
+  owner
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-erase-identity"><code>grantstamp admin erase-identity</code><a class="anchor" href="#grantstamp-admin-erase-identity" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin erase-identity [-h] [--provider {linkedin,operator,publisher}] owner
+
+positional arguments:
+  owner
+
+options:
+  -h, --help            show this help message and exit
+  --provider {linkedin,operator,publisher}
+</code></pre>
+<h4 id="grantstamp-admin-purge-stamp"><code>grantstamp admin purge-stamp</code><a class="anchor" href="#grantstamp-admin-purge-stamp" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin purge-stamp [-h] [--note NOTE] stamp
+
+positional arguments:
+  stamp
+
+options:
+  -h, --help   show this help message and exit
+  --note NOTE
+</code></pre>
+<h4 id="grantstamp-admin-owner-status"><code>grantstamp admin owner-status</code><a class="anchor" href="#grantstamp-admin-owner-status" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin owner-status [-h] owner {active,suspended}
+
+positional arguments:
+  owner
+  {active,suspended}
+
+options:
+  -h, --help          show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-approve-recovery"><code>grantstamp admin approve-recovery</code><a class="anchor" href="#grantstamp-admin-approve-recovery" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin approve-recovery [-h] --note NOTE [--days DAYS] recovery
+
+positional arguments:
+  recovery
+
+options:
+  -h, --help   show this help message and exit
+  --note NOTE  what you checked
+  --days DAYS  waiting period (default GRANTSTAMP_RECOVERY_DAYS or 7)
+</code></pre>
+<h4 id="grantstamp-admin-agent-limit"><code>grantstamp admin agent-limit</code><a class="anchor" href="#grantstamp-admin-agent-limit" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin agent-limit [-h] agent per_minute
+
+positional arguments:
+  agent
+  per_minute
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-owner-edit"><code>grantstamp admin owner-edit</code><a class="anchor" href="#grantstamp-admin-owner-edit" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin owner-edit [-h] [--name NAME] [--url URL] [--contact CONTACT] owner
+
+positional arguments:
+  owner
+
+options:
+  -h, --help         show this help message and exit
+  --name NAME
+  --url URL
+  --contact CONTACT  the private contact
+</code></pre>
+<h4 id="grantstamp-admin-disputes"><code>grantstamp admin disputes</code><a class="anchor" href="#grantstamp-admin-disputes" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin disputes [-h] [--status STATUS]
+
+options:
+  -h, --help       show this help message and exit
+  --status STATUS
+</code></pre>
+<h4 id="grantstamp-admin-resolve"><code>grantstamp admin resolve</code><a class="anchor" href="#grantstamp-admin-resolve" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin resolve [-h] --note NOTE [--without-notice] [--reopen]
+                                dispute {upheld,rejected,withdrawn}
+
+positional arguments:
+  dispute
+  {upheld,rejected,withdrawn}
+
+options:
+  -h, --help            show this help message and exit
+  --note NOTE
+  --without-notice      uphold without an answered or lapsed notice, for example when the
+                        owner agrees
+  --reopen              change a case that was already decided
+</code></pre>
+<h4 id="grantstamp-admin-stats"><code>grantstamp admin stats</code><a class="anchor" href="#grantstamp-admin-stats" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin stats [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="implementation.html"><span>Previous</span>Implementation and API</a><a class="next" href="protocol.html"><span>Next</span>Protocol specification</a></nav>
+    <p class="docs-foot">Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

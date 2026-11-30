@@ -1,6 +1,6 @@
-# Grantstamp protocol, version 0.1 (draft)
+# Grantstamp protocol, version 0.2 (draft)
 
-Status: working draft, 2026-11-26. This document is licensed under CC BY 4.0. The reference implementation is in this repository (Apache-2.0).
+Status: working draft, 2026-11-30. Version 0.2 adds purpose scopes, signed refusals, anchors, moving a stamp between registries, identity attestations, and arbiters with appeals (Sections 5, 9 and 13 to 17). This document is licensed under CC BY 4.0. The reference implementation is in this repository (Apache-2.0).
 
 The key words MUST, SHOULD and MAY are to be read as described in RFC 2119 and RFC 8174.
 
@@ -17,6 +17,9 @@ Grantstamp lets content owners publish verifiable ownership claims and per-use p
 - **Band**: the strength of evidence. One of `exact`, `high`, `medium`, `low`, `none`.
 - **Use**: one of `analyze`, `decompile`, `modify`, `port`, `extract`, `redistribute`, `train`.
 - **Purpose**: one of `interoperability`, `security-research`, `preservation`, `accessibility`, `education`, `personal-backup`. Each purpose can unlock only the uses listed for it in Section 5.
+- **Anchor**: a cosigned checkpoint of a log, timestamped in Bitcoin with OpenTimestamps.
+- **Peer**: another registry whose keys and log policy a registry's operator has pinned.
+- **Arbiter**: a person who decides cases with a key of their own. The registry holds only the public key.
 
 ## 3. Bundle format
 
@@ -203,7 +206,7 @@ The payload is `{"iss","iat","qd","use","purpose","band","stamp","decision","via
 
 From release 0.3 it also carries `owner`, `level` (the owner's identity level) and `policy` (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.
 
-From registry version 0.6, a registration refused because it conflicts with an earlier stamp carries `refusal` in its 409 response: a compact JWS (`typ: grantstamp-refusal+jws`) signed by the registry key. Its payload is `{"iss","iat","owner","reason","files_digest","earlier"}`. `reason` is `conflict`. `files_digest` is `sha256:` and the SHA-256 of the canonical JSON of `{"files": ...}` as submitted. `earlier` lists each earlier stamp the refusal cites, with `stamp`, `registered` and `why`. The refused owner can show it to another registry or in a case.
+From protocol version 0.2, a registration refused because it conflicts with an earlier stamp carries `refusal` in its 409 response: a compact JWS (`typ: grantstamp-refusal+jws`) signed by the registry key. Its payload is `{"iss","iat","owner","reason","files_digest","earlier"}`. `reason` is `conflict`. `files_digest` is `sha256:` and the SHA-256 of the canonical JSON of `{"files": ...}` as submitted. `earlier` lists each earlier stamp the refusal cites, with `stamp`, `registered` and `why`. A refused import (Section 15) also carries `origin` and `cases`. The refused owner can show it to another registry or in a case.
 
 ## 10. Manifests
 
@@ -282,28 +285,77 @@ Recipes, publisher signatures and the evidence they give are defined in the [att
 
 ## 12. Discovery
 
-`GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose.
+`GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose. From version 0.2 it may also name `anchors` (Section 14), `peers`, `arbiters` (Section 17) and `appeal_days`.
 
 Domain verification uses either:
 
 - a DNS TXT record at `_grantstamp.<domain>` equal to `grantstamp-verify=<owner id>:<key id>`
 - `https://<domain>/.well-known/grantstamp-verify.txt` containing that token.
 
-## 13. Proof of work
+## 13. Order: what "first" means
+
+Within one registry, an entry's place in line is its position in that registry's log. A lower position is first. The time written in an entry plays no part.
+
+Across registries, a registry's own witnesses do not give an independent clock: a witness chooses the time it signs. An entry's time is bounded by Bitcoin, through anchors (Section 14):
+
+- from above, by the first block that commits to an anchored checkpoint containing the entry
+- from below, by the last block that commits to an anchored checkpoint without it.
+
+Entry A is first over entry B in another log when A's upper bound comes before B's lower bound. When the two windows overlap, a case decides. Registries implementing version 0.2 record these bounds and carry them with a stamp that moves, but do not order stamps across registries by them: a conflict across registries goes to a case (Section 15).
+
+## 14. Anchors
+
+A log's operator SHOULD anchor it at least once an hour while it grows. An anchor is a file `<size>.checkpoint` holding the checkpoint at that size with its witness cosignatures, and `<size>.checkpoint.ots`, its OpenTimestamps proof. `index.json` lists the anchors, oldest first, as objects with `size`, `root` (base64), `file`, `saved` (Unix time), `witnessed` (the time by which the witness quorum had cosigned) and `bitcoin` (the block height once the timestamp is complete, else null). A registry names the folder in its descriptor, under `anchors`.
+
+A checkpoint with the size of an earlier anchor but another root is a fork, and MUST NOT be anchored. A checker verifies each anchored checkpoint against the log's pinned policy, and checks that the current log's tree at that size has the same root.
+
+## 15. Moving a stamp
+
+From version 0.2, an owner's `register` and `files` claims also carry `sent`: the SHA-256 of the canonical JSON of the upload exactly as the client sent it. The registry logs it in the entry's payload under `sent`. A stamp whose uploads cannot be shown to match `sent` cannot move with its place in line.
+
+**Export.** A JSON object with `type` `grantstamp-export`, `version` 1, `registry` (`url`, `policy`, `jwks`, `anchors`), `owner` (`id`, `attestation`) and `stamps`. Each stamp holds its `uploads`, in log order: the registration, then each batch of files. Each upload holds `entry` (the log entry's leaf fields), `opening` (its payload), `claim` (the owner's claim JWS), `checkpoint` (the earliest anchored checkpoint that contains the entry, or the newest cosigned one), `inclusion` (`index`, `size`, `proof`), `anchor` (`size`, `bitcoin`, `ots` as base64, or null) and `bundle` (the upload as sent, or null).
+
+**Move ticket.** The origin registry signs `{"iss", "sub", "owner", "to", "stamps", "iat", "exp"}` with its registry key (`typ: grantstamp-move+jws`). `sub` is the key that signed the request, `to` the destination, `stamps` the stamp ids. The origin MUST issue a ticket only for a key that is current, and only for stamps that are active, free of any case, and not themselves moved in. A ticket SHOULD expire within 7 days.
+
+**Import.** `POST /v1/stamps/import`, signed by the owner, with `{"registry", "ticket", "stamp"}`, where `stamp` is one stamp of an export. The destination MUST:
+
+1. accept only a listed peer, and use the keys and policy pinned for it, never ones in the request
+2. check the ticket: signed by the peer, current, naming this registry, the key that signed the request, and the stamp
+3. check each upload: its entry's hash matches its fields, its opening matches its digest, the entry is included in the checkpoint, and the checkpoint carries the peer's log signature and witness quorum
+4. check each claim with the requesting owner's keys: the `register` claim for the first upload and a `files` claim naming the origin stamp for each later one, each naming the files and `sent` of its upload, and the opening naming the claim
+5. refuse an origin stamp that was moved to it before, whatever happened to it since.
+
+Then the destination checks the content as for a registration. Without a conflict, it stores the stamp and logs its registration with an `origin` object: `registry`, `log`, `stamp`, `seq`, `hash`, `size`, `root`, `witnessed` and `bitcoin`. With a conflict, it MUST refuse with a signed refusal (Section 9) that names the origin and the cases, and SHOULD open a case against each conflicting stamp with the verified proof.
+
+## 16. Identity attestations
+
+A registry signs what it checked about who stands behind an owner (`typ: grantstamp-identity+jws`): `{"iss", "sub", "owner", "level", "provider", "verified_at", "iat", "exp"}`, plus `name` only where the name itself was checked and `issuer` for a code-signing certificate. `sub` is the key that requested it. It MUST NOT include a name, subject or profile that an identity provider supplied. It SHOULD expire within 90 days. A registry MUST NOT attest an identity that another registry attested.
+
+Another registry MAY accept it from a listed peer, for a key the owner holds there, until it expires. It MUST show it as attested by that peer, and MUST NOT count it as proof of being a publisher.
+
+## 17. Arbiters and appeals
+
+A registry that lists arbiters publishes their public keys in its descriptor, under `arbiters`, and logs the list (`registry.arbiters`) whenever it changes. An arbiter acts on a case with a statement (`typ: grantstamp-decision+jws`): `{"registry", "case", "stamp", "act", "stage", "iat", ...}`. `act` is `notice` (with `days` and `sent_to`, the SHA-256 of the address), `decide` (with `status` and `reason`), `appeal` (with `statement`, for a claimant's appeal) or `decide-appeal` (with `status` and `reason`). `stage` is the case's status when the arbiter signed.
+
+The registry MUST refuse a statement that names another registry, case or stamp, whose `stage` is not the case's current status, that is more than a day old, or that was used before. It stores each statement with the case and logs its digest. A change to a stamp's status caused by a case cites the case and the statement in the log.
+
+Either party MAY appeal a decision once within the registry's `appeal_days`. The decision stays in effect meanwhile. A stamp suspended by a case that is not final still blocks conflicting registrations. Where more than one arbiter is listed, the arbiter who decided a case MUST NOT decide its appeal. The appeal's decision is final.
+
+## 18. Proof of work
 
 `GET /v1/pow` returns `{"challenge","bits","expires"}`. A client sends `Grantstamp-PoW: <challenge>:<n>` where `SHA-256(challenge ":" n)` has at least `bits` leading zero bits. Each challenge is accepted once.
 
-## 14. Privacy considerations
+## 19. Privacy considerations
 
 Clients MUST NOT send file content, and SHOULD NOT send the names or paths of the files or folder checked (send a placeholder such as `#0` as the path). Clients SHOULD send a licence token only with checks of content the token's stamps cover.
 
 Registries SHOULD store callers only as keyed hashes, SHOULD show owners a caller id that differs per owner and changes daily, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (`GET /v1/range/{5 hex}`).
 
-## 15. Security considerations
+## 20. Security considerations
 
 See `docs/threat-model.md`. Answers are evidence of similarity plus the owner's claim. They are not determinations of ownership or legality.
 
-## 16. Mapping to other vocabularies (informative; token names follow drafts current at the time of writing, so check the latest versions)
+## 21. Mapping to other vocabularies (informative; token names follow drafts current at the time of writing, so check the latest versions)
 
 | Grantstamp use | IETF aipref (draft) | RSL |
 | --- | --- | --- |
@@ -311,6 +363,6 @@ See `docs/threat-model.md`. Answers are evidence of similarity plus the owner's 
 | analyze | (AI input, under discussion) | `ai-input` |
 | redistribute | - | licence `permits`/`prohibits` |
 
-## 17. Versioning
+## 22. Versioning
 
 Changing any constant in Section 4 requires new domain strings (`.../v2`) and a new bundle format version. Registries SHOULD accept the old and new versions side by side during a migration.

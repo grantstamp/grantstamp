@@ -2,11 +2,22 @@
 
 ## 0.6.0 (unreleased)
 
+Owners keep their place in line. Protocol 0.2. The design, and how an independent review changed it, is in docs/design/0.6-place-in-line.md.
+
+- **Move a stamp to another registry.** `grantstamp owner export` writes every stamp with its proofs. `grantstamp owner move --to URL` asks the stamp's registry for a move ticket and moves each stamp to the destination. The ticket is signed by the origin, lasts 7 days, and names the destination and the owner's current key. The destination accepts only registries its operator lists as peers, checks every proof against the keys it pinned, and takes each origin stamp once, ever. Without a conflict the stamp is stored with its origin. With one, the stamp is not moved: a case is opened, so that a person decides with the proof in hand.
+- **An anchor every hour.** While the log grows, the cosign job timestamps the newest cosigned checkpoint in Bitcoin with OpenTimestamps, once an hour. The anchors are published at grantstamp.io/registry/anchors. `grantstamp audit --anchors` checks them against the current log.
+- **Arbiters sign every notice and decision.** An arbiter keeps their own key. The registry holds only public keys, lists them in its descriptor and its log, and refuses a notice or decision that no arbiter signed. Each statement names the registry, the case and its stage, and is used once.
+- **Appeals.** Either side can appeal a decision once, within 30 days. The decision stays in effect until the appeal is decided. A stamp a case suspended keeps blocking conflicting registrations until the case is final.
+- **Identity that travels.** `grantstamp owner attestation` gets what the registry checked about who stands behind you, signed, for 90 days. A peer registry shows it as attested, and never counts it as proof of being a publisher.
 - **A declared purpose unlocks only reading and decompiling, plus changes for accessibility.** Until now, a purpose the owner accepted unlocked any use. Under the `standard` policy, a caller who declared interoperability could port a build, and one who declared security research could patch it. No purpose now unlocks extracting, porting, redistributing or training. The registry lists the scopes in its descriptor under `purpose_uses` and announces the feature `purpose-scopes`. A decision says when a declared purpose does not cover the use, and an owner's alert names the purpose a caller declared.
   - What changes for existing policies: under `open`, a purpose no longer turns `train: ask` into allow. Under `modding-friendly`, extracting stays ask whatever the purpose. Custom policies that relied on a purpose for porting, extracting or changing now need licence tokens.
   - Receipts issued before this change can show `via: purpose` for uses that are now out of scope. A client older than 0.6 that checks through mirrors still applies the old rule on its own machine.
 
-- **A refusal is signed.** When a registration conflicts with an earlier stamp, the registry's answer carries a refusal signed with its key. It names the refused owner, the earlier stamps it cites and why, and a digest of the files sent. The client saves it in `~/.grantstamp/refusals/`.
+- **A refusal is signed.** When a registration conflicts with an earlier stamp, the answer carries a refusal signed with the registry's key. It names the refused owner, the earlier stamps it cites and why, and a digest of the files sent. The client saves it in `~/.grantstamp/refusals/`.
+- **Owners' claims sign each upload.** The register and files claims now include `sent`, the digest of the upload exactly as sent, and the registry logs it. The client keeps every upload in `~/.grantstamp/bundles/`.
+- **What first means** is defined in the protocol (Section 13): order in one log, and Bitcoin anchors across logs. In 0.6 a conflict across registries goes to a case. Ordering by the anchors comes in 0.7.
+- The client keeps one owner account per registry, so one key can hold accounts at several.
+- The registry's stamp pages use plain ASCII.
 
 ## 0.5.0 (2026-11-29)
 

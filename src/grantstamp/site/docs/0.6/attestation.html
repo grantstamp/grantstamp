@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attestation protocol | Grantstamp 0.6 docs</title>
+<meta name="description" content="Attestation protocol: Grantstamp 0.6 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/attestation.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/attestation.html">0.5</a></li><li><a href="../0.4/attestation.html">0.4</a></li><li><a href="../0.3/attestation.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation" aria-current="page">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="attestation" --><!-- /chrome:banner -->
+<h1 id="grantstamp-attestation-protocol">Grantstamp attestation protocol<a class="anchor" href="#grantstamp-attestation-protocol" title="Link to this section">#</a></h1>
+<p>Version 1 (draft for Grantstamp 0.3). Licensed CC BY 4.0.</p>
+<p>This document says what an owner attests when they register a stamp, what evidence each kind of
+attestation gives, and how an agent reproduces it. It complements the protocol specification, which
+defines the wire format.</p>
+<h2 id="1-who-attests-and-who-answers-for-it">1. Who attests, and who answers for it<a class="anchor" href="#1-who-attests-and-who-answers-for-it" title="Link to this section">#</a></h2>
+<p>The owner produces every attestation on their own machine, with their own tools. The registry does not
+receive the content, does not run any model, and does not judge whether a claim is true.</p>
+<p>It checks that
+the attestation is well formed, that it was signed by the owner's key, that the owner is accountable (an
+identity on record and a public contact), and that it does not conflict with an earlier stamp. Then it
+publishes it.</p>
+<p>The owner answers for the claim. A person who relies on a stamp answers for how they use it.</p>
+<h2 id="2-what-is-attested-three-kinds-of-evidence">2. What is attested: three kinds of evidence<a class="anchor" href="#2-what-is-attested-three-kinds-of-evidence" title="Link to this section">#</a></h2>
+<p>A stamp can carry any mix of the three. The registry reports which kind produced a match.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Kind</th>
+<th>What the owner attests</th>
+<th>Exact or generic</th>
+<th>Survives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Exact</strong></td>
+<td>"This exact file is mine": the SHA-256 of each file</td>
+<td>exact for this content</td>
+<td>nothing. Any change breaks it.</td>
+</tr>
+<tr>
+<td><strong>Generic</strong></td>
+<td>"Content resembling this is mine": features from the built-in layers (chunks, strings, symbols, code k-grams, image hash)</td>
+<td>generic for all content</td>
+<td>patching, recompiling, re-encoding, embedding</td>
+</tr>
+<tr>
+<td><strong>Procedural</strong></td>
+<td>"What my procedure extracts from this content is mine": features from a recipe the owner chose or wrote</td>
+<td>exact for the parts the owner names, generic for the rest</td>
+<td>whatever the owner's procedure ignores</td>
+</tr>
+</tbody>
+</table>
+<p>Exact evidence cannot be wrong and cannot be stretched. Generic evidence is the protocol's own method and
+the fallback for owners who define nothing. Procedural evidence lets an owner say what identifies their
+content in their own terms: the spoken lines of a script, the rows of a dataset, the sentences of a book.</p>
+<h2 id="3-procedural-evidence-recipes">3. Procedural evidence: recipes<a class="anchor" href="#3-procedural-evidence-recipes" title="Link to this section">#</a></h2>
+<p>A recipe is the owner's written procedure for turning a file into a set of items. Each item is hashed to
+one 64-bit feature.</p>
+<ul>
+<li>
+<p><strong>A recipe is data, not code.</strong> It is a JSON list of at most 12 steps from a fixed set: <code>decode</code>,
+  <code>nfkc</code>, <code>lower</code>, <code>strip</code>, <code>collapse</code>, <code>trim</code>, <code>split</code>, <code>json</code>, <code>drop</code>, <code>shingle</code>. There are no regular
+  expressions, loops or outside inputs. Anyone can run a stranger's recipe safely, in time proportional
+  to the file's size.</p>
+</li>
+<li>
+<p><strong>A recipe is public and documented.</strong> Its <code>about</code> field says, in the owner's words, what it captures.
+  The stamp page shows it. The recipe is published in the registry and recorded in the public log.</p>
+</li>
+<li>
+<p><strong>A recipe is identified by its digest</strong>, the SHA-256 of its normal form. Features are hashed under that
+  digest, so features of different recipes never collide and identical procedures are shared.</p>
+</li>
+<li>
+<p><strong>A recipe cannot be written to match everything.</strong> Items shorter than 12 bytes are never hashed. A
+  match needs at least 8 items in common, and 12 with 60% overlap to count as strong. Items that three or
+  more owners have in common are ignored. A stamp carries at most 4 recipes and an owner publishes at
+  most 12.</p>
+</li>
+</ul>
+<p>Four standard recipes ship with the protocol: <code>lines</code>, <code>sentences</code>, <code>word-shingles</code> and <code>json-pairs</code>.
+An owner uses them as they are, or copies one and changes it.</p>
+<h3 id="how-an-owner-writes-one">How an owner writes one<a class="anchor" href="#how-an-owner-writes-one" title="Link to this section">#</a></h3>
+<pre><code>grantstamp recipe list                      # the standard procedures
+grantstamp recipe show lines &gt; mine.json    # start from one
+grantstamp recipe test mine.json FILE       # see exactly which items it would fingerprint
+grantstamp register FOLDER --title &quot;...&quot; --recipe mine.json
+</code></pre>
+<p>An owner may use any tool to draft a recipe, including a language model of their own choosing. The model
+never sees the registry and the registry never sees the model: the model only helps write a JSON file,
+<code>grantstamp recipe test</code> shows what that file extracts, and the owner decides whether that is what
+identifies their work.</p>
+<p>A useful request to a model is: "Here is a sample of my content and the list of
+allowed steps. Write a recipe whose items are the parts that would still be present if someone
+reformatted, excerpted or converted this content, and explain each step."</p>
+<h3 id="how-an-agent-reproduces-it">How an agent reproduces it<a class="anchor" href="#how-an-agent-reproduces-it" title="Link to this section">#</a></h3>
+<p>Before checking a file, an agent fetches <code>GET /v1/recipes</code> (the recipes used by live stamps, most used
+first, cached for an hour), validates each one itself, runs those whose <code>applies</code> rule covers the file,
+and sends the resulting features with the rest of the fingerprint.</p>
+<p>The reference client, the MCP server
+and the hook do this automatically. An agent that skips this step still gets exact and generic matches.</p>
+<h2 id="4-publisher-signatures">4. Publisher signatures<a class="anchor" href="#4-publisher-signatures" title="Link to this section">#</a></h2>
+<p>A signed Windows executable carries the code-signing certificate of its publisher, issued by a
+certificate authority that vetted the organisation. The protocol draws two separate facts from such
+certificates and keeps them apart.</p>
+<p><strong>Who published a file.</strong> When an owner registers, the client attaches the signature of each signed
+executable. The registry verifies it itself (the signature, the certificate chain up to a root that
+Microsoft trusts, and that the certificate is for code signing) and records the publisher's name with
+the file. A client cannot invent a publisher.</p>
+<p>The stamp page shows "Files signed by", and warns when
+that publisher is not a name the stamp's owner is accountable under. Anyone who holds a file holds its
+signature, so this fact says nothing about the person who registered it.</p>
+<p>At check time the agent's client reads the signature of the file in front of it. If the file is signed
+by a publisher who is not the owner of the matching stamp, the answer says so.</p>
+<p><strong>Who holds the signing key.</strong> An owner can prove they are the publisher:</p>
+<pre><code>grantstamp owner publisher                       # writes a challenge, valid for 24 hours
+# sign the challenge with the code-signing certificate, text included
+grantstamp owner publisher --signed grantstamp-challenge.txt.p7
+</code></pre>
+<p>The registry accepts the signature only if the certificate is valid today, chains to a trusted root, is
+a code-signing certificate, and the signed text is the challenge issued to that owner.</p>
+<p>It then records
+the identity level <code>publisher</code>: the organisation named in the certificate and the authority that issued
+it. This is the strongest identity level, and the only one that identifies an organisation.</p>
+<p><strong>Revocation.</strong> The registry reads the issuing authority's certificate revocation list, and accepts it
+only if the authority signed it and it is still current. A revoked certificate cannot be used to become
+a publisher.</p>
+<p>A file signed with a certificate that was later revoked still names its publisher, and the
+stamp page says the certificate has since been revoked. If the list cannot be fetched, the result is
+recorded as not checked. It is never assumed good.</p>
+<p>Not checked in this version: signed timestamps. A file's certificate chain is judged at a time when its
+certificate was valid, so files signed years ago still read. Only Windows PE signatures are read. The
+design leaves room for other signature formats (macOS, Android, package signing): each would add a
+reader that produces the same two facts.</p>
+<h2 id="5-what-the-registry-reports">5. What the registry reports<a class="anchor" href="#5-what-the-registry-reports" title="Link to this section">#</a></h2>
+<p>For every match the registry returns the band (exact, high, medium, low), the kind of evidence behind it
+and, for procedural evidence, the digest of the recipe that matched. An agent can fetch that recipe at
+<code>GET /v1/recipes/{digest}</code> and tell the user what the owner says it captures.</p>
+<h2 id="6-limits-of-this-version">6. Limits of this version<a class="anchor" href="#6-limits-of-this-version" title="Link to this section">#</a></h2>
+<ul>
+<li>Recipes work on text and structured text. Images, audio and video have only exact and generic evidence.</li>
+<li>The browser checker does not run recipes yet.</li>
+<li>A recipe says what the owner considers identifying. It is the owner's assertion, not proof of authorship.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="agents.html"><span>Previous</span>Connect an AI tool</a><a class="next" href="verification.html"><span>Next</span>Verify a stamp yourself</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/spec/attestation.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

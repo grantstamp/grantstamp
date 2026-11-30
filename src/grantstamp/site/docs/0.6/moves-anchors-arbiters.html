@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moves, anchors and arbiters | Grantstamp 0.6 docs</title>
+<meta name="description" content="Moves, anchors and arbiters: Grantstamp 0.6 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/moves-anchors-arbiters.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/index.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters" aria-current="page">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="moves-anchors-arbiters" --><!-- /chrome:banner -->
+<h1 id="06-owners-keep-their-place-in-line">0.6: owners keep their place in line<a class="anchor" href="#06-owners-keep-their-place-in-line" title="Link to this section">#</a></h1>
+<p>Status: design for version 0.6, revised after an independent security review. Parts marked "0.7" are described so that the formats do not change later.</p>
+<p>An owner should not depend on one registry to prove that they were first. In 0.6 the proof travels with the owner. A stamp can leave a registry with everything needed to show when it was logged. Another registry checks that proof by rule. Where the proof meets a conflict, a person decides with the proof in hand.</p>
+<h2 id="1-what-first-means">1. What "first" means<a class="anchor" href="#1-what-first-means" title="Link to this section">#</a></h2>
+<p>Clocks can be wrong, and a registry could lie about its own clock. So "first" is defined by order in a log, and by clocks that the registry does not control.</p>
+<p><strong>Within one registry.</strong> An entry's place in line is its position in that registry's log. A lower position is first. The time written in the entry plays no part.</p>
+<p><strong>Across registries.</strong> A registry's own witnesses do not give an independent clock. A witness chooses the time it signs, and a registry may run its own witnesses, as Grantstamp does today. So across registries, an entry's time is bounded only by parties the other registry trusts:</p>
+<ul>
+<li>from above, by the first Bitcoin block that commits to an anchored checkpoint containing the entry</li>
+<li>from below, by the last Bitcoin block that commits to an anchored checkpoint without it.</li>
+</ul>
+<p>Entry A is first over entry B when A's upper bound comes before B's lower bound. When the windows overlap, a case decides.</p>
+<p>In 0.6 these bounds are recorded and carried with every stamp that moves, but registries do not yet order stamps by them. A conflict across registries goes to a case. Ordering by Bitcoin, checked by the registry itself, comes in 0.7.</p>
+<p><strong>When a stamp moves.</strong> Its record keeps where and when it was first logged. In 0.6 a stamp moves once: a stamp that was moved cannot move again with its first place in line.</p>
+<h2 id="2-an-anchor-every-hour">2. An anchor every hour<a class="anchor" href="#2-an-anchor-every-hour" title="Link to this section">#</a></h2>
+<p>The project's cosign job runs every 5 minutes. Once an hour, if the log has grown since the last anchor, it saves the newest cosigned checkpoint as <code>&lt;size&gt;.checkpoint</code>, timestamps it with OpenTimestamps, and lists it in <code>index.json</code>. It also upgrades the timestamps still pending. The files live on the <code>anchors</code> branch and are copied to <code>https://grantstamp.io/registry/anchors/</code>.</p>
+<ul>
+<li>A checkpoint is kept even when the timestamp calendars cannot be reached. The next pass stamps it.</li>
+<li>A checkpoint with the same size as an anchor but a different root is a fork. The job refuses it and fails loudly.</li>
+<li>An anchor bounds an entry to about an hour, plus the time Bitcoin takes to confirm.</li>
+</ul>
+<p><code>grantstamp audit --anchors</code> checks every anchor against the current log and reports which ones Bitcoin has confirmed. <code>ots verify</code> checks a block.</p>
+<h2 id="3-export">3. Export<a class="anchor" href="#3-export" title="Link to this section">#</a></h2>
+<p><code>grantstamp owner export</code> writes one JSON file:</p>
+<ul>
+<li>the registry, its log policy and its keys</li>
+<li>the owner's identity attestation (section 5)</li>
+<li>for each stamp: its proof, and for each upload (the registration and each later batch of files) the log entry, its opening, the owner's signed claim, the earliest anchored checkpoint containing it with its inclusion proof and OpenTimestamps proof, and the upload exactly as it was sent, when the client kept it.</li>
+</ul>
+<p>From 0.6 the owner's register and files claims also sign <code>sent</code>, the digest of each upload as sent. The client keeps every upload in <code>~/.grantstamp/bundles/</code>. A stamp registered before 0.6, or with no owner claim, cannot move with its place in line.</p>
+<h2 id="4-moving-a-stamp">4. Moving a stamp<a class="anchor" href="#4-moving-a-stamp" title="Link to this section">#</a></h2>
+<p>Two registries are involved: the origin and the destination. The destination lists the origin as a peer, with its address, log policy and signing keys pinned by its operator.</p>
+<p><strong>A move ticket from the origin.</strong> <code>grantstamp owner move --to URL</code> asks the origin for a ticket (<code>typ: grantstamp-move+jws</code>), signed with the origin's registry key. It names the owner's key, the destination, and the stamps. The origin issues it only when the key is current, and each stamp is active, not under a case and not itself moved in. A ticket is valid for 7 days. This stops a stolen key from carrying stamps away once the owner has recovered their account, and it stops an owner from leaving with a stamp the origin has since suspended.</p>
+<p><strong>The import.</strong> <code>POST /v1/stamps/import</code>, signed with the same key, carries the ticket and one stamp from the export. The destination checks:</p>
+<ol>
+<li>the ticket: signed by a listed peer, current, naming this registry, this key and this stamp</li>
+<li>each upload: its entry, rebuilt from its opening, is in the anchored checkpoint, which carries the peer's log signature and its witness quorum</li>
+<li>the claims: signed by the owner's key, naming the files and the digest of the upload as sent, which must match the upload in the request</li>
+<li>that this origin stamp was never imported here before.</li>
+</ol>
+<p>Then the content is checked against the destination's stamps, as in a registration.</p>
+<ul>
+<li>With no conflict, the stamp is stored with its origin: the registry, the entry's position and hash, and its anchor. Its log entry names the origin.</li>
+<li>With a conflict, the import is refused with a signed refusal, and a case is opened against the conflicting stamp with the verified proof attached. An arbiter decides.</li>
+</ul>
+<h2 id="5-identity-that-travels">5. Identity that travels<a class="anchor" href="#5-identity-that-travels" title="Link to this section">#</a></h2>
+<p>A registry signs what it checked about an owner (<code>typ: grantstamp-identity+jws</code>): the owner's key, the identity level, the name only where the name itself was checked, and an expiry 90 days later. It never includes a LinkedIn name, subject or profile. It does not attest identities that came from another registry.</p>
+<p>Another registry accepts it when a listed peer signed it, for a key the owner holds there, before it expires. It is shown as "attested by" that peer, it stops counting when it expires, and it never counts as proof of being a publisher.</p>
+<h2 id="6-case-decisions-signed-by-an-arbiter-and-appeals">6. Case decisions signed by an arbiter, and appeals<a class="anchor" href="#6-case-decisions-signed-by-an-arbiter-and-appeals" title="Link to this section">#</a></h2>
+<p>Arbiters keep their keys on their own machines. The registry holds their public keys, lists them in its descriptor, and logs the list whenever it changes.</p>
+<ul>
+<li>Every notice and decision is a statement signed by an arbiter (<code>typ: grantstamp-decision+jws</code>). It names the registry, the case, the stamp, and the stage of the case it answers. It is refused if the case has moved on, if it is more than a day old, or if it was used before.</li>
+<li>The registry stores each statement with the case and logs its digest. A stamp suspended or restored because of a case cites the statement in the log.</li>
+<li>When arbiters are listed, the operator's direct commands refuse to notice or decide a case. The operator keeps other powers, listed in GOVERNANCE.md. Each use is logged, so a suspension without a case is visible.</li>
+<li>Either side can appeal once within 30 days. The decision stays in effect meanwhile. While a case is not final, a stamp it suspended still blocks conflicting registrations, so that a won appeal does not meet a newcomer. Where more than one arbiter is listed, another arbiter decides the appeal. Its decision is final.</li>
+</ul>
+<p>Today there is one arbiter, the maintainer. The case record says so.</p>
+<h2 id="7-outside-06">7. Outside 0.6<a class="anchor" href="#7-outside-06" title="Link to this section">#</a></h2>
+<ul>
+<li>Ordering across registries by Bitcoin anchors, checked by the registry itself (0.7).</li>
+<li>Registries that read each other's logs and refuse conflicts with all of them (0.7).</li>
+<li>Moving a stamp more than once with its first place in line.</li>
+<li>Keeping the first cosignature of every checkpoint, for finer witness times.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="mirrors-and-witnesses.html"><span>Previous</span>Mirrors and witnesses</a><a class="next" href="threat-model.html"><span>Next</span>Threat model</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.6-place-in-line.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

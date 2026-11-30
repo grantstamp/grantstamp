@@ -27,12 +27,12 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/owners.html" aria-current="page">0.5 (latest)</a></li><li><a href="../0.4/owners.html">0.4</a></li><li><a href="../0.3/owners.html">0.3</a></li><li><a href="../0.2/owners.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/owners.html">0.6 (latest)</a></li><li><a href="../0.5/owners.html" aria-current="page">0.5</a></li><li><a href="../0.4/owners.html">0.4</a></li><li><a href="../0.3/owners.html">0.3</a></li><li><a href="../0.2/owners.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
     <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners" aria-current="page">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="owners" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="owners" --><div class="old-version"><p>This is the documentation for version 0.5. <a href="../0.6/owners.html">Read this page for version 0.6</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="register-your-first-stamp">Register your first stamp<a class="anchor" href="#register-your-first-stamp" title="Link to this section">#</a></h1>
 <p>This takes about ten minutes. Everything runs on your machine except the last step of each command, which sends hashes to the registry.</p>
 <h2 id="1-install-the-client">1. Install the client<a class="anchor" href="#1-install-the-client" title="Link to this section">#</a></h2>
@@ -86,7 +86,6 @@ grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfal
 <p>Change it later with <code>grantstamp list &lt;stamp&gt;</code> and <code>grantstamp unlist &lt;stamp&gt;</code>.</p>
 <h3 id="first-come-first-served">First come, first served<a class="anchor" href="#first-come-first-served" title="Link to this section">#</a></h3>
 <p>The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched.</p>
-<p>The refusal is signed by the registry. It names you, the earlier stamps it cites and why, and a digest of the files you sent. The client saves it in <code>~/.grantstamp/refusals/</code>. You can show it in a case, or to another registry.</p>
 <p>If those files are someone else's, such as a library or runtime you ship, leave them out with <code>--exclude</code> and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.</p>
 <p>Several owners can stamp the same content when all of them say so and all use the same policy:</p>
 <pre><code class="language-bash">grantstamp register ./build --title &quot;Joint Game&quot; --shared
@@ -171,42 +170,7 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 </tr>
 </tbody>
 </table>
-<p>An accepted purpose lets a caller through when the caller declares it, but only for reading and decompiling, and for changes that serve accessibility. No purpose unlocks extracting, porting, redistributing or training. Those need a licence token from you. The registry does not check a declaration. It records it in the receipt, so accept a purpose only if you are content to take the caller's word.</p>
-<table tabindex="0">
-<thead>
-<tr>
-<th>Purpose</th>
-<th>Can unlock</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>interoperability</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>security-research</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>preservation</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>accessibility</code></td>
-<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
-</tr>
-<tr>
-<td><code>education</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>personal-backup</code></td>
-<td><code>analyze</code></td>
-</tr>
-</tbody>
-</table>
-<p>The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.</p>
+<p>An accepted purpose lets a caller through, for any use that would otherwise be denied, when the caller declares that purpose. The registry does not check the declaration. It records it in the receipt, so accept a purpose only if you are content to take the caller's word. The six purposes are interoperability, security research, preservation, accessibility, education and personal backup.</p>
 <p>Change it at any time:</p>
 <pre><code class="language-bash">grantstamp policy stamp_... --preset modding-friendly --request-url https://starfall.example/mods
 </code></pre>
@@ -219,7 +183,6 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 <pre><code class="language-bash">grantstamp owner webhook https://hooks.slack.com/services/... --format slack
 grantstamp alerts
 </code></pre>
-<p>The registry keeps your alerts. <code>grantstamp alerts</code> lists them at any time. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.</p>
 <p>You are alerted when:</p>
 <ul>
 <li>a check matches your stamp at high or exact</li>

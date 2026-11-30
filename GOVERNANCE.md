@@ -24,7 +24,9 @@ The registry steps into the record in two kinds of case.
 
 The registry's operator also keeps these manual powers: verifying a domain or an identity by hand, approving a key recovery, setting an AI tool's limit or trust, suspending or editing an owner, and withdrawing or purging a stamp. Each use is recorded in the public log.
 
-Today the maintainer settles cases and holds these powers. That is temporary. The goal is a panel of people who do not write the code.
+Cases are decided by arbiters. An arbiter signs each notice and decision with a key of their own. The registry holds only their public keys and refuses a notice or decision no arbiter signed. Either side can appeal once.
+
+Today the maintainer is the only arbiter and holds the operator's powers too. That is temporary. The goal is a panel of people who do not write the code.
 
 ## How changes are made
 

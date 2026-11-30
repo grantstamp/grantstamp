@@ -154,7 +154,7 @@ Change it at any time:
 grantstamp policy stamp_... --preset modding-friendly --request-url https://starfall.example/mods
 ```
 
-Use `--policy policy.json` for a custom policy. The fields are in the [protocol](../spec/grantstamp-protocol-v0.1.md).
+Use `--policy policy.json` for a custom policy. The fields are in the [protocol](../spec/grantstamp-protocol-v0.2.md).
 
 ## 7. Let your partners through
 
@@ -191,7 +191,15 @@ grantstamp case <case>                                   # the claim and the pro
 grantstamp respond <case> --statement "..." --evidence https://...
 ```
 
-While the notice is open your stamp shows "Under review" and agents ask their users instead of refusing. If the date passes without an answer, the stamp is suspended. See the [case policy](DISPUTES.md).
+While the notice is open your stamp shows "Under review" and agents ask their users instead of refusing. If the date passes without an answer, the stamp is suspended.
+
+Each notice and decision is signed by an arbiter, and the case shows the signed statement. If you disagree with a decision, you can appeal once, within 30 days:
+
+```bash
+grantstamp appeal <case> --statement "..." --evidence https://...
+```
+
+The decision stays in effect until the appeal is decided. See the [case policy](DISPUTES.md).
 
 ## 9. Share and embed
 
@@ -199,6 +207,25 @@ While the notice is open your stamp shows "Under review" and agents ask their us
 - **Badge.** `https://registry.grantstamp.io/s/<id>/badge.svg` is a small image for a README.
 - **Notice in the build.** `grantstamp marker stamp_... --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
 - **Signed manifest.** `--manifest` writes `grantstamp.json` into the build folder for you to ship with it.
+
+## Take your stamps elsewhere
+
+Your stamps are not locked in. Another registry can take them, with proof of when they were first logged here.
+
+```bash
+grantstamp owner export --out my-stamps.json                    # every stamp and its proofs, in one file
+grantstamp owner attestation                                    # what this registry checked about you, signed
+grantstamp --registry https://other.example owner create ...    # an account there, with the same key
+grantstamp --registry https://other.example owner attestation --present ~/.grantstamp/attestations/<file>.jws
+grantstamp owner move --to https://other.example                # move your active stamps there
+```
+
+- **What travels.** For each upload, the log entry, its place in the log's anchored checkpoints, your signed claim and the upload exactly as you sent it. The client keeps your uploads in `~/.grantstamp/bundles/`. A stamp registered before 0.6, or from another computer, can be exported but cannot move with its place in line.
+- **What the other registry needs.** It must list this registry as a peer, with its keys pinned by its operator. You need an account there with the same key.
+- **A move ticket.** `owner move` asks this registry for a ticket that names your current key, the other registry and the stamps. It is valid for 7 days. This registry issues it only for stamps that are active and free of any case. So someone who stole an old key cannot move your stamps after you recover your account.
+- **Once.** A stamp moves to a given registry once. A stamp that was moved in cannot move again with its first place in line.
+- **A conflict goes to a person.** If the other registry already holds a conflicting stamp, your stamp is not moved. You get a signed refusal, and a case is opened there with your proof. An arbiter decides which stamp stands.
+- **Your identity.** The attestation lasts 90 days. The other registry shows it as attested by this one. It does not count there as proof that you are a software publisher: prove that there again.
 
 ## Fair-use limits
 

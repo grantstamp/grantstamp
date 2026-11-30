@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implementation and API | Grantstamp 0.6 docs</title>
+<meta name="description" content="Implementation and API: Grantstamp 0.6 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/implementation.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/implementation.html">0.5</a></li><li><a href="../0.4/implementation.html">0.4</a></li><li><a href="../0.3/implementation.html">0.3</a></li><li><a href="../0.2/implementation.html">0.2</a></li><li><a href="../0.1/implementation.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation" aria-current="page">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="implementation" --><!-- /chrome:banner -->
+<h1 id="implementation">Implementation<a class="anchor" href="#implementation" title="Link to this section">#</a></h1>
+<h2 id="repository-map">Repository map<a class="anchor" href="#repository-map" title="Link to this section">#</a></h2>
+<pre><code>src/grantstamp/     client package `grantstamp` (Apache-2.0)
+  fingerprint/      bundle.py (files, folders, zip/tar), cdc.py, strings.py, winnow.py, image.py,
+                    sampling.py, background.py (+ background_*_v1.u64), filetypes.py
+  site/             the website: home, check, stamps (search), security, status, docs/&lt;version&gt;/,
+                    assets/ (CSS, fonts, JS); built by scripts/build_site.py
+  cli.py  client.py  mcp_server.py  hook.py  crypto.py  httpsig.py  policy.py  tokens.py  claims.py
+  manifest.py  markers.py  pow.py  util.py  brand.py
+server/src/grantstamp_server/
+                    registry package `grantstamp-server` (AGPL-3.0-only): app.py (FastAPI),
+                    matching.py, store.py, db.py, net.py, ratelimit.py, pages.py, admin.py,
+                    config.py, cli.py
+tests/              75 tests: crypto, signatures, fingerprints, policies, tokens, server flow, claims and audit,
+                    search, fair use, caller identity, the website,
+                    JS/Python parity, hook, MCP, Postgres
+bench/              run_bench.py + RESULTS.md (detection); load_bench.py + LOAD.md (speed and size)
+examples/           demo.py (end-to-end story), toygame/ (sample C &quot;game&quot;)
+integrations/       Claude Code, Claude Desktop, Cursor, VS Code configs; agent instructions
+scripts/            build_site.py (docs and shared page chrome), build_background.py, rebrand.py, announce.py
+spec/               grantstamp-protocol-v0.2.md
+</code></pre>
+<h2 id="fingerprinting-algorithms">Fingerprinting algorithms<a class="anchor" href="#fingerprinting-algorithms" title="Link to this section">#</a></h2>
+<p>All feature hashes are <code>first 8 bytes of SHA-256(domain || 0x00 || data)</code>, read as a big-endian unsigned 64-bit integer. The domains are protocol constants: <code>dm/chunk/v1</code>, <code>dm/str/v1</code> and <code>dm/win/v1</code>.</p>
+<p><strong>Content-defined chunking</strong> (<code>cdc.py</code>):</p>
+<ul>
+<li>Polynomial rolling hash over a 32-byte window: <code>h_i = sum_{j&lt;32} T[b_{i-j}] * P^j mod 2^32</code>. Here <code>T[i]</code> is the first 4 bytes of <code>SHA-256("dm/buz/v1" || i)</code> and <code>P = 0x9E3779B1</code>.</li>
+<li>A boundary falls where the top 12 bits of <code>h</code> are zero. Chunks are 2 KiB to 64 KiB, about 6 KiB on average.</li>
+<li>It is computed with numpy prefix sums: <code>h_i = (S_i - S_{i-32}) * P^i</code>, where <code>S</code> is the cumulative sum of <code>T[b_k] * P^{-k}</code>. Throughput is about 70 MB/s per core.</li>
+<li>It is tested against a brute-force reference.</li>
+</ul>
+<p><strong>Strings</strong> (<code>strings.py</code>):</p>
+<ol>
+<li>Take ASCII runs of <code>0x20-0x7E</code> of at least 6 bytes. Non-text files also contribute UTF-16LE runs.</li>
+<li>Inside runs that contain a quote, take every <code>"..."</code> literal, split it on backslash escapes, and keep the pieces.</li>
+<li>Code files (by extension) contribute literal pieces only.</li>
+<li>Normalise each feature: collapse whitespace, then keep it if its length is at least 6, it has at least 4 ASCII letters, and at least 60% of it is letters, digits or spaces. Truncate to 256 characters.</li>
+<li>Split identifier-like features (<code>^[A-Za-z_][A-Za-z0-9_.:$@]*$</code>) into the <code>symbols</code> layer.</li>
+</ol>
+<p>The browser checker (<code>site/assets/grantstamp-check.js</code>) implements exactly the same rules, and <code>tests/test_js_parity.py</code> proves it bit for bit.</p>
+<p><strong>Winnowing</strong> (<code>winnow.py</code>): tokenise and drop comments. Replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.</p>
+<p><strong>dHash</strong> (<code>image.py</code>, needs Pillow): convert to greyscale, resize to 9x8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.</p>
+<p><strong>Markers</strong> (<code>markers.py</code>): <code>GRANTSTAMP:1:stamp_&lt;16 chars&gt;</code> in ASCII or UTF-16LE. <code>grantstamp marker &lt;stamp&gt; --lang c|cpp|csharp|rust|...</code> prints a snippet that keeps the notice in release builds (<code>__attribute__((used))</code>, <code>/include:</code> for MSVC, <code>AssemblyMetadata</code> for .NET, <code>#[used]</code> for Rust).</p>
+<p><strong>Sampling</strong> (<code>sampling.py</code>): when a layer has more features than a cap (262,144 when registering, 65,536 when checking), keep only hashes whose top <code>s</code> bits are zero, increasing <code>s</code> until the count fits. Two sampled sets stay comparable: filter both to the larger <code>s</code>.</p>
+<p><strong>Background</strong> (<code>background.py</code>): curated Windows/MSVC/runtime strings, plus every string and chunk seen in at least 5 (strings) or 3 (chunks) of 2,106 Linux system executables. This gives 66,758 string hashes and 375 chunk hashes, removed on both sides. Rebuild or extend it with <code>scripts/build_background.py</code>.</p>
+<p><strong>Excludes</strong>: <code>grantstamp register</code> skips common third-party runtimes (vcruntime, msvcp, steam_api, SDL2, libcef, UnityPlayer, ...) unless <code>--no-default-excludes</code> is passed.</p>
+<h2 id="matching-and-bands-grantstamp_servermatchingpy">Matching and bands (<code>grantstamp_server/matching.py</code>)<a class="anchor" href="#matching-and-bands-grantstamp_servermatchingpy" title="Link to this section">#</a></h2>
+<p>For each (query file, registered file) pair, a layer's containment is <code>max(hits / |query features|, hits / |registered features|)</code>, both measured at the larger sampling rate. Hashes held by three or more owners are ignored.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Layer</th>
+<th>high (hits, containment)</th>
+<th>medium</th>
+<th>low</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>chunks</td>
+<td>4, 0.5</td>
+<td>4, 0.2</td>
+<td>8, 0.05</td>
+</tr>
+<tr>
+<td>strings</td>
+<td>20, 0.6</td>
+<td>6, 0.3</td>
+<td>10, 0.1</td>
+</tr>
+<tr>
+<td>winnow</td>
+<td>10, 0.5</td>
+<td>6, 0.25</td>
+<td>6, 0.1</td>
+</tr>
+<tr>
+<td>symbols</td>
+<td>60, 0.7</td>
+<td>25, 0.45</td>
+<td>20, 0.15</td>
+</tr>
+<tr>
+<td>dhash</td>
+<td>Hamming distance &lt;= 4</td>
+<td>&lt;= 10</td>
+<td>none</td>
+</tr>
+<tr>
+<td>exact</td>
+<td>same SHA-256 gives <strong>exact</strong>. A SHA-256 registered by two or more owners counts only as low.</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Per stamp:</p>
+<ul>
+<li>the band is the best pair</li>
+<li>three or more query files at medium upgrade the stamp to <strong>high</strong></li>
+<li>a marker or signed manifest naming the stamp makes it <strong>medium</strong>, or <strong>high</strong> if any other evidence agrees.</li>
+</ul>
+<p>Results are ordered by band, then owners with a verified domain, then score, then earliest registration. The verdict is the strictest decision among matches of medium band or above.</p>
+<p>Policy is applied at medium and above. <strong>Medium turns deny into ask</strong>, so only high and exact can produce a hard deny. Anonymous callers do not see low matches or any scores. Registered agents see low matches and match counts. Trusted agents and the owner see full evidence and scores.</p>
+<h2 id="security-primitives">Security primitives<a class="anchor" href="#security-primitives" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Keys</strong>: Ed25519 via <code>cryptography</code>. The key id is the RFC 7638 JWK thumbprint (test vector from RFC 8037 included).</li>
+<li><strong>Requests</strong>: RFC 9421 HTTP Message Signatures covering <code>@method @authority @path [@query] [content-digest]</code>, with <code>created</code>, <code>expires</code>, <code>keyid</code>, <code>alg="ed25519"</code>, <code>nonce</code> and <code>tag="grantstamp"</code>. The body is bound by RFC 9530 <code>Content-Digest</code>. The registry enforces a 5-minute skew window and a nonce replay cache. <code>Signature-Agent</code> triggers Web Bot Auth key-directory discovery.</li>
+<li><strong>Tokens, manifests, receipts, log heads</strong>: compact JWS (EdDSA) over canonical JSON (sorted keys, no floats, JCS-equivalent for these types).</li>
+<li><strong>Transparency log</strong>: <code>hash = SHA-256(canonical({seq, ts, kind, subject, digest, prev}))</code>, chained from 64 zeros, with a signed head at <code>/v1/log/head</code>. <code>grantstamp log verify</code> checks the whole chain, and <code>grantstamp audit</code> also compares it with the public witness.</li>
+<li><strong>Owner claims</strong> (<code>claims.py</code>): the client signs a compact JWS (<code>typ: grantstamp-claim+jws</code>) for every registration, upload, policy change, listing change and withdrawal. The registry checks it against the request, stores it and serves it at <code>/v1/stamps/{id}/proof</code>. The registry cannot produce a valid claim, so it cannot create or alter a stamp on its own. See <a href="verification.html">Verify a stamp yourself</a>.</li>
+<li><strong>Registration receipts</strong>: the response to <code>POST /v1/stamps</code> includes a JWS (<code>typ: grantstamp-registration+jws</code>) signed by the registry, naming the stamp, the bundle digest, the claim's hash and the log entry.</li>
+<li><strong>Caller address</strong>: rate limits for anonymous callers use the address from the header named by <code>GRANTSTAMP_IP_HEADER</code>, or else the <code>GRANTSTAMP_PROXY_HOPS</code>-th entry from the right of <code>X-Forwarded-For</code>. The left-hand entries are whatever the caller sent and are never trusted. On Render the header defaults to <code>CF-Connecting-IP</code>.</li>
+<li><strong>Fair use</strong>: each owner has a ceiling on stamps and on stored fingerprint features. Owners without a verified domain share one pool. The registry as a whole has a ceiling sized to its database. The settings are <code>GRANTSTAMP_QUOTA_*</code>, and 0 turns a ceiling off. Anonymous callers are counted per IPv4 address or per IPv6 /64.</li>
+<li><strong>Proof of work</strong>: <code>GET /v1/pow</code> returns an HMAC-signed challenge. The client finds <code>n</code> such that <code>SHA-256(challenge:n)</code> has at least <code>bits</code> leading zero bits (20 by default, about a second) and sends <code>Grantstamp-PoW: challenge:n</code> for extra anonymous quota, usable once.</li>
+</ul>
+<h2 id="http-api">HTTP API<a class="anchor" href="#http-api" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Method and path</th>
+<th>Auth</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /.well-known/grantstamp</code></td>
+<td>none</td>
+<td>descriptor: version, signing keys, vocabularies, limits, endpoints</td>
+</tr>
+<tr>
+<td><code>GET /.well-known/http-message-signatures-directory</code></td>
+<td>none</td>
+<td>registry JWKS (to verify receipts and webhooks)</td>
+</tr>
+<tr>
+<td><code>POST /v1/check</code></td>
+<td>optional</td>
+<td><code>{bundle, use, purpose?, license_tokens?}</code> -&gt; verdict, matches, receipt</td>
+</tr>
+<tr>
+<td><code>GET /v1/range/{prefix5}</code></td>
+<td>optional</td>
+<td>exact-hash suffixes for a 5-hex-character prefix</td>
+</tr>
+<tr>
+<td><code>POST /v1/owners</code></td>
+<td>signed by the new key</td>
+<td><code>{name, contact?, url?, jwk}</code></td>
+</tr>
+<tr>
+<td><code>GET /v1/owners/{id}</code></td>
+<td>none</td>
+<td>public profile, verified domains, stamps</td>
+</tr>
+<tr>
+<td><code>POST /v1/owners/{id}/domains</code></td>
+<td>owner</td>
+<td><code>{domain}</code> -&gt; DNS and HTTPS challenge</td>
+</tr>
+<tr>
+<td><code>POST /v1/owners/{id}/domains/{domain}/verify</code></td>
+<td>owner</td>
+<td>checks DNS TXT <code>_grantstamp.&lt;domain&gt;</code> or <code>https://&lt;domain&gt;/.well-known/grantstamp-verify.txt</code></td>
+</tr>
+<tr>
+<td><code>PUT /v1/owners/{id}/webhook</code></td>
+<td>owner</td>
+<td><code>{url, format: json\|slack\|discord}</code></td>
+</tr>
+<tr>
+<td><code>GET /v1/alerts?since=</code></td>
+<td>owner</td>
+<td>alerts and per-stamp event summary</td>
+</tr>
+<tr>
+<td><code>POST /v1/stamps</code></td>
+<td>owner</td>
+<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> -&gt; stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts</td>
+</tr>
+<tr>
+<td><code>POST /v1/stamps/{id}/files</code></td>
+<td>owner</td>
+<td>append more files (the CLI splits large builds)<br><code>{files, claim?}</code></td>
+</tr>
+<tr>
+<td><code>PUT /v1/stamps/{id}/policy</code></td>
+<td>owner</td>
+<td>replace the policy<br><code>{policy, claim?}</code></td>
+</tr>
+<tr>
+<td><code>PUT /v1/stamps/{id}/listing</code></td>
+<td>owner</td>
+<td>show the stamp in search or keep it out<br><code>{listed, claim?}</code></td>
+</tr>
+<tr>
+<td><code>POST /v1/stamps/{id}/withdraw</code></td>
+<td>owner</td>
+<td>withdraw a stamp and delete its fingerprints<br><code>{claim?}</code></td>
+</tr>
+<tr>
+<td><code>POST /v1/stamps/{id}/attest</code></td>
+<td>owner</td>
+<td>add an owner claim to a stamp registered without one<br><code>{claim}</code></td>
+</tr>
+<tr>
+<td><code>GET /v1/stamps?q=&amp;owner=&amp;before=&amp;limit=</code></td>
+<td>optional</td>
+<td>search listed stamps by title, version, kind or owner name</td>
+</tr>
+<tr>
+<td><code>GET /v1/stamps/{id}</code>, <code>GET /s/{id}</code></td>
+<td>none</td>
+<td>public stamp as JSON or HTML</td>
+</tr>
+<tr>
+<td><code>GET /v1/stamps/{id}/proof</code></td>
+<td>none</td>
+<td>owner claims, owner keys and DNS records, and the stamp's log entries</td>
+</tr>
+<tr>
+<td><code>GET /s/{id}/qr.svg</code>, <code>qr.png</code>, <code>badge.svg</code></td>
+<td>none</td>
+<td>QR code for the stamp's page, and a badge</td>
+</tr>
+<tr>
+<td><code>GET /v1/stamps/{id}/snippet?lang=</code></td>
+<td>none</td>
+<td>marker source snippet</td>
+</tr>
+<tr>
+<td><code>POST /v1/tokens/verify</code>, <code>POST /v1/tokens/revoke</code></td>
+<td>none * owner</td>
+<td>licence tokens</td>
+</tr>
+<tr>
+<td><code>POST /v1/agents</code></td>
+<td>signed by the new key</td>
+<td>register an agent key</td>
+</tr>
+<tr>
+<td><code>POST /v1/disputes</code>, <code>GET /v1/disputes/{id}</code>, <code>GET /v1/disputes/new?stamp=</code></td>
+<td>none</td>
+<td>cases against a stamp (form included)</td>
+</tr>
+<tr>
+<td><code>POST /v1/disputes/{id}/response</code></td>
+<td>owner</td>
+<td>answer a notice the registry issued<br><code>{statement, evidence?}</code></td>
+</tr>
+<tr>
+<td><code>PUT /v1/owners/{id}/contact</code></td>
+<td>owner</td>
+<td>set the public contact shown on stamps</td>
+</tr>
+<tr>
+<td><code>POST /v1/owners/{id}/identity/linkedin</code></td>
+<td>owner</td>
+<td>start the one-time LinkedIn sign-in<br>returns a link</td>
+</tr>
+<tr>
+<td><code>POST /v1/owners/{id}/identity/publisher</code>, <code>.../publisher/verify</code></td>
+<td>owner</td>
+<td>get a challenge<br>send it back signed with a code-signing certificate</td>
+</tr>
+<tr>
+<td><code>GET /v1/recipes</code>, <code>GET /v1/recipes/{digest}</code></td>
+<td>none</td>
+<td>fingerprint procedures that owners of live stamps published</td>
+</tr>
+<tr>
+<td><code>GET /v1/log</code>, <code>GET /v1/log/head</code></td>
+<td>none</td>
+<td>transparency log</td>
+</tr>
+<tr>
+<td><code>GET /v1/pow</code>, <code>GET /v1/stats</code>, <code>GET /healthz</code></td>
+<td>none</td>
+<td>utilities</td>
+</tr>
+<tr>
+<td><code>GET /v1/status</code></td>
+<td>none</td>
+<td>version, build commit, database health and size, log head (cached for 10 seconds)</td>
+</tr>
+<tr>
+<td><code>GET /v1/whoami</code></td>
+<td>optional</td>
+<td>the caller's class and rate limit, as the registry sees it</td>
+</tr>
+<tr>
+<td><code>GET /v1/docs</code></td>
+<td>none</td>
+<td>OpenAPI UI (it was at <code>/docs</code> in 0.1, and <code>/docs/</code> now serves this documentation)</td>
+</tr>
+</tbody>
+</table>
+<p>The check response looks like this:</p>
+<pre><code class="language-json">{
+  &quot;registry&quot;: &quot;https://registry.grantstamp.io&quot;,
+  &quot;access&quot;: &quot;anonymous&quot;,
+  &quot;verdict&quot;: {&quot;band&quot;: &quot;high&quot;, &quot;decision&quot;: &quot;deny&quot;, &quot;stamp&quot;: &quot;stamp_...&quot;, &quot;guidance&quot;: &quot;This content is very likely derived from ...&quot;},
+  &quot;matches&quot;: [{&quot;band&quot;: &quot;high&quot;, &quot;stamp&quot;: {&quot;id&quot;: &quot;stamp_...&quot;, &quot;title&quot;: &quot;...&quot;, &quot;page&quot;: &quot;.../d/stamp_...&quot;},
+               &quot;owner&quot;: {&quot;name&quot;: &quot;...&quot;, &quot;verified&quot;: true, &quot;verified_domains&quot;: [&quot;...&quot;]},
+               &quot;policy&quot;: {&quot;default&quot;: &quot;ask&quot;, &quot;uses&quot;: {&quot;port&quot;: &quot;deny&quot;, &quot;...&quot;: &quot;...&quot;}},
+               &quot;decision&quot;: {&quot;action&quot;: &quot;deny&quot;, &quot;via&quot;: &quot;policy&quot;, &quot;use&quot;: &quot;port&quot;, &quot;contact&quot;: &quot;...&quot;}}],
+  &quot;receipt&quot;: &quot;eyJhbGciOiJFZERTQSIs...&quot;
+}
+</code></pre>
+<h2 id="command-line-reference">Command-line reference<a class="anchor" href="#command-line-reference" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>grantstamp keygen [--role owner\|agent]</code></td>
+<td>create <code>~/.grantstamp/&lt;role&gt;.key</code></td>
+</tr>
+<tr>
+<td><code>grantstamp owner create --name ... [--url --contact --public-contact]</code></td>
+<td>create the owner and save the id in <code>~/.grantstamp/config.json</code></td>
+</tr>
+<tr>
+<td><code>grantstamp owner domain &lt;domain&gt;</code> / <code>verify &lt;domain&gt;</code></td>
+<td>domain challenge, then verification</td>
+</tr>
+<tr>
+<td><code>grantstamp owner webhook &lt;url&gt; --format slack</code></td>
+<td>alerts to Slack, Discord or JSON</td>
+</tr>
+<tr>
+<td><code>grantstamp register &lt;path&gt; --title ... [--preset --policy --contact --manifest --exclude --unlisted]</code></td>
+<td>fingerprint locally, sign a claim and register a stamp<br>saves the receipt</td>
+</tr>
+<tr>
+<td><code>grantstamp policy &lt;stamp&gt; --preset ...</code>, <code>withdraw &lt;stamp&gt;</code></td>
+<td>manage stamps</td>
+</tr>
+<tr>
+<td><code>grantstamp list &lt;stamp&gt;</code>, <code>unlist &lt;stamp&gt;</code></td>
+<td>show a stamp in search or keep it out</td>
+</tr>
+<tr>
+<td><code>grantstamp search &lt;words&gt; [--owner]</code></td>
+<td>search listed stamps</td>
+</tr>
+<tr>
+<td><code>grantstamp qr &lt;stamp&gt; [--out file.png]</code></td>
+<td>save the QR code for a stamp's page</td>
+</tr>
+<tr>
+<td><code>grantstamp attest &lt;stamp&gt;</code></td>
+<td>sign a stamp that was registered with 0.1</td>
+</tr>
+<tr>
+<td><code>grantstamp audit [&lt;stamp&gt; ...] [--witness --no-dns --json]</code></td>
+<td>verify the log, its daily copies and stamps<br>exits 1 on any problem</td>
+</tr>
+<tr>
+<td><code>grantstamp alerts [--hours 24]</code></td>
+<td>matches, probing, co-owners, notices</td>
+</tr>
+<tr>
+<td><code>grantstamp owner contact &lt;email or link&gt;</code>, <code>owner sign-in</code>, <code>owner publisher</code>, <code>owner terms --accept</code></td>
+<td>put yourself on record</td>
+</tr>
+<tr>
+<td><code>grantstamp case &lt;case&gt;</code>, <code>grantstamp respond &lt;case&gt; --statement ... --evidence ...</code></td>
+<td>read and answer a notice</td>
+</tr>
+<tr>
+<td><code>grantstamp recipe list</code>, <code>show &lt;name&gt;</code>, <code>test &lt;recipe&gt; &lt;file&gt;</code></td>
+<td>fingerprint procedures you define</td>
+</tr>
+<tr>
+<td><code>grantstamp respond &lt;case&gt; --statement ...</code></td>
+<td>answer a notice from the registry</td>
+</tr>
+<tr>
+<td><code>grantstamp token issue --stamp ... --to ... --uses port,modify [--days]</code>, <code>verify</code>, <code>revoke</code></td>
+<td>licence tokens</td>
+</tr>
+<tr>
+<td><code>grantstamp marker &lt;stamp&gt; --lang cpp</code>, <code>manifest &lt;stamp&gt; --dir build/</code></td>
+<td>embedded notice and signed sidecar</td>
+</tr>
+<tr>
+<td><code>grantstamp check &lt;path&gt; --use port [--purpose --token --exit-code]</code></td>
+<td>check before working<br>exits 2 on deny and 3 on ask</td>
+</tr>
+<tr>
+<td><code>grantstamp fingerprint &lt;path&gt; [--out bundle.json]</code></td>
+<td>local fingerprint, no network</td>
+</tr>
+<tr>
+<td><code>grantstamp agent register --name ... [--url]</code></td>
+<td>sign agent requests from now on</td>
+</tr>
+<tr>
+<td><code>grantstamp log verify</code>, <code>show &lt;id&gt;</code>, <code>dispute &lt;stamp&gt; ...</code></td>
+<td>auditing and public actions</td>
+</tr>
+<tr>
+<td><code>grantstamp serve [--db --public-url --dev]</code>, <code>grantstamp mcp</code></td>
+<td>run the registry or the MCP server</td>
+</tr>
+<tr>
+<td><code>grantstamp admin --db ... verify-domain\|verify-identity\|trust-agent\|stamp-status\|owner-status\|queue\|disputes\|notice\|resolve\|export-owner\|erase-identity\|stats</code></td>
+<td>operator actions (logged)</td>
+</tr>
+</tbody>
+</table>
+<p>Environment variables: <code>GRANTSTAMP_REGISTRY</code>, <code>GRANTSTAMP_HOME</code>, <code>GRANTSTAMP_DB</code> (or <code>DATABASE_URL</code>), <code>GRANTSTAMP_PUBLIC_URL</code>, <code>GRANTSTAMP_REGISTRY_KEY</code>, <code>GRANTSTAMP_DEV</code>, <code>GRANTSTAMP_POW_BITS</code>, <code>GRANTSTAMP_LIMIT_ANONYMOUS</code> (and the other <code>LIMIT_*</code> variables), <code>GRANTSTAMP_IP_HEADER</code>, <code>GRANTSTAMP_PROXY_HOPS</code>, <code>GRANTSTAMP_QUOTA_STAMPS_UNVERIFIED</code>, <code>GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED</code>, <code>GRANTSTAMP_QUOTA_STAMPS_VERIFIED</code>, <code>GRANTSTAMP_QUOTA_FEATURES_VERIFIED</code>, <code>GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL</code>, <code>GRANTSTAMP_QUOTA_FEATURES_TOTAL</code>, <code>GRANTSTAMP_COMMIT</code>, <code>GRANTSTAMP_COMMON_OWNERS</code>, <code>GRANTSTAMP_OPEN_REGISTRATION</code>, <code>GRANTSTAMP_HOOK_FAIL_CLOSED</code>.</p>
+<h2 id="mcp-tools-grantstamp-mcp-or-grantstamp-mcp">MCP tools (<code>grantstamp-mcp</code> or <code>grantstamp mcp</code>)<a class="anchor" href="#mcp-tools-grantstamp-mcp-or-grantstamp-mcp" title="Link to this section">#</a></h2>
+<ul>
+<li><code>check_ownership(path, intended_use="analyze", purpose?, license_token?)</code> returns the decision, band, guidance, stamp, owner, the policy for that use and a receipt.</li>
+<li><code>fingerprint_summary(path)</code> summarises the local identity layers (no network).</li>
+<li><code>get_stamp(stamp_id)</code>, <code>search_stamps(query, limit?)</code> and <code>verify_license_token(token, stamp_id?)</code>.</li>
+<li>Server instructions tell the model when to call <code>check_ownership</code> and how to follow each decision.</li>
+</ul>
+<h2 id="claude-code-hook-grantstamp-hook">Claude Code hook (<code>grantstamp-hook</code>)<a class="anchor" href="#claude-code-hook-grantstamp-hook" title="Link to this section">#</a></h2>
+<p>The hook reads the PreToolUse JSON on stdin and watches Read, Edit, MultiEdit, Write and Bash calls. Bash commands are scanned for file arguments. A file is watched if it has a binary, game-archive or model extension, or if it is binary, and it is at least 512 bytes.</p>
+<p>It infers the use. Read means analyze. Edit or Write means modify. A Bash command with objdump, r2, ghidra and similar tools means decompile. With recompilers or wine it means port.</p>
+<p>It prints <code>permissionDecision: deny|ask</code> with the owner's guidance and stays silent otherwise. Results are cached per file hash for an hour. If the registry is unreachable the hook fails open, unless <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> is set.</p>
+<h2 id="tests-and-benchmark">Tests and benchmark<a class="anchor" href="#tests-and-benchmark" title="Link to this section">#</a></h2>
+<pre><code class="language-bash">pytest                                   # 75 tests (the Postgres tests run if GRANTSTAMP_TEST_PG is set)
+python examples/demo.py                  # end-to-end story in ~10 s
+python bench/run_bench.py                # detection + cross-match + throughput -&gt; bench/RESULTS.md
+python bench/load_bench.py --db postgresql://...   # speed and storage with 3,000 files -&gt; bench/LOAD.md
+</code></pre>
+<p>Benchmark summary, at prototype scale (see <a href="https://github.com/grantstamp/grantstamp/blob/main/bench/RESULTS.md">bench/RESULTS.md</a>):</p>
+<ul>
+<li><strong>Detection.</strong> Recompiled toy-game variants all matched high, and the exact copy matched exact. The variants covered gcc and clang at -O0, -O2, -O3, -Os and -O3 with LTO, plus stripped, 50 bytes flipped and half the strings rewritten. The ported folder matched exact (copied assets) and synthetic decompiler output matched high.</li>
+<li><strong>Cross-matches.</strong> 400 Linux executables were checked against 60 others registered under 60 owners, with 0 medium-or-higher matches across different Debian source packages. All 21 medium or high matches were within the same source package (real shared code).</li>
+<li><strong>Speed.</strong> About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 12 ms at the median and 66 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 65 checks a second (<a href="https://github.com/grantstamp/grantstamp/blob/main/bench/LOAD.md">bench/LOAD.md</a>).</li>
+<li><strong>Size.</strong> About 76 KB of database per registered executable (842 features at 92 bytes each, indexes included).</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="architecture.html"><span>Previous</span>Architecture</a><a class="next" href="cli.html"><span>Next</span>Command reference</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/04-implementation.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.6, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

@@ -19,7 +19,7 @@ Files never leave the machine they are on. Only hashes travel.
 | Wondering who you have to trust | [How trust works](how-trust-works.md) |
 | Running a mirror or a witness | [Run a mirror or a witness](join.md) |
 | Running your own registry | [Run a registry](05-integrations.md) |
-| Implementing the protocol in another language | [Protocol specification](../spec/grantstamp-protocol-v0.1.md) |
+| Implementing the protocol in another language | [Protocol specification](../spec/grantstamp-protocol-v0.2.md) |
 
 ## The parts
 

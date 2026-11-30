@@ -7,7 +7,7 @@ Every integration fingerprints files on the machine where the agent runs and sen
 | An assistant that speaks MCP, such as Claude Desktop, Cursor or VS Code | [The MCP server](#mcp-server) | One command or one config entry |
 | Claude Code | [The hook](#claude-code-hook), which checks before each tool call | One setting |
 | A script, a build or CI | [The command line](#command-line) | One line |
-| A product in another language | [The HTTP API](#http), with fingerprints made as the [protocol](../spec/grantstamp-protocol-v0.1.md) defines them | The most work |
+| A product in another language | [The HTTP API](#http), with fingerprints made as the [protocol](../spec/grantstamp-protocol-v0.2.md) defines them | The most work |
 
 ## MCP server
 
@@ -88,7 +88,7 @@ res = Client().check(fingerprint("game.exe"), use="decompile")
 print(res["verdict"]["decision"], res["verdict"]["guidance"])
 ```
 
-The interactive API reference for the public registry is at [registry.grantstamp.io/v1/docs](https://registry.grantstamp.io/v1/docs). To fingerprint without Python, follow the bundle format and the feature definitions in the [protocol](../spec/grantstamp-protocol-v0.1.md). The website's file checker does the exact hash and the strings in JavaScript, and a test proves it matches the Python client.
+The interactive API reference for the public registry is at [registry.grantstamp.io/v1/docs](https://registry.grantstamp.io/v1/docs). To fingerprint without Python, follow the bundle format and the feature definitions in the [protocol](../spec/grantstamp-protocol-v0.2.md). The website's file checker does the exact hash and the strings in JavaScript, and a test proves it matches the Python client.
 
 ## What comes back
 

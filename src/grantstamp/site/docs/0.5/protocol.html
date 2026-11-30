@@ -27,12 +27,12 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.5/protocol.html" aria-current="page">0.5 (latest)</a></li><li><a href="../0.4/protocol.html">0.4</a></li><li><a href="../0.3/protocol.html">0.3</a></li><li><a href="../0.2/protocol.html">0.2</a></li><li><a href="../0.1/protocol.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <!-- chrome:versions current="0.5" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/protocol.html">0.6 (latest)</a></li><li><a href="../0.5/protocol.html" aria-current="page">0.5</a></li><li><a href="../0.4/protocol.html">0.4</a></li><li><a href="../0.3/protocol.html">0.3</a></li><li><a href="../0.2/protocol.html">0.2</a></li><li><a href="../0.1/protocol.html">0.1</a></li></ul></div><!-- /chrome:versions -->
     <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol" aria-current="page">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="protocol" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="protocol" --><div class="old-version"><p>This is the documentation for version 0.5. <a href="../0.6/protocol.html">Read this page for version 0.6</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="grantstamp-protocol-version-01-draft">Grantstamp protocol, version 0.1 (draft)<a class="anchor" href="#grantstamp-protocol-version-01-draft" title="Link to this section">#</a></h1>
 <p>Status: working draft, 2026-11-26. This document is licensed under CC BY 4.0. The reference implementation is in this repository (Apache-2.0).</p>
 <p>The key words MUST, SHOULD and MAY are to be read as described in RFC 2119 and RFC 8174.</p>
@@ -46,7 +46,7 @@
 <li><strong>Agent</strong>: a principal that checks content, identified by an Ed25519 key, or anonymous.</li>
 <li><strong>Band</strong>: the strength of evidence. One of <code>exact</code>, <code>high</code>, <code>medium</code>, <code>low</code>, <code>none</code>.</li>
 <li><strong>Use</strong>: one of <code>analyze</code>, <code>decompile</code>, <code>modify</code>, <code>port</code>, <code>extract</code>, <code>redistribute</code>, <code>train</code>.</li>
-<li><strong>Purpose</strong>: one of <code>interoperability</code>, <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>. Each purpose can unlock only the uses listed for it in Section 5.</li>
+<li><strong>Purpose</strong>: one of <code>interoperability</code>, <code>security-research</code>, <code>preservation</code>, <code>accessibility</code>, <code>education</code>, <code>personal-backup</code>.</li>
 </ul>
 <h2 id="3-bundle-format">3. Bundle format<a class="anchor" href="#3-bundle-format" title="Link to this section">#</a></h2>
 <pre><code class="language-json">{
@@ -185,45 +185,9 @@
 <p>To evaluate a use:</p>
 <ol>
 <li>A valid licence token covering the use (or <code>*</code>) gives <code>allow</code> via <code>license</code>.</li>
-<li>Otherwise the use's action applies. If that action is not <code>allow</code>, the declared purpose is in <code>accept_purposes</code>, and the use is in that purpose's scope (below), the result is <code>allow</code> via <code>purpose</code>. If the owner accepts the purpose, its scope does not include the use, and the use is still not allowed, the decision carries <code>"purpose_covers_use": false</code>.</li>
+<li>Otherwise the use's action applies. If that action is not <code>allow</code> and the declared purpose is in <code>accept_purposes</code>, the result is <code>allow</code> via <code>purpose</code>.</li>
 <li>Registries MUST NOT return a hard <code>deny</code> for a <code>medium</code> match. They MUST return <code>ask</code> via <code>evidence</code>, keeping the owner's action as <code>owner_action</code>.</li>
 </ol>
-<p>The scope of each purpose is a protocol constant. Nobody checks a declaration, so no purpose unlocks <code>extract</code>, <code>port</code>, <code>redistribute</code> or <code>train</code>, and only <code>accessibility</code> unlocks <code>modify</code>. Those uses need a licence token.</p>
-<table tabindex="0">
-<thead>
-<tr>
-<th>Purpose</th>
-<th>Can unlock</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>interoperability</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>security-research</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>preservation</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>accessibility</code></td>
-<td><code>analyze</code>, <code>decompile</code>, <code>modify</code></td>
-</tr>
-<tr>
-<td><code>education</code></td>
-<td><code>analyze</code>, <code>decompile</code></td>
-</tr>
-<tr>
-<td><code>personal-backup</code></td>
-<td><code>analyze</code></td>
-</tr>
-</tbody>
-</table>
-<p>Registries that apply these scopes list the feature <code>purpose-scopes</code> in their descriptor. A registry without it lets an accepted purpose unlock any use.</p>
 <h2 id="6-check">6. Check<a class="anchor" href="#6-check" title="Link to this section">#</a></h2>
 <p><code>POST /v1/check</code> with body <code>{"bundle": Bundle, "use": Use, "purpose"?: Purpose, "license_tokens"?: [JWS]}</code>. The response is:</p>
 <pre><code class="language-json">{
@@ -278,7 +242,6 @@
 <p>Every check response includes a compact JWS (<code>typ: grantstamp-receipt+jws</code>) signed by the registry key, published at <code>/.well-known/grantstamp</code> and <code>/.well-known/http-message-signatures-directory</code>.</p>
 <p>The payload is <code>{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}</code>, where <code>qd</code> is the SHA-256 of the canonical JSON of the bundle.</p>
 <p>From release 0.3 it also carries <code>owner</code>, <code>level</code> (the owner's identity level) and <code>policy</code> (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.</p>
-<p>From registry version 0.6, a registration refused because it conflicts with an earlier stamp carries <code>refusal</code> in its 409 response: a compact JWS (<code>typ: grantstamp-refusal+jws</code>) signed by the registry key. Its payload is <code>{"iss","iat","owner","reason","files_digest","earlier"}</code>. <code>reason</code> is <code>conflict</code>. <code>files_digest</code> is <code>sha256:</code> and the SHA-256 of the canonical JSON of <code>{"files": ...}</code> as submitted. <code>earlier</code> lists each earlier stamp the refusal cites, with <code>stamp</code>, <code>registered</code> and <code>why</code>. The refused owner can show it to another registry or in a case.</p>
 <h2 id="10-manifests">10. Manifests<a class="anchor" href="#10-manifests" title="Link to this section">#</a></h2>
 <p><code>grantstamp.json</code> at a distribution root contains <code>{"format":"grantstamp.manifest/1","stamp","owner","owner_name","registry","title","version"?,"issued","notice","jws"}</code>. Here <code>jws</code> (<code>typ: grantstamp-manifest+jws</code>) signs all the other fields, and verifiers MUST check that the visible fields equal the signed payload.</p>
 <h2 id="11-transparency-log">11. Transparency log<a class="anchor" href="#11-transparency-log" title="Link to this section">#</a></h2>
@@ -371,7 +334,7 @@
 </ul>
 <p>Recipes, publisher signatures and the evidence they give are defined in the <a href="attestation.html">attestation protocol</a>.</p>
 <h2 id="12-discovery">12. Discovery<a class="anchor" href="#12-discovery" title="Link to this section">#</a></h2>
-<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its <code>purpose_uses</code> object gives the scope of each purpose.</p>
+<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints.</p>
 <p>Domain verification uses either:</p>
 <ul>
 <li>a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code></li>

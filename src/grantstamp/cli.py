@@ -71,9 +71,15 @@ def out(obj: Any, as_json: bool) -> None:
 
 
 def owner_id(args: argparse.Namespace) -> str:
-    oid = getattr(args, "owner", None) or load_config().get("owner_id")
+    """The owner account at the registry this command talks to. One key can hold an account at several."""
+    oid = getattr(args, "owner", None)
     if not oid:
-        sys.exit("no owner id; run `grantstamp owner create` first or pass --owner")
+        cfg = load_config()
+        reg = registry_url(args)
+        first = (cfg.get("registry") or default_registry()).rstrip("/")
+        oid = (cfg.get("owners") or {}).get(reg) or (cfg.get("owner_id") if first == reg else None)
+    if not oid:
+        sys.exit("no owner account at this registry; run `grantstamp owner create` there first or pass --owner")
     return oid
 
 
@@ -319,7 +325,9 @@ def cmd_owner_create(args):
     accepted = _accept_terms_interactively(c, args.accept_terms)
     res = c.create_owner(args.name, args.contact, args.url, args.public_contact, accept_terms=accepted)
     cfg = load_config()
-    cfg.update({"owner_id": res["owner"]["id"], "registry": c.base})
+    cfg.setdefault("owners", {})[c.base.rstrip("/")] = res["owner"]["id"]
+    if not cfg.get("owner_id"):      # the first account stays the default; others are used with --registry
+        cfg.update({"owner_id": res["owner"]["id"], "registry": c.base})
     save_config(cfg)
     print(f"owner created: {res['owner']['id']} on {c.base}")
     print("next: go on record with `grantstamp owner sign-in` (a one-time LinkedIn sign-in), then prove you "

@@ -16,16 +16,16 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 - A declared purpose unlocks only reading and decompiling, plus changes for accessibility. No purpose unlocks extracting, porting, redistributing or training.
 - A refusal is signed, with its reason and the earlier stamps it cites.
-- An owner can export their stamps with their proofs and take them to another registry. A stamp keeps its place in line when it moves.
+- An owner can export their stamps with their proofs and move them to another registry, with proof of when each was first logged. A conflict at the destination goes to a case.
 - Identity becomes a signed statement that the owner carries, checked by rule.
-- Case decisions are signed with a key of their own, separate from the registry's key. They can be appealed.
+- Case decisions are signed by arbiters with keys of their own, separate from the registry's key. They can be appealed once.
 - The log is anchored to Bitcoin every hour.
 - The protocol says what "first" means within one registry and across several.
 
 ## 0.7: more than one registry
 
 - Registries read each other's logs and refuse a conflict with any of them.
-- Order across registries comes from the Bitcoin anchor, then the time the witnesses recorded, then a case.
+- Order across registries comes from the Bitcoin anchors, checked by each registry. When the anchors cannot tell, a case decides. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs.
 - Clients read from every registry on a signed list, and can write to any of them.
 - Checks through mirrors no longer depend on one registry.
 

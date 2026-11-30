@@ -72,10 +72,12 @@
       <li><span class="name">Registry</span><span class="detail">One, at registry.grantstamp.io. The software allows one per log.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Witnesses that cosign the log</span><span class="detail">Two, each cosigning every 5 minutes. <code>github</code> runs in the main repository and the quorum requires it. <code>second</code> runs in grantstamp/grantstamp-witness and is not required.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Daily witness</span><span class="detail">A daily copy of the log head in the main repository, timestamped in Bitcoin.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Bitcoin anchors</span><span class="detail">Every hour while the log grows, the newest cosigned checkpoint is timestamped in Bitcoin. They are copied to grantstamp.io/registry/anchors.</span><span class="state own">The project's own job</span></li>
       <li><span class="name">Mirrors</span><span class="detail">Two: grantstamp.io/registry and grantstamp.github.io/grantstamp-mirror. Each is refreshed every 10 minutes.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Timer</span><span class="detail">A Cloudflare Worker starts the witness and mirror jobs. GitHub's own scheduler is a backup.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Checks through mirrors</span><span class="detail">Experimental and off by default. The registry publishes the check map. Clients use it only with <code>--via-hosts</code>.</span><span class="state warn">Experimental</span></li>
-      <li><span class="name">Cases</span><span class="detail">Conflicts that need a person are settled under the <a href="docs/latest/case-policy.html">case policy</a>. For now the maintainer settles them.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Cases</span><span class="detail">Conflicts that need a person are settled under the <a href="docs/latest/case-policy.html">case policy</a>, by arbiters who sign each decision with their own key. Today the maintainer is the only arbiter.</span><span class="state own">The project's own</span></li>
+      <li><span class="name">Peer registries</span><span class="detail">Registries that accept stamps moved from this one, and its identity attestations. There are none yet.</span><span class="state warn">None yet</span></li>
     </ul>
   </section>
 
@@ -87,9 +89,10 @@
       <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
       <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
       <li>An owner who loses their key waits a week to replace it. Several keys per owner are planned.</li>
-      <li>There is one registry. An owner cannot yet move their stamps to another registry and keep their place in line.</li>
+      <li>A stamp can move to another registry with proof of when it was first logged. But registries do not yet order stamps across registries by themselves: a conflict there goes to a case. Ordering by the Bitcoin anchors comes in 0.7.</li>
+      <li>An anchor bounds an entry's time to about an hour, plus the time Bitcoin takes to confirm.</li>
       <li>A tool asks only if its maker or its user added the check. The Claude Code hook lets a call through when the registry cannot be reached, unless it is set to block.</li>
-      <li>A declared purpose is taken on the caller's word. From 0.6 it unlocks only reading and decompiling, plus changes for accessibility. Under the <code>standard</code> policy, a declared purpose still unlocks decompiling. The receipt records the purpose.</li>
+      <li>A declared purpose is taken on the caller's word. It unlocks only reading and decompiling, plus changes for accessibility. Under the <code>standard</code> policy, a declared purpose still unlocks decompiling. The receipt records the purpose.</li>
       <li>Answers to checks are not recorded in the public log. You trust the registry that an answer was right.</li>
       <li>The protocol can still change before 1.0.</li>
     </ul>
