@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""Moving stamps between registries: an export with proofs, and the checks a destination makes.
+
+An export (``build_export``) holds, for each of an owner's stamps, every upload: the registration and
+each later batch of files. For each upload it carries the log entry and its opening, the owner's signed
+claim, the earliest anchored checkpoint that contains the entry with an inclusion proof and its
+OpenTimestamps proof (or the newest cosigned checkpoint while no anchor contains it), and the upload
+exactly as it was sent, when the client kept it in ``~/.grantstamp/bundles/``.
+
+``check_stamp`` is what a destination runs, with the origin's log policy pinned by its own operator.
+Nothing in an export is trusted for its own sake: keys and policies come from the destination.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from . import anchor, claims, note, tlog
+from .crypto import SignatureError
+from .util import canonical_json, digest_json, sha256_hex
+
+EXPORT_TYPE = "grantstamp-export"
+EXPORT_VERSION = 1
+MOVE_TYP = "grantstamp-move+jws"
+MOVE_DAYS = 7
+LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
+UPLOAD_KINDS = ("stamp.registered", "stamp.files")
+
+
+class MoveError(ValueError):
+    pass
+
+
+def private_subject(sid: str) -> str:
+    return "sha256:" + sha256_hex(sid.encode())
+
+
+# ---------------------------------------------------------------- export
+def build_export(client: Any, owner_id: str, *, anchors: str | None = None, bundles: Path | None = None,
+                 stamps: list[str] | None = None, http: httpx.Client | None = None) -> dict[str, Any]:
+    """Everything needed to show, elsewhere, where and when each of the owner's stamps was logged."""
+    from .mirror import Source
+
+    base = client.base.rstrip("/")
+    h = http or client.http
+    descriptor = client.descriptor()
+    policy_text = h.get(base + "/v1/log/policy").text
+    mine = client.owner_stamps(owner_id)["stamps"]
+    wanted = [s for s in mine if stamps is None or s["id"] in stamps]
+    anchors = anchors or descriptor.get("anchors")
+    index: dict[str, Any] = {"anchors": []}
+    src = Source(anchors, http=h) if anchors else None
+    if src is not None:
+        try:
+            index = json.loads(src.get(anchor.INDEX))
+        except (OSError, ValueError, httpx.HTTPError):
+            index = {"anchors": []}
+    newest = h.get(base + "/log/checkpoint").text
+    try:
+        attestation = client.identity_attestation(owner_id)["attestation"]
+    except Exception:  # noqa: BLE001  (nothing checked yet: the export is still useful)
+        attestation = None
+    out: dict[str, Any] = {
+        "type": EXPORT_TYPE, "version": EXPORT_VERSION, "created": int(time.time()),
+        "registry": {"url": base, "policy": policy_text, "jwks": descriptor.get("jwks"), "anchors": anchors},
+        "owner": {"id": owner_id, "attestation": attestation},
+        "stamps": [],
+    }
+    for s in wanted:
+        proof = client.proof(s["id"])
+        by_claim = {"sha256:" + sha256_hex(c["jws"].encode()): c["jws"] for c in proof.get("claims", [])}
+        uploads = []
+        for e in [e for e in proof["log"] if e["kind"] in UPLOAD_KINDS]:
+            opening = (proof.get("openings") or {}).get(str(e["seq"]))
+            contains, _before = anchor.covering(index, e["seq"])
+            if contains is not None and src is not None:
+                cp_text = src.get(contains["file"]).decode("utf-8")
+                try:
+                    ots = base64.b64encode(src.get(contains["file"] + ".ots")).decode()
+                except (OSError, ValueError, httpx.HTTPError):
+                    ots = None
+                anchored = {"size": contains["size"], "bitcoin": contains.get("bitcoin"), "ots": ots}
+            else:
+                cp_text, anchored = newest, None
+            size = note.Checkpoint.parse(note.split_note(cp_text)[0]).size
+            inclusion = client._request("GET", f"/v1/log/proof/{e['seq']}?size={size}", sign=False)
+            n = len(uploads)
+            kept = bundles / s["id"] / f"{n}.json" if bundles else None
+            uploads.append({
+                "entry": {k: e[k] for k in LEAF_FIELDS}, "opening": opening,
+                "claim": by_claim.get((opening or {}).get("claim", "")),
+                "checkpoint": cp_text, "inclusion": inclusion, "anchor": anchored,
+                "bundle": json.loads(kept.read_text()) if kept and kept.is_file() else None,
+            })
+        out["stamps"].append({"stamp": s["id"], "title": s["title"], "version": s.get("version"),
+                              "status": s["status"], "listed": s.get("listed", True), "uploads": uploads})
+    return out
+
+
+# ---------------------------------------------------------------- checks a destination makes
+def check_upload(up: dict[str, Any], policy: note.Policy, origin_sid: str, kind: str) -> dict[str, Any]:
+    """One upload against the origin's pinned policy. Returns its opening, its entry and the checkpoint's
+    witness times. Raises MoveError on anything that does not hold."""
+    try:
+        verified = note.verify_checkpoint(str(up.get("checkpoint", "")), policy)
+    except ValueError as exc:
+        raise MoveError(f"the checkpoint does not hold: {exc}") from exc
+    cp = verified.checkpoint
+    e = up.get("entry") or {}
+    if not isinstance(e, dict) or set(e) != set(LEAF_FIELDS):
+        raise MoveError("the log entry is incomplete")
+    if e["kind"] != kind:
+        raise MoveError(f"expected a {kind} entry, found {e['kind']}")
+    if e["subject"] not in (origin_sid, private_subject(origin_sid)):
+        raise MoveError("the log entry is about another stamp")
+    if e["hash"] != sha256_hex(canonical_json({k: e[k] for k in LEAF_FIELDS if k != "hash"})):
+        raise MoveError("the log entry's hash does not match its fields")
+    opening = up.get("opening")
+    if not isinstance(opening, dict) or digest_json(opening) != e["digest"]:
+        raise MoveError("the entry's opening does not match its digest")
+    inc = up.get("inclusion") or {}
+    try:
+        path = [base64.b64decode(p) for p in inc.get("proof", [])]
+    except (TypeError, ValueError) as exc:
+        raise MoveError("the inclusion proof cannot be read") from exc
+    if inc.get("size") != cp.size or inc.get("index") != e["seq"] - 1 or not tlog.verify_inclusion(
+            e["seq"] - 1, cp.size, tlog.leaf_hash(canonical_json({k: e[k] for k in LEAF_FIELDS})), path, cp.root):
+        raise MoveError("the entry is not in the checkpoint")
+    return {"opening": opening, "entry": e, "size": cp.size, "root": base64.b64encode(cp.root).decode(),
+            "witnessed": anchor.quorum_time(verified.cosigned, policy), "anchor": up.get("anchor")}
+
+
+def check_stamp(item: dict[str, Any], policy: note.Policy,
+                owner_key: Callable[[str], Ed25519PublicKey | None]) -> dict[str, Any]:
+    """Every upload of one exported stamp, with the owner's claims checked against keys the destination
+    knows for this owner. Returns what the destination needs to store the stamp."""
+    sid = str(item.get("stamp", ""))
+    uploads = item.get("uploads")
+    if not isinstance(uploads, list) or not uploads:
+        raise MoveError("the export holds no upload for this stamp")
+    out: dict[str, Any] = {"origin_stamp": sid, "uploads": [], "bundles": []}
+    for n, up in enumerate(uploads):
+        got = check_upload(up, policy, sid, "stamp.registered" if n == 0 else "stamp.files")
+        opening, token, bundle = got["opening"], up.get("claim"), up.get("bundle")
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("files"), list):
+            raise MoveError("the export lacks an upload as it was sent: it was registered from another computer, "
+                            "or before 0.6")
+        if not isinstance(token, str) or opening.get("claim") != "sha256:" + sha256_hex(token.encode()):
+            raise MoveError("the owner's signed claim for an upload is missing")
+        try:
+            kid, claimed = claims.verify(token, owner_key, act="register" if n == 0 else "files")
+        except SignatureError as exc:
+            raise MoveError(f"the owner's claim does not verify with this owner's keys here: {exc}") from exc
+        sent = digest_json(bundle)
+        if opening.get("sent") != sent or claimed.get("sent") != sent:
+            raise MoveError("the upload differs from the one the owner signed and the log records")
+        if claimed.get("files") != claims.files_digest(bundle["files"]):
+            raise MoveError("the files differ from the ones the owner signed")
+        if n == 0:
+            if claimed.get("policy") != digest_json(opening.get("policy")) or claimed.get("title") != opening.get("title"):
+                raise MoveError("the title or policy differs from what the owner signed")
+            out.update(title=claimed["title"], version=claimed.get("version"), policy=opening["policy"],
+                       listed=claimed.get("listed", True), exclusive=claimed.get("exclusive", True), claim=token,
+                       origin_owner=opening.get("owner"))
+        elif claimed.get("stamp") != sid:
+            raise MoveError("a files claim names another stamp")
+        out["uploads"].append({**got, "claim": token, "kid": kid})
+        out["bundles"].append(bundle)
+    times = [u["witnessed"] for u in out["uploads"]]
+    out["witnessed"] = max(times) if all(t is not None for t in times) else None
+    return out

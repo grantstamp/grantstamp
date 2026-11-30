@@ -473,7 +473,19 @@ class Store:
             "recipes": self.stamp_recipes(sid),
             **self.stamp_publishers(sid, d["owner_id"]),
             "case": self.case_for_stamp(sid),
+            **({"origin": json.loads(d["origin"])} if d.get("origin") else {}),
         }
+
+    def record_move(self, sid: str, origin: dict[str, Any]) -> None:
+        """A stamp moved here: where it came from, kept with it. Each origin stamp can move here once, ever."""
+        self.db.execute("INSERT INTO moves (origin_registry, origin_stamp, stamp_id, at) VALUES (?, ?, ?, ?)",
+                        (origin["registry"], origin["stamp"], sid, now()))
+        self.db.execute("UPDATE stamps SET origin = ? WHERE id = ?", (json.dumps(origin, sort_keys=True), sid))
+
+    def moved_here(self, registry: str, origin_stamp: str) -> str | None:
+        row = self.db.one("SELECT stamp_id FROM moves WHERE origin_registry = ? AND origin_stamp = ?",
+                          (registry, origin_stamp))
+        return row["stamp_id"] if row else None
 
     # ------------------------------------------------------------ publisher signatures
     def publisher_proof(self, oid: str, publisher: str) -> str | None:

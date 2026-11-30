@@ -39,7 +39,7 @@ from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
 from grantstamp.tokens import verify_license
-from grantstamp.util import digest_json, now, sha256_hex
+from grantstamp.util import digest_json, iso, now, sha256_hex
 from .config import Settings
 from .db import Database
 from .logtree import LogTree
@@ -48,6 +48,8 @@ from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
+from grantstamp import portable
+
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
 from .peers import describe as describe_peers, parse_peers
@@ -62,7 +64,7 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
-            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions")
+            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -1132,6 +1134,163 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         tag = hmac.new(store.secret(), f"pub|{oid}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
         return f"grantstamp-publisher:{oid}:{exp}:{tag}"
 
+    @app.get("/v1/owners/{oid}/stamps")
+    async def owner_stamps(oid: str, request: Request):
+        """All of the owner's stamps, unlisted ones included, for the owner."""
+        p = await principal(request, b"")
+        require_owner(p, oid)
+        return {"stamps": [{"id": d["id"], "title": d["title"], "version": d["version"], "status": d["status"],
+                            "listed": bool(d["listed"]), "created": d["created"], "moved_in": bool(d.get("origin"))}
+                           for d in store.stamps_for_owner(oid)]}
+
+    @app.post("/v1/owners/{oid}/move")
+    async def move_ticket(oid: str, request: Request):
+        """A ticket that lets the owner move stamps to another registry, signed by this registry. It is issued
+        only for the key that signed this request while it is current, and only for stamps that are active,
+        free of any case and registered here first. It names the destination and lasts 7 days."""
+        body = await request.body()
+        p = await principal(request, body)
+        require_owner(p, oid)
+        ratelimit(request, p, cost=5)
+        data = parse_json(body)
+        to = str(data.get("to", "")).rstrip("/")
+        sids = data.get("stamps")
+        if not to.startswith(("https://", "http://")):
+            raise HTTPException(400, "to must be the destination registry's address")
+        if not isinstance(sids, list) or not 1 <= len(sids) <= 500 or not all(isinstance(x, str) for x in sids):
+            raise HTTPException(400, "stamps must list between 1 and 500 stamp ids")
+        if p.kid not in {k["kid"] for k in store.keys_for(oid)}:
+            raise HTTPException(403, "the key that signed this request is not current for this owner")
+        refused: dict[str, str] = {}
+        for sid in sids:
+            d = store.stamp(sid) if ID_RE.match(sid) else None
+            regs = [c for c in store.claims_for(sid) if c["act"] == "register"] if d else []
+            if not d or d["owner_id"] != oid:
+                refused[sid] = "not a stamp of this owner"
+            elif d["status"] != "active":
+                refused[sid] = f"it is {d['status']}"
+            elif store.case_for_stamp(sid):
+                refused[sid] = "a case about it is open, or was decided against it"
+            elif d.get("origin"):
+                refused[sid] = "it was moved here from another registry, and a stamp moves once"
+            elif not any("sent" in jws_decode_unverified(c["jws"])[1] for c in regs):
+                refused[sid] = "it was registered before 0.6, so its upload cannot be shown to match"
+        if refused:
+            raise HTTPException(409, detail={"error": "some stamps cannot move", "refused": refused})
+        t = now()
+        exp = t + portable.MOVE_DAYS * 86400
+        ticket = jws_sign({"iss": s.public_url, "sub": p.kid, "owner": oid, "to": to, "stamps": sorted(set(sids)),
+                           "iat": t, "exp": exp}, store.registry_key(), typ=portable.MOVE_TYP)
+        store.log_append("owner.move", oid, {"to": to, "stamps": digest_json(sorted(set(sids)))})
+        return {"ticket": ticket, "expires": exp}
+
+    @app.post("/v1/stamps/import", status_code=201)
+    async def import_stamp(request: Request, tasks: BackgroundTasks):
+        """A stamp moved from a peer registry, with its proof and a move ticket from that registry. Without a
+        conflict it is stored with its origin. With one, the import is refused and a case is opened, so that
+        a person decides with the proof in hand: in 0.6 no registry orders stamps across registries by itself."""
+        body = await request.body()
+        p = await principal(request, body)
+        oid = require_owner(p)
+        ratelimit(request, p, cost=10)
+        data = parse_json(body)
+        peer = peers.get(str(data.get("registry", "")).rstrip("/"))
+        if peer is None:
+            raise HTTPException(400, "this registry does not list the stamp's registry as a peer")
+        if peer.origin == tree.origin:
+            raise HTTPException(400, "that stamp is in this registry's own log")
+        item = data.get("stamp") if isinstance(data.get("stamp"), dict) else {}
+        origin_sid = str(item.get("stamp", ""))
+        try:
+            _h, ticket = jws_verify(str(data.get("ticket", "")), peer.key, typ=portable.MOVE_TYP)
+        except SignatureError as exc:
+            raise HTTPException(403, f"the move ticket does not verify with the peer's keys: {exc}") from exc
+        if str(ticket.get("to", "")).rstrip("/") != s.public_url.rstrip("/"):
+            raise HTTPException(403, "the move ticket names another destination")
+        if ticket.get("sub") != p.kid:
+            raise HTTPException(403, "the move ticket names another key than the one that signed this request")
+        if origin_sid not in (ticket.get("stamps") or []):
+            raise HTTPException(403, "the move ticket does not name this stamp")
+        if not isinstance(ticket.get("exp"), int) or ticket["exp"] <= now():
+            raise HTTPException(403, "the move ticket has expired: ask the stamp's registry for a new one")
+        earlier = store.moved_here(peer.url, origin_sid)
+        if earlier:
+            raise HTTPException(409, f"this stamp was moved here before, as {earlier}. A stamp can move here once.")
+        keys_here = {k["kid"]: jwk_to_public_key(k["jwk"]) for k in store.keys_for(oid)}
+        try:
+            got = portable.check_stamp(item, peer.policy, keys_here.get)
+        except portable.MoveError as exc:
+            raise HTTPException(400, f"the proof does not hold: {exc}") from exc
+        if got.get("origin_owner") != ticket.get("owner"):
+            raise HTTPException(400, "the proof is about another owner's stamp")
+        require_stamper(oid)
+        try:
+            policy = normalize_policy(got["policy"])
+        except PolicyError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        files = [f for b in got["bundles"] for f in b["files"]]
+        third = await take_signatures(files, oid)
+        found = coexist(oid, files, policy, bool(got["exclusive"]), ignore=third, refuse=False)
+        first = got["uploads"][0]
+        origin = {"registry": peer.url, "log": peer.origin, "stamp": origin_sid, "seq": first["entry"]["seq"],
+                  "hash": first["entry"]["hash"], "size": first["size"], "root": first["root"],
+                  "witnessed": got["witnessed"], "bitcoin": (first.get("anchor") or {}).get("bitcoin")}
+        conflicting = [x for x in found if x["conflict"]]
+        if conflicting:
+            o = store.owner(oid) or {}
+            cases, alerts = [], []
+            for x in conflicting:
+                open_case = store.db.one("SELECT id FROM disputes WHERE stamp_id = ? AND status IN "
+                                         "('open', 'noticed', 'answered') AND reason LIKE ?",
+                                         (x["stamp"], f"%{origin_sid}%"))
+                if open_case:
+                    cases.append(open_case["id"])
+                    continue
+                when = iso(got["witnessed"]) if got["witnessed"] else "an unknown time"
+                reason = (f"Stamp {origin_sid} moved from {peer.url} conflicts with this stamp. It is entry "
+                          f"{origin['seq']} of that registry's log, in a checkpoint its witnesses had cosigned by "
+                          f"{when}" + (f", anchored in Bitcoin block {origin['bitcoin']}" if origin["bitcoin"] else "")
+                          + ". The registry checked that proof. A person decides which stamp stands.")
+                d = store.create_dispute(x["stamp"], str(o.get("name") or oid)[:200],
+                                         str(o.get("public_contact") or o.get("contact") or oid)[:200], reason,
+                                         [f"{peer.url}/s/{origin_sid}"])
+                cases.append(d["id"])
+                alerts.append(store.create_alert(x["owner"]["id"], x["stamp"], "dispute", {
+                    "dispute": d["id"], "detail": "A stamp moved from another registry conflicts with this one. "
+                                                  "A case was opened. You need to do nothing unless you get a notice."}))
+            deliver(alerts, tasks)
+            refusal = jws_sign({"iss": s.public_url, "iat": now(), "owner": oid, "reason": "conflict",
+                                "files_digest": "sha256:" + digest_json({"files": files}), "origin": origin,
+                                "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
+                                            for x in conflicting], "cases": cases},
+                               store.registry_key(), typ=claims.REFUSAL_TYP)
+            raise HTTPException(409, detail={
+                "error": "this stamp conflicts with a stamp here, so it was not moved. A case was opened so that a "
+                         "person decides with the proof in hand.",
+                "existing": conflicting, "cases": cases, "refusal": refusal})
+        fair_use(oid, stamps=1, files=files)
+        with store.db.transaction():
+            sid = store.create_stamp(oid, got["title"], got["version"], None, None, policy, bool(got["listed"]),
+                                     bool(got["exclusive"]))
+            counts = store.add_files(sid, oid, files)
+            digest = digest_json(got["bundles"][0])
+            store.set_stamp_digest(sid, digest, first["opening"]["sent"])
+            store.record_move(sid, origin)
+            store.add_claim(sid, "register", first["kid"], first["claim"])
+            entry = store.log_append("stamp.registered", sid, {
+                "owner": oid, "title": got["title"], "bundle": digest, "sent": first["opening"]["sent"],
+                "policy": policy, "claim": first["opening"]["claim"], "origin": origin})
+            for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
+                store.add_claim(sid, "files", u["kid"], u["claim"])
+                store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
+                                                      "claim": u["opening"]["claim"],
+                                                      "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"]}})
+        for x in found:
+            if not x["conflict"] and not x.get("outranked"):
+                store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
+        return {"stamp": store.stamp_public(sid), "page": f"{s.public_url}/s/{sid}", "stored": counts,
+                "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
+
     @app.get("/v1/owners/{oid}/identity/attestation")
     async def identity_attestation(oid: str, request: Request):
         """What this registry checked about who stands behind the owner, signed so that the owner can carry it
@@ -1393,9 +1552,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         exclusive = data.get("exclusive", True) is not False
         expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
                   "files": claims.files_digest(files), "n": len(files), "listed": listed}
-        try:  # clients from 0.3 also sign whether the stamp is exclusive
-            if isinstance(data.get("claim"), str) and "exclusive" in jws_decode_unverified(data["claim"])[1]:
-                expect["exclusive"] = exclusive
+        try:  # clients from 0.3 also sign whether the stamp is exclusive, and from 0.6 the upload as sent
+            if isinstance(data.get("claim"), str):
+                claimed = jws_decode_unverified(data["claim"])[1]
+                if "exclusive" in claimed:
+                    expect["exclusive"] = exclusive
+                if "sent" in claimed:
+                    expect["sent"] = sent
         except SignatureError:
             pass
         claim = take_claim(data, oid, "register", expect)
@@ -1451,8 +1614,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         sent = digest_json({"files": files, "recipes": data.get("recipes")})
-        claim = take_claim(data, d["owner_id"], "files", {"stamp": sid, "files": claims.files_digest(files),
-                                                           "n": len(files)})
+        expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
+        try:
+            if isinstance(data.get("claim"), str) and "sent" in jws_decode_unverified(data["claim"])[1]:
+                expect["sent"] = sent
+        except SignatureError:
+            pass
+        claim = take_claim(data, d["owner_id"], "files", expect)
         require_stamper(d["owner_id"])
         third = await take_signatures(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)

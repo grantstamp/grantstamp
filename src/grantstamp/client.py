@@ -461,6 +461,19 @@ class Client:
         """A link to open in a browser to verify the owner's identity with LinkedIn."""
         return self._request("POST", f"/v1/owners/{owner_id}/identity/linkedin", {}, sign=True)
 
+    def owner_stamps(self, owner_id: str) -> dict[str, Any]:
+        """All of the owner's stamps here, unlisted ones included."""
+        return self._request("GET", f"/v1/owners/{owner_id}/stamps", sign=True)
+
+    def move_ticket(self, owner_id: str, to: str, stamps: list[str]) -> dict[str, Any]:
+        """This registry's signed permission to move these stamps to the registry at ``to``."""
+        return self._request("POST", f"/v1/owners/{owner_id}/move", {"to": to, "stamps": stamps}, sign=True)
+
+    def import_stamp(self, origin: str, ticket: str, stamp: dict[str, Any]) -> dict[str, Any]:
+        """Move one exported stamp here from the registry at ``origin``, with that registry's ticket."""
+        return self._request("POST", "/v1/stamps/import", {"registry": origin, "ticket": ticket, "stamp": stamp},
+                             sign=True)
+
     def identity_attestation(self, owner_id: str) -> dict[str, Any]:
         """What this registry checked about who stands behind the owner, signed for another registry."""
         return self._request("GET", f"/v1/owners/{owner_id}/identity/attestation", sign=True)
@@ -541,7 +554,7 @@ class Client:
         first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
         claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
                             files=claims.files_digest(parts[0]), n=len(parts[0]), listed=listed,
-                            exclusive=exclusive)
+                            exclusive=exclusive, sent=digest_json(first))
         sent_parts = [first]
         res = self._request("POST", "/v1/stamps", {"title": title, "policy": policy, "version": version,
                                                   "kind": kind, "description": description, "bundle": first,
@@ -554,7 +567,8 @@ class Client:
             sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
             more = self._request("POST", f"/v1/stamps/{sid}/files", {
                 "files": part, "recipes": bundle.get("recipes"),
-                "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part)),
+                "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
+                                     sent=digest_json(sent_parts[-1])),
             }, sign=True)
             res["stored"]["files"] += more["stored"]["files"]
             res["stored"]["features"] += more["stored"]["features"]

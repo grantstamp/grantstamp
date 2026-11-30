@@ -514,6 +514,46 @@ def cmd_owner_contact(args):
     print(f"public contact set to {args.contact}; it is shown on every stamp you register")
 
 
+def cmd_owner_export(args):
+    from . import portable
+
+    c = client(args, "owner")
+    doc = portable.build_export(c, owner_id(args), anchors=args.anchors, bundles=home_dir() / "bundles",
+                                stamps=args.stamp or None)
+    path = Path(args.out or f"grantstamp-export-{owner_id(args)}-{time.strftime('%Y%m%d')}.json")
+    path.write_text(json.dumps(doc, indent=1) + "\n")
+    missing = sum(1 for s in doc["stamps"] for u in s["uploads"] if u["bundle"] is None)
+    print(f"exported {len(doc['stamps'])} stamps to {path}")
+    if missing:
+        print(f"note: {missing} uploads were not kept on this computer. Those stamps can be shown, but cannot move "
+              "with their place in line.")
+
+
+def cmd_owner_move(args):
+    from . import portable
+    from .client import Client, RegistryError
+
+    origin = client(args, "owner")
+    oid = owner_id(args)
+    doc = portable.build_export(origin, oid, anchors=args.anchors, bundles=home_dir() / "bundles",
+                                stamps=args.stamp or None)
+    movable = [s for s in doc["stamps"] if s["status"] == "active"]
+    if not movable:
+        sys.exit("no active stamp to move")
+    try:
+        ticket = origin.move_ticket(oid, args.to, [s["stamp"] for s in movable])["ticket"]
+    except RegistryError as exc:
+        sys.exit(f"the registry would not let these stamps move: {exc.detail}")
+    dest = Client(args.to, load_key("owner"))
+    for s in movable:
+        try:
+            res = dest.import_stamp(origin.base, ticket, s)
+            print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
+        except RegistryError as exc:
+            d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
+            print(f"{s['stamp']} NOT moved: {d.get('error')}" + (f" Cases: {', '.join(d['cases'])}" if d.get("cases") else ""))
+
+
 def cmd_owner_attestation(args):
     c = client(args, "owner")
     oid = owner_id(args)
@@ -1299,6 +1339,18 @@ def build_parser() -> argparse.ArgumentParser:
     octc.add_argument("contact")
     octc.add_argument("--owner")
     octc.set_defaults(func=cmd_owner_contact)
+    oex = o.add_parser("export", help="write your stamps and their proofs to one file")
+    oex.add_argument("--out", help="the file to write (default: grantstamp-export-<owner>-<date>.json)")
+    oex.add_argument("--stamp", action="append", help="only this stamp (repeatable)")
+    oex.add_argument("--anchors", help="where the registry's anchors are (default: what its descriptor names)")
+    oex.add_argument("--owner")
+    oex.set_defaults(func=cmd_owner_export)
+    omv = o.add_parser("move", help="move your stamps to another registry, with proof of when they were logged here")
+    omv.add_argument("--to", required=True, help="the destination registry, where you hold an account with the same key")
+    omv.add_argument("--stamp", action="append", help="only this stamp (repeatable)")
+    omv.add_argument("--anchors", help="where this registry's anchors are (default: what its descriptor names)")
+    omv.add_argument("--owner")
+    omv.set_defaults(func=cmd_owner_move)
     oat = o.add_parser("attestation", help="get this registry's signed statement of who stands behind you, or show one to it")
     oat.add_argument("--out", help="where to save it (default: ~/.grantstamp/attestations/<registry>.jws)")
     oat.add_argument("--present", metavar="FILE", help="show this registry an attestation that another registry signed")
