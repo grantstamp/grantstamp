@@ -34,7 +34,7 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
-<h2 id="061-2026-11-29">0.6.1 (2026-11-29)<a class="anchor" href="#061-2026-11-29" title="Link to this section">#</a></h2>
+<h2 id="061-2026-11-30">0.6.1 (2026-11-30)<a class="anchor" href="#061-2026-11-30" title="Link to this section">#</a></h2>
 <p>The registry lets its database sleep, and one erratum. No protocol or API changes.</p>
 <ul>
 <li><strong>Health checks no longer wake the database.</strong> Every request ran a sweep of the database at most once a minute, health checks included. The host's health check and the uptime monitors kept the database awake about half the day. Neon's free plan counts compute by the hour and suspends a project that uses up its monthly allowance, and at that pace the registry would have run out near the end of each month. Other requests still run the sweep, so alerts and lapses go out with the next real request.</li>
