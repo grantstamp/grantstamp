@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import asyncio
 import contextvars
 import ipaddress
 import json
@@ -45,7 +46,7 @@ from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
 from .logtree import LogTree
-from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, MapService, blinded_for, epoch_of, tokens_for
+from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, TOKEN_SLOTS, TOKEN_WAIT, MapService, blinded_for, epoch_of, price, tokens_for
 from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
@@ -375,8 +376,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             background(maps.refresh, "the check map's refresh")
         if beacons.enabled:   # new Bitcoin headers, and a beacon once an hour
             cached("beacons", 600, lambda: background(beacons.tick, "the beacon"))
-        if s.map_enabled:     # the token key the registry signed, in the log once
-            cached("token key", 3600, token_key_entry)
+        if s.map_enabled:     # the token key the registry signed, in the log before any map made with it
+            cached("token key", 3600, maps.key_entry)
         # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
         cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
         renew_snapshots()
@@ -1077,26 +1078,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     # ---------------------------------------------------------------- the check map (experimental)
     # ---------------------------------------------------------------- the token key (0.7)
-    token_key_seq: dict[str, int] = {}
-    token_key_lock = threading.Lock()   # the statement is logged once, though the sweep and a request may both ask
-
-    def token_key_entry() -> int:
-        """The log entry that holds the current token key's statement. Logged the first time it is wanted."""
-        with token_key_lock:
-            key_id = maps.key.key_id()
-            if key_id in token_key_seq:
-                return token_key_seq[key_id]
-            row = store.db.one("SELECT seq FROM log WHERE kind = ? AND subject = ? ORDER BY seq LIMIT 1",
-                               (maptokens.LOG_KIND, key_id))
-            if row is None:
-                row = store.log_append(maptokens.LOG_KIND, key_id, {"jws": maps.key.statement, "key": maps.key.public.hex(),
-                                                                     "generation": maps.key.generation})
-            token_key_seq[key_id] = row["seq"]
-            return row["seq"]
+    if s.token_key_generation < 1:
+        raise ValueError("GRANTSTAMP_TOKEN_KEY_GENERATION must be a whole number from 1")
+    token_slots = asyncio.Semaphore(TOKEN_SLOTS)   # token work is all CPU: one call at a time, the rest wait their turn
 
     def token_key_said() -> dict[str, Any]:
-        return {"suite": maptokens.SUITE, "key": maps.key.public.hex(), "key_id": maps.key.key_id(),
-                "generation": maps.key.generation, "jws": maps.key.statement, "seq": token_key_entry()}
+        """The current token key, with the statement and the log entry that hold it."""
+        e = maps.key_entry()
+        return {"suite": maptokens.SUITE, "key": e["key"], "key_id": e["key_id"], "generation": e["generation"],
+                "jws": e["jws"], "seq": e["seq"]}
 
     @app.get("/v1/tokens/key")
     def tokens_key():
@@ -1119,27 +1109,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         data = parse_json(body)
         blinded = data.get("blinded")
-        asked = blinded if isinstance(blinded, dict) else data
-
-        def count(layer: str) -> int:
-            v = asked.get(layer)
-            return len(v) if isinstance(v, list) else 0
-        exact = count("exact")
-        other = sum(count(layer) for layer in ("chunks", "strings", "winnow", "symbols"))
-        # an exact hash costs what a file costs in /v1/check; a typical file's other features cost about 3 checks
-        ratelimit(request, p, cost=1 + exact / 50 + other / 1000)
+        asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k != "epoch"}
+        ratelimit(request, p, cost=price(asked))   # every feature counts, blinded or not
         current = epoch_of()
         epoch = data.get("epoch", current)
         late = epoch == current - 1 and time.time() < current * EPOCH_SECONDS + GRACE_SECONDS
         if not isinstance(epoch, int) or not (epoch == current or late):
             raise HTTPException(400, f"epoch must be {current}" + (f" or {current - 1}" if late else ""))
-        try:
+        def work() -> dict[str, Any]:
             if blinded is not None:
-                out = {**await run_in_threadpool(blinded_for, maps.key, epoch, blinded), "token_key": token_key_said()}
-            else:
-                out = {"tokens": await run_in_threadpool(tokens_for, maps.key, epoch, data)}
+                return {**blinded_for(maps.key, epoch, blinded), "token_key": token_key_said()}
+            return {"tokens": tokens_for(maps.key, epoch, data)}
+        try:
+            await asyncio.wait_for(token_slots.acquire(), TOKEN_WAIT)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, "the token service is busy: try again shortly",
+                                headers={"Retry-After": "15"}) from None
+        try:
+            out = await run_in_threadpool(work)
         except ValueError as exc:   # an element that is not one, or a proof that cannot be made, included
             raise HTTPException(400, str(exc)) from None
+        finally:
+            token_slots.release()
         current = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can
         return {"epoch": epoch, "key_id": maps.key.key_id(), **out,  # refuse a host serving an old one
                 "generation": current.get("generation"), "made": current.get("made")}

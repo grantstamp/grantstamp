@@ -277,6 +277,33 @@ def test_sizes_are_limited():
             oprf.derive_key_pair(seed, b"info")
 
 
+def test_a_batch_holds_up_to_65536_elements():
+    # Each element's place is framed in two bytes, so the last of 65,536 is at 65,535, which still fits.
+    assert len(oprf._batch([b"x"] * oprf.MAX_BATCH, "inputs")) == 65_536
+    with pytest.raises(OprfError):
+        oprf._batch([b"x"] * (oprf.MAX_BATCH + 1), "inputs")
+    assert (oprf.MAX_BATCH - 1).to_bytes(2, "big") == b"\xff\xff"
+
+
+def test_scalars_at_the_edge_of_the_order():
+    assert oprf.scalar((oprf.ORDER - 1).to_bytes(32, "little"))
+    assert oprf.scalar(oprf.ZERO) == oprf.ZERO
+    for n in (oprf.ORDER, oprf.ORDER + 1, 2**255 - 1, 2**256 - 1):
+        with pytest.raises(OprfError):
+            oprf.scalar(n.to_bytes(32, "little"))
+
+
+def test_importing_leaves_no_copy_of_libsodium_behind(tmp_path):
+    import os
+    import subprocess
+    import sys
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    env = {**os.environ, "TMPDIR": str(tmp_path), "PYTHONPATH": src}
+    subprocess.run([sys.executable, "-c", "import grantstamp.oprf as o; o.generate_key_pair()"], env=env, check=True)
+    if os.name == "posix":
+        assert list(tmp_path.iterdir()) == []
+
+
 def test_an_info_that_cancels_the_key_is_refused_on_both_sides():
     # Only someone who knows the secret key can find such an info. The server refuses it, and the client too,
     # since the tweaked key it would check against is the identity.

@@ -76,33 +76,66 @@ def test_a_statement_verifies_only_against_its_registry_key():
 
 
 @pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
-def test_the_registry_serves_its_token_key_and_logs_it_once(tmp_path):
+def test_the_registry_serves_its_token_key_as_logged_and_logs_it_before_any_map(tmp_path, monkeypatch):
+    import json
+    import grantstamp.maptokens as mt
+
     def registry(generation):
         app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
                                   require_identity=False, map_enabled=True, map_dir=str(tmp_path / "map"),
                                   token_key_generation=generation))
         return app, TestClient(app)
+
+    def logged(app):
+        rows = app.state.store.db.query("SELECT l.seq, l.subject, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                                        "WHERE l.kind = ? ORDER BY l.seq", (mt.LOG_KIND,))
+        return [(r["seq"], r["subject"], json.loads(r["payload"])["jws"]) for r in rows]
+
     app, http = registry(1)
     store = app.state.store
+    notice = app.state.maps.refresh(force=True)                           # the first map logs the key first
+    kinds = [e["kind"] for e in store.log_entries(0, 1000)]
+    assert kinds.index(mt.LOG_KIND) < kinds.index("map.generation")
     said = http.get("/v1/tokens/key").json()
-    sk, pk = maptokens.derive(store.registry_key(), 1)
-    assert said["key"] == pk.hex() and said["generation"] == 1 and said["suite"] == maptokens.SUITE
-    assert maptokens.check_statement(said["jws"], store.registry_key().public_key())["key"] == pk
-    entries = [e for e in store.log_entries(0, 1000) if e["kind"] == maptokens.LOG_KIND]
-    assert [e["seq"] for e in entries] == [said["seq"]] and entries[0]["subject"] == maptokens.key_id(pk)
-    assert http.get("/v1/tokens/key").json() == said                          # asked again: logged once
-    restarted, http_r = registry(1)                                           # and after a restart, still once
-    assert http_r.get("/v1/tokens/key").json()["seq"] == said["seq"]
-    assert len([e for e in restarted.state.store.log_entries(0, 1000) if e["kind"] == maptokens.LOG_KIND]) == 1
-    app2, http2 = registry(2)                                                 # a new generation: a new key, logged
+    sk, pk = mt.derive(store.registry_key(), 1)
+    assert said["key"] == pk.hex() == notice["tokens"]["key"] and said["generation"] == 1
+    assert mt.check_statement(said["jws"], store.registry_key().public_key())["key"] == pk
+    assert logged(app) == [(said["seq"], mt.key_id(pk), said["jws"])]     # what is served is what the log holds
+    monkeypatch.setattr(mt, "now", lambda: 2_000_000_000)                 # a restart, at another time
+    restarted, http_r = registry(1)
+    assert http_r.get("/v1/tokens/key").json() == said                    # the logged statement, not a new one
+    assert len(logged(restarted)) == 1
+    app2, http2 = registry(2)                                             # a new generation: a new key, logged
     again = http2.get("/v1/tokens/key").json()
     assert again["generation"] == 2 and again["key"] != said["key"] and again["seq"] > said["seq"]
-    assert len([e for e in app2.state.store.log_entries(0, 1000) if e["kind"] == maptokens.LOG_KIND]) == 2
+    app1, http1 = registry(1)                                             # and back: logged again, as the newest
+    back = http1.get("/v1/tokens/key").json()
+    assert back["key"] == said["key"] and back["seq"] > again["seq"] and len(logged(app1)) == 3
     import hashlib
     import hmac
     alias = app2.state.maps.key.alias(5, "stamp_x")                           # unlisted stamps: a key of their own
-    assert alias == "unlisted_" + hmac.new(maptokens.alias_key(app2.state.store.registry_key(), 2), b"alias 5 stamp_x",
+    assert alias == "unlisted_" + hmac.new(mt.alias_key(app2.state.store.registry_key(), 2), b"alias 5 stamp_x",
                                            hashlib.sha256).hexdigest()[:16]
     off = create_app(Settings(db_url=f"sqlite:///{tmp_path}/off.db", public_url="http://testserver", dev=True,
                               require_identity=False))
     assert TestClient(off).get("/v1/tokens/key").status_code == 404           # no map, no token key
+
+
+def mt_derive_public(app, generation):
+    return maptokens.derive(app.state.store.registry_key(), generation)[1].hex()
+
+
+@pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+def test_build_map_refuses_a_key_the_registry_does_not_use(tmp_path):
+    from grantstamp_server import admin
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "map")))
+    TestClient(app).get("/v1/tokens/key")                                     # the web service logged generation 1
+    other = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                     require_identity=False, map_enabled=True, token_key_generation=2)
+    with pytest.raises(SystemExit, match="GRANTSTAMP_TOKEN_KEY_GENERATION"):
+        admin.map_command(app.state.store, other, "build-map", out=str(tmp_path / "admin"))
+    same = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                    require_identity=False, map_enabled=True, token_key_generation=1)
+    built = admin.map_command(app.state.store, same, "build-map", out=str(tmp_path / "admin"))   # the sweep may have
+    assert built["notice"]["tokens"]["key"] == mt_derive_public(app, 1)                           # built one already

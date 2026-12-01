@@ -272,7 +272,7 @@ spec/               grantstamp-protocol-v0.2.md
 <tr>
 <td><code>POST /v1/tokens</code></td>
 <td>none</td>
-<td>map tokens for features, sent as they are <code>{epoch, exact, chunks, ...}</code>, or blinded <code>{epoch, blinded: {layer: [elements]}}</code> (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 features a call</td>
+<td>map tokens for features, sent as they are <code>{epoch, exact, chunks, ...}</code>, or blinded <code>{epoch, blinded: {layer: [elements]}}</code> (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. One call at a time: 503 with Retry-After when busy</td>
 </tr>
 <tr>
 <td><code>GET /v1/tokens/key</code></td>

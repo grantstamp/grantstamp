@@ -8,17 +8,30 @@ about another's. With each answer the server proves, for the whole batch at once
 published. So it cannot make an input match an entry that it does not match.
 
 This follows RFC 9497 to the letter, and tests/test_oprf.py checks it against the RFC's test vectors. The group
-arithmetic is libsodium's, through rbcl. So is all arithmetic on secret scalars, which runs in constant time.
+arithmetic is libsodium's, through rbcl. So is all arithmetic on secret scalars, and every comparison of one, so
+that each runs in constant time.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import sys
 from dataclasses import dataclass
 from typing import Sequence
 
 import rbcl
+
+# rbcl writes its copy of libsodium to a new temporary file each time it is imported, and leaves it there. Once
+# loaded, the library no longer needs the file, so on POSIX systems it goes: otherwise every run of the command
+# line would leave 2.8 MB behind.
+_loader = sys.modules.get("rbcl._sodium")
+if os.name == "posix" and isinstance(getattr(_loader, "lib_path", None), str):
+    try:
+        os.unlink(_loader.lib_path)
+    except OSError:
+        pass
 
 IDENTIFIER = b"ristretto255-SHA512"
 MODE_OPRF, MODE_VOPRF, MODE_POPRF = 0, 1, 2
@@ -26,7 +39,7 @@ ORDER = 2**252 + 27742317777372353535851937790883648493
 ELEMENT_BYTES = SCALAR_BYTES = 32
 PROOF_BYTES = 2 * SCALAR_BYTES
 OUTPUT_BYTES = 64
-MAX_BATCH = 65535   # an element's place in a batch is framed in two bytes
+MAX_BATCH = 65536   # an element's place in a batch is framed in two bytes: 0 to 65,535
 MAX_INPUT = 65535   # so is the length of each input, and of the info
 
 IDENTITY = bytes(ELEMENT_BYTES)                       # how ristretto255 encodes the identity
@@ -71,6 +84,11 @@ def hash_to_scalar(msg: bytes, mode: int = MODE_POPRF, *, dst: bytes | None = No
     return rbcl.crypto_core_ristretto255_scalar_reduce(_expand64(msg, dst))
 
 
+def _zero(s: bytes) -> bool:
+    """Whether a scalar is zero, in constant time."""
+    return hmac.compare_digest(s, ZERO)
+
+
 def element(data: bytes) -> bytes:
     """DeserializeElement: a canonical encoding of a group element, and not the identity."""
     if not isinstance(data, bytes) or len(data) != ELEMENT_BYTES or data == IDENTITY \
@@ -80,8 +98,10 @@ def element(data: bytes) -> bytes:
 
 
 def scalar(data: bytes) -> bytes:
-    """DeserializeScalar: 32 bytes, little-endian, below the group's order."""
-    if not isinstance(data, bytes) or len(data) != SCALAR_BYTES or int.from_bytes(data, "little") >= ORDER:
+    """DeserializeScalar: 32 bytes, little-endian, below the group's order. A scalar may be secret, so the check
+    runs in constant time: libsodium reduces it, and only a scalar already below the order comes back unchanged."""
+    if not isinstance(data, bytes) or len(data) != SCALAR_BYTES \
+            or not hmac.compare_digest(rbcl.crypto_core_ristretto255_scalar_reduce(data + ZERO), data):
         raise OprfError("not a scalar")
     return data
 
@@ -116,7 +136,7 @@ def derive_key_pair(seed: bytes, info: bytes, mode: int = MODE_POPRF) -> tuple[b
     dst = b"DeriveKeyPair" + context(mode)
     for counter in range(256):
         sk = hash_to_scalar(derive_input + bytes([counter]), dst=dst)
-        if sk != ZERO:
+        if not _zero(sk):
             return sk, _base(sk)
     raise OprfError("no key pair from this seed")
 
@@ -160,7 +180,7 @@ def _prove(k: bytes, A: bytes, B: bytes, C: Sequence[bytes], D: Sequence[bytes],
            r: bytes | None = None) -> bytes:
     M, Z = _composites(B, C, D, mode, k)
     r = _random_scalar() if r is None else scalar(r)
-    if r == ZERO:
+    if _zero(r):
         raise OprfError("a proof's random scalar is never zero")
     t2, t3 = _mult(r, A), _mult(r, M)
     c = _challenge(B, M, Z, t2, t3, mode)
@@ -207,7 +227,7 @@ def blind(inputs: Sequence[bytes], info: bytes, public_key: bytes, *,
     for i, x in enumerate(inputs):
         _framed(x)
         r = _random_scalar() if blinds is None else scalar(blinds[i])
-        if r == ZERO:
+        if _zero(r):
             raise OprfError("a blind is never zero")
         point = hash_to_group(x)
         if point == IDENTITY:
@@ -223,7 +243,7 @@ def blind_evaluate(secret_key: bytes, elements: Sequence[bytes], info: bytes, *,
     sk = scalar(secret_key)
     blinded = [element(e) for e in _batch(elements, "elements")]
     t = rbcl.crypto_core_ristretto255_scalar_add(sk, _tweak(info))
-    if t == ZERO:          # only someone who knows the secret key can pick such an info. Time for a new key.
+    if _zero(t):          # only someone who knows the secret key can pick such an info. Time for a new key.
         raise OprfError("this info cancels the key")
     t_inverse = rbcl.crypto_core_ristretto255_scalar_invert(t)
     evaluated = [_mult(t_inverse, b) for b in blinded]
@@ -249,7 +269,7 @@ def evaluate_batch(secret_key: bytes, inputs: Sequence[bytes], info: bytes) -> l
     """Evaluate for many inputs that share one info: the same outputs, with the tweaked key worked out once."""
     sk = scalar(secret_key)
     t = rbcl.crypto_core_ristretto255_scalar_add(sk, _tweak(info))
-    if t == ZERO:
+    if _zero(t):
         raise OprfError("this info cancels the key")
     t_inverse = rbcl.crypto_core_ristretto255_scalar_invert(t)
     framed_info, outputs = _framed(info), []
@@ -271,7 +291,7 @@ def evaluate(secret_key: bytes, input: bytes, info: bytes) -> bytes:
     if point == IDENTITY:
         raise OprfError("this input maps to the identity")
     t = rbcl.crypto_core_ristretto255_scalar_add(sk, _tweak(info))
-    if t == ZERO:
+    if _zero(t):
         raise OprfError("this info cancels the key")
     issued = _mult(rbcl.crypto_core_ristretto255_scalar_invert(t), point)
     return hashlib.sha512(framed_input + _framed(info) + _framed(issued) + b"Finalize").digest()

@@ -178,9 +178,9 @@ def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg
 
 def test_the_token_service_counts_features(reg, builds):
     http = reg["http"]
-    many = {"strings": ["%016x" % i for i in range(9000)]}
+    many = {"strings": ["%016x" % i for i in range(5000)]}
     codes = [http.post("/v1/tokens", json=many).status_code for _ in range(4)]
-    assert codes[0] == 200 and 429 in codes                              # 30 a minute, 9,000 features cost 10
+    assert codes[0] == 200 and 429 in codes                              # 30 a minute, 5,000 features cost 21
     assert http.post("/v1/tokens", json={"epoch": 1, "strings": []}).status_code == 400
     assert http.post("/v1/tokens", json={"exact": ["zz"]}).status_code in (400, 429)
 
@@ -316,7 +316,7 @@ def test_a_new_token_key_comes_with_a_new_generation_in_the_settings(reg, builds
     app.state.maps.key.generation += 1                                  # a new generation, and a restart
     reg["maps"].refresh(force=True)
     assert via_hosts(reg, b)["verdict"]["decision"] == "deny"           # no stale key in the web server
-    with pytest.raises(checkmap.MapError, match="rotated"):
+    with pytest.raises(checkmap.MapError, match="key other than the one the map was made with"):
         via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)     # a copy made with the old key
 
 
@@ -388,34 +388,56 @@ def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_kee
 
 
 # ---------------------------------------------------------------- blinded tokens (0.7)
-def _pinned(r):
-    from grantstamp.crypto import public_jwk
-    return [public_jwk(r["app"].state.store.registry_key())]
+def _key(r):
+    return r["maps"].key.public
 
 
 def test_blinded_tokens_are_the_tokens_the_map_holds(reg, builds, monkeypatch):
     from grantstamp_server.nodemap import epoch_of
     register(reg, builds)
-    reg["maps"].refresh(force=True)
+    notice = reg["maps"].refresh(force=True)
+    assert notice["tokens"]["key"] == _key(reg).hex()                    # the logged notice names the whole key
     b = fingerprint(builds["release"])
     feats = checkmap.features(b)
     plain = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"])
-    blind = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], registry_keys=_pinned(reg))
-    assert blind["tokens"] == plain["tokens"] and blind["key_id"] == plain["key_id"] == reg["maps"].key.key_id()
-    assert blind["generation"] == plain["generation"]
-    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 8)                 # many small calls give the same tokens
+    blind = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))
+    assert blind["tokens"] == {layer: plain["tokens"][layer] for layer in feats}
+    assert blind["key_id"] == plain["key_id"] == reg["maps"].key.key_id() and blind["generation"] == plain["generation"]
+    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 64)                # many small calls give the same tokens
     monkeypatch.setattr(checkmap, "PADDED_AT_LEAST", 2)
-    assert checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"],
-                               registry_keys=_pinned(reg))["tokens"] == plain["tokens"]
+    assert checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))["tokens"] \
+        == blind["tokens"]
     monkeypatch.undo()
-    assert via_hosts(reg, b, registry_keys=_pinned(reg))["verdict"]["decision"] == "deny"
-    assert via_hosts(reg, b)["verdict"]["decision"] == "deny"              # clients before 0.7 get the same answer
+    sent, real_post = [], reg["http"].post
+
+    def post(url, **kw):
+        if url.endswith("/v1/tokens"):
+            sent.append(kw["json"])
+        return real_post(url, **kw)
+    monkeypatch.setattr(reg["http"], "post", post)
+    assert via_hosts(reg, b)["verdict"]["decision"] == "deny"              # a check blinds by itself, for a 0.7 map
+    assert sent and all("blinded" in body and set(body) == {"epoch", "blinded"} for body in sent)
 
 
-def test_a_client_pads_each_layers_count_so_it_names_no_file(reg, builds, monkeypatch):
+def test_calls_are_planned_so_the_service_sees_only_powers_of_two():
+    assert [checkmap.padded(n) for n in (0, 1, 2, 63, 64, 65, 1000, 4096, 4097, 65_536)] == \
+        [64, 64, 64, 64, 64, 128, 1024, 4096, 8192, 65_536]
+    assert checkmap.plan({"exact": 1, "chunks": 0}) == [{"exact": (0, 1, 64), "chunks": (0, 0, 64)}]
+    big = checkmap.plan({"exact": 3, "winnow": 66_000})                  # padded to 131,072 first, then split
+    assert big == [{"exact": (0, 3, 64)}, {"winnow": (0, 65_536, 65_536)}, {"winnow": (65_536, 66_000, 65_536)}]
+    edge = checkmap.plan({"chunks": 32_769, "strings": 65_536, "exact": 1})
+    assert edge == [{"chunks": (0, 32_769, 65_536)}, {"strings": (0, 65_536, 65_536)}, {"exact": (0, 1, 64)}]
+    for counts in ({"a": 5, "b": 130, "c": 70}, {"a": 40_000, "b": 1, "c": 25_000, "d": 100_000}):
+        calls = checkmap.plan(counts)
+        assert all(sum(size for _, _, size in call.values()) <= checkmap.BLINDED_PER_CALL for call in calls)
+        assert all(size & (size - 1) == 0 for call in calls for _, _, size in call.values())
+        for layer, n in counts.items():                                  # every feature goes, once, in order
+            spans = [call[layer][:2] for call in calls if layer in call]
+            assert spans[0][0] == 0 and spans[-1][1] == n and all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+
+
+def test_a_client_pads_each_layer_so_its_count_names_no_file(reg, builds, monkeypatch):
     from grantstamp_server.nodemap import epoch_of
-    assert [checkmap.padded(n) for n in (0, 1, 63, 64, 65, 1000, 4096, 4097, 65_536)] == \
-        [0, 64, 64, 64, 128, 1024, 4096, 8192, 65_536]
     register(reg, builds)
     reg["maps"].refresh(force=True)
     feats = checkmap.features(fingerprint(builds["release"]))
@@ -426,54 +448,76 @@ def test_a_client_pads_each_layers_count_so_it_names_no_file(reg, builds, monkey
             sent.append({layer: len(v) for layer, v in kw["json"]["blinded"].items()})
         return real_post(url, **kw)
     monkeypatch.setattr(reg["http"], "post", post)
-    got = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], registry_keys=_pinned(reg))
+    got = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))
     assert {layer: len(v) for layer, v in got["tokens"].items()} == {layer: len(v) for layer, v in feats.items()}
-    counts = {layer: n for call in sent for layer, n in call.items()}
-    assert counts == {layer: checkmap.padded(len(v)) for layer, v in feats.items() if v}   # the service saw only steps
-    sent.clear()
-    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 256)               # padded parts are packed into calls whole
-    some = {"exact": ["ab" * 32] * 3, "chunks": [f"{i:016x}" for i in range(130)],
-            "strings": [f"{i:016x}" for i in range(70)]}
-    blind = checkmap.ask_tokens("http://testserver", epoch_of(), some, reg["http"], registry_keys=_pinned(reg))["tokens"]
-    plain = checkmap.ask_tokens("http://testserver", epoch_of(), some, reg["http"])["tokens"]
-    assert blind == {layer: plain[layer] for layer in some}
-    assert sent == [{"exact": 64}, {"chunks": 256}, {"strings": 128}]   # 3 + 130 would fit, 64 + 256 would not
+    assert {layer: n for call in sent for layer, n in call.items()} == {layer: checkmap.padded(len(v)) for layer, v in feats.items()}
+    with pytest.raises(ValueError, match="power of two"):
+        monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 100)
+        checkmap.plan({"exact": 1})
 
 
-def test_a_client_refuses_a_token_key_or_an_answer_it_cannot_check(reg, builds, monkeypatch):
+def test_a_client_refuses_an_answer_it_cannot_check(reg, builds, monkeypatch):
     import grantstamp_server.app as appmod
     from grantstamp import oprf
-    from grantstamp.crypto import public_jwk
     from grantstamp_server import nodemap
     register(reg, builds)
     reg["maps"].refresh(force=True)
     feats = checkmap.features(fingerprint(builds["release"]))
     epoch = nodemap.epoch_of()
-    with pytest.raises(checkmap.MapError, match="not signed with a key the list pins"):
-        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], registry_keys=[public_jwk(generate_key())])
+    other = oprf.generate_key_pair()[1]
+    with pytest.raises(checkmap.MapError, match="key other than the one the map was made with"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], token_key=other)
+    with pytest.raises(checkmap.MapError, match="not one"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], token_key=b"\xff" * 32)
 
-    monkeypatch.setattr(type(reg["maps"].key), "key_id", lambda self: "0" * 16)   # one that names another key
-    with pytest.raises(checkmap.MapError, match="key other than the one the registry signed"):
-        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], registry_keys=_pinned(reg))
-    monkeypatch.undo()
-
-    class Other:                                                           # a service that uses another key
-        secret = oprf.generate_key_pair()[0]
+    class Other:                                                           # a service that uses another key,
+        secret = oprf.generate_key_pair()[0]                               # though it names the right one
     monkeypatch.setattr(appmod, "blinded_for", lambda key, e, blinded: nodemap.blinded_for(Other, e, blinded))
     with pytest.raises(checkmap.MapError, match="does not hold"):
-        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], registry_keys=_pinned(reg))
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], token_key=_key(reg))
+    monkeypatch.undo()
+    import httpx
+    for body in ([1, 2], "text", None):                                    # an answer that is not an object
+        fake = httpx.Client(transport=httpx.MockTransport(lambda req, body=body: httpx.Response(200, json=body)))
+        with pytest.raises(checkmap.MapError, match="object"):
+            checkmap.ask_tokens("http://fake", epoch, feats, fake, token_key=_key(reg))
+        with pytest.raises(checkmap.MapError, match="object"):
+            checkmap.ask_tokens("http://fake", epoch, feats, fake)
 
 
 def test_the_token_service_refuses_blinded_input_it_cannot_use(reg, monkeypatch):
     from grantstamp_server import nodemap
     from grantstamp_server.nodemap import epoch_of
     monkeypatch.setattr(nodemap, "MAX_FEATURES", 3)                       # the cap, small enough to reach here
-    MAX_FEATURES = 3
     http, epoch = reg["http"], epoch_of()
-    good = checkmap.oprf.blind([b"\x00" * 8], b"x", reg["maps"].key.public).elements[0].hex()
+    good = checkmap.oprf.blind([b"\x00" * 8], b"x", _key(reg)).elements[0].hex()
     assert http.post("/v1/tokens", json={"epoch": epoch, "blinded": {"chunks": [good]}}).status_code == 200
     for blinded in ({}, [], "x", {"nolayer": [good]}, {"exact": []}, {"exact": [1]}, {"exact": ["zz"]},
-                    {"exact": ["00" * 32]}, {"exact": ["ff" * 32]}, {"exact": [good] * (MAX_FEATURES + 1)}):
+                    {"exact": ["00" * 32]}, {"exact": ["ff" * 32]}, {"exact": [good] * 4}):
         assert http.post("/v1/tokens", json={"epoch": epoch, "blinded": blinded}).status_code == 400, blinded
-    said = http.get("/v1/tokens/key").json()
-    assert said["key"] == reg["maps"].key.public.hex() and said["key_id"] == reg["maps"].key.key_id()
+    plain = {"strings": ["%016x" % i for i in range(4)]}                  # features as they are keep their own cap
+    assert http.post("/v1/tokens", json={"epoch": epoch, **plain}).status_code == 200
+    monkeypatch.setattr(nodemap, "MAX_PLAIN", 3)
+    assert http.post("/v1/tokens", json={"epoch": epoch, **plain}).status_code == 400
+
+
+def test_a_blinded_call_costs_what_the_same_features_cost_as_they_are(reg):
+    from grantstamp_server.nodemap import epoch_of, price
+    assert price({"exact": [0] * 50, "chunks": [0] * 250}) == price({"exact": [0] * 50, "winnow": [0] * 250}) == 3
+    http, epoch = reg["http"], epoch_of()
+    many = [checkmap.oprf.blind([b"\x00" * 8], b"x", _key(reg)).elements[0].hex()] * 5000   # 21 units each
+    codes = [http.post("/v1/tokens", json={"epoch": epoch, "blinded": {"strings": many}}).status_code for _ in range(3)]
+    assert codes[0] == 200 and 429 in codes                              # 30 a minute, as for features as they are
+
+
+def test_a_busy_token_service_says_when_to_come_back(tmp_path, monkeypatch):
+    import grantstamp_server.app as appmod
+    monkeypatch.setattr(appmod, "TOKEN_SLOTS", 0)                         # every slot taken
+    monkeypatch.setattr(appmod, "TOKEN_WAIT", 0.05)
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "map")))
+    r = TestClient(app).post("/v1/tokens", json={"strings": ["%016x" % 1]})
+    assert r.status_code == 503 and r.headers["retry-after"] == "15"
+    with pytest.raises(ValueError, match="TOKEN_KEY_GENERATION"):
+        create_app(Settings(db_url=f"sqlite:///{tmp_path}/z.db", public_url="http://testserver", dev=True,
+                            require_identity=False, map_enabled=True, token_key_generation=0))

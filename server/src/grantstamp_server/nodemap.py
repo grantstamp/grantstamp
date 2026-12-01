@@ -51,7 +51,11 @@ GRACE_SECONDS = 86400              # a client may still use last week's tokens f
 TOKEN_BYTES = 16
 MAP_LAYERS = ("exact", *SIM_LAYER_NAMES)
 LAYER_BYTE = {"exact": 0, **{n: LAYER_IDS[n] for n in SIM_LAYER_NAMES}}
-MAX_FEATURES = 65_536              # per call to the token service: a full layer, about a minute on a free host
+MAX_FEATURES = 65_536              # blinded, per call to the token service: one batch, one proof for each layer
+MAX_PLAIN = 200_000                # features sent as they are, per call, as before 0.7
+PRICE_EXACT, PRICE_OTHER = 1 / 50, 1 / 250   # rate-limit units for each feature: each now costs about 0.1 ms
+TOKEN_SLOTS = 1                    # calls to the token service at work at once: the work is all CPU
+TOKEN_WAIT = 20                    # seconds a call waits for its turn before it is told to come back
 BUILD_LIMIT = 400_000              # features: about what a 512 MB server can build; larger maps: admin build-map
 DOC_NAMES = ("notice.json", "index.json", "files.json", "stamps.json", "owners.json")
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
@@ -113,11 +117,19 @@ def feature_bytes(layer: str, text: str) -> bytes:
     return raw
 
 
-def _counted(total: int, n: int) -> int:
+def _counted(total: int, n: int, cap: int) -> int:
     total += n
-    if total > MAX_FEATURES:
-        raise ValueError(f"at most {MAX_FEATURES} features per request")
+    if total > cap:
+        raise ValueError(f"at most {cap} features per request")
     return total
+
+
+def price(asked: dict[str, Any]) -> float:
+    """What a call to the token service costs against the caller's rate limit: one unit for the call, and a part
+    of one for each feature, by its layer. Blinded or not, each feature costs the service the same work."""
+    count = {layer: len(v) if isinstance(v, list) else 0 for layer, v in asked.items()} if isinstance(asked, dict) else {}
+    exact = count.get("exact", 0)
+    return 1 + exact * PRICE_EXACT + (sum(count.values()) - exact) * PRICE_OTHER
 
 
 def tokens_for(key: TokenKey, epoch: int, request: dict[str, Any]) -> dict[str, list[str]]:
@@ -128,7 +140,7 @@ def tokens_for(key: TokenKey, epoch: int, request: dict[str, Any]) -> dict[str, 
         values = request.get(layer) or []
         if not isinstance(values, list):
             raise ValueError(f"{layer} must be a list")
-        total = _counted(total, len(values))
+        total = _counted(total, len(values), MAX_PLAIN)
         out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, str(v)) for v in values])]
     return out
 
@@ -146,7 +158,7 @@ def blinded_for(key: TokenKey, epoch: int, blinded: Any) -> dict[str, Any]:
             raise ValueError(f"the map has no layer {layer!r}")
         if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{layer} must be a list of elements in hex")
-        total = _counted(total, len(values))
+        total = _counted(total, len(values), MAX_FEATURES)
         got, proof = oprf.blind_evaluate(key.secret, [bytes.fromhex(v) for v in values], maptokens.info(layer, epoch))
         evaluated[layer], proofs[layer] = [e.hex() for e in got], proof.hex()
     return {"evaluated": evaluated, "proofs": proofs}
@@ -233,7 +245,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         _write(gdir / tlog.tile_path("entries", idx, width), tlog.encode_bundle(leaves[idx * 256:idx * 256 + width]))
     notice = {
         "generation": generation, "epoch": epoch, "key_id": key.key_id(), "made": now,
-        "tokens": {"suite": maptokens.SUITE, "key_generation": key.generation},
+        "tokens": {"suite": maptokens.SUITE, "key": key.public.hex(), "key_generation": key.generation},
         "expires": (epoch + 1) * EPOCH_SECONDS + GRACE_SECONDS,
         "token_bytes": TOKEN_BYTES, "layers": list(MAP_LAYERS),
         "map": {"size": size, "root": base64.b64encode(root).decode()},
@@ -263,6 +275,26 @@ class MapService:
         self.limit = limit
         self._lock = threading.Lock()
         self._last_try = 0.0
+        self._key_lock = threading.Lock()
+        self._key_entry: dict[str, Any] | None = None
+
+    def key_entry(self) -> dict[str, Any]:
+        """The log entry that holds the current token key's statement. When the newest such entry names another
+        key, the statement is logged first. What is served is that entry's statement, so a client reads what the
+        log holds, whenever the registry started."""
+        with self._key_lock:
+            key_id = self.key.key_id()
+            if self._key_entry and self._key_entry["key_id"] == key_id:
+                return self._key_entry
+            row = self.store.db.one("SELECT l.seq, l.subject, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                                    "WHERE l.kind = ? ORDER BY l.seq DESC LIMIT 1", (maptokens.LOG_KIND,))
+            if row and row["subject"] == key_id:
+                seq, payload = int(row["seq"]), json.loads(row["payload"])
+            else:
+                payload = {"jws": self.key.statement, "key": self.key.public.hex(), "generation": self.key.generation}
+                seq = int(self.store.log_append(maptokens.LOG_KIND, key_id, payload)["seq"])
+            self._key_entry = {"key_id": key_id, "seq": seq, **payload}
+            return self._key_entry
 
     def latest(self) -> dict[str, Any] | None:
         """The newest logged notice: (its log entry and the notice itself, if this server still has it)."""
@@ -331,6 +363,7 @@ class MapService:
             if not force and (time.time() - self._last_try < self.MIN_INTERVAL or not self.needs_build()):
                 return None
             self._last_try = time.time()
+            self.key_entry()                    # the key's statement goes into the log before any map made with it
             gen = int(self.store.meta_get("map_generation") or 0) + 1
             notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit)
             with self.store.db.transaction():   # all three, or none: a generation is never left half recorded
