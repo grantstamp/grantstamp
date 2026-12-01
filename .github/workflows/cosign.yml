@@ -141,6 +141,17 @@ jobs:
           # 75: the registry closed in the meantime. The next run cosigns the newest checkpoint and hands that in.
           if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. The cosignature was not handed in."; exit 0; fi
           exit "$rc"
+      # The registry's host may not reach Bitcoin's public sources. This job does, on the tick, and hands the registry
+      # the headers it lacks. The registry checks each one against Bitcoin's rules, so this job is not trusted with
+      # them. A failure here only leaves the next beacon for the next run.
+      - name: Hand the registry new Bitcoin headers
+        if: steps.cosign.outputs.closed != 'true'
+        run: |
+          rc=0
+          python -m grantstamp bitcoin feed "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" || rc=$?
+          if [ "$rc" -eq 75 ]; then echo "::warning::The registry was resting. No headers were handed in."; exit 0; fi
+          if [ "$rc" -ne 0 ]; then echo "::warning::No Bitcoin headers were handed in. The next run tries again."; fi
+          exit 0
 
   # A job of its own: it never holds up the witness, and a failure shows red instead of passing quietly.
   anchor:

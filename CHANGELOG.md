@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Anyone can hand the registry Bitcoin headers.** On its host, the registry could not reach either source: mempool.space failed with no route over IPv6, and blockstream.info answered 429 Too Many Requests. So 0.6.4 logged no beacon. Now `POST /v1/bitcoin/headers` takes headers from anyone. The registry checks each one against Bitcoin's rules from its pinned block, so nobody who feeds it has to be trusted. The project's half-hourly job hands in new headers with `grantstamp bitcoin feed`, from GitHub's network. The registry's own fetches now use IPv4 only.
+
 ## 0.6.4 (2026-12-01)
 
 The registry logs Bitcoin beacons, and each upload commits to its files. These are the first two pieces of order proofs, from the 0.7 design. Two new log kinds and a new field in upload entries. Clients, witnesses and mirrors from 0.6.3 keep working.

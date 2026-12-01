@@ -362,3 +362,46 @@ def test_a_newest_block_hours_old_is_not_named(world, caplog):
     clock["now"] += 8 * HOUR                                      # the sources stopped at a block hours old
     bc.run()
     assert len(beacons_in_log(world)) == 1 and "no beacon" in caplog.text
+
+
+def test_anyone_may_feed_headers_and_each_is_checked(world):
+    """A host that cannot reach the sources still follows Bitcoin: anyone may hand it headers. Each is checked like a
+    source's, so a bad one is left out and counted, and nobody who feeds has to be trusted."""
+    bc, http, clock = world["beacons"], world["http"], world["clock"]
+    world["sources"]["http://a"].error = world["sources"]["http://b"].error = httpx.ConnectError("unreachable")
+    bc.run()                                                      # its own sources fail: it knows only the pin
+    assert bc.chain().tip == PIN and [b["payload"]["height"] for b in beacons_in_log(world)] == [800]
+    clock["now"] += HOUR                                          # an hour on, the next beacon is due
+    blocks = world["blocks"]
+    bad = mine(blocks[812], blocks[812].time + 10, blocks[812].bits, valid=False)
+    stray = mine(mine(None, 5), 15)                                # follows a block nobody knows
+    sent = [blocks[n].raw.hex() for n in range(801, 813)] + [bad.raw.hex(), stray.raw.hex()]
+    r = http.post("/v1/bitcoin/headers", json={"headers": sent})
+    assert r.status_code == 200 and r.json()["added"] == 12 and r.json()["rejected"] == 2
+    assert r.json()["tip"]["height"] == 812 and bc.chain().tip == blocks[812]
+    first, b = beacons_in_log(world)                               # a beacon was due: the feed logged it
+    assert b["payload"]["height"] == 812 and check_beacon(b["payload"])[0].prev == PIN.hash
+    assert world["store"].db.one("SELECT COUNT(*) AS n FROM btc_headers")["n"] == 13
+    assert http.post("/v1/bitcoin/headers", json={"headers": sent[:3]}).json()["added"] == 0   # known already
+    for body in ({"headers": []}, {"headers": ["zz"]}, {"nothing": 1}, {"headers": ["00" * 80] * 2017}):
+        assert http.post("/v1/bitcoin/headers", json=body).status_code == 400
+
+
+def test_a_feed_that_comes_during_a_refresh_is_kept(world, monkeypatch):
+    import grantstamp.bitcoin as bitcoin_mod
+    bc, sources, blocks = world["beacons"], world["sources"], world["blocks"]
+    behind = {n: h for n, h in blocks.items() if n <= 805}
+    sources["http://a"], sources["http://b"] = Source(behind), Source(behind)
+    real, fed = bitcoin_mod.follow, []
+
+    def follow(chain, source, **kw):                              # a feed arrives while the refresh works on its copy
+        if not fed:
+            fed.append(bc.feed([blocks[n] for n in range(801, 813)]))
+        return real(chain, source, **kw)
+    monkeypatch.setattr(bitcoin_mod, "follow", follow)
+    bc.refresh()
+    assert fed and bc.chain().tip == blocks[812]                  # the refresh did not drop what the feed added
+
+
+def test_feeding_a_registry_without_beacons(registry):
+    assert registry["http"].post("/v1/bitcoin/headers", json={"headers": ["00" * 80]}).status_code == 404

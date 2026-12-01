@@ -341,6 +341,12 @@ def test_a_step_that_finds_the_registry_closed_leaves_its_work_to_the_next_run(t
     assert re.search(r'if \[ "\$rc" -eq 75 \]; then echo "::warning::[^"]+"; exit 0; fi', anchor)
     for script in (cosign, submit):                                  # a skipped step shows, so stale work is seen
         assert "::warning::The registry was resting." in script
+    feed = step_script(flow, "Hand the registry new Bitcoin headers")     # never fails the witness, but shows
+    assert 'python -m grantstamp bitcoin feed "${{' in feed
+    for rc in ("0", "1", "75"):
+        assert _bash(tmp_path, stub, feed, PY_RC=rc)[0] == 0
+    at = lines.index("- name: Hand the registry new Bitcoin headers")
+    assert lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'"
     kit = ROOT / "integrations" / "join" / "witness.yml"             # what others run: the same handling
     (stub / "grantstamp").write_text('#!/bin/sh\nexit "$PY_RC"\n')
     (stub / "grantstamp").chmod(0o755)

@@ -231,3 +231,41 @@ def test_the_tip_is_kept_up_to_date_as_headers_arrive():
     b = grow(chain, base[-1], 3, tag=2)
     assert chain.tip == b[-1] and twin.tip == a[-1]                    # a copy keeps its own tip
     assert chain.tip == max((k.header for k in chain._known.values()), key=lambda h: chain._known[h.hash].chain_work)
+
+
+def test_feeding_hands_a_registry_the_headers_it_lacks_in_order(monkeypatch):
+    import json as js
+    import httpx
+    from grantstamp import bitcoin as b
+    pin = mine(None, 5_000_000)
+    miner = Chain(pin, 4000, EASY)
+    blocks = {4000: pin, **{miner.height(h.hash): h for h in grow(miner, pin, 30)}}
+
+    def esplora(block_height, h):
+        return {"id": h.id, "height": block_height, "version": h.version, "timestamp": h.time, "bits": h.bits,
+                "nonce": h.nonce, "merkle_root": h.merkle_root[::-1].hex(), "previousblockhash": h.prev[::-1].hex()}
+    posted = []
+
+    def answer(request):
+        host, path = request.url.host, request.url.path
+        if host == "registry.test" and path == "/v1/bitcoin/beacons":
+            return httpx.Response(200, json={"beacons": [], "bitcoin": {"tip": {"height": 4012}}})
+        if host == "registry.test" and path == "/v1/bitcoin/headers":
+            sent = js.loads(request.content)["headers"]
+            posted.append(sent)
+            return httpx.Response(200, json={"added": len(sent), "rejected": 0, "tip": {"height": 4030}})
+        if host == "down.test":
+            raise httpx.ConnectError("no route")
+        if path == "/api/blocks/tip/height":
+            return httpx.Response(200, text="4030")
+        top = int(path.rsplit("/", 1)[1])
+        return httpx.Response(200, json=[esplora(n, blocks[n]) for n in range(top, top - 10, -1) if n in blocks])
+    monkeypatch.setattr(b, "PIN_HEIGHT", 4000)
+    monkeypatch.setattr(b, "MAX_FEED", 8)                          # small batches, to see them split
+    http = httpx.Client(transport=httpx.MockTransport(answer))
+    said = b.feed("https://registry.test", http, ("https://down.test/api", "https://esplora.test/api"))
+    sent = [h for batch in posted for h in batch]
+    assert sent == [blocks[n].raw.hex() for n in range(4003, 4031)]  # from one page below its tip, lowest first
+    assert all(len(batch) <= 8 for batch in posted) and len(posted) == 4
+    assert said["added"] == 28 and said["sent"] == 28 and said["tip"] == {"height": 4030}
+    assert list(said["failed"]) == ["https://down.test/api"]       # one source down does not stop the other

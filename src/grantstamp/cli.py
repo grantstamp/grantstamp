@@ -1263,6 +1263,31 @@ def cmd_trigger(args):
         print("stopped", file=sys.stderr)
 
 
+def cmd_bitcoin_feed(args):
+    """Hand a registry the Bitcoin headers it lacks, read here from public sources. It checks each one itself."""
+    import httpx
+
+    from . import bitcoin
+    from .client import resting_until
+
+    with httpx.Client(timeout=httpx.Timeout(30, connect=10), follow_redirects=True,
+                      headers={"User-Agent": "grantstamp-feed"}) as http:
+        try:
+            said = bitcoin.feed(args.registry_url, http)
+        except httpx.HTTPStatusError as exc:
+            until = resting_until(exc.response)
+            if until is not None:
+                _resting(until)
+            sys.exit(f"the registry refused the headers: {exc.response.status_code} {exc.response.text[:200]}")
+    for url, why in said["failed"].items():
+        print(f"source {url}: {why}", file=sys.stderr)
+    if not said["sent"] and said["failed"]:
+        sys.exit("no source answered")
+    tip = said.get("tip") or {}
+    print(f"sent {said['sent']} headers: {said['added']} new, {said['rejected']} left out. "
+          f"The registry's newest block is {tip.get('height')}.")
+
+
 def cmd_witness_submit(args):
     from . import witness
 
@@ -1586,6 +1611,11 @@ def build_parser() -> argparse.ArgumentParser:
     tg.add_argument("--set-token", dest="set_token", action="store_true", help="save a new GitHub token (hidden prompt)")
     tg.add_argument("--token-file", dest="token_file", help="where the token is kept ($GRANTSTAMP_GITHUB_TOKEN wins)")
     tg.set_defaults(func=cmd_trigger)
+
+    bt = sub.add_parser("bitcoin", help="Bitcoin headers for a registry's beacons").add_subparsers(dest="bitcoin_cmd", required=True)
+    bf = bt.add_parser("feed", help="hand a registry the Bitcoin headers it lacks (it checks each one itself)")
+    bf.add_argument("registry_url")
+    bf.set_defaults(func=cmd_bitcoin_feed)
 
     wi = sub.add_parser("witness", help="run a witness that cosigns the log").add_subparsers(dest="witness_cmd", required=True)
     ws_ = wi.add_parser("submit", help="hand a saved cosigned checkpoint to the registry")

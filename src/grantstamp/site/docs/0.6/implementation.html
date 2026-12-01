@@ -315,6 +315,11 @@ spec/               grantstamp-protocol-v0.2.md
 <td>the log's beacons, each with the Bitcoin headers since the one before (0.6.4)</td>
 </tr>
 <tr>
+<td><code>POST /v1/bitcoin/headers</code></td>
+<td>none</td>
+<td>Bitcoin headers from anyone, up to 2,016 at a time. Each one is checked against Bitcoin's rules. <code>grantstamp bitcoin feed</code> sends them</td>
+</tr>
+<tr>
 <td><code>GET /v1/pow</code>, <code>GET /healthz</code></td>
 <td>none</td>
 <td>utilities</td>

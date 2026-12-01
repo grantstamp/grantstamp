@@ -65,8 +65,9 @@ class Beacons:
         return bool(self.sources)
 
     def _esplora(self, url: str) -> bitcoin.Esplora:
-        if self._http is None:
-            self._http = httpx.Client(timeout=20, headers={"User-Agent": "grantstamp-registry"})
+        if self._http is None:   # IPv4 only: a host with no IPv6 route would fail before it tried IPv4
+            self._http = httpx.Client(timeout=httpx.Timeout(20, connect=10), headers={"User-Agent": "grantstamp-registry"},
+                                      transport=httpx.HTTPTransport(local_address="0.0.0.0"))
         return bitcoin.Esplora(url, self._http)
 
     # ------------------------------------------------------------ the chain
@@ -157,13 +158,46 @@ class Beacons:
                 new = [(n, h) for n, h in work.all() if h.hash not in self._stored]
             if new:
                 self._store(new)
-            with self._lock:
-                self._chain = work
-            report["tip"] = {"id": work.tip.id, "height": work.height(work.tip.hash), "at": int(self.clock())}
+            merged = self._merge(new)
+            report["tip"] = {"id": merged.tip.id, "height": merged.height(merged.tip.hash), "at": int(self.clock())}
             self.report = report
             return len(new)
         finally:
             self._refreshing.release()
+
+    def _merge(self, new: list[tuple[int, Header]]) -> Chain:
+        """Put headers into the chain in use, keeping whatever another refresh or a feed added meanwhile."""
+        with self._lock:
+            merged = (self._chain or Chain(self.pin[1], self.pin[0], self.params)).copy()
+            for _, h in sorted(new, key=lambda x: x[0]):
+                try:
+                    merged.add(h, now=int(self.clock()))
+                except HeaderError:
+                    pass   # it fit the chain it was checked on, but not this one: the next read brings it in
+            self._chain = merged
+            return merged
+
+    def feed(self, headers: list[Header]) -> dict[str, Any]:
+        """Headers that someone else read from Bitcoin. Each one is checked like a source's: Bitcoin's rules, from the
+        pinned block. One that breaks a rule or follows a block this chain does not know is left out and counted.
+        So nobody needs to be trusted to feed headers, and a host that cannot reach the sources still follows Bitcoin."""
+        work = self.chain().copy()
+        added: list[tuple[int, Header]] = []
+        rejected = 0
+        for h in headers:
+            try:
+                if work.add(h, now=int(self.clock())):
+                    added.append((work.height(h.hash), h))
+            except HeaderError:
+                rejected += 1
+        with self._lock:
+            new = [(n, h) for n, h in added if h.hash not in self._stored]
+        if new:
+            self._store(new)
+        merged = self._merge(added)
+        tip = {"id": merged.tip.id, "height": merged.height(merged.tip.hash), "at": int(self.clock())}
+        self.report = {**self.report, "tip": tip}
+        return {"added": len(added), "rejected": rejected, "tip": tip}
 
     # ------------------------------------------------------------ the beacons
     def last(self) -> dict[str, Any] | None:

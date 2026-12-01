@@ -139,6 +139,7 @@ PIN_ID = "0000000000000000000141189eb49e8b217f8e8dc9871358c4661d9f13f345cc"
 
 # Public Esplora servers that list Bitcoin's blocks, run by two different operators.
 SOURCES = ("https://mempool.space/api", "https://blockstream.info/api")
+MAX_FEED = 2016   # headers in one hand-over: a window of difficulty
 
 
 def retarget(last_bits: int, first_time: int, last_time: int, params: Params = MAINNET) -> int:
@@ -343,6 +344,49 @@ def follow(chain: Chain, source, *, now: int | None = None, pages: int = 100, un
                 raise HeaderError(f"the source puts block {h.id} at height {n}, not {chain.height(h.hash)}")
         at = page[-1][0] + 1
     return new
+
+
+def headers_from(source, height: int, *, until: float | None = None, pages: int = 210) -> list[tuple[int, Header]]:
+    """The headers a source lists from this height up to its newest block, lowest first. Nothing is checked here:
+    whoever receives them checks each one against Bitcoin's rules."""
+    top, out, at = source.tip_height(), [], height
+    for _ in range(pages):
+        if at > top or (until is not None and time.monotonic() > until):
+            break
+        page = [(n, h) for n, h in source.page(min(at + 9, top)) if n >= at]
+        if not page:
+            break
+        out += page
+        at = page[-1][0] + 1
+    return out
+
+
+def feed(registry: str, http, sources: tuple[str, ...] = SOURCES, *, seconds: float = 60.0) -> dict:
+    """Hand a registry the Bitcoin headers it lacks, read here from public sources. The registry checks every header
+    itself, so this needs no trust: it only helps a registry whose own host cannot reach the sources. Returns what the
+    registry said, with any source that failed. Raises httpx.HTTPStatusError when the registry refuses."""
+    registry = registry.rstrip("/")
+    r = http.get(f"{registry}/v1/bitcoin/beacons", params={"after": 1 << 62, "limit": 1})
+    r.raise_for_status()
+    tip = ((r.json() or {}).get("bitcoin") or {}).get("tip") or {}
+    start = max(int(tip.get("height") or PIN_HEIGHT) - 9, PIN_HEIGHT + 1)
+    got: dict[bytes, tuple[int, Header]] = {}
+    failed: dict[str, str] = {}
+    for url in sources:
+        try:
+            for n, h in headers_from(Esplora(url, http), start, until=time.monotonic() + seconds):
+                got.setdefault(h.hash, (n, h))
+        except Exception as e:  # noqa: BLE001  (one source must never stop the others)
+            failed[url] = f"{type(e).__name__}: {e}"[:200]
+    ordered = [h for _, h in sorted(got.values(), key=lambda x: x[0])]
+    said: dict = {"added": 0, "rejected": 0, "tip": tip}
+    for i in range(0, len(ordered), MAX_FEED):
+        r = http.post(f"{registry}/v1/bitcoin/headers", json={"headers": [h.raw.hex() for h in ordered[i:i + MAX_FEED]]})
+        r.raise_for_status()
+        answer = r.json()
+        said = {"added": said["added"] + answer["added"], "rejected": said["rejected"] + answer["rejected"],
+                "tip": answer.get("tip")}
+    return {**said, "sent": len(ordered), "failed": failed}
 
 
 # ---------------------------------------------------------------- beacons

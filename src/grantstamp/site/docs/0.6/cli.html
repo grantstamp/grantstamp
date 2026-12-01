@@ -37,12 +37,12 @@
 <p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
 <h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
 <pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
-                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
+                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
 
 Grantstamp: ownership registry for AI agents. Agents ask first.
 
 positional arguments:
-  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
+  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
     keygen              create an Ed25519 key (owner or agent)
     fingerprint         fingerprint a file or folder locally (no network)
     check               check a file or folder against the registry
@@ -69,6 +69,7 @@ positional arguments:
                         serve
     trigger             start a mirror or witness workflow on GitHub: once, in a loop, or from
                         cron
+    bitcoin             Bitcoin headers for a registry's beacons
     witness             run a witness that cosigns the log
     agent               agent identity
     dispute             dispute a stamp
@@ -612,6 +613,25 @@ options:
   --set-token           save a new GitHub token (hidden prompt)
   --token-file TOKEN_FILE
                         where the token is kept ($GRANTSTAMP_GITHUB_TOKEN wins)
+</code></pre>
+<h3 id="grantstamp-bitcoin"><code>grantstamp bitcoin</code><a class="anchor" href="#grantstamp-bitcoin" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp bitcoin [-h] {feed} ...
+
+positional arguments:
+  {feed}
+    feed      hand a registry the Bitcoin headers it lacks (it checks each one itself)
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-bitcoin-feed"><code>grantstamp bitcoin feed</code><a class="anchor" href="#grantstamp-bitcoin-feed" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp bitcoin feed [-h] registry_url
+
+positional arguments:
+  registry_url
+
+options:
+  -h, --help    show this help message and exit
 </code></pre>
 <h3 id="grantstamp-witness"><code>grantstamp witness</code><a class="anchor" href="#grantstamp-witness" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp witness [-h] {submit,keygen,serve,cosign,run} ...

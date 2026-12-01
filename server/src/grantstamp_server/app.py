@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
-from grantstamp import claims, commit, tlog
+from grantstamp import bitcoin, claims, commit, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
@@ -990,6 +990,30 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/v1/log/head")
     def log_head():
         return store.log_head(s.public_url)
+
+    @app.post("/v1/bitcoin/headers")
+    async def bitcoin_headers(request: Request):
+        """Bitcoin block headers, from anyone. The registry checks each one against Bitcoin's rules from its pinned
+        block, keeps those that fit, and logs a beacon if one is due. A host that cannot reach Bitcoin's sources
+        itself still follows Bitcoin this way, and nobody who feeds it has to be trusted."""
+        if not beacons.enabled:
+            raise HTTPException(404, "this registry logs no beacons")
+        p = await principal(request, b"")
+        ratelimit(request, p)
+        try:
+            raw = (await request.json())["headers"]
+            if not isinstance(raw, list) or not 0 < len(raw) <= bitcoin.MAX_FEED:
+                raise ValueError
+            headers = [bitcoin.Header.from_hex(x) for x in raw]
+        except (ValueError, KeyError, TypeError, bitcoin.HeaderError):
+            raise HTTPException(400, f"send {{\"headers\": [...]}}: 1 to {bitcoin.MAX_FEED} headers of 80 bytes, in hex") from None
+
+        def take() -> dict[str, Any]:
+            said = beacons.feed(headers)
+            if said["added"]:
+                beacons.log(hourly=True)
+            return said
+        return await run_in_threadpool(take)
 
     @app.get("/v1/bitcoin/beacons")
     def bitcoin_beacons(after: int = 0, limit: int = 20):
