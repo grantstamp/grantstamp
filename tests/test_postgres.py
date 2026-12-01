@@ -1,7 +1,9 @@
 """Run the core registry flow against Postgres when GRANTSTAMP_TEST_PG is set,
 e.g. GRANTSTAMP_TEST_PG=postgresql://dm@127.0.0.1:54329/grantstamp"""
 
+import calendar
 import os
+import time
 import uuid
 
 import pytest
@@ -9,6 +11,15 @@ import pytest
 PG = os.environ.get("GRANTSTAMP_TEST_PG")
 pytestmark = pytest.mark.skipif(not PG, reason="set GRANTSTAMP_TEST_PG to a Postgres URL to run")
 
+
+
+def midday():
+    """A clock at noon UTC today, running on from there. Late in a UTC day, a registry that starts with nothing
+    saved assumes most of the day's share is spent, and rests until the next tick. With this clock the wake budget
+    acts as in the middle of a day, whenever the tests run."""
+    g, start = time.gmtime(), time.time()
+    noon = calendar.timegm((g.tm_year, g.tm_mon, g.tm_mday, 12, 0, 0))
+    return lambda: noon + (time.time() - start)
 
 def test_postgres_flow(builds):
     import psycopg
@@ -25,7 +36,8 @@ def test_postgres_flow(builds):
         conn.execute(f"CREATE SCHEMA {schema}")
     url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
     try:
-        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False))
+        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False),
+                         clock=midday())
         http = TestClient(app)
         owner = Client("http://testserver", generate_key(), http=http)
         owner.create_owner("PG Studio")
@@ -83,7 +95,8 @@ def test_postgres_survives_dropped_connection(builds):
                           "WHERE datname = current_database() AND pid <> pg_backend_pid()")
 
     try:
-        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False))
+        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False),
+                         clock=midday())
         http = TestClient(app)
         assert http.get("/v1/stats").status_code == 200
         db = app.state.store.db if hasattr(app.state, "store") else None
@@ -151,7 +164,8 @@ def test_postgres_status_polls_let_the_database_sleep():
         conn.execute(f"CREATE SCHEMA {schema}")
     url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
     try:
-        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False))
+        app = create_app(Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False),
+                         clock=midday())
         http, cache, db = TestClient(app), app.state.cache, app.state.store.db
         assert app.state.database_sleeps is True
         assert http.get("/v1/log/head").status_code == 200       # real work
@@ -190,7 +204,7 @@ def test_postgres_wake_budget_counts_saves_and_survives_a_restart():
     url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
     settings = Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False)
     try:
-        app = create_app(settings)
+        app = create_app(settings, clock=midday())
         http, meter, db = TestClient(app), app.state.wake, app.state.store.db
         assert db.on_use is not None and db.may_use is not None
         g = time.gmtime()                                     # nothing was saved: an even share so far is assumed

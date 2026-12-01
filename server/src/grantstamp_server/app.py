@@ -21,7 +21,7 @@ from urllib.parse import parse_qs
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from starlette.concurrency import run_in_threadpool
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
@@ -146,7 +146,7 @@ def _site_dir() -> Path:
 
 
 def create_app(settings: Settings | None = None, verifier: Verifier | None = None,
-               linkedin: LinkedIn | None = None) -> FastAPI:
+               linkedin: LinkedIn | None = None, clock: Callable[[], float] | None = None) -> FastAPI:
     s = settings or Settings.from_env()
     db = Database(s.db_url)
     store = Store(db)
@@ -190,7 +190,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.sweep = lambda: sweep()  # lapses, retention and webhook delivery. API and log requests also run
     # it, at most once a minute.
     app.state.store = store
-    app.state.clock = time.time   # (tests set the time)
+    app.state.clock = clock or time.time   # (tests set the time)
     # The wake budget (wake.py): a Postgres that sleeps when idle is counted while it is awake.
     budget = wake_mod.Budget(cu_hours=s.db_budget_cu_hours, cu=s.db_cu, tick=s.tick_minutes * 60.0,
                              open=min(s.open_minutes, s.tick_minutes - 1) * 60.0)
