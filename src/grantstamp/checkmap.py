@@ -14,6 +14,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+import secrets
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ from .util import canonical_json, digest_json
 
 TOKEN_BYTES = 16
 BLINDED_PER_CALL = 65_536   # elements in one call to a token service, as the service allows
+PADDED_AT_LEAST = 64        # each layer's count of blinded elements is padded to a power of two, at least this
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
 
 DOCS = ("files.json", "index.json", "owners.json", "stamps.json")   # what a notice's digests cover
@@ -185,6 +187,12 @@ def token_key(registry: str, http: httpx.Client, registry_keys: list[dict[str, A
     return key   # the signed key, whatever else the answer says
 
 
+def padded(n: int) -> int:
+    """How many elements a client sends for n features of one layer. The token service sees only this count, so a
+    count cannot match the size of one registered file and say which file was checked (0.7 design, Section 5)."""
+    return max(PADDED_AT_LEAST, 1 << (n - 1).bit_length()) if n else 0
+
+
 def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client, *,
                registry_keys: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The registry's answer: tokens, the key id they were made with, and its current map generation.
@@ -207,12 +215,17 @@ def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: htt
              for i in range(0, len(values), BLINDED_PER_CALL)]
     answer: dict[str, Any] = {}
     while parts:
-        call, size = [], 0                       # whole layer parts, as many as fit in one call
-        while parts and (not call or size + len(parts[0][1]) <= BLINDED_PER_CALL):
+        call, size = [], 0                       # whole layer parts, padded, as many as fit in one call
+        while parts and (not call or size + padded(len(parts[0][1])) <= BLINDED_PER_CALL):
             call.append(parts.pop(0))
-            size += len(call[-1][1])
-        states = {layer: oprf.blind([feature_bytes(layer, v) for v in values], maptokens.info(layer, epoch), key["key"])
-                  for layer, values in call}
+            size += padded(len(call[-1][1]))
+        states = {}
+        for layer, values in call:               # padding: features of the right size that match nothing
+            width = 32 if layer == "exact" else 8
+            inputs = [feature_bytes(layer, v) for v in values]
+            inputs += [secrets.token_bytes(width) for _ in range(padded(len(values)) - len(values))]
+            states[layer] = oprf.blind(inputs, maptokens.info(layer, epoch), key["key"])
+        values_of = dict(call)
         r = http.post(registry.rstrip("/") + "/v1/tokens",
                       json={"epoch": epoch, "blinded": {layer: [e.hex() for e in st.elements] for layer, st in states.items()}})
         r.raise_for_status()
@@ -225,7 +238,7 @@ def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: htt
                                     bytes.fromhex(answer["proofs"][layer]))
             except (KeyError, TypeError, ValueError) as exc:   # a proof that does not hold is a ValueError too
                 raise MapError(f"the token service's answer for {layer} does not hold: {exc}") from None
-            tokens[layer] += [maptokens.token(o).hex() for o in out]
+            tokens[layer] += [maptokens.token(o).hex() for o in out[:len(values_of[layer])]]
     return {**{k: v for k, v in answer.items() if k not in ("evaluated", "proofs")}, "tokens": tokens}
 
 

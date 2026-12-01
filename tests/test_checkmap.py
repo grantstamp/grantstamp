@@ -403,12 +403,41 @@ def test_blinded_tokens_are_the_tokens_the_map_holds(reg, builds, monkeypatch):
     blind = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], registry_keys=_pinned(reg))
     assert blind["tokens"] == plain["tokens"] and blind["key_id"] == plain["key_id"] == reg["maps"].key.key_id()
     assert blind["generation"] == plain["generation"]
-    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 7)                 # many small calls give the same tokens
+    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 8)                 # many small calls give the same tokens
+    monkeypatch.setattr(checkmap, "PADDED_AT_LEAST", 2)
     assert checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"],
                                registry_keys=_pinned(reg))["tokens"] == plain["tokens"]
     monkeypatch.undo()
     assert via_hosts(reg, b, registry_keys=_pinned(reg))["verdict"]["decision"] == "deny"
     assert via_hosts(reg, b)["verdict"]["decision"] == "deny"              # clients before 0.7 get the same answer
+
+
+def test_a_client_pads_each_layers_count_so_it_names_no_file(reg, builds, monkeypatch):
+    from grantstamp_server.nodemap import epoch_of
+    assert [checkmap.padded(n) for n in (0, 1, 63, 64, 65, 1000, 4096, 4097, 65_536)] == \
+        [0, 64, 64, 64, 128, 1024, 4096, 8192, 65_536]
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    feats = checkmap.features(fingerprint(builds["release"]))
+    sent, real_post = [], reg["http"].post
+
+    def post(url, **kw):
+        if url.endswith("/v1/tokens") and "blinded" in kw["json"]:
+            sent.append({layer: len(v) for layer, v in kw["json"]["blinded"].items()})
+        return real_post(url, **kw)
+    monkeypatch.setattr(reg["http"], "post", post)
+    got = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], registry_keys=_pinned(reg))
+    assert {layer: len(v) for layer, v in got["tokens"].items()} == {layer: len(v) for layer, v in feats.items()}
+    counts = {layer: n for call in sent for layer, n in call.items()}
+    assert counts == {layer: checkmap.padded(len(v)) for layer, v in feats.items() if v}   # the service saw only steps
+    sent.clear()
+    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 256)               # padded parts are packed into calls whole
+    some = {"exact": ["ab" * 32] * 3, "chunks": [f"{i:016x}" for i in range(130)],
+            "strings": [f"{i:016x}" for i in range(70)]}
+    blind = checkmap.ask_tokens("http://testserver", epoch_of(), some, reg["http"], registry_keys=_pinned(reg))["tokens"]
+    plain = checkmap.ask_tokens("http://testserver", epoch_of(), some, reg["http"])["tokens"]
+    assert blind == {layer: plain[layer] for layer in some}
+    assert sent == [{"exact": 64}, {"chunks": 256}, {"strings": 128}]   # 3 + 130 would fit, 64 + 256 would not
 
 
 def test_a_client_refuses_a_token_key_or_an_answer_it_cannot_check(reg, builds, monkeypatch):
