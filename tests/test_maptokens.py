@@ -37,6 +37,8 @@ def test_the_derivation_never_changes():
          "cea00c014554c51690fd969c1a024ffa4a74360edcacdd7c67ed989d0c85121a"),
         ("6a3070abacc2657681eb3e33276369796f5756036c3014b9109928edbbd7ee0f",
          "46f339c8afffbf941e8ff6b089602e232103027af2c4968b0a7a40c6949b2a1c")]
+    assert maptokens.alias_key(registry, 1).hex() == "0656f326bce632de02dd2e025261c824ce2997bbedbfecda4830cfe80cfcf654"
+    assert maptokens.alias_key(registry, 1) not in (maptokens.alias_key(registry, 2), maptokens.derive(registry, 1)[0])
 
 
 def test_the_public_input_names_the_layer_and_the_epoch():
@@ -96,6 +98,11 @@ def test_the_registry_serves_its_token_key_and_logs_it_once(tmp_path):
     again = http2.get("/v1/tokens/key").json()
     assert again["generation"] == 2 and again["key"] != said["key"] and again["seq"] > said["seq"]
     assert len([e for e in app2.state.store.log_entries(0, 1000) if e["kind"] == maptokens.LOG_KIND]) == 2
+    import hashlib
+    import hmac
+    alias = app2.state.maps.key.alias(5, "stamp_x")                           # unlisted stamps: a key of their own
+    assert alias == "unlisted_" + hmac.new(maptokens.alias_key(app2.state.store.registry_key(), 2), b"alias 5 stamp_x",
+                                           hashlib.sha256).hexdigest()[:16]
     off = create_app(Settings(db_url=f"sqlite:///{tmp_path}/off.db", public_url="http://testserver", dev=True,
                               require_identity=False))
     assert TestClient(off).get("/v1/tokens/key").status_code == 404           # no map, no token key

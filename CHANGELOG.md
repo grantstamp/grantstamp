@@ -3,7 +3,8 @@
 ## Unreleased
 
 - **The function behind 0.7's blinded tokens.** `grantstamp.oprf` is the partly oblivious function of RFC 9497 (POPRF), over ristretto255 with SHA-512. A client blinds each feature, and the server never sees it. The layer and epoch go in the clear. With each answer the server proves, for the whole batch, that it used its published key. It passes the RFC's test vectors for all three modes. Nothing uses it yet. It brings a new dependency, rbcl (MIT), which wraps libsodium.
-- **A token key for the map, signed and logged.** A registry with a check map derives its token key from its registry key and a generation number (`GRANTSTAMP_TOKEN_KEY_GENERATION`, 1 by default). So it keeps no new secret, and a new number gives a new key. It signs the key with its registry key and logs that once, as `token.key`. `GET /v1/tokens/key` serves it. Nothing makes tokens with it yet.
+- **A token key for the map, signed and logged.** A registry with a check map derives its token key from its registry key and a generation number (`GRANTSTAMP_TOKEN_KEY_GENERATION`, 1 by default). So it keeps no new secret, and a new number gives a new key. It signs the key with its registry key and logs that once, as `token.key`. `GET /v1/tokens/key` serves it.
+- **The check map's tokens come from that key.** A token is now the first 16 bytes of the function's output for a feature, with the layer and the epoch as its public input. The token service takes features blinded, under `blinded`, and answers each layer with a proof that the signed key made it. A client that has the keys the list pins for a registry asks that way, and checks every proof. Features sent as they are still get the same tokens, so clients from before 0.7 keep working. A call holds at most 65,536 features, down from 200,000, since each now costs real work. `grantstamp admin rotate-map-key` now says how to change the key: raise `GRANTSTAMP_TOKEN_KEY_GENERATION` and restart.
 
 ## 0.6.5 (2026-12-01)
 

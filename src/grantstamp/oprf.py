@@ -245,6 +245,24 @@ def finalize(state: Blinded, evaluated: Sequence[bytes], proof: bytes) -> list[b
     return outputs
 
 
+def evaluate_batch(secret_key: bytes, inputs: Sequence[bytes], info: bytes) -> list[bytes]:
+    """Evaluate for many inputs that share one info: the same outputs, with the tweaked key worked out once."""
+    sk = scalar(secret_key)
+    t = rbcl.crypto_core_ristretto255_scalar_add(sk, _tweak(info))
+    if t == ZERO:
+        raise OprfError("this info cancels the key")
+    t_inverse = rbcl.crypto_core_ristretto255_scalar_invert(t)
+    framed_info, outputs = _framed(info), []
+    for x in inputs:
+        framed_input = _framed(x)
+        point = hash_to_group(x)
+        if point == IDENTITY:
+            raise OprfError("this input maps to the identity")
+        issued = _mult(t_inverse, point)
+        outputs.append(hashlib.sha512(framed_input + framed_info + _framed(issued) + b"Finalize").digest())
+    return outputs
+
+
 def evaluate(secret_key: bytes, input: bytes, info: bytes) -> bytes:
     """Evaluate: the output for one input, computed by whoever holds the secret key, with nothing blinded."""
     sk = scalar(secret_key)

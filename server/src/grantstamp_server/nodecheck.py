@@ -74,14 +74,15 @@ def _local_store(view: MapView, bundle: dict[str, Any], feats: dict[str, list[st
 
 def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts: Source, policy: note.Policy,
           purpose: str | None = None, max_age: int | None = 7200, http: httpx.Client | None = None,
-          now: int | None = None, use_last_seen: bool = True, tokens: dict[int, dict[str, Any]] | None = None
-          ) -> dict[str, Any]:
+          now: int | None = None, use_last_seen: bool = True, tokens: dict[int, dict[str, Any]] | None = None,
+          registry_keys: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Answer a check from one host's copy of the log and the check map, trusting nothing it serves.
 
     Rollback: the host's log must extend the newest checkpoint this computer accepted before.
     Freshness: the registry's token answer names its current map. The host must serve that map, or one
     made within max_age seconds. With witnesses in the policy, the checkpoint must also have been
-    cosigned within max_age seconds. tokens caches token answers by epoch, across hosts.
+    cosigned within max_age seconds. tokens caches token answers by epoch, across hosts. With registry_keys,
+    the keys the list pins for the registry, the features go to its token service blinded (0.7).
     """
     http = http or log.http
     now = int(time.time()) if now is None else now
@@ -94,7 +95,7 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     tokens = {} if tokens is None else tokens
     epoch = int(view.notice["epoch"])
     if epoch not in tokens:
-        tokens[epoch] = ask_tokens(registry, epoch, feats, http)
+        tokens[epoch] = ask_tokens(registry, epoch, feats, http, registry_keys=registry_keys)
     answer = tokens[epoch]
     if answer.get("key_id") != view.notice.get("key_id"):
         raise MapError("the host's map was made with a token key the registry no longer uses (it was rotated)")

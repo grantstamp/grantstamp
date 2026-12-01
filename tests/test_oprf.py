@@ -179,6 +179,18 @@ def test_the_rfc_vectors_of_the_partly_oblivious_mode_hold():
         assert [oprf.evaluate(sk, x, info) for x in inputs] == outputs
 
 
+def test_a_batch_evaluates_as_each_input_alone():
+    for suite, v in _cases(oprf.MODE_POPRF):
+        sk, info, inputs = bytes.fromhex(suite["skSm"]), bytes.fromhex(v["Info"]), _hex(v["Input"])
+        assert oprf.evaluate_batch(sk, inputs, info) == _hex(v["Output"])
+    sk = oprf.generate_key_pair()[0]
+    inputs = [bytes([i]) * i for i in range(40)]
+    assert oprf.evaluate_batch(sk, inputs, b"epoch") == [oprf.evaluate(sk, x, b"epoch") for x in inputs]
+    assert oprf.evaluate_batch(sk, [], b"epoch") == []
+    with pytest.raises(OprfError):
+        oprf.evaluate_batch(sk, [b"x" * (oprf.MAX_INPUT + 1)], b"epoch")
+
+
 def test_a_new_key_works_end_to_end_and_the_info_changes_every_output():
     sk, pk = oprf.generate_key_pair()
     inputs = [b"feature one", b"feature two", b"", b"\x00" * 300]

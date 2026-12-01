@@ -2,10 +2,13 @@
 # Copyright 2026 The Grantstamp Authors
 """The check map: everything a check needs, in a form untrusted hosts can serve.
 
-Every fingerprint feature is replaced by a *token*: a keyed hash under a key only the registry holds,
-changed every week. A host that stores the map sees tokens, which say nothing about any file and
+Every fingerprint feature is replaced by a *token*: from 0.7, the first 16 bytes of the partly oblivious
+function of RFC 9497 under the registry's token key, with the layer and the week's epoch as its public input
+(grantstamp.maptokens). A host that stores the map sees tokens, which say nothing about any file and
 cannot be computed without asking the registry's token service, which rate-limits and counts every
-feature. Exact SHA-256 hashes are tokens too, so the map cannot be used to look files up offline.
+feature. A client can ask with its features blinded, so the service never sees them, and the service proves
+that it used the key the registry signed and logged. Exact SHA-256 hashes are tokens too, so the map cannot
+be used to look files up offline.
 
 A *generation* of the map is a sorted list of (token, files that have it), published as a Merkle tree
 in the same tile format as the log, with small JSON files beside it. The registry writes a notice
@@ -32,14 +35,13 @@ import base64
 import hashlib
 import hmac
 import json
-import secrets
 import shutil
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from grantstamp import tlog
+from grantstamp import maptokens, oprf, tlog
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
@@ -49,7 +51,7 @@ GRACE_SECONDS = 86400              # a client may still use last week's tokens f
 TOKEN_BYTES = 16
 MAP_LAYERS = ("exact", *SIM_LAYER_NAMES)
 LAYER_BYTE = {"exact": 0, **{n: LAYER_IDS[n] for n in SIM_LAYER_NAMES}}
-MAX_FEATURES = 200_000             # per call to the token service
+MAX_FEATURES = 65_536              # per call to the token service: a full layer, about a minute on a free host
 BUILD_LIMIT = 400_000              # features: about what a 512 MB server can build; larger maps: admin build-map
 DOC_NAMES = ("notice.json", "index.json", "files.json", "stamps.json", "owners.json")
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
@@ -60,39 +62,47 @@ def epoch_of(ts: float | None = None) -> int:
 
 
 class TokenKey:
-    """The weekly token keys, derived from one master key kept in the database.
+    """The map's token key (0.7 design, Section 5): a key of the partly oblivious function, derived from the
+    registry key and the generation in settings. So the token service needs neither the database nor a secret
+    of its own. A new generation gives a new key: every token changes, and copies of older maps match nothing
+    new. Unlisted stamps appear under aliases, made with a key of their own, derived the same way. The key id
+    goes into every notice and every token answer, so a client never mixes tokens and maps of different keys."""
 
-    The master key is read from the database every time, so a rotation made by another process (the
-    admin command) takes effect at once. Its id goes into every notice and every token answer, so a
-    client never mixes tokens and maps made under different keys.
-    """
-
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, generation: int = 1):
         self.store = store
+        self.generation = generation
+        self._keys: tuple[int, bytes, bytes, bytes, str] | None = None
 
-    def master(self) -> bytes:
-        v = self.store.meta_get("map_key")
-        if v is None:
-            self.store.db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING",
-                                  ("map_key", secrets.token_hex(32)))
-            v = self.store.meta_get("map_key")
-        return bytes.fromhex(v)  # type: ignore[arg-type]
+    def _derive(self) -> tuple[int, bytes, bytes, bytes, str]:
+        if self._keys is None or self._keys[0] != self.generation:
+            registry = self.store.registry_key()
+            secret, public = maptokens.derive(registry, self.generation)
+            self._keys = (self.generation, secret, public, maptokens.alias_key(registry, self.generation),
+                          maptokens.statement(registry, public, self.generation))
+        return self._keys
+
+    @property
+    def secret(self) -> bytes:
+        return self._derive()[1]
+
+    @property
+    def public(self) -> bytes:
+        return self._derive()[2]
+
+    @property
+    def statement(self) -> str:
+        """The registry's signed word that this is its token key."""
+        return self._derive()[4]
 
     def key_id(self) -> str:
-        return hashlib.sha256(b"grantstamp map key id " + self.master()).hexdigest()[:16]
+        return maptokens.key_id(self.public)
 
-    def rotate(self) -> None:
-        """A new master key: every token changes, and copies of old maps match nothing new."""
-        self.store.meta_set("map_key", secrets.token_hex(32))
+    def tokens(self, epoch: int, layer: str, values: list[bytes]) -> list[bytes]:
+        """The tokens of features of one layer in one epoch."""
+        return [maptokens.token(o) for o in oprf.evaluate_batch(self.secret, values, maptokens.info(layer, epoch))]
 
-    def epoch_key(self, epoch: int) -> bytes:
-        return hmac.new(self.master(), b"grantstamp map epoch v1" + epoch.to_bytes(8, "big"), hashlib.sha256).digest()
-
-    def token(self, epoch_key: bytes, layer: str, value: bytes) -> bytes:
-        return hmac.new(epoch_key, bytes([LAYER_BYTE[layer]]) + value, hashlib.sha256).digest()[:TOKEN_BYTES]
-
-    def alias(self, epoch_key: bytes, sid: str) -> str:
-        return "unlisted_" + hmac.new(epoch_key, b"alias " + sid.encode(), hashlib.sha256).hexdigest()[:16]
+    def alias(self, epoch: int, sid: str) -> str:
+        return "unlisted_" + hmac.new(self._derive()[3], f"alias {epoch} {sid}".encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def feature_bytes(layer: str, text: str) -> bytes:
@@ -103,19 +113,43 @@ def feature_bytes(layer: str, text: str) -> bytes:
     return raw
 
 
+def _counted(total: int, n: int) -> int:
+    total += n
+    if total > MAX_FEATURES:
+        raise ValueError(f"at most {MAX_FEATURES} features per request")
+    return total
+
+
 def tokens_for(key: TokenKey, epoch: int, request: dict[str, Any]) -> dict[str, list[str]]:
-    ek = key.epoch_key(epoch)
+    """Tokens for features sent as they are, as clients before 0.7 ask. The service sees the features."""
     out: dict[str, list[str]] = {}
     total = 0
     for layer in MAP_LAYERS:
         values = request.get(layer) or []
         if not isinstance(values, list):
             raise ValueError(f"{layer} must be a list")
-        total += len(values)
-        if total > MAX_FEATURES:
-            raise ValueError(f"at most {MAX_FEATURES} features per request")
-        out[layer] = [key.token(ek, layer, feature_bytes(layer, str(v))).hex() for v in values]
+        total = _counted(total, len(values))
+        out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, str(v)) for v in values])]
     return out
+
+
+def blinded_for(key: TokenKey, epoch: int, blinded: Any) -> dict[str, Any]:
+    """The service's work on blinded features, layer by layer: the evaluated elements, and one proof for each
+    layer that the registry's token key made them. The service never sees a feature."""
+    if not isinstance(blinded, dict) or not blinded:
+        raise ValueError("blinded must map layers to lists of elements")
+    evaluated: dict[str, list[str]] = {}
+    proofs: dict[str, str] = {}
+    total = 0
+    for layer, values in sorted(blinded.items()):
+        if layer not in MAP_LAYERS:
+            raise ValueError(f"the map has no layer {layer!r}")
+        if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
+            raise ValueError(f"{layer} must be a list of elements in hex")
+        total = _counted(total, len(values))
+        got, proof = oprf.blind_evaluate(key.secret, [bytes.fromhex(v) for v in values], maptokens.info(layer, epoch))
+        evaluated[layer], proofs[layer] = [e.hex() for e in got], proof.hex()
+    return {"evaluated": evaluated, "proofs": proofs}
 
 
 # ---------------------------------------------------------------- building a generation
@@ -130,7 +164,6 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     The output depends only on the database and the key, so building again gives the same bytes.
     """
     now = int(time.time()) if now is None else now
-    ek = key.epoch_key(epoch)
     db = store.db
     stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
@@ -139,11 +172,12 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                                      "winnow_s, winnow_k, symbols_s, symbols_k, publisher FROM files "
                                      "WHERE stamp_id IN ({IN})", stamp_ids), key=lambda r: int(r["id"])) if stamp_ids else []
     ref_of = {int(r["id"]): i for i, r in enumerate(file_rows)}
-    names = {r["id"]: (r["id"] if r["listed"] else key.alias(ek, r["id"])) for r in stamp_rows}
+    names = {r["id"]: (r["id"] if r["listed"] else key.alias(epoch, r["id"])) for r in stamp_rows}
 
-    postings: dict[bytes, set[int]] = {}
+    # The files that hold each feature, layer by layer. Then one token for each distinct feature.
+    holders: dict[str, dict[bytes, set[int]]] = {layer: {} for layer in MAP_LAYERS}
     for r in file_rows:
-        postings.setdefault(key.token(ek, "exact", bytes.fromhex(r["sha256"])), set()).add(ref_of[int(r["id"])])
+        holders["exact"].setdefault(bytes.fromhex(r["sha256"]), set()).add(ref_of[int(r["id"])])
     layer_ids = [LAYER_IDS[n] for n in SIM_LAYER_NAMES]
     by_id = {v: k for k, v in LAYER_IDS.items()}
     if ref_of:   # count before loading anything, so a large registry is refused, not run out of memory
@@ -156,8 +190,13 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                                sorted(ref_of)):
             if int(f["layer"]) not in layer_ids:
                 continue
-            tok = key.token(ek, by_id[int(f["layer"])], i64_to_u64(int(f["h"])).to_bytes(8, "big"))
-            postings.setdefault(tok, set()).add(ref_of[int(f["file_id"])])
+            value = i64_to_u64(int(f["h"])).to_bytes(8, "big")
+            holders[by_id[int(f["layer"])]].setdefault(value, set()).add(ref_of[int(f["file_id"])])
+    postings: dict[bytes, set[int]] = {}
+    for layer, held in holders.items():
+        values = sorted(held)
+        for value, tok in zip(values, key.tokens(epoch, layer, values)):
+            postings.setdefault(tok, set()).update(held[value])
 
     leaves = [canonical_json([t.hex(), sorted(refs)]) for t, refs in sorted(postings.items())]
     mem = tlog.MemoryTree(tlog.leaf_hash(x) for x in leaves)
@@ -194,6 +233,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         _write(gdir / tlog.tile_path("entries", idx, width), tlog.encode_bundle(leaves[idx * 256:idx * 256 + width]))
     notice = {
         "generation": generation, "epoch": epoch, "key_id": key.key_id(), "made": now,
+        "tokens": {"suite": maptokens.SUITE, "key_generation": key.generation},
         "expires": (epoch + 1) * EPOCH_SECONDS + GRACE_SECONDS,
         "token_bytes": TOKEN_BYTES, "layers": list(MAP_LAYERS),
         "map": {"size": size, "root": base64.b64encode(root).decode()},
@@ -216,9 +256,9 @@ class MapService:
 
     MIN_INTERVAL = 600   # seconds between generations at most
 
-    def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT):
+    def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT, key_generation: int = 1):
         self.store = store
-        self.key = TokenKey(store)
+        self.key = TokenKey(store, key_generation)
         self.out_dir = out_dir
         self.limit = limit
         self._lock = threading.Lock()

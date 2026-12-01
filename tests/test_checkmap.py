@@ -160,7 +160,7 @@ def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg
     kept, gen = _copy_host(reg, tmp_path, "kept")
     reg["owner"]["client"].withdraw(sid)
     maps = reg["maps"]
-    maps.key.rotate()
+    maps.key.generation += 1          # what a new GRANTSTAMP_TOKEN_KEY_GENERATION and a restart do
     maps.refresh(force=True)
     # a client with fresh tokens, pointed at the copy a host kept: nothing in it matches any more
     b = fingerprint(builds["release"])
@@ -302,7 +302,7 @@ def test_a_restart_brings_the_same_map_back_without_a_new_log_entry(reg, builds)
     assert made is not None and made["generation"] == first["generation"] + 1 and entries() == n + 1
 
 
-def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
+def test_a_new_token_key_comes_with_a_new_generation_in_the_settings(reg, builds, tmp_path):
     from grantstamp_server import admin
 
     register(reg, builds)
@@ -310,9 +310,11 @@ def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
     b = fingerprint(builds["release"])
     host = _full_copy(reg, tmp_path / "host")
     assert via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)["verdict"]["decision"] == "deny"
-    # the operator rotates the key from the command line, while the web server keeps running
     app = reg["app"]
-    admin.map_command(app.state.store, app.state.settings, "rotate-map-key", out=str(reg["tmp"] / "maps"))
+    with pytest.raises(SystemExit, match="GRANTSTAMP_TOKEN_KEY_GENERATION"):   # the command says how, from 0.7
+        admin.map_command(app.state.store, app.state.settings, "rotate-map-key", out=str(reg["tmp"] / "maps"))
+    app.state.maps.key.generation += 1                                  # a new generation, and a restart
+    reg["maps"].refresh(force=True)
     assert via_hosts(reg, b)["verdict"]["decision"] == "deny"           # no stale key in the web server
     with pytest.raises(checkmap.MapError, match="rotated"):
         via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)     # a copy made with the old key
@@ -383,3 +385,66 @@ def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_kee
         reg["maps"].refresh(force=True)
     kept = sorted(int(p.name) for p in (reg["tmp"] / "maps").iterdir() if p.name.isdigit())
     assert len(kept) == 2 and kept[1] == kept[0] + 1
+
+
+# ---------------------------------------------------------------- blinded tokens (0.7)
+def _pinned(r):
+    from grantstamp.crypto import public_jwk
+    return [public_jwk(r["app"].state.store.registry_key())]
+
+
+def test_blinded_tokens_are_the_tokens_the_map_holds(reg, builds, monkeypatch):
+    from grantstamp_server.nodemap import epoch_of
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    b = fingerprint(builds["release"])
+    feats = checkmap.features(b)
+    plain = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"])
+    blind = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], registry_keys=_pinned(reg))
+    assert blind["tokens"] == plain["tokens"] and blind["key_id"] == plain["key_id"] == reg["maps"].key.key_id()
+    assert blind["generation"] == plain["generation"]
+    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 7)                 # many small calls give the same tokens
+    assert checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"],
+                               registry_keys=_pinned(reg))["tokens"] == plain["tokens"]
+    monkeypatch.undo()
+    assert via_hosts(reg, b, registry_keys=_pinned(reg))["verdict"]["decision"] == "deny"
+    assert via_hosts(reg, b)["verdict"]["decision"] == "deny"              # clients before 0.7 get the same answer
+
+
+def test_a_client_refuses_a_token_key_or_an_answer_it_cannot_check(reg, builds, monkeypatch):
+    import grantstamp_server.app as appmod
+    from grantstamp import oprf
+    from grantstamp.crypto import public_jwk
+    from grantstamp_server import nodemap
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    feats = checkmap.features(fingerprint(builds["release"]))
+    epoch = nodemap.epoch_of()
+    with pytest.raises(checkmap.MapError, match="not signed with a key the list pins"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], registry_keys=[public_jwk(generate_key())])
+
+    monkeypatch.setattr(type(reg["maps"].key), "key_id", lambda self: "0" * 16)   # one that names another key
+    with pytest.raises(checkmap.MapError, match="key other than the one the registry signed"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], registry_keys=_pinned(reg))
+    monkeypatch.undo()
+
+    class Other:                                                           # a service that uses another key
+        secret = oprf.generate_key_pair()[0]
+    monkeypatch.setattr(appmod, "blinded_for", lambda key, e, blinded: nodemap.blinded_for(Other, e, blinded))
+    with pytest.raises(checkmap.MapError, match="does not hold"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], registry_keys=_pinned(reg))
+
+
+def test_the_token_service_refuses_blinded_input_it_cannot_use(reg, monkeypatch):
+    from grantstamp_server import nodemap
+    from grantstamp_server.nodemap import epoch_of
+    monkeypatch.setattr(nodemap, "MAX_FEATURES", 3)                       # the cap, small enough to reach here
+    MAX_FEATURES = 3
+    http, epoch = reg["http"], epoch_of()
+    good = checkmap.oprf.blind([b"\x00" * 8], b"x", reg["maps"].key.public).elements[0].hex()
+    assert http.post("/v1/tokens", json={"epoch": epoch, "blinded": {"chunks": [good]}}).status_code == 200
+    for blinded in ({}, [], "x", {"nolayer": [good]}, {"exact": []}, {"exact": [1]}, {"exact": ["zz"]},
+                    {"exact": ["00" * 32]}, {"exact": ["ff" * 32]}, {"exact": [good] * (MAX_FEATURES + 1)}):
+        assert http.post("/v1/tokens", json={"epoch": epoch, "blinded": blinded}).status_code == 400, blinded
+    said = http.get("/v1/tokens/key").json()
+    assert said["key"] == reg["maps"].key.public.hex() and said["key_id"] == reg["maps"].key.key_id()

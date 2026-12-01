@@ -272,7 +272,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <ul>
 <li>A new generation is built when stamps change, at most every 10 minutes, and logged.</li>
 <li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry.</li>
-<li><code>grantstamp admin rotate-map-key</code> makes every older copy useless, at once.</li>
+<li>The token key comes from the registry key and <code>GRANTSTAMP_TOKEN_KEY_GENERATION</code> (1 by default). To make every older copy useless, raise that number and restart. A new generation is then built and logged under the new key.</li>
 <li>The web server builds maps of up to 400,000 features. For a bigger one, run <code>grantstamp admin build-map</code> on a machine with more memory.</li>
 <li>A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (<code>--max-age</code>).</li>
 </ul>

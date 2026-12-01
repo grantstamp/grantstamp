@@ -22,11 +22,13 @@ from typing import Any
 
 import httpx
 
-from . import note, tlog
+from . import maptokens, note, oprf, tlog
+from .crypto import SignatureError, jwk_to_public_key, thumbprint
 from .mirror import LogError, OpenedLog, Source, _write_atomic
 from .util import canonical_json, digest_json
 
 TOKEN_BYTES = 16
+BLINDED_PER_CALL = 65_536   # elements in one call to a token service, as the service allows
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
 
 DOCS = ("files.json", "index.json", "owners.json", "stamps.json")   # what a notice's digests cover
@@ -156,20 +158,75 @@ def features(bundle: dict[str, Any]) -> dict[str, list[str]]:
     return {k: sorted(set(v)) for k, v in out.items()}
 
 
-def get_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client) -> dict[str, list[str]]:
-    return ask_tokens(registry, epoch, feats, http)["tokens"]
+def get_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client,
+               registry_keys: list[dict[str, Any]] | None = None) -> dict[str, list[str]]:
+    return ask_tokens(registry, epoch, feats, http, registry_keys=registry_keys)["tokens"]
 
 
-def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client) -> dict[str, Any]:
-    """The registry's answer: tokens, the key id they were made with, and its current map generation."""
-    r = http.post(registry.rstrip("/") + "/v1/tokens", json={"epoch": epoch, **feats})
+def feature_bytes(layer: str, text: str) -> bytes:
+    """A feature as the token service works on it: SHA-256 for exact, a 64-bit value for the rest."""
+    raw = bytes.fromhex(text)
+    if len(raw) != (32 if layer == "exact" else 8):
+        raise ValueError(f"bad {layer} feature")
+    return raw
+
+
+def token_key(registry: str, http: httpx.Client, registry_keys: list[dict[str, Any]]) -> dict[str, Any]:
+    """A registry's token key, checked against the keys the list pins for that registry."""
+    by_id = {thumbprint(k): k for k in registry_keys}
+    r = http.get(registry.rstrip("/") + "/v1/tokens/key")
     r.raise_for_status()
-    answer = r.json()
-    got = answer.get("tokens") or {}
-    for layer, values in feats.items():
-        if len(got.get(layer, [])) != len(values):
-            raise MapError("the token service answered with the wrong number of tokens")
-    return answer
+    said = r.json()
+    try:
+        key = maptokens.check_statement(str(said.get("jws") or ""),
+                                        lambda kid: jwk_to_public_key(by_id[kid]) if kid in by_id else None)
+    except SignatureError as exc:
+        raise MapError(f"the registry's token key is not signed with a key the list pins: {exc}") from None
+    return key   # the signed key, whatever else the answer says
+
+
+def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client, *,
+               registry_keys: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The registry's answer: tokens, the key id they were made with, and its current map generation.
+
+    With the keys the list pins for the registry, the features go blinded (0.7). The token service never sees
+    them, and each layer's answer must come with a proof that the key the registry signed made it. Without
+    them, the features go as they are, as before 0.7."""
+    if registry_keys is None or not any(feats.values()):
+        r = http.post(registry.rstrip("/") + "/v1/tokens", json={"epoch": epoch, **feats})
+        r.raise_for_status()
+        answer = r.json()
+        got = answer.get("tokens") or {}
+        for layer, values in feats.items():
+            if len(got.get(layer, [])) != len(values):
+                raise MapError("the token service answered with the wrong number of tokens")
+        return answer
+    key = token_key(registry, http, registry_keys)
+    tokens: dict[str, list[str]] = {layer: [] for layer in feats}
+    parts = [(layer, values[i:i + BLINDED_PER_CALL]) for layer, values in feats.items()
+             for i in range(0, len(values), BLINDED_PER_CALL)]
+    answer: dict[str, Any] = {}
+    while parts:
+        call, size = [], 0                       # whole layer parts, as many as fit in one call
+        while parts and (not call or size + len(parts[0][1]) <= BLINDED_PER_CALL):
+            call.append(parts.pop(0))
+            size += len(call[-1][1])
+        states = {layer: oprf.blind([feature_bytes(layer, v) for v in values], maptokens.info(layer, epoch), key["key"])
+                  for layer, values in call}
+        r = http.post(registry.rstrip("/") + "/v1/tokens",
+                      json={"epoch": epoch, "blinded": {layer: [e.hex() for e in st.elements] for layer, st in states.items()}})
+        r.raise_for_status()
+        answer = r.json()
+        if answer.get("key_id") != key["key_id"]:
+            raise MapError("the token service used a key other than the one the registry signed")
+        for layer, st in states.items():
+            try:
+                out = oprf.finalize(st, [bytes.fromhex(x) for x in answer["evaluated"][layer]],
+                                    bytes.fromhex(answer["proofs"][layer]))
+            except (KeyError, TypeError, ValueError) as exc:   # a proof that does not hold is a ValueError too
+                raise MapError(f"the token service's answer for {layer} does not hold: {exc}") from None
+            tokens[layer] += [maptokens.token(o).hex() for o in out]
+    return {**{k: v for k, v in answer.items() if k not in ("evaluated", "proofs")}, "tokens": tokens}
 
 
 def copy_generation(view: MapView, dest: str | Path) -> int:

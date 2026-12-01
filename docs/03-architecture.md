@@ -71,7 +71,7 @@ This path is experimental and off by default. It lets a mirror answer a check wi
 ![A check through a mirror in five steps: get the log checkpoint, get the check map's notice, ask the token service for tokens, get the map pieces, then grade the evidence locally.](img/check-through-mirrors.svg)
 
 - The mirror holds a **check map**: keyed tokens of every registered feature, sorted in a Merkle tree that the log commits to.
-- Only the registry's **token service** can turn a file's features into tokens. It counts every one against a rate limit.
+- Only the registry's **token service** can turn a file's features into tokens. It counts every one against a rate limit. From 0.7 a client can send its features blinded, so the service never sees them, and each answer carries a proof that the key the registry signed and logged made it.
 - A token that is in the map is a match. A token that falls inside a piece of the map without being in it is **proven absent**. So a mirror cannot hide a match.
 - The agent grades the evidence with the registry's own matching code.
 

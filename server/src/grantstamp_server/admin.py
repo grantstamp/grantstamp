@@ -341,11 +341,13 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
 
     from .nodemap import MapService
 
+    if cmd == "rotate-map-key":   # from 0.7 the token key comes from the settings, so they change it
+        generation = getattr(settings, "token_key_generation", 1)
+        raise SystemExit(f"the map's token key comes from the registry key and GRANTSTAMP_TOKEN_KEY_GENERATION "
+                         f"(now {generation}). Set it to {generation + 1} on the web service and restart it: "
+                         "the registry then builds and logs a new generation of the map under the new key.")
     maps = MapService(store, Path(out or settings.map_dir or Path(tempfile.gettempdir()) / "grantstamp-map-admin"),
-                      limit=ADMIN_BUILD_LIMIT)
-    if cmd == "rotate-map-key":
-        maps.key.rotate()
-        store.log_append("map.key_rotated", "map", {"at": int(time.time())})
+                      limit=ADMIN_BUILD_LIMIT, key_generation=getattr(settings, "token_key_generation", 1))
     notice = maps.refresh(force=True)
     return {"generation": notice["generation"] if notice else None, "dir": str(maps.out_dir), "notice": notice}
 

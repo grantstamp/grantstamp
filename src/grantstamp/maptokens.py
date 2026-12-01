@@ -39,15 +39,23 @@ def info(layer: str, epoch: int) -> bytes:
     return f"grantstamp map {layer} {epoch}".encode()
 
 
-def derive(registry_key: Ed25519PrivateKey, generation: int) -> tuple[bytes, bytes]:
-    """The token key pair (secret, public) of one generation, from the registry key. Nothing else is kept."""
+def _derived(registry_key: Ed25519PrivateKey, generation: int, what: bytes) -> bytes:
     if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
         raise ValueError("a generation is a whole number from 1")
     raw = registry_key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                                      serialization.NoEncryption())
-    seed = HKDF(algorithm=hashes.SHA256(), length=oprf.SCALAR_BYTES, salt=b"grantstamp token key",
-                info=f"generation {generation}".encode()).derive(raw)
-    return oprf.derive_key_pair(seed, b"grantstamp token key")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=what, info=f"generation {generation}".encode()).derive(raw)
+
+
+def derive(registry_key: Ed25519PrivateKey, generation: int) -> tuple[bytes, bytes]:
+    """The token key pair (secret, public) of one generation, from the registry key. Nothing else is kept."""
+    return oprf.derive_key_pair(_derived(registry_key, generation, b"grantstamp token key"), b"grantstamp token key")
+
+
+def alias_key(registry_key: Ed25519PrivateKey, generation: int) -> bytes:
+    """The key that names unlisted stamps in the map of one generation: derived the same way, apart from the
+    token key, so that knowing one says nothing of the other."""
+    return _derived(registry_key, generation, b"grantstamp alias key")
 
 
 def key_id(public_key: bytes) -> str:

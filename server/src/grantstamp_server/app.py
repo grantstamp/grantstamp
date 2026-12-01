@@ -45,7 +45,7 @@ from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
 from .logtree import LogTree
-from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, MapService, epoch_of, tokens_for
+from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, MapService, blinded_for, epoch_of, tokens_for
 from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
@@ -167,7 +167,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.log_append("registry.arbiters", "registry", listed)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
-    maps = MapService(store, map_dir)
+    maps = MapService(store, map_dir, key_generation=s.token_key_generation)
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
@@ -1077,46 +1077,39 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     # ---------------------------------------------------------------- the check map (experimental)
     # ---------------------------------------------------------------- the token key (0.7)
-    token_key: dict[str, Any] = {}
+    token_key_seq: dict[str, int] = {}
     token_key_lock = threading.Lock()   # the statement is logged once, though the sweep and a request may both ask
-
-    def current_token_key() -> dict[str, Any]:
-        """This generation's token key pair, derived from the registry key, with its signed statement. Kept in
-        memory: it needs no database once the registry key is read."""
-        if token_key.get("generation") != s.token_key_generation:
-            secret, public = maptokens.derive(store.registry_key(), s.token_key_generation)
-            token_key.clear()
-            token_key.update(generation=s.token_key_generation, secret=secret, public=public,
-                             key_id=maptokens.key_id(public),
-                             jws=maptokens.statement(store.registry_key(), public, s.token_key_generation))
-        return token_key
 
     def token_key_entry() -> int:
         """The log entry that holds the current token key's statement. Logged the first time it is wanted."""
         with token_key_lock:
-            k = current_token_key()
-            if k.get("seq"):
-                return k["seq"]
+            key_id = maps.key.key_id()
+            if key_id in token_key_seq:
+                return token_key_seq[key_id]
             row = store.db.one("SELECT seq FROM log WHERE kind = ? AND subject = ? ORDER BY seq LIMIT 1",
-                               (maptokens.LOG_KIND, k["key_id"]))
+                               (maptokens.LOG_KIND, key_id))
             if row is None:
-                row = store.log_append(maptokens.LOG_KIND, k["key_id"],
-                                       {"jws": k["jws"], "key": k["public"].hex(), "generation": k["generation"]})
-            k["seq"] = row["seq"]
-            return k["seq"]
+                row = store.log_append(maptokens.LOG_KIND, key_id, {"jws": maps.key.statement, "key": maps.key.public.hex(),
+                                                                     "generation": maps.key.generation})
+            token_key_seq[key_id] = row["seq"]
+            return row["seq"]
+
+    def token_key_said() -> dict[str, Any]:
+        return {"suite": maptokens.SUITE, "key": maps.key.public.hex(), "key_id": maps.key.key_id(),
+                "generation": maps.key.generation, "jws": maps.key.statement, "seq": token_key_entry()}
 
     @app.get("/v1/tokens/key")
     def tokens_key():
         """The token key of 0.7's blinded tokens, signed with the registry key, and where the log holds it."""
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
-        k = current_token_key()
-        return {"suite": maptokens.SUITE, "key": k["public"].hex(), "key_id": k["key_id"],
-                "generation": k["generation"], "jws": k["jws"], "seq": token_key_entry()}
+        return token_key_said()
 
     @app.post("/v1/tokens")
     async def tokens(request: Request):
-        """Blinded tokens for fingerprint features, for checking against the map on any host.
+        """Tokens for fingerprint features, for checking against the map on any host. From 0.7 a client sends
+        its features blinded, under "blinded", and the service never sees them. Each layer's answer comes with a
+        proof that the registry's token key made it. Features sent as they are still get tokens, as before.
 
         The rate limit counts features, not calls: every feature is a question to the registry.
         """
@@ -1125,8 +1118,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         body = await request.body()
         p = await principal(request, body)
         data = parse_json(body)
+        blinded = data.get("blinded")
+        asked = blinded if isinstance(blinded, dict) else data
+
         def count(layer: str) -> int:
-            v = data.get(layer)
+            v = asked.get(layer)
             return len(v) if isinstance(v, list) else 0
         exact = count("exact")
         other = sum(count(layer) for layer in ("chunks", "strings", "winnow", "symbols"))
@@ -1138,11 +1134,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not isinstance(epoch, int) or not (epoch == current or late):
             raise HTTPException(400, f"epoch must be {current}" + (f" or {current - 1}" if late else ""))
         try:
-            out = await run_in_threadpool(tokens_for, maps.key, epoch, data)
-        except ValueError as exc:
+            if blinded is not None:
+                out = {**await run_in_threadpool(blinded_for, maps.key, epoch, blinded), "token_key": token_key_said()}
+            else:
+                out = {"tokens": await run_in_threadpool(tokens_for, maps.key, epoch, data)}
+        except ValueError as exc:   # an element that is not one, or a proof that cannot be made, included
             raise HTTPException(400, str(exc)) from None
         current = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can
-        return {"epoch": epoch, "key_id": maps.key.key_id(), "tokens": out,  # refuse a host serving an old one
+        return {"epoch": epoch, "key_id": maps.key.key_id(), **out,  # refuse a host serving an old one
                 "generation": current.get("generation"), "made": current.get("made")}
 
     @app.get("/map/latest.json")
