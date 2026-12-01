@@ -27,6 +27,7 @@ dependencies = [
   "mcp>=1.2",
   "asn1crypto>=1.5",
   "mscerts>=2024.1",
+  "rbcl>=1.1.2,<2",
 ]
 
 [project.optional-dependencies]
