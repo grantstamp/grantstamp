@@ -127,8 +127,16 @@
    "saved": 1796137259,
    "size": 38,
    "witnessed": 1796137238
+  },
+  {
+   "bitcoin": null,
+   "file": "40.checkpoint",
+   "root": "yfy0dgubgQnfkaBxaWBF3nQUH6EvoxVFl9BwGN3BC4Q=",
+   "saved": 1796140867,
+   "size": 40,
+   "witnessed": 1796140838
   }
  ],
- "checked": 1796137259,
+ "checked": 1796140867,
  "log": "registry.grantstamp.io/log"
 }
