@@ -34,7 +34,7 @@
   <main id="main" class="prose">
 <!-- chrome:banner slug="changelog" --><!-- /chrome:banner -->
 <h1 id="changelog">Changelog<a class="anchor" href="#changelog" title="Link to this section">#</a></h1>
-<h2 id="unreleased">Unreleased<a class="anchor" href="#unreleased" title="Link to this section">#</a></h2>
+<h2 id="065-2026-12-01">0.6.5 (2026-12-01)<a class="anchor" href="#065-2026-12-01" title="Link to this section">#</a></h2>
 <ul>
 <li><strong>Anyone can hand the registry Bitcoin headers.</strong> On its host, the registry could not reach either source: mempool.space failed with no route over IPv6, and blockstream.info answered 429 Too Many Requests. So 0.6.4 logged no beacon. Now <code>POST /v1/bitcoin/headers</code> takes headers from anyone. The registry checks each one against Bitcoin's rules from its pinned block, so nobody who feeds it has to be trusted. The project's half-hourly job hands in new headers with <code>grantstamp bitcoin feed</code>, from GitHub's network. The registry's own fetches now use IPv4 only, unless a proxy carries them.</li>
 <li><strong>Following Bitcoin is sturdier.</strong> A header must carry the work its own bits claim before the registry works out a new window's difficulty, and that is worked out once for each block. So a flood of headers at the end of a window costs little. A refresh and a feed that overlap no longer leave the registry stuck on an older block. <code>GET /v1/bitcoin/beacons</code> names the newest block the registry knows, with its time, right after a restart too, and names the pinned block.</li>

@@ -8,5 +8,5 @@ modify or redistribute it, and get back the owner, the owner's policy, a
 confidence band and a signed receipt.
 """
 
-__version__ = "0.6.4"
+__version__ = "0.6.5"
 PROTOCOL_VERSION = "0.2"
