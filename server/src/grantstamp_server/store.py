@@ -55,12 +55,43 @@ OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
 
 
-def commit_values(sha256: str, features: Iterable[tuple[int, int]]) -> dict[str, list[str]]:
-    """What one file's leaves hold: its SHA-256, and each stored feature by layer, as 16 hex digits."""
-    out: dict[str, list[str]] = {commit.FILE: [sha256]}
+def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
+    """The features stored for one uploaded file, as (layer id, signed 64-bit value): recipe features, the
+    similarity layers without background features, and the image hash's bands."""
+    rows = []
+    for lay_ in (e.get("recipes") or {}).values():   # features are salted with the recipe's digest by whoever computed them
+        rows.extend((LAYER_IDS["recipe"], u64_to_i64(hex_to_u64(hx))) for hx in lay_["h"])
+    for name in SIM_LAYER_NAMES:
+        lay = e.get(name)
+        if not lay:
+            continue
+        for hx in lay["h"]:
+            h = hex_to_u64(hx)
+            if not is_background(name, h):
+                rows.append((LAYER_IDS[name], u64_to_i64(h)))
+    if e.get("dhash"):
+        rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
+    return rows
+
+
+def parts_of(sha256: str, dhash: str | None, features: Iterable[tuple[int, int]],
+             meta: dict[str, dict[str, Any]]) -> dict[str, "commit.Part"]:
+    """What one file's leaves hold: its SHA-256, its whole image hash, and each stored feature by layer, with what
+    grading uses from each layer."""
+    values: dict[str, list[str]] = {commit.FILE: [sha256.lower()]}
+    if dhash:
+        values[commit.IMAGE] = [format(int(dhash, 16), "016x")]
     for layer, h in features:
-        out.setdefault(LAYER_NAMES[layer], []).append(commit.feature_value(h))
-    return out
+        values.setdefault(LAYER_NAMES[layer], []).append(commit.feature_value(h))
+    return {layer: (vs, meta.get(layer, {})) for layer, vs in values.items()}
+
+
+def file_parts(e: dict[str, Any]) -> dict[str, "commit.Part"]:
+    """What one uploaded file commits to, from the request alone, as the registry will store it."""
+    meta = {name: {"s": int(e[name]["s"]), "k": len(e[name]["h"])} for name in SIM_LAYER_NAMES if e.get(name)}
+    if e.get("recipes"):
+        meta["recipe"] = {"recipes": {rid: [int(lay["s"]), len(lay["h"])] for rid, lay in sorted(e["recipes"].items())}}
+    return parts_of(str(e["sha256"]), e.get("dhash"), feature_rows(e), meta)
 
 
 def salted_digest(payload: Any, salt: str | None) -> str:
@@ -708,6 +739,7 @@ class Store:
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
+            self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now
 
     def database_bytes(self) -> int | None:
         if self.db.dialect != "postgres":
@@ -815,10 +847,9 @@ class Store:
                 out.append(row["id"])
         return out
 
-    def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]],
-                  leaves: list[tuple[int, dict[str, list[str]]]] | None = None) -> dict[str, int]:
-        """Store file records and their features. Background features are dropped. With leaves, also collect for
-        each file its id and the values its upload commits to: its SHA-256 and the features stored for it."""
+    def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]], ids: list[int] | None = None) -> dict[str, int]:
+        """Store file records and their features. Background features are dropped. With ids, also collect each
+        file's id, in order."""
         n_feats = 0
         added_bytes = 0
         with self.db.transaction():
@@ -837,27 +868,14 @@ class Store:
                      if (own := e.get("recipes") or {}) else None,
                      json.dumps(e["publisher_verified"]) if e.get("publisher_verified") else None),
                 )
-                rows = []
-                for rid, lay_ in own.items():  # features are salted with the recipe's digest by whoever computed them
-                    rows.extend((LAYER_IDS["recipe"], u64_to_i64(hex_to_u64(hx)), fid) for hx in lay_["h"])
+                for rid in own:
                     self.db.execute("INSERT INTO stamp_recipes (stamp_id, digest) VALUES (?, ?) "
                                     "ON CONFLICT (stamp_id, digest) DO NOTHING", (sid, rid))
-                for name in SIM_LAYER_NAMES:
-                    if not lay[name]:
-                        continue
-                    lid = LAYER_IDS[name]
-                    for hx in lay[name]["h"]:
-                        h = hex_to_u64(hx)
-                        if is_background(name, h):
-                            continue
-                        rows.append((lid, u64_to_i64(h), fid))
-                if e.get("dhash"):
-                    for b in dhash_bands(e["dhash"]):
-                        rows.append((LAYER_IDS["dhash"], b, fid))
+                rows = [(lid, h, fid) for lid, h in feature_rows(e)]
                 self.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", rows)
                 n_feats += len(rows)
-                if leaves is not None:
-                    leaves.append((fid, commit_values(str(e["sha256"]).lower(), ((lid, h) for lid, h, _ in rows))))
+                if ids is not None:
+                    ids.append(fid)
                 for m in e.get("markers", []) or []:
                     if m == sid:
                         self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
@@ -868,10 +886,13 @@ class Store:
         return {"files": len(files), "features": n_feats}
 
     # ------------------------------------------------------------ what each upload commits to (0.7)
-    def keep_commitment(self, seq: int, sid: str, upload: "commit.Upload", file_ids: list[int]) -> None:
-        """The seed stays here: it makes every leaf's salt, so it is what lets the registry open one leaf later."""
+    def keep_commitment(self, seq: int, sid: str, seed: bytes, root: bytes, parts: int, file_ids: list[int]) -> None:
+        """The seed stays here: it makes every leaf's salt, so it is what lets the registry open one leaf later.
+        Each file notes the entry that commits to it."""
         self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files) VALUES (?, ?, ?, ?, ?, ?)",
-                        (seq, sid, upload.seed.hex(), upload.root().hex(), upload.parts, json.dumps(file_ids)))
+                        (seq, sid, seed.hex(), root.hex(), parts, json.dumps(file_ids)))
+        for fid in file_ids:
+            self.db.execute("UPDATE files SET commit_seq = ? WHERE id = ?", (seq, fid))
 
     def registration_commit(self, sid: str) -> dict[str, Any] | None:
         """What the stamp's registration logged as its commitment, so a mirror can recompute that entry's digest."""
@@ -879,43 +900,52 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
-    def _commit_files(self, file_ids: list[int]) -> list[dict[str, list[str]]]:
-        """The values a set of stored files commits to, in the order given."""
-        sha = {r["id"]: r["sha256"] for r in self.db.in_batches("SELECT id, sha256 FROM files WHERE id IN ({IN})",
-                                                                   file_ids)}
+    def _stored_parts(self, file_ids: list[int]) -> list[dict[str, commit.Part]]:
+        """What a set of stored files commits to, in the order given, read back the way file_parts reads a request."""
+        rows = {r["id"]: r for r in self.db.in_batches(
+            "SELECT id, sha256, dhash, recipes, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
+            "symbols_s, symbols_k FROM files WHERE id IN ({IN})", file_ids)}
         feats: dict[int, list[tuple[int, int]]] = {f: [] for f in file_ids}
         for r in self.db.in_batches("SELECT file_id, layer, h FROM feats WHERE file_id IN ({IN})", file_ids):
             feats[r["file_id"]].append((r["layer"], r["h"]))
-        return [commit_values(sha[f], feats[f]) for f in file_ids if f in sha]
+        out = []
+        for f in file_ids:
+            if f not in rows:
+                continue
+            r = rows[f]
+            meta = {name: {"s": int(r[f"{name}_s"]), "k": int(r[f"{name}_k"])}
+                    for name in SIM_LAYER_NAMES if r[f"{name}_s"] is not None}
+            if r["recipes"]:
+                meta["recipe"] = {"recipes": {rid: [int(x[0]), int(x[1])] for rid, x in json.loads(r["recipes"]).items()}}
+            out.append(parts_of(r["sha256"], r["dhash"], feats[f], meta))
+        return out
 
     def upload_commitment(self, seq: int, sid: str) -> "commit.Upload | None":
         """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged."""
         row = self.db.one("SELECT seed, root, files FROM upload_commits WHERE seq = ? AND stamp_id = ?", (seq, sid))
         if row is None:
             return None
-        upload = commit.Upload(bytes.fromhex(row["seed"]), self._commit_files(json.loads(row["files"])))
+        upload = commit.Upload(bytes.fromhex(row["seed"]), self._stored_parts(json.loads(row["files"])))
         return upload if upload.root().hex() == row["root"] else None
 
-    def commit_old_uploads(self) -> dict[str, Any] | None:
-        """Stamps with files that no upload commitment covers, from before 0.7 or moved here, get their roots in one
-        log entry. As the earlier of two uploads, such a stamp dates from that entry."""
-        rows = self.db.query("SELECT DISTINCT f.stamp_id FROM files f WHERE NOT EXISTS "
-                             "(SELECT 1 FROM upload_commits u WHERE u.stamp_id = f.stamp_id) ORDER BY f.stamp_id")
-        if not rows:
-            return None
+    def commit_old_uploads(self, stamps: int = 50) -> list[dict[str, Any]]:
+        """Files that no commitment covers, from before 0.7 or moved here, get their roots: one log entry for each
+        stamp, a few stamps at a time, each stamp at once. As the earlier of two uploads, such files date from that
+        entry. Safe to run again: it picks up where it stopped."""
+        todo = self.db.query("SELECT DISTINCT stamp_id FROM files WHERE commit_seq IS NULL ORDER BY stamp_id LIMIT ?",
+                             (stamps,))
         made = []
-        for r in rows:
+        for r in todo:
             sid = r["stamp_id"]
-            ids = [x["id"] for x in self.db.query("SELECT id FROM files WHERE stamp_id = ? ORDER BY id", (sid,))]
-            listed = self.db.one("SELECT listed FROM stamps WHERE id = ?", (sid,))
-            made.append((sid, ids, commit.Upload(commit.new_seed(), self._commit_files(ids)),
-                         sid if listed is None or listed["listed"] else private_subject(sid)))
-        with self.db.transaction():
-            entry = self.log_append("stamp.roots", "registry",
-                                    {"stamps": [{"stamp": shown, **u.logged()} for _, _, u, shown in made]})
-            for sid, ids, u, _ in made:
-                self.keep_commitment(entry["seq"], sid, u, ids)
-        return entry
+            ids = [x["id"] for x in self.db.query("SELECT id FROM files WHERE stamp_id = ? AND commit_seq IS NULL "
+                                                  "ORDER BY id", (sid,))]
+            seed = commit.new_seed()
+            root, parts = commit.root_and_parts(seed, self._stored_parts(ids))
+            with self.db.transaction():
+                entry = self.log_append("stamp.roots", sid, {"commit": {"root": root.hex(), "parts": parts}})
+                self.keep_commitment(entry["seq"], sid, seed, root, parts, ids)
+            made.append(entry)
+        return made
 
     def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None) -> None:
         self.db.execute("UPDATE stamps SET digest = ?, sent = ? WHERE id = ?", (digest, sent, sid))

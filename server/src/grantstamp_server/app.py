@@ -56,7 +56,7 @@ from . import admin as admin_ops
 from . import arbiter as arbiter_mod
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, identity_level
+from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 MAX_RECIPES_PER_STAMP = 4
@@ -157,7 +157,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
-    store.commit_old_uploads()         # stamps from before 0.7, or moved here, get their roots in one entry
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
         last = store.db.one("SELECT l.digest, o.seq AS opened FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
@@ -375,6 +374,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             background(maps.refresh, "the check map's refresh")
         if beacons.enabled:   # new Bitcoin headers, and a beacon once an hour
             cached("beacons", 600, lambda: background(beacons.tick, "the beacon"))
+        # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
+        cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
         renew_snapshots()
         if store.db.on_use is not None:   # the wake budget's counts survive a restart
             store.meta_set("wake", json.dumps(app.state.wake.state()))
@@ -808,12 +809,30 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      "Reuse one, or use the standard ones")
         return new
 
+    async def commitment(files: list[dict[str, Any]]) -> tuple[bytes, tuple[bytes, int]]:
+        """What an upload commits to: a fresh seed, and the root and count of parts its log entry holds. Worked out
+        in a thread, before the transaction, so a big upload does not hold the database or the other requests."""
+        seed = commit.new_seed()
+        return seed, await run_in_threadpool(lambda: commit.root_and_parts(seed, [file_parts(e) for e in files]))
+
+    def check_leaves(files: list[dict[str, Any]] | None) -> None:
+        """What a commitment can hold: at most commit.MAX_LEAVES features in each layer of a file, as a
+        registration keeps, and an image hash of 16 hex digits."""
+        for e in files or []:
+            for k in ("chunks", "strings", "winnow", "symbols"):
+                lay = e.get(k)
+                if isinstance(lay, dict) and isinstance(lay.get("h"), list) and len(lay["h"]) > commit.MAX_LEAVES:
+                    raise HTTPException(400, f"{k}: at most {commit.MAX_LEAVES} features in one file")
+            if e.get("dhash") is not None and not (isinstance(e["dhash"], str) and re.fullmatch(r"[0-9a-fA-F]{16}", e["dhash"])):
+                raise HTTPException(400, "dhash: 16 hex digits")
+
     def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
         """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
 
         Features are what fills the database. Per-owner ceilings alone would not stop someone who
         opens many accounts, so unverified owners also share one pool.
         """
+        check_leaves(files)   # every upload passes here
         verified = store.owner_verified(oid)
         max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
         max_feats = s.quota_features_verified if verified else s.quota_features_unverified
@@ -1550,18 +1569,22 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                          "person decides with the proof in hand.",
                 "existing": conflicting, "cases": cases, "refusal": refusal})
         fair_use(oid, stamps=1, files=files)
+        seed, (root, nparts) = await commitment(files)
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
             sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
-            counts = store.add_files(sid, oid, files)
+            ids: list[int] = []
+            counts = store.add_files(sid, oid, files, ids)
             digest = digest_json(got["bundles"][0])
             store.set_stamp_digest(sid, digest, first["opening"]["sent"])
             store.record_move(sid, origin)
             store.add_claim(sid, "register", first["kid"], first["claim"])
-            entry = store.log_append("stamp.registered", sid, {
+            entry = store.log_append("stamp.registered", sid, {   # here, every moved file dates from this entry
                 "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
-                "policy": policy, "claim": first["opening"]["claim"], "origin": origin})
+                "policy": policy, "claim": first["opening"]["claim"], "origin": origin,
+                "commit": {"root": root.hex(), "parts": nparts}})
+            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
             for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
                 store.add_claim(sid, "files", u["kid"], u["claim"])
                 store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
@@ -1858,23 +1881,23 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                  "signed_by_others": sorted({files[i]["publisher_verified"]["publisher"] for i in third})},
                                 status_code=200)
         fair_use(oid, stamps=1, files=files)
+        seed, (root, nparts) = await commitment(files)
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
             sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
                                      policy, listed, exclusive)
-            leaves: list[tuple[int, dict[str, list[str]]]] = []
-            counts = store.add_files(sid, oid, files, leaves)
-            upload = commit.Upload(commit.new_seed(), [values for _, values in leaves])
+            ids: list[int] = []
+            counts = store.add_files(sid, oid, files, ids)
             digest = digest_json(bundle)
             store.set_stamp_digest(sid, digest, sent)
             logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
-                      "commit": upload.logged()}
+                      "commit": {"root": root.hex(), "parts": nparts}}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "register", *claim)
             entry = store.log_append("stamp.registered", sid, logged)
-            store.keep_commitment(entry["seq"], sid, upload, [fid for fid, _ in leaves])
+            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
         for x in co_owners:
             store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         for x in outranked:  # the publisher came: the earlier stamp's owner is told, and agents follow the publisher
@@ -1915,18 +1938,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
         coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third)
         fair_use(d["owner_id"], files=files)
+        seed, (root, nparts) = await commitment(files)
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
-            leaves: list[tuple[int, dict[str, list[str]]]] = []
-            counts = store.add_files(sid, d["owner_id"], files, leaves)
-            upload = commit.Upload(commit.new_seed(), [values for _, values in leaves])
-            logged = {"files": digest_json(files), "sent": sent, "commit": upload.logged()}
+            ids: list[int] = []
+            counts = store.add_files(sid, d["owner_id"], files, ids)
+            logged = {"files": digest_json(files), "sent": sent, "commit": {"root": root.hex(), "parts": nparts}}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "files", *claim)
             entry = store.log_append("stamp.files", sid, logged)
-            store.keep_commitment(entry["seq"], sid, upload, [fid for fid, _ in leaves])
+            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
         return {"stored": counts, "conflicts": []}
 
     @app.put("/v1/stamps/{sid}/policy")

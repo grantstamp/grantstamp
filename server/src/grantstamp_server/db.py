@@ -298,6 +298,7 @@ COLUMNS = [
     ("stamps", "origin", "TEXT"),
     ("disputes", "notice_jws", "TEXT"),
     ("disputes", "decision_jws", "TEXT"),
+    ("files", "commit_seq", "BIGINT"),
     ("disputes", "appeal", "TEXT"),
     ("disputes", "appeal_jws", "TEXT"),
     ("disputes", "appeal_decision_jws", "TEXT"),
@@ -424,6 +425,8 @@ class Database:
                     self._raw_execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
 
     def _columns(self, table: str) -> set[str]:
         if self.dialect == "postgres":
