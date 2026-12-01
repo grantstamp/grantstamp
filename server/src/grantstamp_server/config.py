@@ -127,6 +127,7 @@ class Settings:
     # Beacons (0.7): where the registry reads Bitcoin's blocks, comma-separated Esplora servers. It checks every
     # header itself. Empty or "off" = no beacons. From the environment, the default is two public servers.
     bitcoin_sources: str = ""
+    token_key_generation: int = 1   # 0.7: a new number gives the map a new token key, derived from the registry key
     # The wake budget (wake.py), for a Postgres that sleeps when idle and is counted by the hour, as on Neon's free
     # plan. The registry spends this many CU-hours a month evenly by day, and when today's share is spent, it
     # rests between the project's jobs. 0 = no budget, for a database that is not counted this way.
@@ -185,6 +186,7 @@ class Settings:
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
             bitcoin_sources=_sources(env("BITCOIN_SOURCES")),
+            token_key_generation=_int("TOKEN_KEY_GENERATION", 1),
             db_budget_cu_hours=_number("DB_BUDGET_CU_HOURS", 75.0, 0.0),
             db_cu=_number("DB_CU", 0.25, 0.0625),
             tick_minutes=_tick_minutes(),

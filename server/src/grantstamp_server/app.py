@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
-from grantstamp import bitcoin, claims, commit, tlog
+from grantstamp import bitcoin, claims, commit, maptokens, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
@@ -375,6 +375,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             background(maps.refresh, "the check map's refresh")
         if beacons.enabled:   # new Bitcoin headers, and a beacon once an hour
             cached("beacons", 600, lambda: background(beacons.tick, "the beacon"))
+        if s.map_enabled:     # the token key the registry signed, in the log once
+            cached("token key", 3600, token_key_entry)
         # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
         cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
         renew_snapshots()
@@ -1074,6 +1076,44 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {"stored": stored}
 
     # ---------------------------------------------------------------- the check map (experimental)
+    # ---------------------------------------------------------------- the token key (0.7)
+    token_key: dict[str, Any] = {}
+    token_key_lock = threading.Lock()   # the statement is logged once, though the sweep and a request may both ask
+
+    def current_token_key() -> dict[str, Any]:
+        """This generation's token key pair, derived from the registry key, with its signed statement. Kept in
+        memory: it needs no database once the registry key is read."""
+        if token_key.get("generation") != s.token_key_generation:
+            secret, public = maptokens.derive(store.registry_key(), s.token_key_generation)
+            token_key.clear()
+            token_key.update(generation=s.token_key_generation, secret=secret, public=public,
+                             key_id=maptokens.key_id(public),
+                             jws=maptokens.statement(store.registry_key(), public, s.token_key_generation))
+        return token_key
+
+    def token_key_entry() -> int:
+        """The log entry that holds the current token key's statement. Logged the first time it is wanted."""
+        with token_key_lock:
+            k = current_token_key()
+            if k.get("seq"):
+                return k["seq"]
+            row = store.db.one("SELECT seq FROM log WHERE kind = ? AND subject = ? ORDER BY seq LIMIT 1",
+                               (maptokens.LOG_KIND, k["key_id"]))
+            if row is None:
+                row = store.log_append(maptokens.LOG_KIND, k["key_id"],
+                                       {"jws": k["jws"], "key": k["public"].hex(), "generation": k["generation"]})
+            k["seq"] = row["seq"]
+            return k["seq"]
+
+    @app.get("/v1/tokens/key")
+    def tokens_key():
+        """The token key of 0.7's blinded tokens, signed with the registry key, and where the log holds it."""
+        if not s.map_enabled:
+            raise HTTPException(404, "this registry does not publish a check map")
+        k = current_token_key()
+        return {"suite": maptokens.SUITE, "key": k["public"].hex(), "key_id": k["key_id"],
+                "generation": k["generation"], "jws": k["jws"], "seq": token_key_entry()}
+
     @app.post("/v1/tokens")
     async def tokens(request: Request):
         """Blinded tokens for fingerprint features, for checking against the map on any host.

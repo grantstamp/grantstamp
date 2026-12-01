@@ -118,6 +118,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `GET /s/{id}/qr.svg`, `qr.png`, `badge.svg` | none | QR code for the stamp's page, and a badge |
 | `GET /v1/stamps/{id}/snippet?lang=` | none | marker source snippet |
 | `POST /v1/tokens/verify`, `POST /v1/tokens/revoke` | none * owner | licence tokens |
+| `GET /v1/tokens/key` | none | the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7) |
 | `POST /v1/agents` | signed by the new key | register an agent key |
 | `POST /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/disputes/new?stamp=` | none | cases against a stamp (form included) |
 | `POST /v1/disputes/{id}/response` | owner | answer a notice the registry issued<br>`{statement, evidence?}` |

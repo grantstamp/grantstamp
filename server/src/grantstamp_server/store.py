@@ -51,7 +51,7 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 # not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
 # A beacon's payload is Bitcoin's block headers, public too.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
-                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots"})
+                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots", "token.key"})
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
 
 
