@@ -885,7 +885,7 @@ class Store:
                             (len(files), added_bytes, now(), sid))
         return {"files": len(files), "features": n_feats}
 
-    # ------------------------------------------------------------ what each upload commits to (0.7)
+    # ------------------------------------------------------------ what each upload commits to (from 0.6.4)
     def keep_commitment(self, seq: int, sid: str, seed: bytes, root: bytes, parts: int, file_ids: list[int]) -> None:
         """The seed stays here: it makes every leaf's salt, so it is what lets the registry open one leaf later.
         Each file notes the entry that commits to it."""
@@ -929,7 +929,7 @@ class Store:
         return upload if upload.root().hex() == row["root"] else None
 
     def commit_old_uploads(self, stamps: int = 50) -> list[dict[str, Any]]:
-        """Files that no commitment covers, from before 0.7 or moved here, get their roots: one log entry for each
+        """Files that no commitment covers, from before 0.6.4 or moved here, get their roots: one log entry for each
         stamp, a few stamps at a time, each stamp at once. As the earlier of two uploads, such files date from that
         entry. Safe to run again: it picks up where it stopped."""
         todo = self.db.query("SELECT DISTINCT stamp_id FROM files WHERE commit_seq IS NULL ORDER BY stamp_id LIMIT ?",
