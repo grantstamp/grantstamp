@@ -284,8 +284,9 @@ def test_the_daily_witness_waits_before_it_reads_the_registry():
     assert steps.index("- name: Wait while the registry rests") < steps.index("- name: Fetch signed log head")
 
 
-def _bash(tmp_path: Path, stub: Path, script: str, **env: str) -> tuple[int, str]:
-    """Run a step's script as GitHub would, with ${{ }} expressions filled in. Its exit code and its outputs."""
+def _bash(tmp_path: Path, stub: Path, script: str, *, stdout: bool = False, **env: str) -> tuple:
+    """Run a step's script as GitHub would, with ${{ }} expressions filled in. Its exit code and its outputs, and
+    with stdout=True also what it printed, where GitHub reads warnings."""
     out = tmp_path / "out"
     out.write_text("")
     path = tmp_path / "step.sh"
@@ -293,7 +294,7 @@ def _bash(tmp_path: Path, stub: Path, script: str, **env: str) -> tuple[int, str
     full = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "TZ": "UTC", "GITHUB_OUTPUT": str(out),
             "RUNNER_TEMP": str(tmp_path), **env}
     r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(path)], env=full, capture_output=True)
-    return r.returncode, out.read_text()
+    return (r.returncode, out.read_text(), r.stdout.decode()) if stdout else (r.returncode, out.read_text())
 
 
 @pytest.mark.skipif(not _gnu_date() or shutil.which("jq") is None, reason="needs bash, GNU date and jq, as on GitHub's runners")
@@ -343,10 +344,13 @@ def test_a_step_that_finds_the_registry_closed_leaves_its_work_to_the_next_run(t
         assert "::warning::The registry was resting." in script
     feed = step_script(flow, "Hand the registry new Bitcoin headers")     # never fails the witness, but shows
     assert 'python -m grantstamp bitcoin feed "${{' in feed
-    for rc in ("0", "1", "75"):
-        assert _bash(tmp_path, stub, feed, PY_RC=rc)[0] == 0
-    at = lines.index("- name: Hand the registry new Bitcoin headers")
-    assert lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'"
+    said = {rc: _bash(tmp_path, stub, feed, stdout=True, PY_RC=rc) for rc in ("0", "1", "75")}
+    assert all(r[0] == 0 for r in said.values())
+    assert "::warning::" not in said["0"][2]
+    assert "::warning::No Bitcoin headers were handed in." in said["1"][2]
+    assert "::warning::The registry was resting." in said["75"][2] and "No Bitcoin headers" not in said["75"][2]
+    at = lines.index("- name: Hand the registry new Bitcoin headers")      # it runs even after a failed witness step
+    assert lines[at + 1].startswith("if: ${{ !cancelled() && steps.cosign.outputs.closed != 'true' }}")
     kit = ROOT / "integrations" / "join" / "witness.yml"             # what others run: the same handling
     (stub / "grantstamp").write_text('#!/bin/sh\nexit "$PY_RC"\n')
     (stub / "grantstamp").chmod(0o755)

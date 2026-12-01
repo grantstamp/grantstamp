@@ -62,6 +62,7 @@ ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 MAX_RECIPES_PER_STAMP = 4
 MAX_RECIPES_PER_OWNER = 12
 MAX_FILES_PER_UPLOAD = 5000
+FEED_BYTES = 400_000   # one hand-over of Bitcoin headers: 2,016 of them in hex are about 330 KB
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
@@ -565,7 +566,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def parse_json(body: bytes) -> dict[str, Any]:
         try:
             data = json.loads(body.decode("utf-8") or "{}")
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:   # RecursionError: nested too deep
             raise HTTPException(400, "body must be JSON") from exc
         if not isinstance(data, dict):
             raise HTTPException(400, "body must be a JSON object")
@@ -998,14 +999,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         itself still follows Bitcoin this way, and nobody who feeds it has to be trusted."""
         if not beacons.enabled:
             raise HTTPException(404, "this registry logs no beacons")
-        p = await principal(request, b"")
+        body = await request.body()
+        if len(body) > FEED_BYTES:
+            raise HTTPException(413, f"at most {FEED_BYTES} bytes of headers at a time")
+        p = await principal(request, body)
         ratelimit(request, p)
+        raw = parse_json(body).get("headers")
         try:
-            raw = (await request.json())["headers"]
             if not isinstance(raw, list) or not 0 < len(raw) <= bitcoin.MAX_FEED:
                 raise ValueError
             headers = [bitcoin.Header.from_hex(x) for x in raw]
-        except (ValueError, KeyError, TypeError, bitcoin.HeaderError):
+        except (ValueError, bitcoin.HeaderError):
             raise HTTPException(400, f"send {{\"headers\": [...]}}: 1 to {bitcoin.MAX_FEED} headers of 80 bytes, in hex") from None
 
         def take() -> dict[str, Any]:
@@ -1022,6 +1026,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         rows = store.db.query("SELECT l.seq, l.ts, l.digest, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
                               "WHERE l.kind = ? AND l.seq > ? ORDER BY l.seq LIMIT ?",
                               (BEACON, max(0, after), max(1, min(limit, 50))))
+        if beacons.enabled:
+            beacons.chain()   # read once after a restart, so that the newest block it knows shows here
         return {"beacons": [{"seq": r["seq"], "ts": r["ts"], "digest": r["digest"], "payload": json.loads(r["payload"])}
                             for r in rows],
                 "bitcoin": beacons.describe() if beacons.enabled else None}

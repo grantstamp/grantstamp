@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- **Anyone can hand the registry Bitcoin headers.** On its host, the registry could not reach either source: mempool.space failed with no route over IPv6, and blockstream.info answered 429 Too Many Requests. So 0.6.4 logged no beacon. Now `POST /v1/bitcoin/headers` takes headers from anyone. The registry checks each one against Bitcoin's rules from its pinned block, so nobody who feeds it has to be trusted. The project's half-hourly job hands in new headers with `grantstamp bitcoin feed`, from GitHub's network. The registry's own fetches now use IPv4 only.
+- **Anyone can hand the registry Bitcoin headers.** On its host, the registry could not reach either source: mempool.space failed with no route over IPv6, and blockstream.info answered 429 Too Many Requests. So 0.6.4 logged no beacon. Now `POST /v1/bitcoin/headers` takes headers from anyone. The registry checks each one against Bitcoin's rules from its pinned block, so nobody who feeds it has to be trusted. The project's half-hourly job hands in new headers with `grantstamp bitcoin feed`, from GitHub's network. The registry's own fetches now use IPv4 only, unless a proxy carries them.
+- **Following Bitcoin is sturdier.** A header must carry the work its own bits claim before the registry works out a new window's difficulty, and that is worked out once for each block. So a flood of headers at the end of a window costs little. A refresh and a feed that overlap no longer leave the registry stuck on an older block. `GET /v1/bitcoin/beacons` names the newest block the registry knows, with its time, right after a restart too, and names the pinned block.
+- **Feeding is sturdier.** Each source's headers go in on their own, from the registry's newest block. So a source that lists blocks wrongly spoils nothing another sends, and one that fails part of the way still hands in what it sent. `grantstamp bitcoin feed` fails when it leaves the registry hours behind Bitcoin, so the job's warning shows. The job's step runs even when the witness step before it failed.
 
 ## 0.6.4 (2026-12-01)
 

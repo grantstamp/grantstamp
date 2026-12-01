@@ -145,7 +145,7 @@ jobs:
       # the headers it lacks. The registry checks each one against Bitcoin's rules, so this job is not trusted with
       # them. A failure here only leaves the next beacon for the next run.
       - name: Hand the registry new Bitcoin headers
-        if: steps.cosign.outputs.closed != 'true'
+        if: ${{ !cancelled() && steps.cosign.outputs.closed != 'true' }}   # also after a failed witness step
         run: |
           rc=0
           python -m grantstamp bitcoin feed "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}" || rc=$?

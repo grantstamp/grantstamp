@@ -383,8 +383,50 @@ def test_anyone_may_feed_headers_and_each_is_checked(world):
     assert b["payload"]["height"] == 812 and check_beacon(b["payload"])[0].prev == PIN.hash
     assert world["store"].db.one("SELECT COUNT(*) AS n FROM btc_headers")["n"] == 13
     assert http.post("/v1/bitcoin/headers", json={"headers": sent[:3]}).json()["added"] == 0   # known already
-    for body in ({"headers": []}, {"headers": ["zz"]}, {"nothing": 1}, {"headers": ["00" * 80] * 2017}):
+    for body in ({"headers": []}, {"headers": ["zz"]}, {"nothing": 1}, {"headers": ["00" * 80] * 2017},
+                 {"headers": [1]}, {"headers": [None]}, {"headers": [[]]}, {"headers": [{}]}, [1], "x"):
         assert http.post("/v1/bitcoin/headers", json=body).status_code == 400
+    deep = b"[" * 100_000 + b"]" * 100_000                          # nested too deep to read: refused, never a crash
+    assert http.post("/v1/bitcoin/headers", content=deep, headers={"content-type": "application/json"}).status_code == 400
+    assert http.post("/v1/bitcoin/headers", content=b" " * 400_001,
+                     headers={"content-type": "application/json"}).status_code == 413
+
+
+def test_a_signed_feed_counts_against_its_signers_limit(world):
+    blocks = world["blocks"]
+    said = world["client"]._request("POST", "/v1/bitcoin/headers", {"headers": [blocks[801].raw.hex()]}, sign=True)
+    assert said["added"] == 1 and said["tip"]["height"] == 801
+
+
+def test_a_refresh_between_a_feeds_store_and_its_merge_wedges_nothing(world, monkeypatch):
+    bc, sources, blocks, miner = world["beacons"], world["sources"], world["blocks"], world["miner"]
+    more = branch(miner, blocks[812], 3)                           # the sources reach 815
+    for src in sources.values():
+        src.blocks.update(more)
+    real_store, state = bc._store, {"refreshed": None}
+
+    def store(headers):                                           # the feed stored 801 to 812, and before it puts
+        real_store(headers)                                       # them in use, a refresh stores and merges 813 to 815
+        if state["refreshed"] is None:
+            state["refreshed"] = 0
+            state["refreshed"] = bc.refresh()
+    monkeypatch.setattr(bc, "_store", store)
+    said = bc.feed([blocks[n] for n in range(801, 813)])
+    assert state["refreshed"] == 3 and said["added"] == 12 and bc.chain().tip == more[815]
+    later = branch(miner, more[815], 1)
+    for src in sources.values():
+        src.blocks.update(later)
+    bc.refresh()
+    assert bc.chain().tip == later[816]                           # the next block comes in as usual
+
+
+def test_after_a_restart_the_newest_block_shows_before_any_refresh(world):
+    bc, http = world["beacons"], world["http"]
+    bc.run()
+    bc._chain, bc.report, bc.checked, bc._stored = None, {}, None, set()   # what a new process starts with
+    said = http.get("/v1/bitcoin/beacons", params={"after": 1 << 62, "limit": 1}).json()["bitcoin"]
+    assert said["tip"]["height"] == 812 and said["tip"]["id"] == world["blocks"][812].id
+    assert said["tip"]["time"] == world["blocks"][812].time and said["pin"] == {"height": 800, "id": PIN.id}
 
 
 def test_a_feed_that_comes_during_a_refresh_is_kept(world, monkeypatch):

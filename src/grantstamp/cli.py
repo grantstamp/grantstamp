@@ -1274,6 +1274,8 @@ def cmd_bitcoin_feed(args):
                       headers={"User-Agent": "grantstamp-feed"}) as http:
         try:
             said = bitcoin.feed(args.registry_url, http)
+        except bitcoin.NoBeacons as exc:
+            sys.exit(str(exc))
         except httpx.HTTPStatusError as exc:
             until = resting_until(exc.response)
             if until is not None:
@@ -1281,11 +1283,15 @@ def cmd_bitcoin_feed(args):
             sys.exit(f"the registry refused the headers: {exc.response.status_code} {exc.response.text[:200]}")
     for url, why in said["failed"].items():
         print(f"source {url}: {why}", file=sys.stderr)
-    if not said["sent"] and said["failed"]:
-        sys.exit("no source answered")
     tip = said.get("tip") or {}
     print(f"sent {said['sent']} headers: {said['added']} new, {said['rejected']} left out. "
           f"The registry's newest block is {tip.get('height')}.")
+    if len(said["failed"]) == len(bitcoin.SOURCES):
+        sys.exit("no source answered")
+    # A run that works but leaves the registry hours behind Bitcoin must show, not pass quietly.
+    if isinstance(tip.get("time"), int) and time.time() - tip["time"] > bitcoin.STALE:
+        sys.exit(f"the registry is behind: its newest block is from "
+                 f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(tip['time']))}")
 
 
 def cmd_witness_submit(args):

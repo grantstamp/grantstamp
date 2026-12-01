@@ -14,6 +14,7 @@ Each beacon holds every header since the block the beacon before it named, so th
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from typing import Any, Callable
@@ -30,7 +31,7 @@ logger = logging.getLogger("grantstamp.beacons")
 
 KIND = "bitcoin.beacon"
 HOURLY = 3600 - 120     # the sweep logs a beacon when the last one is about an hour old
-STALE = 6 * 3600        # a newest block older than this is not named: the registry has lost sight of Bitcoin
+STALE = bitcoin.STALE   # a newest block older than this is not named: the registry has lost sight of Bitcoin
 SOURCE_SECONDS = 60     # how long one refresh may spend on one source
 
 
@@ -59,15 +60,19 @@ class Beacons:
         self._lock = threading.Lock()
         self._refreshing = threading.Lock()    # one refresh at a time
         self.report: dict[str, Any] = {}       # what each source said at the last refresh
+        self.checked: float | None = None      # when headers last came in, from a source or a feed
 
     @property
     def enabled(self) -> bool:
         return bool(self.sources)
 
     def _esplora(self, url: str) -> bitcoin.Esplora:
-        if self._http is None:   # IPv4 only: a host with no IPv6 route would fail before it tried IPv4
+        if self._http is None:
+            # IPv4 only: a host with no IPv6 route would fail before it tried IPv4. Through a proxy, which a
+            # transport of its own would bypass, the proxy picks the route.
+            proxied = any(os.environ.get(v) for v in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"))
             self._http = httpx.Client(timeout=httpx.Timeout(20, connect=10), headers={"User-Agent": "grantstamp-registry"},
-                                      transport=httpx.HTTPTransport(local_address="0.0.0.0"))
+                                      transport=None if proxied else httpx.HTTPTransport(local_address="0.0.0.0"))
         return bitcoin.Esplora(url, self._http)
 
     # ------------------------------------------------------------ the chain
@@ -158,46 +163,48 @@ class Beacons:
                 new = [(n, h) for n, h in work.all() if h.hash not in self._stored]
             if new:
                 self._store(new)
-            merged = self._merge(new)
-            report["tip"] = {"id": merged.tip.id, "height": merged.height(merged.tip.hash), "at": int(self.clock())}
-            self.report = report
+            self._merge(work)
+            self.report, self.checked = report, self.clock()
             return len(new)
         finally:
             self._refreshing.release()
 
-    def _merge(self, new: list[tuple[int, Header]]) -> Chain:
-        """Put headers into the chain in use, keeping whatever another refresh or a feed added meanwhile."""
+    def _merge(self, work: Chain) -> Chain:
+        """Put a working copy's headers into the chain in use, keeping whatever another refresh or a feed added
+        meanwhile. All of the copy goes in, not only what was new to it: a header it found already stored may be
+        one that another worker stored but has not put in use yet, and the headers after it need it."""
         with self._lock:
             merged = (self._chain or Chain(self.pin[1], self.pin[0], self.params)).copy()
-            for _, h in sorted(new, key=lambda x: x[0]):
-                try:
-                    merged.add(h, now=int(self.clock()))
-                except HeaderError:
-                    pass   # it fit the chain it was checked on, but not this one: the next read brings it in
+            _, skipped = merged.take(work, now=int(self.clock()))
             self._chain = merged
-            return merged
+        if skipped:
+            logger.warning("%d Bitcoin headers did not fit the chain in use", skipped)
+        return merged
 
     def feed(self, headers: list[Header]) -> dict[str, Any]:
         """Headers that someone else read from Bitcoin. Each one is checked like a source's: Bitcoin's rules, from the
         pinned block. One that breaks a rule or follows a block this chain does not know is left out and counted.
         So nobody needs to be trusted to feed headers, and a host that cannot reach the sources still follows Bitcoin."""
         work = self.chain().copy()
-        added: list[tuple[int, Header]] = []
-        rejected = 0
+        added = rejected = 0
         for h in headers:
             try:
-                if work.add(h, now=int(self.clock())):
-                    added.append((work.height(h.hash), h))
+                added += work.add(h, now=int(self.clock()))
             except HeaderError:
                 rejected += 1
-        with self._lock:
-            new = [(n, h) for n, h in added if h.hash not in self._stored]
-        if new:
+        if added:
+            with self._lock:
+                new = [(n, h) for n, h in work.all() if h.hash not in self._stored]
             self._store(new)
-        merged = self._merge(added)
-        tip = {"id": merged.tip.id, "height": merged.height(merged.tip.hash), "at": int(self.clock())}
-        self.report = {**self.report, "tip": tip}
-        return {"added": len(added), "rejected": rejected, "tip": tip}
+            merged = self._merge(work)
+        else:
+            merged = self.chain()
+        self.checked = self.clock()
+        return {"added": added, "rejected": rejected, "tip": self._tip(merged)}
+
+    def _tip(self, chain: Chain) -> dict[str, Any]:
+        tip = chain.tip
+        return {"id": tip.id, "height": chain.height(tip.hash), "time": tip.time}
 
     # ------------------------------------------------------------ the beacons
     def last(self) -> dict[str, Any] | None:
@@ -250,7 +257,11 @@ class Beacons:
         self.log(hourly=True)
 
     def describe(self) -> dict[str, Any]:
-        """What the status can show without the database."""
-        tip = self.report.get("tip")
-        return {"sources": [shown(u) for u in self.sources], **({"tip": tip} if tip else {}),
-                "failing": sorted(shown(u) for u, r in self.report.items() if isinstance(r, dict) and "error" in r)}
+        """What the status can show without the database: the newest block of the chain in use, once it is read,
+        and the pinned block, from which a feed starts when the chain holds nothing else."""
+        out: dict[str, Any] = {"sources": [shown(u) for u in self.sources],
+                               "pin": {"height": self.pin[0], "id": self.pin[1].id}}
+        if self._chain is not None:
+            out["tip"] = {**self._tip(self._chain), **({"at": int(self.checked)} if self.checked else {})}
+        out["failing"] = sorted(shown(u) for u, r in self.report.items() if isinstance(r, dict) and "error" in r)
+        return out

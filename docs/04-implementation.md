@@ -126,7 +126,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/owners/{id}/identity/publisher`, `.../publisher/verify` | owner | get a challenge<br>send it back signed with a code-signing certificate |
 | `GET /v1/recipes`, `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log`, `GET /v1/log/head` | none | transparency log |
-| `GET /v1/bitcoin/beacons?after=` | none | the log's beacons, each with the Bitcoin headers since the one before (0.6.4) |
+| `GET /v1/bitcoin/beacons?after=` | none | the log's beacons, each with the Bitcoin headers since the one before (0.6.4). Also the newest block the registry knows and its pinned block |
 | `POST /v1/bitcoin/headers` | none | Bitcoin headers from anyone, up to 2,016 at a time. Each one is checked against Bitcoin's rules. `grantstamp bitcoin feed` sends them |
 | `GET /v1/pow`, `GET /healthz` | none | utilities |
 | `GET /v1/stats` | none | counts of owners, stamps, files and checks. `counted` says when they were taken, up to 45 minutes before. |

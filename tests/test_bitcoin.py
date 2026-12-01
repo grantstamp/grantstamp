@@ -233,39 +233,168 @@ def test_the_tip_is_kept_up_to_date_as_headers_arrive():
     assert chain.tip == max((k.header for k in chain._known.values()), key=lambda h: chain._known[h.hash].chain_work)
 
 
-def test_feeding_hands_a_registry_the_headers_it_lacks_in_order(monkeypatch):
-    import json as js
-    import httpx
-    from grantstamp import bitcoin as b
-    pin = mine(None, 5_000_000)
-    miner = Chain(pin, 4000, EASY)
-    blocks = {4000: pin, **{miner.height(h.hash): h for h in grow(miner, pin, 30)}}
+class _FeedWorld:
+    """A registry that checks every header it is handed, as the real one does, and Esplora sources that behave
+    well or badly, all behind one mocked transport."""
 
-    def esplora(block_height, h):
-        return {"id": h.id, "height": block_height, "version": h.version, "timestamp": h.time, "bits": h.bits,
+    def __init__(self, monkeypatch, *, registry_tip=4002, state=("tip", "pin"), sources=()):
+        import httpx
+        from grantstamp import bitcoin as b
+        self.b = b
+        self.pin = mine(None, 5_000_000)
+        miner = Chain(self.pin, 4000, EASY)
+        self.blocks = {4000: self.pin, **{miner.height(h.hash): h for h in grow(miner, self.pin, 30)}}
+        self.registry = Chain(self.pin, 4000, EASY)
+        for n in range(4001, registry_tip + 1):
+            self.registry.add(self.blocks[n])
+        self.state, self.sources, self.posted = state, dict(sources), []
+        monkeypatch.setattr(b, "PIN_HEIGHT", 4000)
+        self.http = httpx.Client(transport=httpx.MockTransport(self.answer))
+
+    def tip(self):
+        t = self.registry.tip
+        return {"id": t.id, "height": self.registry.height(t.hash), "time": t.time}
+
+    def esplora(self, label, h):
+        return {"id": h.id, "height": label, "version": h.version, "timestamp": h.time, "bits": h.bits,
                 "nonce": h.nonce, "merkle_root": h.merkle_root[::-1].hex(), "previousblockhash": h.prev[::-1].hex()}
-    posted = []
 
-    def answer(request):
+    def answer(self, request):
+        import json as js
+        import httpx
         host, path = request.url.host, request.url.path
         if host == "registry.test" and path == "/v1/bitcoin/beacons":
-            return httpx.Response(200, json={"beacons": [], "bitcoin": {"tip": {"height": 4012}}})
+            if self.state is None:
+                return httpx.Response(200, json={"beacons": [], "bitcoin": None})
+            state = {**({"tip": self.tip()} if "tip" in self.state else {}),
+                     **({"pin": {"height": 4000}} if "pin" in self.state else {})}
+            return httpx.Response(200, json={"beacons": [], "bitcoin": state})
         if host == "registry.test" and path == "/v1/bitcoin/headers":
             sent = js.loads(request.content)["headers"]
-            posted.append(sent)
-            return httpx.Response(200, json={"added": len(sent), "rejected": 0, "tip": {"height": 4030}})
-        if host == "down.test":
+            self.posted.append(sent)
+            added = rejected = 0
+            for x in sent:
+                try:
+                    added += self.registry.add(self.b.Header.from_hex(x))
+                except HeaderError:
+                    rejected += 1
+            return httpx.Response(200, json={"added": added, "rejected": rejected, "tip": self.tip()})
+        kind, top_known = self.sources[host]
+        if kind == "down":
             raise httpx.ConnectError("no route")
-        if path == "/api/blocks/tip/height":
-            return httpx.Response(200, text="4030")
+        if path.endswith("/blocks/tip/height"):
+            return httpx.Response(200, text=str(top_known))
         top = int(path.rsplit("/", 1)[1])
-        return httpx.Response(200, json=[esplora(n, blocks[n]) for n in range(top, top - 10, -1) if n in blocks])
-    monkeypatch.setattr(b, "PIN_HEIGHT", 4000)
-    monkeypatch.setattr(b, "MAX_FEED", 8)                          # small batches, to see them split
-    http = httpx.Client(transport=httpx.MockTransport(answer))
-    said = b.feed("https://registry.test", http, ("https://down.test/api", "https://esplora.test/api"))
-    sent = [h for batch in posted for h in batch]
-    assert sent == [blocks[n].raw.hex() for n in range(4003, 4031)]  # from one page below its tip, lowest first
-    assert all(len(batch) <= 8 for batch in posted) and len(posted) == 4
-    assert said["added"] == 28 and said["sent"] == 28 and said["tip"] == {"height": 4030}
+        if kind == "fails above" and top > 4015:
+            return httpx.Response(429, text="Too Many Requests")
+        real = [n for n in range(min(top, top_known), top - 10, -1) if n in self.blocks]
+        labels = list(reversed(real)) if kind == "liar" else real   # the liar puts each page's blocks at wrong heights
+        return httpx.Response(200, json=[self.esplora(label, self.blocks[n]) for n, label in zip(real, labels)])
+
+    def feed(self):
+        return self.b.feed("https://registry.test", self.http, tuple(f"https://{h}/api" for h in self.sources))
+
+
+def test_feeding_hands_a_registry_the_headers_it_lacks_in_order(monkeypatch):
+    w = _FeedWorld(monkeypatch, registry_tip=4012, sources={"down.test": ("down", 0), "esplora.test": ("good", 4030)})
+    monkeypatch.setattr(w.b, "MAX_FEED", 8)                         # small batches, to see them split
+    said = w.feed()
+    sent = [h for batch in w.posted for h in batch]
+    assert sent == [w.blocks[n].raw.hex() for n in range(4003, 4031)]  # from one page below its tip, lowest first
+    assert all(len(batch) <= 8 for batch in w.posted) and len(w.posted) == 4
+    assert said["added"] == 18 and said["sent"] == 28 and said["rejected"] == 0 and said["tip"]["height"] == 4030
     assert list(said["failed"]) == ["https://down.test/api"]       # one source down does not stop the other
+
+
+def test_a_source_that_lists_blocks_at_wrong_heights_spoils_nothing_another_sends(monkeypatch):
+    w = _FeedWorld(monkeypatch, sources={"liar.test": ("liar", 4030), "esplora.test": ("good", 4030)})
+    said = w.feed()
+    assert w.registry.height(w.registry.tip.hash) == 4030 and said["added"] == 28 and said["rejected"] > 0
+    assert said["failed"] == {}
+
+
+def test_a_source_that_fails_part_of_the_way_still_hands_in_what_it_sent(monkeypatch):
+    w = _FeedWorld(monkeypatch, sources={"busy.test": ("fails above", 4030), "down.test": ("down", 0)})
+    said = w.feed()
+    assert w.registry.height(w.registry.tip.hash) == 4010 and said["added"] == 8    # its first page went in
+    assert "429" in said["failed"]["https://busy.test/api"] and len(said["failed"]) == 2
+
+
+def test_a_registry_ahead_of_the_sources_is_sent_only_what_it_knows(monkeypatch):
+    w = _FeedWorld(monkeypatch, registry_tip=4030, sources={"a.test": ("good", 4025), "b.test": ("good", 4025)})
+    said = w.feed()
+    assert said["added"] == 0 and said["rejected"] == 0 and said["failed"] == {} and said["tip"]["height"] == 4030
+
+
+def test_with_no_tip_named_a_feed_starts_after_the_registrys_own_pin(monkeypatch):
+    # A registry that has just restarted may name no newest block. The feed then starts after the block the
+    # registry pins, which it names itself, and not after the one this client pins: a later release may pin a later one.
+    w = _FeedWorld(monkeypatch, registry_tip=4000, state=("pin",), sources={"a.test": ("good", 4030)})
+    monkeypatch.setattr(w.b, "PIN_HEIGHT", 4020)
+    said = w.feed()
+    assert said["added"] == 30 and w.registry.height(w.registry.tip.hash) == 4030
+    w2 = _FeedWorld(monkeypatch, registry_tip=4012, state=("tip",), sources={"a.test": ("good", 4030)})
+    monkeypatch.setattr(w2.b, "PIN_HEIGHT", 4020)                   # and with a tip, never the client's own pin
+    assert w2.feed()["added"] == 18
+
+
+def test_a_registry_that_follows_no_bitcoin_takes_no_headers(monkeypatch):
+    w = _FeedWorld(monkeypatch, state=None, sources={"a.test": ("good", 4030)})
+    with pytest.raises(w.b.NoBeacons):
+        w.feed()
+    assert w.posted == []
+
+
+def test_the_feed_command_fails_when_it_leaves_the_registry_behind(monkeypatch, capsys):
+    import argparse
+    import time as t
+    from grantstamp import bitcoin as b, cli
+    args = argparse.Namespace(registry_url="https://registry.test")
+    report = {"added": 3, "rejected": 0, "sent": 12, "failed": {}, "tip": {"height": 900, "time": int(t.time()) - 600}}
+    monkeypatch.setattr(b, "feed", lambda *a, **k: report)
+    cli.cmd_bitcoin_feed(args)                                      # fresh: it passes
+    assert "3 new" in capsys.readouterr().out
+    report["tip"]["time"] = int(t.time()) - 7 * 3600                # hours behind Bitcoin: it fails, to show
+    with pytest.raises(SystemExit, match="behind"):
+        cli.cmd_bitcoin_feed(args)
+    report["tip"]["time"], report["failed"] = int(t.time()), {u: "ConnectError" for u in b.SOURCES}
+    with pytest.raises(SystemExit, match="no source answered"):
+        cli.cmd_bitcoin_feed(args)
+
+    def none(*a, **k):
+        raise b.NoBeacons("this registry does not follow Bitcoin, so it takes no headers")
+    monkeypatch.setattr(b, "feed", none)
+    with pytest.raises(SystemExit, match="does not follow Bitcoin"):
+        cli.cmd_bitcoin_feed(args)
+
+
+def test_a_new_windows_difficulty_is_worked_out_once_for_each_parent(monkeypatch):
+    # Working it out walks back a whole window. Headers without the work their bits claim are refused before
+    # that, and many headers on one parent share one walk, so a flood of them costs little.
+    from grantstamp import bitcoin as b
+    pin = mine(None, 6_000_000)
+    chain = Chain(pin, 4000, EASY)
+    last = grow(chain, pin, 7)[-1]                                  # height 4007: the next block starts a window
+    first = chain.ancestor(last.hash, 4000).header
+    bits = retarget(last.bits, first.time, last.time, EASY)
+    calls, real = [], b.retarget
+    monkeypatch.setattr(b, "retarget", lambda *a, **k: calls.append(1) or real(*a, **k))
+    for tag in range(1, 11):
+        with pytest.raises(HeaderError, match="proof of work"):
+            chain.add(mine(last, last.time + 10, bits, tag, valid=False))
+    assert calls == []
+    for tag in range(1, 21):
+        assert chain.add(mine(last, last.time + 10, bits, tag))
+    assert len(calls) == 1
+    with pytest.raises(HeaderError, match="difficulty bits"):       # wrong bits are still refused, from the cache
+        chain.add(mine(last, last.time + 10, last.bits if last.bits != bits else 0x207FFFFE, 99))
+    twin = chain.copy()                                            # a copy shares what was worked out
+    assert twin.add(mine(last, last.time + 10, bits, 50)) and len(calls) == 1
+
+
+def test_a_chain_takes_what_another_knows_lowest_first():
+    pin = mine(None, 7_000_000)
+    a = Chain(pin, 4000, EASY)
+    grow(a, pin, 12)
+    b = Chain(pin, 4000, EASY)
+    assert b.take(a) == (12, 0) and b.tip == a.tip and b.take(a) == (0, 0)

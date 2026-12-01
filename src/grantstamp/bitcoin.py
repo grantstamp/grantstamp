@@ -70,6 +70,8 @@ class Header:
 
     @classmethod
     def from_hex(cls, text: str) -> "Header":
+        if not isinstance(text, str):
+            raise HeaderError("a header is given as hex text")
         try:
             return cls(bytes.fromhex(text.strip()))
         except ValueError as e:
@@ -140,6 +142,7 @@ PIN_ID = "0000000000000000000141189eb49e8b217f8e8dc9871358c4661d9f13f345cc"
 # Public Esplora servers that list Bitcoin's blocks, run by two different operators.
 SOURCES = ("https://mempool.space/api", "https://blockstream.info/api")
 MAX_FEED = 2016   # headers in one hand-over: a window of difficulty
+STALE = 6 * 3600  # a newest block older than this means the follower has lost sight of Bitcoin
 
 
 def retarget(last_bits: int, first_time: int, last_time: int, params: Params = MAINNET) -> int:
@@ -156,6 +159,7 @@ class _Known:
     height: int
     chain_work: int
     parent: bytes | None
+    next_bits: int | None = None   # the bits a block after this one must carry, once worked out
 
 
 @dataclass
@@ -194,16 +198,21 @@ class Chain:
         parent = self._known.get(header.prev)
         if parent is None:
             raise HeaderError(f"block {header.id} follows a block this chain does not know")
-        height = parent.height + 1
-        if height % self.params.interval == 0:
-            first = self.ancestor(parent.header.hash, height - self.params.interval)
-            expected = retarget(parent.header.bits, first.header.time, parent.header.time, self.params)
-        else:
-            expected = parent.header.bits
-        if header.bits != expected:
-            raise HeaderError(f"block {header.id} has difficulty bits {header.bits:#010x}, not {expected:#010x}")
+        # The cheap checks first. Working out a new window's difficulty walks back a whole window, so it is done
+        # once for each parent, and only for a header that carries the work its own bits claim.
         if bits_to_target(header.bits) > self.params.pow_limit or not header.meets_target():
             raise HeaderError(f"block {header.id} lacks its proof of work")
+        height = parent.height + 1
+        expected = parent.next_bits
+        if expected is None:
+            if height % self.params.interval == 0:
+                first = self.ancestor(parent.header.hash, height - self.params.interval)
+                expected = retarget(parent.header.bits, first.header.time, parent.header.time, self.params)
+            else:
+                expected = parent.header.bits
+            parent.next_bits = expected
+        if header.bits != expected:
+            raise HeaderError(f"block {header.id} has difficulty bits {header.bits:#010x}, not {expected:#010x}")
         # Bitcoin's median rule needs the 11 blocks before. For the first 10 blocks after the pin there are fewer,
         # and the rule is skipped there: a later time than a smaller median would not be Bitcoin's rule.
         times, k = [], parent
@@ -228,6 +237,18 @@ class Chain:
         twin.pin, twin.pin_height, twin.params, twin._known = self.pin, self.pin_height, self.params, dict(self._known)
         twin._best = self._best
         return twin
+
+    def take(self, other: "Chain", now: int | None = None) -> tuple[int, int]:
+        """Add every header that another chain knows and this one does not, lowest first, each checked again.
+        Returns how many were added and how many did not fit."""
+        missing = sorted((other._known[h] for h in other._known.keys() - self._known.keys()), key=lambda k: k.height)
+        added = skipped = 0
+        for k in missing:
+            try:
+                added += self.add(k.header, now)
+            except HeaderError:
+                skipped += 1
+        return added, skipped
 
     def all(self) -> list[tuple[int, Header]]:
         """Every known header with its height, lowest first, on every branch. A chain read back in this order
@@ -346,47 +367,77 @@ def follow(chain: Chain, source, *, now: int | None = None, pages: int = 100, un
     return new
 
 
-def headers_from(source, height: int, *, until: float | None = None, pages: int = 210) -> list[tuple[int, Header]]:
-    """The headers a source lists from this height up to its newest block, lowest first. Nothing is checked here:
-    whoever receives them checks each one against Bitcoin's rules."""
-    top, out, at = source.tip_height(), [], height
+def pages_from(source, height: int, *, until: float | None = None, pages: int = 210):
+    """The pages of headers a source lists from this height up to its newest block, lowest first, as they arrive.
+    Nothing is checked here: whoever receives them checks each one against Bitcoin's rules. When the source fails
+    part of the way, the pages it already sent stay with the caller."""
+    top, at = source.tip_height(), height
     for _ in range(pages):
         if at > top or (until is not None and time.monotonic() > until):
-            break
+            return
         page = [(n, h) for n, h in source.page(min(at + 9, top)) if n >= at]
         if not page:
-            break
-        out += page
+            return
+        yield page
         at = page[-1][0] + 1
-    return out
+
+
+class NoBeacons(Exception):
+    """The registry does not follow Bitcoin, so it takes no headers."""
+
+
+def _start(tip: dict, state: dict) -> int:
+    """Where to ask a source from: one page below the registry's newest block, so that a short reorganisation shows.
+    With no newest block, right after the registry's own pinned block. Never below that pin, which the registry
+    names itself: a client of another release may pin another block."""
+    pin = state.get("pin") if isinstance(state.get("pin"), dict) else {}
+    pin_height = pin.get("height") if isinstance(pin.get("height"), int) else None
+    height = tip.get("height") if isinstance(tip, dict) else None
+    if isinstance(height, int):
+        return max(height - 9, pin_height + 1) if pin_height is not None else height - 9
+    return (pin_height if pin_height is not None else PIN_HEIGHT) + 1
+
+
+def _hand_in(registry: str, http, headers: list[Header]) -> dict:
+    said: dict = {"added": 0, "rejected": 0, "tip": None}
+    for i in range(0, len(headers), MAX_FEED):
+        r = http.post(f"{registry}/v1/bitcoin/headers", json={"headers": [h.raw.hex() for h in headers[i:i + MAX_FEED]]})
+        r.raise_for_status()
+        answer = r.json()
+        said = {"added": said["added"] + int(answer["added"]), "rejected": said["rejected"] + int(answer["rejected"]),
+                "tip": answer.get("tip") or said["tip"]}
+    return said
 
 
 def feed(registry: str, http, sources: tuple[str, ...] = SOURCES, *, seconds: float = 60.0) -> dict:
     """Hand a registry the Bitcoin headers it lacks, read here from public sources. The registry checks every header
-    itself, so this needs no trust: it only helps a registry whose own host cannot reach the sources. Returns what the
-    registry said, with any source that failed. Raises httpx.HTTPStatusError when the registry refuses."""
+    itself, so this needs no trust: it only helps a registry whose own host cannot reach the sources.
+
+    Each source's headers go in on their own, in the order that source lists them, from the registry's newest block
+    at that moment. So a source that lists blocks wrongly, or fails part of the way, spoils nothing that another
+    source sends, and what it did send still goes in. Returns what the registry said, with any source that failed.
+    Raises NoBeacons when the registry does not follow Bitcoin, and httpx.HTTPStatusError when it refuses."""
     registry = registry.rstrip("/")
     r = http.get(f"{registry}/v1/bitcoin/beacons", params={"after": 1 << 62, "limit": 1})
     r.raise_for_status()
-    tip = ((r.json() or {}).get("bitcoin") or {}).get("tip") or {}
-    start = max(int(tip.get("height") or PIN_HEIGHT) - 9, PIN_HEIGHT + 1)
-    got: dict[bytes, tuple[int, Header]] = {}
-    failed: dict[str, str] = {}
+    state = (r.json() or {}).get("bitcoin")
+    if not isinstance(state, dict):
+        raise NoBeacons("this registry does not follow Bitcoin, so it takes no headers")
+    report: dict = {"added": 0, "rejected": 0, "sent": 0, "tip": state.get("tip") or {}, "failed": {}}
     for url in sources:
+        got: list[tuple[int, Header]] = []
         try:
-            for n, h in headers_from(Esplora(url, http), start, until=time.monotonic() + seconds):
-                got.setdefault(h.hash, (n, h))
+            for page in pages_from(Esplora(url, http), _start(report["tip"], state), until=time.monotonic() + seconds):
+                got += page
         except Exception as e:  # noqa: BLE001  (one source must never stop the others)
-            failed[url] = f"{type(e).__name__}: {e}"[:200]
-    ordered = [h for _, h in sorted(got.values(), key=lambda x: x[0])]
-    said: dict = {"added": 0, "rejected": 0, "tip": tip}
-    for i in range(0, len(ordered), MAX_FEED):
-        r = http.post(f"{registry}/v1/bitcoin/headers", json={"headers": [h.raw.hex() for h in ordered[i:i + MAX_FEED]]})
-        r.raise_for_status()
-        answer = r.json()
-        said = {"added": said["added"] + answer["added"], "rejected": said["rejected"] + answer["rejected"],
-                "tip": answer.get("tip")}
-    return {**said, "sent": len(ordered), "failed": failed}
+            report["failed"][url] = f"{type(e).__name__}: {e}"[:200]
+        if got:
+            said = _hand_in(registry, http, [h for _, h in got])
+            report["added"] += said["added"]
+            report["rejected"] += said["rejected"]
+            report["sent"] += len(got)
+            report["tip"] = said["tip"] or report["tip"]
+    return report
 
 
 # ---------------------------------------------------------------- beacons
