@@ -341,14 +341,16 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                                                 {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
                                                 bool(r["publisher"])))
         for h, r in enumerate(file_order))
-    owners: dict[str, dict[str, Any]] = {}
+    # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
+    oids = [r["owner_id"] for r in stamp_order]
+    domains, idents = store.verified_domains_of(oids), store.identities_of(oids)
+    owners = {oid: {"verified": any(not d["new"] for d in domains[oid]),
+                    "identity": (store.identity_from(idents[oid]) or {}).get("label") or "Not on record"}
+              for oid in domains}
+    cases = store.cases_for(r["id"] for r in stamp_order)
     sealed_stamps = []
     for h, r in enumerate(stamp_order):
-        if r["owner_id"] not in owners:
-            o = store.owner_public(r["owner_id"]) or {}
-            owners[r["owner_id"]] = {"verified": bool(o.get("verified")),
-                                     "identity": (o.get("identity") or {}).get("label") or "Not on record"}
-        case = store.case_for_stamp(r["id"])
+        case = cases[r["id"]]
         doc = {"name": names[r["id"]], "owner": r["owner_id"], "status": r["status"], "exclusive": bool(r["exclusive"]),
                "created": r["created"], "policy": json.loads(r["policy"]), "listed": bool(r["listed"]),
                "case": "under_review" if case and case.get("status") == "under_review" else None,

@@ -2247,7 +2247,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/s/{sid}/badge.svg", include_in_schema=False)
     def stamp_badge(sid: str):
-        d = _stamp_or_404(sid)
+        check_id(sid)
+        d = store.badge_view(sid)   # three reads, not the whole stamp page's
+        if not d:
+            raise HTTPException(404, "no such stamp")
         return Response(badge_svg(d), media_type="image/svg+xml", headers={"cache-control": "public, max-age=300"})
 
     @app.get("/v1/stamps/{sid}/snippet")

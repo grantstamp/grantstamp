@@ -122,6 +122,15 @@ class NoRegistryKey(RuntimeError):
     """The database holds no registry key, and none was given."""
 
 
+
+def _parts(ids: list[str], size: int = 500) -> list[list[str]]:
+    """ids in parts small enough for one IN (...) each."""
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
+
+
+def _marks(part: list[str]) -> str:
+    return ", ".join("?" * len(part))
+
 class Store:
     def __init__(self, db: Database, registry_key_pem: str | None = None, *, make_key: bool = True):
         """make_key: whether a database with no registry key gets one, as on a registry's first start. Operator
@@ -420,11 +429,7 @@ class Store:
         o = self.owner_row(oid)
         if not o:
             return None
-        domains = self.db.query(
-            "SELECT domain, method, verified_at, registered_at FROM domains WHERE owner_id = ? "
-            "AND verified_at IS NOT NULL ORDER BY verified_at", (oid,))
-        for d in domains:  # a domain registered very recently proves little: it does not count yet
-            d["new"] = d["registered_at"] is not None and d["registered_at"] > now() - self.domain_min_age
+        domains = self.verified_domains_of([oid])[oid]
         settled = [d["domain"] for d in domains if not d["new"]]
         return {
             "id": o["id"], "name": o["name"], "url": o["url"], "status": o["status"], "created": o["created"],
@@ -442,21 +447,50 @@ class Store:
         """Everything on record about who stands behind an owner account, strongest first. Operator use only:
         it includes names that LinkedIn supplied, which are never published. Expired attestations count for
         nothing, and are left out unless asked for."""
-        rows = self.db.query("SELECT provider, subject, name, profile_url, categories, verified_at, note, expires "
-                             "FROM identities WHERE owner_id = ? AND (expires IS NULL OR expires > ? OR ?) "
-                             "ORDER BY verified_at", (oid, now(), include_expired))
-        for row in rows:
-            for f in ("name", "profile_url", "note"):
-                row[f] = self.at_rest().open(row[f], field=f, row=f"{oid}:{row['provider']}")
-            row["categories"] = json.loads(row["categories"])
-            row["level"] = identity_level(row["provider"], row["categories"])
-        rows.sort(key=lambda r: LEVELS.index(r["level"]))
-        return rows
+        return self.identities_of([oid], include_expired=include_expired)[oid]
+
+    def identities_of(self, oids: Iterable[str], *, include_expired: bool = False) -> dict[str, list[dict[str, Any]]]:
+        """identities() for many owners, in one read for every 500. A list or a map build reads them so, not
+        once for each owner."""
+        ids = list(dict.fromkeys(oids))
+        out: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
+        for part in _parts(ids):
+            rows = self.db.query("SELECT owner_id, provider, subject, name, profile_url, categories, verified_at, note, "
+                                 f"expires FROM identities WHERE owner_id IN ({_marks(part)}) "
+                                 "AND (expires IS NULL OR expires > ? OR ?) ORDER BY verified_at",
+                                 (*part, now(), include_expired))
+            for row in rows:
+                oid = row.pop("owner_id")
+                for f in ("name", "profile_url", "note"):
+                    row[f] = self.at_rest().open(row[f], field=f, row=f"{oid}:{row['provider']}")
+                row["categories"] = json.loads(row["categories"])
+                row["level"] = identity_level(row["provider"], row["categories"])
+                out[oid].append(row)
+        for rows in out.values():
+            rows.sort(key=lambda r: LEVELS.index(r["level"]))
+        return out
+
+    def verified_domains_of(self, oids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """Each owner's verified domains, oldest first, in one read for every 500. A domain registered very
+        recently proves little: it is marked new, and does not count yet."""
+        ids = list(dict.fromkeys(oids))
+        out: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
+        for part in _parts(ids):
+            for d in self.db.query("SELECT owner_id, domain, method, verified_at, registered_at FROM domains "
+                                   f"WHERE owner_id IN ({_marks(part)}) AND verified_at IS NOT NULL ORDER BY verified_at",
+                                   tuple(part)):
+                d["new"] = d["registered_at"] is not None and d["registered_at"] > now() - self.domain_min_age
+                out[d.pop("owner_id")].append(d)
+        return out
 
     def identity(self, oid: str) -> dict[str, Any] | None:
         """Who stands behind an owner account, as published: what was checked, and a name only where the
         registry checked it (an operator's check, or the organisation in a code-signing certificate)."""
-        rows = self.identities(oid)
+        return self.identity_from(self.identities(oid))
+
+    @staticmethod
+    def identity_from(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """identity(), from rows that identities() or identities_of() already read."""
         if not rows:
             return None
         top = rows[0]
@@ -741,20 +775,44 @@ class Store:
     def case_for_stamp(self, sid: str) -> dict[str, Any] | None:
         """The case that currently affects a stamp: one under review after a notice, or the one that ended
         in its suspension."""
-        row = self.db.one("SELECT id, status, respond_by, notice_at, resolved FROM disputes WHERE stamp_id = ? "
-                          "AND status IN ('noticed', 'answered') ORDER BY notice_at DESC LIMIT 1", (sid,))
-        if row:
-            return {"id": row["id"], "status": "under_review", "respond_by": row["respond_by"],
-                    "answered": row["status"] == "answered"}
-        row = self.db.one("SELECT id, appeal FROM disputes WHERE stamp_id = ? AND status = 'appealed' "
-                          "ORDER BY resolved DESC LIMIT 1", (sid,))
-        if row:
-            return {"id": row["id"], "status": "under_appeal", "appeal_by": json.loads(row["appeal"])["by"]}
-        row = self.db.one("SELECT id, status, resolved FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed') "
-                          "ORDER BY resolved DESC LIMIT 1", (sid,))
-        if row:
-            return {"id": row["id"], "status": row["status"], "resolved": row["resolved"]}
-        return None
+        return self.cases_for([sid])[sid]
+
+    def cases_for(self, sids: Iterable[str]) -> dict[str, dict[str, Any] | None]:
+        """case_for_stamp() for many stamps, in one read for every 500."""
+        ids = list(dict.fromkeys(sids))
+        found: dict[str, list[dict[str, Any]]] = {sid: [] for sid in ids}
+        for part in _parts(ids):
+            for r in self.db.query("SELECT stamp_id, id, status, respond_by, notice_at, resolved, appeal FROM disputes "
+                                   f"WHERE stamp_id IN ({_marks(part)}) "
+                                   "AND status IN ('noticed', 'answered', 'appealed', 'upheld', 'lapsed')", tuple(part)):
+                found[r["stamp_id"]].append(r)
+
+        def newest(rows: list[dict[str, Any]], when: str) -> dict[str, Any] | None:
+            return max(rows, key=lambda r: (r[when] is not None, r[when] or 0), default=None)
+
+        out: dict[str, dict[str, Any] | None] = {}
+        for sid, rows in found.items():
+            row = newest([r for r in rows if r["status"] in ("noticed", "answered")], "notice_at")
+            if row:
+                out[sid] = {"id": row["id"], "status": "under_review", "respond_by": row["respond_by"],
+                            "answered": row["status"] == "answered"}
+                continue
+            row = newest([r for r in rows if r["status"] == "appealed"], "resolved")
+            if row:
+                out[sid] = {"id": row["id"], "status": "under_appeal", "appeal_by": json.loads(row["appeal"])["by"]}
+                continue
+            row = newest([r for r in rows if r["status"] in ("upheld", "lapsed")], "resolved")
+            out[sid] = {"id": row["id"], "status": row["status"], "resolved": row["resolved"]} if row else None
+        return out
+
+    def badge_view(self, sid: str) -> dict[str, Any] | None:
+        """What a badge shows, in three reads: the stamp's status, a case under review, and how its owner was
+        checked. Badges sit in READMEs and are fetched often, so they skip the rest of the stamp's page."""
+        row = self.db.one("SELECT status, owner_id FROM stamps WHERE id = ?", (sid,))
+        if not row:
+            return None
+        return {"status": row["status"], "case": self.case_for_stamp(sid),
+                "owner": {"identity": self.identity_from(self.identities(row["owner_id"]))}}
 
     def set_pending_policy(self, sid: str, pending: dict[str, Any] | None) -> None:
         self.db.execute("UPDATE stamps SET pending_policy = ? WHERE id = ?",
@@ -814,17 +872,19 @@ class Store:
             "SELECT s.id, s.title, s.version, s.kind, s.files, s.created, s.owner_id, o.name AS owner_name "
             "FROM stamps s JOIN owners o ON o.id = s.owner_id WHERE " + " AND ".join(where) +
             " ORDER BY s.created DESC, s.id LIMIT ?", (*params, max(1, min(limit, 50))))
-        # the same rules as the stamp page: a new domain does not count, and the level says what was checked
-        owners = {oid: self.owner_public(oid) or {} for oid in {r["owner_id"] for r in rows}}
+        # the same rules as the stamp page: a new domain does not count, and the level says what was checked.
+        # Every owner on the page is read at once: two reads, however many owners (0.7)
+        oids = [r["owner_id"] for r in rows]
+        domains, idents = self.verified_domains_of(oids), self.identities_of(oids)
 
         def who(oid: str) -> dict[str, Any] | None:
-            ident = owners[oid].get("identity")
+            ident = self.identity_from(idents[oid])
             return {"level": ident["level"], "label": ident["label"]} if ident else None
 
         return [{"id": r["id"], "title": r["title"], "version": r["version"], "kind": r["kind"],
                  "files": r["files"], "created": r["created"],
                  "owner": {"id": r["owner_id"], "name": r["owner_name"],
-                           "verified": bool(owners[r["owner_id"]].get("verified")), "identity": who(r["owner_id"])}}
+                           "verified": any(not d["new"] for d in domains[r["owner_id"]]), "identity": who(r["owner_id"])}}
                 for r in rows]
 
     # ------------------------------------------------------------ owner claims and proofs

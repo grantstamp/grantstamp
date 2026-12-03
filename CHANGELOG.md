@@ -11,6 +11,7 @@
 - **A check through hosts answers as the registry does.** Weak matches are left out, as the registry leaves them out for anyone who does not sign. Markers are read as matching reads them, and an unlisted stamp's alias is no marker. A file registered as smaller than 1 KiB matches nothing exactly, at the registry as in the map. A map whose thresholds are not the client's is refused. Reads from a host stop at the length the notice gives, and a host whose bundles or records cannot be read is skipped for the next.
 - **A build of the map never stops on one row.** A hash that is a listed stamp's marker value loses its exact entry, and a rate or count out of range is kept within range.
 - **Crowded features count for nothing.** Matching ignores a feature or a file that more than 1,024 live files hold, as one entry of the map names no more.
+- **Every public request reads the database a fixed number of times.** On the free plans each read takes about 170 ms. A test now counts the reads of each public request and of a map build, and none may grow with the data. The list of stamps read four times for each owner on the page, and now reads three times in all. A badge read the whole stamp, 11 times, and now reads three times. A map build read a few times for each stamp, and now reads as often however many stamps there are.
 
 ## 0.6.9 (2026-12-03)
 
