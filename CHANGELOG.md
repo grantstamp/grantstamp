@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.9 (2026-12-03)
+
+- **Fixed: the checkpoint took 17 seconds to serve.** The registry read its database once for each cosignature it keeps, and it keeps 48 for each witness. With a hosted database, that took about 17 seconds. Mirror jobs that read the checkpoint on the half hour, when every job runs, timed out after 30 seconds. They kept their last good copy, so they stayed green but fell behind. Serving the checkpoint now reads the database twice.
+- **Fixed: a new check map after every deploy.** A restart rebuilds the current map from the database. But it still counted a Bitcoin beacon as a change, as 0.6.8 no longer does elsewhere. So a restart after any beacon built and logged a new map, and every deploy is a restart. The daily witness commit deploys the registry too.
+
 ## 0.6.8 (2026-12-03)
 
 - **Fixed: a new check map every hour.** Since 0.6.5, each hourly Bitcoin beacon counted as a change, so the registry built and logged a new map every hour, though nothing in it had changed. A mirror trusts the log only up to the last cosigned checkpoint, and the newest map was usually logged after it, so most mirror runs copied the log but not the map. Now a beacon is no change.

@@ -88,7 +88,10 @@ class LogTree:
         return self.sync()
 
     def root(self, size: int) -> bytes:
-        self.sync()
+        # loaded entries never change, so only a size beyond them needs the database. Before 0.6.9 every root
+        # read the database: serving the checkpoint took one read for each cosignature kept, 96 by then
+        if size > len(self._tree.leaves):
+            self.sync()
         return self._tree.at(size).root()
 
     def checkpoint(self, size: int | None = None) -> note.Checkpoint:

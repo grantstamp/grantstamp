@@ -272,7 +272,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <ul>
 <li>A new generation is built when stamps change, at most every 10 minutes, and logged. A Bitcoin beacon is no change (0.6.8).</li>
 <li>The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).</li>
-<li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry.</li>
+<li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).</li>
 <li><code>grantstamp admin rotate-map-key</code> makes every older copy useless, at once.</li>
 <li>The web server builds maps of up to 400,000 features. For a bigger one, run <code>grantstamp admin build-map</code> on a machine with more memory.</li>
 <li>A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (<code>--max-age</code>).</li>
