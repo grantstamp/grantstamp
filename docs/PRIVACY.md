@@ -65,7 +65,7 @@ A mirror that keeps an old copy after you change or withdraw a stamp shows an ol
 
 Unlisted stamps are not copied, and from version 0.4 the log names them only by a hash of their id.
 
-If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us, and each stamp's owner id, status and policy. It holds no names or contacts, and no titles of unlisted stamps.
+If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us. From version 0.7 everything else in it is sealed: each stamp's owner id, status and policy open only for someone who holds enough of a registered file to match it. It holds no names or contacts, and no titles of unlisted stamps.
 
 **Who can see what:**
 

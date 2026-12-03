@@ -58,6 +58,12 @@ def alias_key(registry_key: Ed25519PrivateKey, generation: int) -> bytes:
     return _derived(registry_key, generation, b"grantstamp alias key")
 
 
+def seal_secret(registry_key: Ed25519PrivateKey, generation: int) -> bytes:
+    """The secret that every key of a sealed map comes from (grantstamp.sealmap): derived the same way again, apart
+    from the token key and the alias key."""
+    return _derived(registry_key, generation, b"grantstamp map seal")
+
+
 def key_id(public_key: bytes) -> str:
     return hashlib.sha256(b"grantstamp token key id " + public_key).hexdigest()[:16]
 

@@ -50,6 +50,9 @@ MAX_QUERY_RECIPES = 64
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
+# A feature or a file that more live files than this hold says little about any one of them. The check map's
+# entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching ignores the rest as the map does.
+MAX_HOLDERS = 1024
 
 
 class QueryError(ValueError):
@@ -163,7 +166,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             # an owner who proved they are the file's signer is not contested by owners who did not
             proven = [r for r in live if store.publisher_proof(r["owner_id"], signer)]
             live = proven or live
-        if len({r["owner_id"] for r in live}) >= common_owners:
+        if len({r["owner_id"] for r in live}) >= common_owners or len(live) > MAX_HOLDERS:
             common_sha.add(sha)   # held by so many owners that it says nothing about any one of them
         elif len({r["owner_id"] for r in live}) >= 2 and any(meta[r["stamp_id"]]["exclusive"] for r in live):
             shared_sha.add(sha)
@@ -228,8 +231,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # suppress features shared by many owners: owners of live stamps, as for exact copies and in the check map
     for name, m in hits_by_layer.items():
         for h in list(m):
-            owners = {meta[f]["owner_id"] for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps}
-            if len(owners) >= common_owners:
+            held = [f for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps]
+            if len({meta[f]["owner_id"] for f in held}) >= common_owners or len(held) > MAX_HOLDERS:
                 del m[h]
 
     # ------------------------------------------------------------ per query file evidence

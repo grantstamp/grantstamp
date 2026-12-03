@@ -350,7 +350,8 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
                          f"(now {generation}). Set it to {generation + 1} on the web service and restart it: "
                          "the registry then builds and logs a new generation of the map under the new key.")
     maps = MapService(store, Path(out or settings.map_dir or Path(tempfile.gettempdir()) / "grantstamp-map-admin"),
-                      limit=ADMIN_BUILD_LIMIT, key_generation=getattr(settings, "token_key_generation", 1))
+                      limit=ADMIN_BUILD_LIMIT, key_generation=getattr(settings, "token_key_generation", 1),
+                      common_owners=getattr(settings, "common_owners", 3))
     from grantstamp import maptokens
     logged = store.db.one("SELECT subject FROM log WHERE kind = ? ORDER BY seq DESC LIMIT 1", (maptokens.LOG_KIND,))
     if logged and logged["subject"] != maps.key.key_id():   # a map no token answer of the web service would match

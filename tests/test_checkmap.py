@@ -74,20 +74,27 @@ def test_hosts_answer_as_the_registry_does(reg, builds):
 
 
 def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
-    register(reg, builds)
-    register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
+    """A sealed map (0.7): a host sees tokens, sealed entries and sealed records, and nothing it could read."""
+    listed = register(reg, builds)
+    unlisted = register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
     notice = reg["maps"].refresh(force=True)
+    gdir = reg["tmp"] / "maps" / str(notice["generation"])
     blob = b"".join(p.read_bytes() for p in (reg["tmp"] / "maps").rglob("*") if p.is_file())
     b = fingerprint(builds["release"], Options(cap=REF_CAP))
     raw = [b["files"][0]["sha256"], *b["files"][0]["strings"]["h"][:200], *b["files"][0]["chunks"]["h"][:50]]
-    assert not any(x.encode() in blob for x in raw)                     # no hash of the file, in any form
-    stamps = json.loads((reg["tmp"] / "maps" / str(notice["generation"]) / "stamps.json").read_text())
-    hidden = [k for k in stamps if k.startswith("unlisted_")]
-    assert len(hidden) == 1 and "title" not in stamps[hidden[0]] and b"Unlisted Build" not in blob
-    assert b"Starfall Studio" not in blob and b"legal@starfall.example" not in blob   # no owner names or contacts
-    # the unlisted stamp still matches, under its alias
+    assert not any(x.encode() in blob or bytes.fromhex(x) in blob for x in raw)   # no hash of the file, in any form
+    for secret in (listed["id"], unlisted["id"], reg["owner"]["id"], "Starfall", "Unlisted Build", "licensing@",
+                   "legal@starfall.example", "unlisted_"):
+        assert secret.encode() not in blob, secret    # no stamps, owners, aliases, titles or contacts
+    sealed = b"".join(p.read_bytes() for p in (reg["tmp"] / "maps").rglob("*") if p.is_file() and p.name != "notice.json")
+    assert not any(word in sealed for word in (b"policy", b"owner", b"exclusive", b"status", b"port"))   # nor records
+    assert sorted(p.name for p in gdir.iterdir() if p.is_file()) == ["files.bin", "index.json", "notice.json",
+                                                                     "stamps.bin"]
+    assert notice["format"] == "sealed1" and notice["stamps"] == 2 and notice["files"] >= 2
+    assert len((gdir / "files.bin").read_bytes()) == notice["files"] * 92            # every file record one length
+    # the unlisted stamp still matches, under its alias, once the file's own features open it
     got = via_hosts(reg, fingerprint(builds["debug_O0"]))
-    assert any(m["stamp"]["id"] == hidden[0] and m["band"] == "exact" for m in got["matches"])
+    assert any(m["stamp"]["id"].startswith("unlisted_") and m["band"] == "exact" for m in got["matches"])
 
 
 def test_a_mirror_is_a_host(reg, builds, tmp_path):
@@ -115,13 +122,13 @@ def test_a_host_cannot_change_hide_or_replay_anything(reg, builds, tmp_path):
     reg["maps"].refresh(force=True)
     b = fingerprint(builds["release"])
 
-    # a changed policy in stamps.json
+    # a changed stamp record in stamps.bin
     d, gen = _copy_host(reg, tmp_path, "policy")
-    f = d / "map" / str(gen) / "stamps.json"
-    doc = json.loads(f.read_text())
-    doc[sid]["policy"]["uses"]["port"] = "allow"
-    f.write_text(json.dumps(doc))
-    with pytest.raises(checkmap.MapError, match="stamps.json"):
+    f = d / "map" / str(gen) / "stamps.bin"
+    data = bytearray(f.read_bytes())
+    data[-20] ^= 1
+    f.write_bytes(bytes(data))
+    with pytest.raises(checkmap.MapError, match="stamps.bin"):
         via_hosts(reg, b, hosts=mirror.Source(str(d)))
 
     # a hidden match: a leaf removed from its bundle
@@ -133,13 +140,12 @@ def test_a_host_cannot_change_hide_or_replay_anything(reg, builds, tmp_path):
     with pytest.raises(checkmap.MapError):
         via_hosts(reg, b, hosts=mirror.Source(str(d)))
 
-    # an added match: a leaf's file list changed
+    # an added match: a leaf's sealed entry changed
     d, gen = _copy_host(reg, tmp_path, "add")
     size = json.loads((d / "map" / str(gen) / "notice.json").read_text())["map"]["size"]
     bundle = d / "map" / str(gen) / tlog.tile_path("entries", 0, tlog.tile_width(0, 0, size))
     leaves = tlog.decode_bundle(bundle.read_bytes())
-    tok, refs = json.loads(leaves[0])
-    leaves[0] = json.dumps([tok, refs + [0]], separators=(",", ":")).encode()
+    leaves[0] = leaves[0][:16] + bytes(len(leaves[0]) - 16)
     bundle.write_bytes(tlog.encode_bundle(leaves))
     with pytest.raises(checkmap.MapError, match="logged root"):
         via_hosts(reg, b, hosts=mirror.Source(str(d)))
@@ -169,8 +175,7 @@ def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg
     toks = checkmap.get_tokens("http://testserver", epoch, feats, reg["http"])
     stale = mirror.Source(str(kept))
     old_notice = json.loads(stale.get(f"map/{gen}/notice.json"))
-    view = checkmap.MapView(gen, old_notice, json.loads(stale.get(f"map/{gen}/files.json")), {}, {},
-                            json.loads(stale.get(f"map/{gen}/index.json")), stale,
+    view = checkmap.MapView(gen, old_notice, [], [], json.loads(stale.get(f"map/{gen}/index.json")), stale,
                             tlog.TileTree(old_notice["map"]["size"], lambda p: stale.get(f"map/{gen}/{p}"),
                                           __import__("base64").b64decode(old_notice["map"]["root"])))
     assert view.lookup({t for layer in toks.values() for t in layer}) == {}
@@ -347,15 +352,15 @@ def test_a_mirror_copies_only_the_bytes_it_checked_under_the_right_number(reg, b
         def get(self, path, *, first_only=False):
             data = super().get(path, first_only=first_only)
             seen[path] = seen.get(path, 0) + 1
-            if seen[path] > 1 and path.endswith("stamps.json"):
-                return b'{"stamp_x":{}}'
+            if seen[path] > 1 and path.endswith("stamps.bin"):
+                return b"\0" * 64
             return data
     opened = mirror.open_log(mirror.Source("http://testserver/log", http=http), policy_of(reg))
     view = checkmap.open_map(opened, Flip("http://testserver", http=http))
     dest = tmp_path / "copy"
     checkmap.copy_generation(view, dest)
     gen = view.generation
-    assert (dest / "map" / str(gen) / "stamps.json").read_bytes() == http.get(f"/map/{gen}/stamps.json").content
+    assert (dest / "map" / str(gen) / "stamps.bin").read_bytes() == http.get(f"/map/{gen}/stamps.bin").content
     # a host that serves the current map under another number is refused
     d, gen = _copy_host(reg, tmp_path, "renumbered")
     shutil.move(str(d / "map" / str(gen)), str(d / "map" / str(gen + 5)))

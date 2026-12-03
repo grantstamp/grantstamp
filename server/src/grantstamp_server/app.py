@@ -181,7 +181,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.log_append("registry.arbiters", "registry", listed)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
-    maps = MapService(store, map_dir, key_generation=s.token_key_generation)
+    maps = MapService(store, map_dir, key_generation=s.token_key_generation, common_owners=s.common_owners)
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload

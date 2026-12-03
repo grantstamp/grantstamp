@@ -367,7 +367,7 @@
 </svg>
 </figure>
 <ul>
-<li>The mirror holds a <strong>check map</strong>: keyed tokens of every registered feature, sorted in a Merkle tree that the log commits to.</li>
+<li>The mirror holds a <strong>check map</strong>: keyed tokens of every registered feature, sorted in a Merkle tree that the log commits to. From 0.7 each token's entry is sealed, and so are the records of files and stamps. They open only for a check that holds enough of a file to match it (<a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.7-sealed-map.md">the sealed map</a>).</li>
 <li>Only the registry's <strong>token service</strong> can turn a file's features into tokens. It counts every one against a rate limit. From 0.7 a client can send its features blinded, so the service never sees them, and each answer carries a proof that the key the registry signed and logged made it.</li>
 <li>A token that is in the map is a match. A token that falls inside a piece of the map without being in it is <strong>proven absent</strong>. So a mirror cannot hide a match.</li>
 <li>The agent grades the evidence with the registry's own matching code.</li>

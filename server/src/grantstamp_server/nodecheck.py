@@ -5,11 +5,13 @@
 1. The log: its checkpoint must carry the pinned key and enough fresh witness cosignatures. The newest
    map.generation entry in it says which generation is current and commits to its notice.
 2. The notice, the JSON files and the tree must match that entry, byte for byte.
-3. Tokens for the file's features come from the registry's token service (rate-limited per feature).
+3. Tokens for the file's features come from the registry's token service (rate-limited per feature),
+   blinded, with the rest of each feature's output, which opens the entry filed under its token.
 4. For each token, the host serves the entry bundle where it would be. The bundle must hash up to the
    notice's root, and its leaves must be sorted, so a missing token is proven absent, not just unseen.
-5. The registry's own matching code then runs here, on the verified rows, so bands are graded the
-   same way the registry grades them.
+5. The entries found open, and with them the records of the files the check holds enough of, and of
+   their stamps (grantstamp.sealmap). The registry's own matching code then runs here, on those records
+   and the hits in them, so bands are graded the same way the registry grades them.
 
 A host can refuse or be slow (try another). It cannot invent, change, hide or replay a match.
 
@@ -26,7 +28,7 @@ from typing import Any
 import httpx
 
 from grantstamp import note
-from grantstamp.checkmap import MapError, MapView, ask_tokens, features, open_map
+from grantstamp.checkmap import MapError, Opened, ask_tokens, features, marker_values, open_entries, open_map
 from grantstamp.mirror import LogError, Source, last_seen, open_log, remember
 from grantstamp.policy import evaluate
 from grantstamp.util import hex_to_u64, u64_to_i64
@@ -38,35 +40,34 @@ from .store import LAYER_IDS, Store
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
 __all__ = ["MapError", "check"]
 
-def _local_store(view: MapView, bundle: dict[str, Any], feats: dict[str, list[str]],
-                 toks: dict[str, list[str]], found: dict[str, list[int]]) -> Store:
-    """An in-memory registry holding only the verified rows this check touches."""
+def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, list[str]]) -> Store:
+    """An in-memory registry holding only what this check opened: the records of the files it holds enough of,
+    their stamps, and the hits it found in those files. A file that did not open had too few hits to grade."""
     store = Store(Database("sqlite:///:memory:"))
     db = store.db
-    refs: set[int] = set()
-    exact_by_ref: dict[int, str] = {}
+    exact_by_handle: dict[int, str] = {}
     for sha, t in zip(feats["exact"], toks["exact"]):
-        for ref in found.get(t, []):
-            refs.add(ref)
-            exact_by_ref[ref] = sha
+        for h in opened.holders.get(t, []):
+            if h in opened.files:
+                exact_by_handle[h] = sha
     feat_rows = []
     for layer in SIM_LAYERS:
-        for h, t in zip(feats[layer], toks[layer]):
-            for ref in found.get(t, []):
-                refs.add(ref)
-                feat_rows.append((LAYER_IDS[layer], u64_to_i64(hex_to_u64(h)), ref + 1))
+        for value, t in zip(feats[layer], toks[layer]):
+            for h in opened.holders.get(t, []):
+                if h in opened.files:
+                    feat_rows.append((LAYER_IDS[layer], u64_to_i64(hex_to_u64(value)), h + 1))
     now = int(time.time())
-    for sid, s in view.stamps.items():
+    for st in opened.stamps.values():
         db.execute("INSERT INTO stamps (id, owner_id, title, version, policy, status, created, updated, exclusive, listed) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (sid, s["owner"], s.get("title") or "", s.get("version"), json.dumps(s["policy"]), s["status"],
-                    s["created"], now, 1 if s["exclusive"] else 0, 1 if s["listed"] else 0))
-    for ref in sorted(refs):
-        f = view.files[ref]
+                   (st["name"], st["owner"], st.get("title") or "", st.get("version"), json.dumps(st.get("policy") or {}),
+                    st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0))
+    for h, f in sorted(opened.files.items()):
+        st = opened.stamps[f["stamp"]]
         db.execute("INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, chunks_s, chunks_k, strings_s, strings_k, "
                    "winnow_s, winnow_k, symbols_s, symbols_k) VALUES (?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (ref + 1, f["stamp"], f["owner"], exact_by_ref.get(ref, f"not-matched-{ref}"),
-                    *[f[f"{n}_{x}"] for n in ("chunks", "strings", "winnow", "symbols") for x in ("s", "k")]))
+                   (h + 1, st["name"], st["owner"], exact_by_handle.get(h, f"not-matched-{h}"),
+                    *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)]))
     if feat_rows:
         db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", feat_rows)
     return store
@@ -93,6 +94,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     opened = open_log(log, policy, max_age=max_age if witnessed else None, last=last, now=now)
     view = open_map(opened, hosts, now=now)
     feats = features(bundle)
+    marks = marker_values(bundle)   # listed stamps named by markers, asked for with the file hashes
+    feats["exact"] = sorted(set(feats["exact"]) | set(marks))
     tokens = {} if tokens is None else tokens
     epoch = int(view.notice["epoch"])
     named = (view.notice.get("tokens") or {}).get("key") if isinstance(view.notice.get("tokens"), dict) else None
@@ -113,12 +116,22 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     if use_last_seen:
         remember(opened)
     toks = answer["tokens"]
-    found = view.lookup({t for layer in toks.values() for t in layer})
-    store = _local_store(view, bundle, feats, toks, found)
-    results = match(store, bundle)
+    outs = answer.get("outputs")
+    if not isinstance(outs, dict) or any(len(outs.get(layer) or []) != len(toks[layer]) for layer in toks):
+        raise MapError("the token service's answer does not hold what opens the map's entries")
+    layer_of = {t: layer for layer, ts in toks.items() for t in ts}
+    output_of = {t: bytes.fromhex(o) for layer in toks for t, o in zip(toks[layer], outs[layer])}
+    marker_toks = {t for value, t in zip(feats["exact"], toks["exact"]) if value in marks}
+    found = view.lookup(set(layer_of))
+    sealed = open_entries(view, found, output_of, layer_of, marker_toks)
+    exact_feats = [v for v in feats["exact"] if v not in marks]
+    exact_toks = [t for v, t in zip(feats["exact"], toks["exact"]) if v not in marks]
+    store = _local_store(sealed, {**feats, "exact": exact_feats}, {**toks, "exact": exact_toks})
+    results = match(store, bundle, common_owners=int(view.notice["common_owners"]))
+    by_name = {st["name"]: st for st in sealed.stamps.values()}
     matches = []
     for r in results:
-        s = view.stamps[r["stamp_id"]]
+        s = by_name[r["stamp_id"]]
         if RANK[r["band"]] >= RANK["medium"]:
             decision = evaluate(s["policy"], use, purpose=purpose)
             if s.get("case") == "under_review" and decision["action"] == "deny":
@@ -127,12 +140,11 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                 decision = {**decision, "action": "ask", "via": "evidence", "owner_action": "deny"}
         else:
             decision = {"action": "none", "via": "evidence", "use": use}
-        owner = view.owners.get(s["owner"], {})
         matches.append({"band": r["band"], "decision": decision,
                         "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),
-                                  "listed": s["listed"], "status": s["status"], "case": s.get("case")},
-                        "owner": {"id": s["owner"], "verified": owner.get("verified", False),
-                                  "identity": owner.get("identity")},
+                                  "listed": s.get("listed", False), "status": s.get("status"), "case": s.get("case")},
+                        "owner": {"id": s["owner"], "verified": bool(s.get("owner_verified")),
+                                  "identity": s.get("owner_identity")},
                         "evidence": {"files_matched": r["evidence"]["files_matched"],
                                      "query_files": r["evidence"]["query_files"]}})
     strong = [m for m in matches if RANK[m["band"]] >= RANK["medium"]]
