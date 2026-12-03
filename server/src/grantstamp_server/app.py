@@ -62,6 +62,7 @@ from .peers import describe as describe_peers, parse_peers
 from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
+TOKEN_BODY = 8 * 1024 * 1024   # the most a call to the token service may send
 MAX_RECIPES_PER_STAMP = 4
 MAX_RECIPES_PER_OWNER = 12
 MAX_FILES_PER_UPLOAD = 5000
@@ -233,9 +234,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
+        # the token service answers while the registry rests, so its bodies are held to what a call can need:
+        # 65,536 blinded elements or 200,000 features are under 5 MB (0.7)
+        max_body = min(s.max_body, TOKEN_BODY) if request.url.path == "/v1/tokens" else s.max_body
         cl = request.headers.get("content-length")
-        if cl and cl.isdigit() and int(cl) > s.max_body:
-            return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+        if cl and cl.isdigit() and int(cl) > max_body:
+            return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
         scope = db_scope.set({})
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
@@ -252,8 +256,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 cache["work"] = (time.monotonic(), None)
                 await run_in_threadpool(sweep_if_due)
             else:
-                if request.method not in ("GET", "HEAD", "OPTIONS") and not await read_body(request, s.max_body):
-                    return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+                if request.method not in ("GET", "HEAD", "OPTIONS") and not await read_body(request, max_body):
+                    return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
                 if not app.state.database_sleeps and request.url.path != "/healthz":
                     await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)

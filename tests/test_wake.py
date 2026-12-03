@@ -709,6 +709,15 @@ def test_a_body_without_its_length_is_counted_as_it_comes(registry, monkeypatch)
     assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]   # but not the limit
 
 
+def test_the_token_service_takes_no_body_larger_than_a_call_can_need(registry, monkeypatch):
+    from grantstamp_server.app import TOKEN_BODY
+
+    big = b"x" * (TOKEN_BODY + 1)
+    assert registry["http"].post("/v1/tokens", content=big).status_code == 413                 # by its length
+    assert registry["http"].post("/v1/tokens", content=iter([big[:TOKEN_BODY], b"x"])).status_code == 413
+    assert registry["http"].post("/v1/check", content=big).status_code != 413                  # others keep theirs
+
+
 def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
     import httpx
 
