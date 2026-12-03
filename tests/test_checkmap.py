@@ -288,7 +288,7 @@ def test_a_restart_brings_the_same_map_back_without_a_new_log_entry(reg, builds)
     register(reg, builds)
     first = reg["maps"].refresh(force=True)
     store = reg["maps"].store
-    store.log_append(BEACON, "0" * 64, {"height": 800000})   # an hourly beacon came before the restart (0.7)
+    store.log_append(BEACON, "0" * 64, {"height": 800000})   # an hourly beacon came before the restart (0.6.9)
     entries = lambda: store.db.one("SELECT COUNT(*) AS n FROM log WHERE kind = 'map.generation'")["n"]  # noqa: E731
     n = entries()
     gdir = reg["tmp"] / "maps" / str(first["generation"])

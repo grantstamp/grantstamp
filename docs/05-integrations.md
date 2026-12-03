@@ -139,7 +139,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 
     - A new generation is built when stamps change, at most every 10 minutes, and logged. A Bitcoin beacon is no change (0.6.8).
     - The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).
-    - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry.
+    - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).
     - The token key comes from the registry key and `GRANTSTAMP_TOKEN_KEY_GENERATION` (1 by default). To make every older copy useless, raise that number and restart. A new generation is then built and logged under the new key.
     - The web server builds maps of up to 400,000 features. For a bigger one, run `grantstamp admin build-map` on a machine with more memory.
     - A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (`--max-age`).

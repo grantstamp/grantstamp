@@ -492,8 +492,8 @@ class MapService:
     def changed_since(self, seq: int) -> bool:
         """Whether the log holds anything after seq that a map could hold. A map generation, or the Bitcoin
         beacon every hour, changes nothing a map holds. Before 0.6.8 every beacon made a new generation, which
-        mirrors could rarely copy before witnesses cosigned it. Until 0.7 a restart after a beacon did the same,
-        and every deploy is a restart."""
+        mirrors could rarely copy before witnesses cosigned it. Until 0.6.9 a restart after a beacon did the
+        same, and every deploy is a restart."""
         later = self.store.db.one("SELECT COUNT(*) AS n FROM log WHERE seq > ? AND kind NOT IN (?, ?)",
                                   (seq, "map.generation", BEACON))
         return bool(later and later["n"])

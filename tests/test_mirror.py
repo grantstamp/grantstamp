@@ -228,6 +228,32 @@ def test_witnesses_cosign_only_a_history_that_extends_what_they_saw(tmp_path):
     assert reg["http"].post("/v1/log/cosign", content=(signed + note.cosign(other_cp, w2)).encode()).status_code == 422
 
 
+@pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+def test_serving_the_checkpoint_reads_the_database_twice_however_many_cosignatures_it_keeps(tmp_path, monkeypatch):
+    """Before 0.6.9 each cosignature kept cost a read. With 96 kept, the live registry took 17 seconds to serve
+    its checkpoint, and mirror jobs that read it on the half hour timed out."""
+    from grantstamp_server.beacons import KIND as BEACON
+
+    pem = private_key_to_pem(generate_key()).decode()
+    w_text, w_vkey = witness.new_key("w2.example/witness")
+    reg = _registry_with(tmp_path, "a", pem, f"witness W2 {w_vkey}; quorum W2")
+    tree, store = reg["app"].state.log_tree, reg["app"].state.store
+    policy = note.Policy.parse(reg["http"].get("/v1/log/policy").text)
+    state, signer = witness.State(tmp_path / "w2.json"), witness.load_signer(w_text)
+    for i in range(12):   # twelve sizes, each cosigned
+        store.log_append(BEACON, f"{i:064x}", {"height": 800000 + i})
+        witness.cosign_once("http://testserver", policy.logs, state, signer, http=reg["http"])
+    assert store.db.one("SELECT COUNT(*) AS n FROM log_cosigs")["n"] >= 12
+    size = tree.sync()
+    reads: list[str] = []
+    for name in ("one", "query"):
+        real = getattr(store.db, name)
+        monkeypatch.setattr(store.db, name, lambda sql, *a, _real=real, **k: reads.append(sql) or _real(sql, *a, **k))
+    served = tree.served()
+    assert len(reads) <= 2, reads   # the new entries, if any, and the cosignatures
+    assert note.verify_checkpoint(served, policy).checkpoint.size == size
+
+
 def test_the_witness_endpoint_follows_the_spec(tmp_path):
     log = note.Signer("example.com/log", note.SIG_ED25519, Ed25519PrivateKey.generate())
     w = witness.load_signer(witness.new_key("witness.example/w")[0])
