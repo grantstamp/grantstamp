@@ -32,6 +32,8 @@ Each version is proven by tests before it ships, including tests on real infrast
 - The registry keeps less: no file paths, and private contacts, webhook addresses and identity records encrypted at rest. A check fetches the whole map while it is small, so a host cannot tell which parts it needed.
 - The pinned witness policy requires a witness the project does not run.
 - Token, map and tile reads, and order proofs, leave the registry's database asleep.
+- Every public request reads the database a fixed number of times, however much the registry holds. A test holds each one to a budget.
+- A mirror that falls behind says so, and fails once its copy is six hours old. The status page shows how far each mirror is behind.
 - A registry that cannot be reached is named in every check, and the check cannot allow. One that closed in good standing stays readable while its token service answers, and a match there leads to "ask". One retired for misbehaviour is skipped, and named.
 
 ## 0.8: more than one registry, to register
