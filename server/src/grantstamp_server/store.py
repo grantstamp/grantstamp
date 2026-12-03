@@ -20,6 +20,7 @@ from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
 from grantstamp.fingerprint.background import is_background
+from .atrest import INDEXED, AtRest
 from .db import Database
 
 # What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
@@ -120,6 +121,7 @@ class Store:
     def __init__(self, db: Database):
         self.db = db
         self._registry_key: Ed25519PrivateKey | None = None
+        self._at_rest: AtRest | None = None
         self._secret: bytes | None = None
         self._daily: tuple[str, bytes] | None = None
         self.domain_min_age = 90 * 86400  # seconds; set from Settings.domain_min_age_days
@@ -146,6 +148,50 @@ class Store:
                     pem = self.meta_get("registry_key_pem")
                 self._registry_key = private_key_from_pem(pem)  # type: ignore[arg-type]
         return self._registry_key
+
+    def at_rest(self) -> AtRest:
+        """What seals private data in this database, with a key from the registry key."""
+        if self._at_rest is None:
+            self._at_rest = AtRest(self.registry_key())
+        return self._at_rest
+
+    def keep_less(self) -> dict[str, int]:
+        """Seal what is kept at rest and drop file paths, for rows kept before 0.7 did so. Runs at start. It first
+        checks that the registry key opens what an earlier start sealed, so a registry started with another key
+        stops here, before it could seal anything twice or send alerts it cannot read."""
+        seal = self.at_rest()
+        check = self.meta_get("at_rest_check")
+        if check is None:
+            self.meta_set("at_rest_check", seal.seal("grantstamp", field="check", row="registry") or "")
+        else:
+            seal.open(check, field="check", row="registry")
+        done = {"paths": 0, "owners": 0, "identities": 0}
+        if self.meta_get("at_rest") == "v1":
+            return done
+        with self.db.transaction():
+            done["paths"] = int((self.db.one("SELECT COUNT(*) AS n FROM files WHERE path <> ''") or {}).get("n") or 0)
+            self.db.execute("UPDATE files SET path = '' WHERE path <> ''")
+            for o in self.db.query("SELECT id, contact, webhook_url FROM owners"):
+                new = {f: seal.seal(o[f], field=f, row=o["id"]) if o[f] and not seal.is_sealed(o[f]) else o[f]
+                       for f in ("contact", "webhook_url")}
+                if new != {f: o[f] for f in new}:
+                    self.db.execute("UPDATE owners SET contact = ?, webhook_url = ? WHERE id = ?",
+                                    (new["contact"], new["webhook_url"], o["id"]))
+                    done["owners"] += 1
+            for r in self.db.query("SELECT owner_id, provider, subject, name, profile_url, note FROM identities"):
+                row = f"{r['owner_id']}:{r['provider']}"
+                new = {f: seal.seal(r[f], field=f, row=row) if r[f] and not seal.is_sealed(r[f]) else r[f]
+                       for f in ("name", "profile_url", "note")}
+                new["subject"] = r["subject"] if r["subject"].startswith(INDEXED) else \
+                    seal.index(r["subject"], field=r["provider"])
+                if new != {f: r[f] for f in new}:
+                    self.db.execute("UPDATE identities SET subject = ?, name = ?, profile_url = ?, note = ? "
+                                    "WHERE owner_id = ? AND provider = ?",
+                                    (new["subject"], new["name"], new["profile_url"], new["note"], r["owner_id"],
+                                     r["provider"]))
+                    done["identities"] += 1
+            self.meta_set("at_rest", "v1")
+        return done
 
     def secret(self) -> bytes:
         if self._secret is None:
@@ -274,13 +320,22 @@ class Store:
         oid = new_id(brand.ID_OWNER)
         with self.db.transaction():
             self.db.execute("INSERT INTO owners (id, name, contact, url, created) VALUES (?, ?, ?, ?, ?)",
-                            (oid, name, contact, url, now()))
+                            (oid, name, self.at_rest().seal(contact, field="contact", row=oid), url, now()))
             self.add_key(thumbprint(jwk), "owner", oid, jwk)
         self.log_append("owner.created", oid, {"name": name, "jwk": jwk})
         return self.owner(oid)  # type: ignore[return-value]
 
     def owner(self, oid: str) -> dict[str, Any] | None:
-        return self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
+        """An owner account as kept, with its private contact and webhook address opened. Operator use only."""
+        row = self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
+        if row:
+            for f in ("contact", "webhook_url"):
+                row[f] = self.at_rest().open(row.get(f), field=f, row=oid)
+        return row
+
+    def set_private_contact(self, oid: str, contact: str) -> None:
+        self.db.execute("UPDATE owners SET contact = ? WHERE id = ?",
+                        (self.at_rest().seal(contact, field="contact", row=oid), oid))
 
     def owner_public(self, oid: str) -> dict[str, Any] | None:
         o = self.owner(oid)
@@ -312,6 +367,8 @@ class Store:
                              "FROM identities WHERE owner_id = ? AND (expires IS NULL OR expires > ? OR ?) "
                              "ORDER BY verified_at", (oid, now(), include_expired))
         for row in rows:
+            for f in ("name", "profile_url", "note"):
+                row[f] = self.at_rest().open(row[f], field=f, row=f"{oid}:{row['provider']}")
             row["categories"] = json.loads(row["categories"])
             row["level"] = identity_level(row["provider"], row["categories"])
         rows.sort(key=lambda r: LEVELS.index(r["level"]))
@@ -364,17 +421,27 @@ class Store:
 
     def identity_holder(self, provider: str, subject: str) -> str | None:
         """The owner account a verified person already stands behind, if any."""
-        row = self.db.one("SELECT owner_id FROM identities WHERE provider = ? AND subject = ?", (provider, subject))
+        row = self.db.one("SELECT owner_id FROM identities WHERE provider = ? AND subject = ?",
+                          (provider, self.at_rest().index(subject, field=provider)))
         return row["owner_id"] if row else None
+
+    def has_identity(self, oid: str, provider: str, subject: str | None) -> bool:
+        """Whether this person, by the subject the provider gave, stands behind this owner account."""
+        return bool(subject) and self.db.one(
+            "SELECT 1 AS x FROM identities WHERE owner_id = ? AND provider = ? AND subject = ?",
+            (oid, provider, self.at_rest().index(subject, field=provider))) is not None   # type: ignore[arg-type]
 
     def set_identity(self, oid: str, provider: str, subject: str, name: str, profile_url: str | None,
                      categories: list[str], note: str | None = None, expires: int | None = None) -> None:
         with self.db.transaction():
             self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, provider))
+            seal, row = self.at_rest(), f"{oid}:{provider}"
             self.db.execute(
                 "INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, verified_at, "
                 "expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (oid, provider, subject, name, profile_url, json.dumps(sorted(categories)), note, now(), expires))
+                (oid, provider, seal.index(subject, field=provider), seal.seal(name, field="name", row=row) or "",
+                 seal.seal(profile_url, field="profile_url", row=row), json.dumps(sorted(categories)),
+                 seal.seal(note, field="note", row=row), now(), expires))
             level = identity_level(provider, categories)
             logged: dict[str, Any] = {"provider": provider, "level": level}
             if level in PUBLIC_NAME_LEVELS:  # names from LinkedIn are not written to the public log, even hashed
@@ -386,7 +453,8 @@ class Store:
         self.log_append("owner.contact", oid, {"public_contact": contact})
 
     def set_webhook(self, oid: str, url: str | None, fmt: str) -> None:
-        self.db.execute("UPDATE owners SET webhook_url = ?, webhook_format = ? WHERE id = ?", (url, fmt, oid))
+        self.db.execute("UPDATE owners SET webhook_url = ?, webhook_format = ? WHERE id = ?",
+                        (self.at_rest().seal(url, field="webhook_url", row=oid), fmt, oid))
 
     def domain_challenge(self, oid: str, domain: str, kid: str) -> dict[str, Any]:
         row = self.db.one("SELECT * FROM domains WHERE owner_id = ? AND domain = ?", (oid, domain))
@@ -859,7 +927,7 @@ class Store:
                     "INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, chunks_s, chunks_k, "
                     "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash, recipes, publisher) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (sid, owner_id, str(e.get("path", ""))[:1024], int(e.get("size", 0)), e.get("kind"),
+                    (sid, owner_id, "", int(e.get("size", 0)), e.get("kind"),   # no path: a registry needs none
                      str(e["sha256"]).lower(),
                      *(x for k in SIM_LAYER_NAMES
                        for x in ((lay[k]["s"], len(lay[k]["h"])) if lay[k] else (None, None))),
@@ -879,8 +947,8 @@ class Store:
                 for m in e.get("markers", []) or []:
                     if m == sid:
                         self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
-                if "!/" not in str(e.get("path", "")):
-                    added_bytes += int(e.get("size", 0))
+                if not e.get("member") and "!/" not in str(e.get("path", "")):   # a file inside an archive
+                    added_bytes += int(e.get("size", 0))                         # is counted in the archive
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
         return {"files": len(files), "features": n_feats}

@@ -412,9 +412,11 @@ def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str
     if not changes:
         raise SystemExit("nothing to change: give --name, --url or --contact")
     for field, v in changes.items():
+        if field == "contact":   # kept sealed, and never logged
+            store.set_private_contact(owner_id, v)
+            continue
         store.db.execute(f"UPDATE owners SET {field} = ? WHERE id = ?", (v, owner_id))
-        if field != "contact":   # one entry per field, so each can be checked against the owner's current record
-            store.log_append("owner.updated", owner_id, {field: v})
+        store.log_append("owner.updated", owner_id, {field: v})   # one entry per field, checked one by one
     return store.owner_public(owner_id) or {}
 
 

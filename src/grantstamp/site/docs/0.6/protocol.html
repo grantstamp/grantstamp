@@ -79,6 +79,12 @@
 <td>path relative to the root. Archive members are written <code>archive.zip!/member</code>.</td>
 </tr>
 <tr>
+<td><code>member</code></td>
+<td>boolean</td>
+<td>no</td>
+<td>the file came out of an archive. Only in what a client sends (see below).</td>
+</tr>
+<tr>
 <td><code>size</code></td>
 <td>integer</td>
 <td>yes</td>
@@ -129,6 +135,7 @@
 </tbody>
 </table>
 <p>A Layer is <code>{"s": rate, "n": distinct_features, "h": [hex16, ...]}</code>, where <code>h</code> is sorted ascending and contains only hashes whose top <code>s</code> bits are zero.</p>
+<p>A client never sends a registry the folder's name or the files' names and paths. To check or to register, it sends the bundle without <code>root</code> and <code>stats</code>. Each file's <code>path</code> is its place in the bundle instead, such as <code>#3</code>. A file from an archive carries <code>"member": true</code>, and a registry leaves it out of a stamp's byte count. A registry keeps no paths, whatever a client sends.</p>
 <h2 id="4-feature-definitions-normative">4. Feature definitions (normative)<a class="anchor" href="#4-feature-definitions-normative" title="Link to this section">#</a></h2>
 <p><code>H(domain, data)</code> = the first 8 bytes of <code>SHA-256(domain || 0x00 || data)</code>, read as a big-endian uint64 and written as 16 lowercase hex characters.</p>
 <h3 id="chunks-domain-dmchunkv1">Chunks (domain <code>dm/chunk/v1</code>)<a class="anchor" href="#chunks-domain-dmchunkv1" title="Link to this section">#</a></h3>

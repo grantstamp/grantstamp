@@ -155,6 +155,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.domain_min_age = s.domain_min_age_days * 86400
     store.registry_key(s.registry_key_pem)
     store.secret()
+    store.keep_less()                  # sealed at rest, and no file paths: rows kept before 0.7, once
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
@@ -1248,8 +1249,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             who = li.fetch(code, _redirect_uri())
         except Exception:  # noqa: BLE001
             return page("LinkedIn did not answer", "Nothing was changed. Please try again in a few minutes.", 502)
-        on_record = {r["subject"] for r in store.identities(rec["owner_id"]) if r["provider"] == "linkedin"}
-        if who.get("subject") not in on_record:
+        if not store.has_identity(rec["owner_id"], "linkedin", who.get("subject")):
             return page("This is not the LinkedIn account on record",
                         "Nothing was changed. Sign in with the LinkedIn account that stands behind this owner "
                         "account, or write to the registry operator.", 403)

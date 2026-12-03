@@ -55,6 +55,8 @@
 <p>IP addresses are used in memory for rate limiting. They are not written to the database or to request logs.</p>
 <p><strong>When you register an agent</strong> (<code>grantstamp agent register</code>, or by sending a <code>Signature-Agent</code> header), we store its name, website, contact and public key. The name and website are public.</p>
 <p><strong>When you register as an owner</strong>, we store the name you chose, your private contact, public contact, website, public key, domain verification records (including the date the domain was registered), the version of the Terms you accepted and when, stamps (fingerprints, metadata, policy and any fingerprint procedures you publish) and webhook URL.</p>
+<p><strong>When you register a stamp</strong>, the client sends each file's fingerprints, size and type, but not the folder's name or the files' names and paths. It names each file by its place in the upload instead, such as "#3". From version 0.7 we keep no file paths, including those that older clients sent.</p>
+<p><strong>What we keep sealed:</strong> from version 0.7, we encrypt your private contact, your webhook URL, and the names, profile links and notes from identity checks. The key comes from the registry's own key, and the database does not hold it. The identifier an identity check gives us, such as the one LinkedIn gives, we keep only as a keyed hash, since we only ever compare it. So a copy of the database alone does not hold any of them. We can still read them, to run the registry.</p>
 <p><strong>When you put an identity on record:</strong></p>
 <ul>
 <li>

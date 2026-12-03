@@ -39,6 +39,7 @@ A FileEntry has these fields:
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `path` | string | yes | path relative to the root. Archive members are written `archive.zip!/member`. |
+| `member` | boolean | no | the file came out of an archive. Only in what a client sends (see below). |
 | `size` | integer | yes | bytes |
 | `kind` | string | yes | `pe`, `elf`, `macho`, `xex`, `dex`, `wasm`, `java-class`, `zip`, `tar`, `image`, `code`, `text`, `binary` |
 | `sha256` | string | yes | 64 lowercase hex characters |
@@ -49,6 +50,8 @@ A FileEntry has these fields:
 | `truncated` | boolean | no | similarity layers cover only a prefix of the file |
 
 A Layer is `{"s": rate, "n": distinct_features, "h": [hex16, ...]}`, where `h` is sorted ascending and contains only hashes whose top `s` bits are zero.
+
+A client never sends a registry the folder's name or the files' names and paths. To check or to register, it sends the bundle without `root` and `stats`. Each file's `path` is its place in the bundle instead, such as `#3`. A file from an archive carries `"member": true`, and a registry leaves it out of a stamp's byte count. A registry keeps no paths, whatever a client sends.
 
 ## 4. Feature definitions (normative)
 
