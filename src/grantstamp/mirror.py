@@ -38,6 +38,9 @@ GENESIS = "0" * 64
 REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
 REGISTRIES_SUBJECT = re.compile(r"sha256:[0-9a-f]{64}")
 REGISTRIES_LIMIT = 1 << 20   # a root or a list is small: a host that sends more is cut off
+CHECKPOINT_LIMIT = 64 << 10  # a signed checkpoint with its cosignatures is well under a kilobyte or two
+TILE_LIMIT = 8 << 10         # a full tile is 256 hashes of 32 bytes
+BUNDLE_LIMIT = 16 << 20      # 256 entries, each a few hundred bytes: a host that sends more is cut off
 
 
 class LogError(ValueError):
@@ -196,7 +199,7 @@ class OpenedLog:
         width = tlog.tile_width(0, index, self.checkpoint.size)
         if width == 0:
             raise LogError("no such entry bundle")
-        entries = tlog.decode_bundle(self.source.get(tlog.tile_path("entries", index, width)))
+        entries = tlog.decode_bundle(self.source.get(tlog.tile_path("entries", index, width), limit=BUNDLE_LIMIT))
         if len(entries) != width:
             raise LogError(f"entry bundle {index} has {len(entries)} entries, expected {width}")
         for j, e in enumerate(entries):
@@ -227,13 +230,13 @@ def open_log(source: Source, policy: note.Policy, *, max_age: int | None = None,
     checkpoint_text: a checkpoint already read, to open with source's tiles.
     """
     text = checkpoint_text if checkpoint_text is not None else \
-        (checkpoint_from or source).get("checkpoint", first_only=True).decode("utf-8")
+        (checkpoint_from or source).get("checkpoint", first_only=True, limit=CHECKPOINT_LIMIT).decode("utf-8")
     try:
         verified = note.verify_checkpoint(text, policy, max_age=max_age, now=now)
     except ValueError as exc:
         raise LogError(f"checkpoint: {exc}") from exc
     cp = verified.checkpoint
-    tiles = tlog.TileTree(cp.size, lambda p: source.get(p), cp.root)
+    tiles = tlog.TileTree(cp.size, lambda p: source.get(p, limit=TILE_LIMIT), cp.root)
     try:
         tiles.tree()                      # the edge must add up to the signed root
         if last is not None and last.origin == cp.origin:
@@ -462,7 +465,8 @@ def summary(rec: dict[str, Any]) -> dict[str, Any]:
 
 def _checkpoint_at(src: Source, policy: note.Policy) -> note.Checkpoint | None:
     try:
-        return note.verify_checkpoint(src.get("checkpoint", first_only=True).decode("utf-8"), policy).checkpoint
+        return note.verify_checkpoint(src.get("checkpoint", first_only=True, limit=CHECKPOINT_LIMIT).decode("utf-8"),
+                                      policy).checkpoint
     except (FileNotFoundError, ValueError, UnicodeDecodeError):
         return None
 

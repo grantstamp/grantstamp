@@ -571,3 +571,54 @@ def test_a_retired_registry_cannot_come_back_under_a_new_name_with_its_log_key()
     lst = registries.RegistryList.parse(sign(list_doc(1, None, [entry("registry.example"), bad]), LIST_KEYS[:2]))
     again = {**entry("bad2.example"), "log": {**bad["log"], "origin": "bad2.example/log"}, "keys": bad["keys"]}
     assert "https://bad2.example" not in [r.url for r in registries.effective(lst, {"add": [again]})]
+
+
+def test_a_closed_registry_is_read_until_its_last_day_and_then_skipped_and_named():
+    from grantstamp import registries
+
+    gone = entry("gone.example", retired="closed", until=1_800_000_000)
+    bad = entry("bad.example", retired="misbehaviour")
+    lst = registries.RegistryList.parse(sign(list_doc(1, None, [entry("registry.example"), gone, bad]), LIST_KEYS[:2]))
+    assert [r.url for r in registries.closed(lst, now=1_799_999_999)] == ["https://gone.example"]
+    assert registries.skipped(lst, now=1_799_999_999) == ["https://bad.example"]
+    assert registries.closed(lst, now=1_800_000_001) == []
+    assert registries.skipped(lst, now=1_800_000_001) == ["https://gone.example", "https://bad.example"]
+    with pytest.raises(ListError, match="only a registry that closed has a last day"):
+        Registry.parse(entry("open.example", until=1_800_000_000))
+
+
+@server
+def test_a_root_can_refuse_lists_from_before_a_theft_of_list_keys(tmp_path):
+    from grantstamp import registries
+
+    app, http, log, root1 = _with_root(tmp_path)
+    chain = lists(1)
+    for env in (root1, chain[0]):
+        admin.log_registries(app.state.store, env)
+    new_keys, new_lists = [generate_key() for _ in range(3)], [generate_key() for _ in range(3)]
+    root2 = sign({**root_doc(2, new_keys, new_lists), "log": log, "min_list": 2}, ROOT_KEYS[:2] + new_keys[:2])
+    admin.log_registries(app.state.store, root2)
+    with pytest.raises(ListError, match="accepts lists from 2 on"):
+        registries.update(root1, {}, places=["http://testserver/log"], http=http)
+    list2 = sign(list_doc(2, digest(chain[0]), REGS), new_lists[:2])
+    admin.log_registries(app.state.store, list2)
+    assert registries.update(root1, {}, places=["http://testserver/log"], http=http)["list"] == list2
+
+
+@server
+def test_a_checkpoint_seen_before_counts_only_against_the_same_log(tmp_path):
+    from grantstamp import registries
+    from grantstamp.crypto import private_key_to_pem
+
+    app, http, log, root1 = _with_root(tmp_path)
+    for env in (root1, lists(1)[0]):
+        admin.log_registries(app.state.store, env)
+    other = create_app(Settings(db_url=f"sqlite:///{tmp_path}/other.db", public_url="http://elsewhere.test",
+                                dev=True, require_identity=False, log_origin="elsewhere.test/log",
+                                registry_key_pem=private_key_to_pem(generate_key()).decode()),
+                       verifier=FakeVerifier())
+    for i in range(6):
+        other.state.store.log_append("bitcoin.beacon", f"{i:064x}", {"height": i})
+    elsewhere = TestClient(other).get("/log/checkpoint").text         # a bigger log, with another origin
+    got = registries.update(root1, {"checkpoint": elsewhere}, places=["http://testserver/log"], http=http)
+    assert got["list"] == lists(1)[0]

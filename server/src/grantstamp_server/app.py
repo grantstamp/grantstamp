@@ -256,7 +256,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 cache["work"] = (time.monotonic(), None)
                 await run_in_threadpool(sweep_if_due)
             else:
-                if request.method not in ("GET", "HEAD", "OPTIONS") and not await read_body(request, max_body):
+                # outside the gate only the token service takes a body: anything else answers without reading one
+                if request.method == "POST" and request.url.path == "/v1/tokens" and not await read_body(request, max_body):
                     return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
                 if not app.state.database_sleeps and request.url.path != "/healthz":
                     await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
@@ -530,6 +531,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     break
         raise HTTPException(401, f"signature rejected: {last}")
 
+    def _make_room(kept: dict[str, tuple], ttl: float, most: int = 10_000) -> None:
+        """Room for one more entry: first drop what is older than ttl, then the oldest tenth. Never all at once,
+        so a flood of new keys cannot push out every caller kept (0.7)."""
+        if len(kept) < most:
+            return
+        cutoff = time.monotonic() - ttl
+        for k in [k for k, v in kept.items() if v[0] < cutoff]:
+            kept.pop(k, None)
+        if len(kept) >= most:
+            for k in sorted(kept, key=lambda k: kept[k][0])[:most // 10]:
+                kept.pop(k, None)
+
     def anonymous(request: Request) -> Principal:
         return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
 
@@ -565,8 +578,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 token_callers.pop(kid, None)       # what the database no longer confirms is not kept
             raise
         if p.kid:
-            if len(token_callers) >= 10_000:
-                token_callers.clear()
+            _make_room(token_callers, TOKEN_CALLER_TTL)
             token_callers[p.kid] = (time.monotonic(), await run_in_threadpool(store.public_key, p.kid), p)
         return p
 
@@ -621,8 +633,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if resting_until() is not None:
             return None     # never looked up, and the database rests: the general limit for its class
         row = store.agent(p.pid) or {}
-        if len(agent_limits) > 10_000:
-            agent_limits.clear()
+        _make_room(agent_limits, 60)
         agent_limits[p.pid] = (time.monotonic(), row.get("rate_limit") or None)
         return agent_limits[p.pid][1]
 

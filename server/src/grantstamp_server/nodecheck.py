@@ -170,6 +170,7 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                                   "identity": s.get("owner_identity")},
                         "evidence": {"files_matched": r["evidence"]["files_matched"],
                                      "query_files": r["evidence"]["query_files"],
+                                     "query_idx": r["evidence"].get("query_idx", []),
                                      "exact_idx": r["evidence"].get("exact_idx", [])}})
     order = {r["stamp_id"]: (r["score"], r["created"]) for r in results}   # the registry's own order
     matches.sort(key=lambda m: (-RANK[m["band"]], not m["owner"]["verified"], -order[m["stamp"]["id"]][0],
@@ -189,6 +190,17 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     }
 
 
+def _from_token_service(exc: BaseException) -> bool:
+    """Whether the registry's token service refused the call (rate limited, busy): by the error's own request,
+    whichever HTTP library made it."""
+    if type(exc).__name__ != "HTTPStatusError":
+        return False
+    try:
+        return str(exc.request.url).split("?")[0].endswith("/v1/tokens")   # type: ignore[attr-defined]
+    except (AttributeError, RuntimeError):
+        return False
+
+
 def check_any(bundle: dict[str, Any], use: str, *, registry: str, candidates: list[tuple[Source, Source]],
               policy: note.Policy, **kw: Any) -> dict[str, Any]:
     """Try each (log, map) host in turn until one gives an answer that passes every check. A host that
@@ -198,8 +210,10 @@ def check_any(bundle: dict[str, Any], use: str, *, registry: str, candidates: li
     for log, hosts in candidates:
         try:
             res = check(bundle, use, registry=registry, log=log, hosts=hosts, policy=policy, tokens=tokens, **kw)
-        except (MapError, LogError, FileNotFoundError, httpx.TransportError) as exc:
-            skipped.append(f"{hosts.where[0] if hosts.where else '?'}: {exc}")
+        except Exception as exc:  # noqa: BLE001  (a host can fail in any way, and the next one may not)
+            if _from_token_service(exc):
+                raise   # the registry's token service, the same whatever host serves the map
+            skipped.append(f"{hosts.where[0] if hosts.where else '?'}: {type(exc).__name__}: {exc}"[:300])
             continue
         res["host"] = hosts.where[0] if hosts.where else None
         res["skipped"] = skipped
@@ -208,16 +222,19 @@ def check_any(bundle: dict[str, Any], use: str, *, registry: str, candidates: li
 
 
 def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpose: str | None = None,
-                     allow_partial: bool = False, max_age: int | None = 7200,
+                     allow_partial: bool = False, max_age: int | None = 7200, skipped: list[str] = (),
                      http: httpx.Client | dict[str, httpx.Client] | None = None) -> dict[str, Any]:
     """A check against every registry on the list, each read through its map from hosts (0.7, Section 2).
 
     regs: grantstamp.registries.Registry entries, those the list names and those that closed in good standing.
-    A match at a registry that closed leads to "ask", never "deny" or "allow". A registry that does not answer
-    counts as not answering, never as clear: the check cannot allow, unless allow_partial. Within one registry
-    its own rules apply, as in a check of that registry alone. Across registries the most restrictive decision
-    applies. When strong matches come from two or more registries, which upload came first cannot be shown yet
-    (order proofs come later in 0.7), so a check that would deny asks instead, and the answer names every owner.
+    skipped: registries the list retired, or that closed and are past their last day: never read, and named in
+    every answer. A match at a registry that closed leads to "ask", never "deny" or "allow". A registry that does
+    not answer, however it fails, counts as not answering, never as clear: the check cannot allow, unless
+    allow_partial. Within one registry its own rules apply, as in a check of that registry alone. Across
+    registries the most restrictive decision applies. When strong matches at two or more registries hold the
+    same checked files, which upload came first cannot be shown yet (order proofs come later in 0.7), so a match
+    there that would deny asks instead, and the answer names every owner. A check that reaches no registry at
+    all cannot allow either.
 
     http: one client for all, or one for each registry's address (tests)."""
     per: list[dict[str, Any]] = []
@@ -229,48 +246,60 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpo
         try:
             entry["answer"] = check_any(bundle, use, registry=r.url, candidates=candidates, policy=r.policy(),
                                         purpose=purpose, max_age=max_age, http=client)
-        except (MapError, LogError, FileNotFoundError, httpx.HTTPError, ValueError) as exc:
-            entry["error"] = str(exc)
+        except Exception as exc:  # noqa: BLE001  (however one registry fails, the others still count)
+            entry["error"] = f"{type(exc).__name__}: {exc}"[:400]
         per.append(entry)
+    answered = [p for p in per if "answer" in p]
     missing = [p["registry"] for p in per if "error" in p]
-    strong = [p for p in per if "answer" in p and any(RANK[m["band"]] >= RANK["medium"] for m in p["answer"]["matches"])]
-    unordered = len(strong) >= 2
+
+    def strong(p: dict[str, Any]) -> list[dict[str, Any]]:
+        return [m for m in p["answer"]["matches"] if RANK[m["band"]] >= RANK["medium"]]
+
+    def files(m: dict[str, Any]) -> set[int]:
+        return set(m["evidence"].get("query_idx") or [])
+
+    unordered: set[str] = set()   # registries holding a strong match on files a strong match elsewhere holds too
     decided: list[tuple[str, dict[str, Any]]] = []
-    for p in per:
-        if "answer" not in p:
-            continue
-        d = p["answer"]["verdict"]["decision"]
-        if d == "no-claim":
-            continue
-        if p["closed"]:
-            d = "ask"                                   # a registry that closed: a match there asks
-        elif unordered and d == "deny":
-            d = "ask"                                   # who came first cannot be shown yet
-        decided.append((d, p))
+    for p in answered:
+        others = set().union(*(files(m) for q in answered if q is not p for m in strong(q)))
+        best = None
+        for m in strong(p):
+            d = m["decision"]["action"]
+            if p["closed"]:
+                d = "ask"                                   # a registry that closed: a match there asks
+            elif files(m) & others:
+                unordered.add(p["registry"])
+                if d == "deny":
+                    d = "ask"                               # who came first cannot be shown yet
+            best = d if best is None or STRICT[d] > STRICT[best] else best
+        if best is not None:
+            decided.append((best, p))
     decision = max((d for d, _ in decided), key=lambda d: STRICT[d], default="no-claim")
     reasons = []
-    if unordered:
-        reasons.append("strong matches at " + ", ".join(p["registry"] for p in strong)
+    if len(unordered) >= 2:
+        reasons.append("strong matches on the same files at " + ", ".join(sorted(unordered))
                        + ", and which came first cannot be shown yet")
     if any(p["closed"] for _, p in decided):
         reasons.append("a match at a registry that closed")
+    if not regs and STRICT.get(decision, 0) < STRICT["ask"]:
+        decision = "ask"
+        reasons.append("no registry to check: the list names none, or all were dropped")
     if missing and not allow_partial and STRICT.get(decision, 0) < STRICT["ask"]:
         decision = "ask"
         reasons.append("no answer from " + ", ".join(missing))
     # A map holds no image hashes. So an image that no registry matched byte for byte, such as a photo saved again,
     # could still be someone's, and only the user's own registry could check it: it asks.
-    files = bundle.get("files") or []
-    images = {i for i, e in enumerate(files) if isinstance(e, dict) and e.get("dhash")}
-    exact = {i for p in per if "answer" in p for m in p["answer"]["matches"] for i in m["evidence"].get("exact_idx", [])}
+    qfiles = bundle.get("files") or []
+    images = {i for i, e in enumerate(qfiles) if isinstance(e, dict) and e.get("dhash")}
+    exact = {i for p in answered for m in p["answer"]["matches"] for i in m["evidence"].get("exact_idx", [])}
     unchecked = sorted(images - exact)
     if unchecked and STRICT.get(decision, 0) < STRICT["ask"]:
         decision = "ask"
         reasons.append(f"{len(unchecked)} image files that no map can check: only your own registry checks images")
-    owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in p["answer"]["matches"]
-                     if RANK[m["band"]] >= RANK["medium"]})
-    covered = {tuple(p["answer"].get("not_covered") or ()) for p in per if "answer" in p}
+    owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in strong(p)})
+    covered = {tuple(p["answer"].get("not_covered") or ()) for p in answered}
     return {"via": "check maps of every registry", "decision": decision, "reasons": reasons,
             "owners": [{"registry": reg, "owner": oid} for reg, oid in owners],
-            "missing": missing, "partial": bool(missing) and allow_partial,
-            "images_unchecked": [files[i].get("path") or i for i in unchecked],
+            "missing": missing, "partial": bool(missing) and allow_partial, "skipped": list(skipped),
+            "images_unchecked": [qfiles[i].get("path") or i for i in unchecked],
             "not_covered": sorted({x for c in covered for x in c}), "registries": per}

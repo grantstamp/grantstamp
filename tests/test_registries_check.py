@@ -30,6 +30,7 @@ class Reg:
         self.url = f"https://{host}"
         w_text, w_vkey = witness.new_key(f"w.{host}/witness")
         settings = Settings(db_url=f"sqlite:///{tmp_path}/{host}.db", public_url=self.url, dev=True,
+                            limits={"anonymous": 600, "registered": 600, "trusted": 600, "owner": 600},
                             require_identity=False, registry_key_pem=private_key_to_pem(generate_key()).decode(),
                             witness_policy=f"witness W {w_vkey}; quorum W", map_enabled=True,
                             map_dir=str(tmp_path / f"maps-{host}"))
@@ -146,3 +147,52 @@ def test_an_image_no_map_could_check_asks_and_one_matched_byte_for_byte_does_not
     a.register(work, "Starfall Courier")                              # the same image, byte for byte, at a
     res = _check(work, two)
     assert res["images_unchecked"] == [] and res["decision"] == "deny"
+
+
+def test_a_host_that_fails_in_any_way_is_passed_over_and_a_resting_registry_counts_as_not_answering(two, tmp_path):
+    import dataclasses
+
+    import httpx
+
+    a, b = two
+    work = _work(tmp_path, "courier")
+    a.register(work, "Starfall Courier")
+    garbled = tmp_path / "garbled"                                   # a mirror whose checkpoint is not even text
+    garbled.mkdir()
+    (garbled / "checkpoint").write_bytes(b"\xff\xfe\x00 not a checkpoint")
+    with_mirror = dataclasses.replace(a.entry, mirrors=(str(garbled),))
+    res = check_registries(fingerprint(work), "train", [with_mirror, b.entry], http={a.url: a.http, b.url: b.http})
+    assert res["decision"] == "deny" and res["missing"] == []          # the registry itself answered
+    resting = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503, json={"detail": "resting", "resting": {"until": 2_000_000_000}})))
+    res = check_registries(fingerprint(_work(tmp_path, "other")), "train", [a.entry, b.entry],
+                           http={a.url: a.http, b.url: resting})
+    assert res["decision"] == "ask" and res["missing"] == [b.url]
+
+
+def test_matches_at_two_registries_on_different_files_keep_their_own_decisions(two, tmp_path):
+    a, b = two
+    a.register(_work(tmp_path, "courier"), "Starfall Courier")
+    b.register(_work(tmp_path, "engine"), "Starfall Engine")
+    both = tmp_path / "both"                                         # a folder holding both works, side by side
+    for name in ("courier", "engine"):
+        __import__("shutil").copytree(tmp_path / name, both / name)
+    res = _check(both, two)
+    assert res["decision"] == "deny" and res["reasons"] == []          # no shared files: no question of order
+
+
+def test_an_image_far_down_a_large_folder_is_seen_as_matched(two, tmp_path):
+    pytest.importorskip("PIL")
+    a, b = two
+    work = _work(tmp_path, "courier")
+    for i in range(205):                                               # each over 1 KiB, so each matches exactly
+        (work / f"note{i:03}.txt").write_text("".join(f"note {i}, line {j}: a little text to fill it\n" for j in range(30)))
+    _picture(work, "zz-cover.png", 5)                                 # after 205 other exact matches
+    a.register(work, "Starfall Courier")
+    assert _check(work, two)["images_unchecked"] == []
+
+
+def test_a_check_that_reaches_no_registry_cannot_allow_and_skipped_ones_are_named(two, tmp_path):
+    res = check_registries(fingerprint(_work(tmp_path, "courier")), "train", [], skipped=["https://gone.test"])
+    assert res["decision"] == "ask" and "no registry to check" in res["reasons"][0]
+    assert res["skipped"] == ["https://gone.test"]

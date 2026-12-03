@@ -304,7 +304,7 @@ def cmd_check_registries(args):
     lst = reg.RegistryList.parse(state["list"])
     regs = reg.effective(lst, local) + reg.closed(lst, local)
     res = check_registries(fingerprint(args.path, Options()), args.use, regs, purpose=args.purpose,
-                           allow_partial=args.allow_partial, max_age=args.max_age)
+                           allow_partial=args.allow_partial, max_age=args.max_age, skipped=reg.skipped(lst))
     res["list"], res["stale"] = lst.version, reg.stale(state)
     if args.json:
         out(res, True)
@@ -321,6 +321,12 @@ def cmd_check_registries(args):
                 v = p["answer"]["verdict"]
                 print(f"  {p['registry']}: {v['decision']}" + (f", {v['band']} match with {v['stamp']}" if v["stamp"] else "")
                       + (" (closed)" if p["closed"] else ""))
+        for path in res["images_unchecked"][:20]:
+            print(f"  image not checked: {path}")
+        for url in res["skipped"]:
+            print(f"  {url}: not read, it left the list")
+        if res["partial"]:
+            print("partial: some registries did not answer, and --allow-partial was given")
         print("not covered this way: " + ", ".join(res["not_covered"]))
         if res["stale"]:
             print("the project's log has not been seen cosigned in the last 30 days: this list may be out of date")

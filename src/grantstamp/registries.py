@@ -133,6 +133,7 @@ class Root:
     list_threshold: int
     log_policy: str | None = None    # the project's log, which holds every root and list: its witness policy
     log_urls: tuple[str, ...] = ()   # and where to read it: the registry's log and mirrors
+    min_list: int = 0                # the lowest list it accepts: after list keys are stolen, lists from before
 
     @classmethod
     def parse(cls, envelope: dict[str, Any]) -> "Root":
@@ -153,8 +154,11 @@ class Root:
             if not isinstance(got, list) or not got or any(urlparse(str(u)).scheme != "https" for u in got):
                 raise ListError("root: the project's log needs one or more https addresses")
             policy, urls = log["policy"], tuple(str(u).rstrip("/") for u in got)
+        min_list = d.get("min_list", 0)
+        if not isinstance(min_list, int) or isinstance(min_list, bool) or min_list < 0:
+            raise ListError("root: min_list must be a whole number")
         return cls(_version(d.get("version"), "root"), root_keys, _threshold(d.get("root_threshold"), root_keys, "root"),
-                   list_keys, _threshold(d.get("list_threshold"), list_keys, "root"), policy, urls)
+                   list_keys, _threshold(d.get("list_threshold"), list_keys, "root"), policy, urls, min_list)
 
 
 def first_root(envelope: dict[str, Any]) -> Root:
@@ -200,6 +204,7 @@ class Registry:
     anchors: str                 # where its anchors are published
     retired: str | None
     mirrors: tuple[str, ...] = ()   # hosts that serve copies of its log and map, read before the registry itself
+    until: int | None = None        # for one that closed: its last day of service, after which it is skipped
 
     def policy(self) -> note.Policy:
         """Its log's witness policy, as a check opens its log with: its key, its witnesses, and a quorum of so many
@@ -245,8 +250,11 @@ class Registry:
         mirrors = d.get("mirrors") or []
         if not isinstance(mirrors, list) or any(urlparse(str(m)).scheme != "https" for m in mirrors):
             raise ListError(f"{url}: mirrors must be https addresses")
+        until = d.get("until")
+        if until is not None and (retired != "closed" or not isinstance(until, int) or isinstance(until, bool)):
+            raise ListError(f"{url}: only a registry that closed has a last day, as a time in seconds")
         return cls(url, operator.strip(), log, tuple(outside), _keys(d.get("keys"), url), _keys(nxt, url) if nxt else [],
-                   anchors, retired, tuple(str(m).rstrip("/") for m in mirrors))
+                   anchors, retired, tuple(str(m).rstrip("/") for m in mirrors), until)
 
 
 @dataclass(frozen=True)
@@ -311,11 +319,21 @@ def accept(envelope: dict[str, Any], root: Root, seen: RegistryList | None = Non
     return new
 
 
-def closed(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Registry]:
-    """Registries that closed in good standing. A check still reads their last map while their token services
-    answer, and a match there leads to "ask". One retired for misbehaviour is not here: it is skipped."""
+def closed(lst: RegistryList, local: dict[str, Any] | None = None, now: float | None = None) -> list[Registry]:
+    """Registries that closed in good standing, before their last day of service. A check still reads their last
+    map, and a match there leads to "ask". One retired for misbehaviour is not here: it is skipped."""
     drops = {str(u).rstrip("/") for u in (local or {}).get("drop", [])}
-    return [r for r in lst.registries if r.retired == "closed" and r.url not in drops]
+    at = time.time() if now is None else now
+    return [r for r in lst.registries if r.retired == "closed" and r.url not in drops
+            and (r.until is None or at <= r.until)]
+
+
+def skipped(lst: RegistryList, now: float | None = None) -> list[str]:
+    """Registries a check never reads, and names in every answer: those retired for misbehaviour, and those that
+    closed and are past their last day of service."""
+    at = time.time() if now is None else now
+    return [r.url for r in lst.registries
+            if r.retired == "misbehaviour" or (r.retired == "closed" and r.until is not None and at > r.until)]
 
 
 def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Registry]:
@@ -387,7 +405,8 @@ def _open_newest(policy: note.Policy, everywhere: list[str], floor: list[Any], h
     notes: list[tuple[note.Checkpoint, str]] = []
     for place in everywhere:
         try:
-            text = mirror.Source(place, http=http).get("checkpoint", first_only=True).decode("utf-8")
+            text = mirror.Source(place, http=http).get("checkpoint", first_only=True,
+                                                       limit=mirror.CHECKPOINT_LIMIT).decode("utf-8")
             notes.append((note.verify_checkpoint(text, policy).checkpoint, text))
         except errors:
             continue
@@ -407,7 +426,7 @@ def _open_newest(policy: note.Policy, everywhere: list[str], floor: list[Any], h
     if opened is None:
         raise ListError(f"the newest checkpoint of the project's log, at {newest.size} entries, could not be opened "
                         "from any place: " + " | ".join(why)[:400])
-    for cp in [c for c, _ in notes] + floor:
+    for cp in [c for c, _ in notes] + [f for f in floor if f.origin == newest.origin]:   # the same log only
         if cp.size > newest.size:
             raise ListError(f"the project's log was seen at {cp.size} entries before, and shows only {newest.size} now")
         if cp.size == newest.size and cp.root != newest.root:
@@ -494,6 +513,8 @@ def update(shipped: dict[str, Any], state: dict[str, Any] | None = None, *, plac
             between = [fetch(e) for e in lists[at + 1:-1]]
         signer = in_force[lists[-1]["seq"]][0]   # the root in force when the newest list was logged
         accepted = accept(fetch(lists[-1]), signer, seen, between, newest_known=NEWEST_LIST, logged=logged)
+    if newest_root.min_list and (accepted is None or accepted.version < newest_root.min_list):
+        raise ListError(f"root {newest_root.version} accepts lists from {newest_root.min_list} on, and the log holds none yet")
     return {"root": newest_chain[-1] if newest_chain else shipped, "roots": newest_chain, "list": accepted.envelope if accepted else None,
             "checkpoint": opened.note, "fresh_at": opened.verified.fresh_at, "log_size": opened.checkpoint.size,
             "checked": int(time.time())}

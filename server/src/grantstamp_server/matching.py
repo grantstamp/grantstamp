@@ -52,6 +52,7 @@ MAX_QUERY_RECIPES = 64
 MIN_EXACT_BYTES = 1024
 # A feature or a file that more live files than this hold says little about any one of them. The check map's
 # entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching ignores the rest as the map does.
+MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
 MAX_HOLDERS = 1024
 
 
@@ -382,10 +383,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             "score": _score(band, c),
             "evidence": {
                 "query_files": len(qfiles),
-                "query_idx": sorted({p["q"] for p in pairs})[:200],
+                "query_idx": sorted({p["q"] for p in pairs})[:MAX_QUERY_FILES],
                 "files_matched": len({p["q"] for p in pairs}),
                 "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact") and not p["ev"].get("shared")}),
-                "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:200],
+                "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],
                 "shared_exact_files": len({p["q"] for p in pairs if p["ev"].get("shared")}),
                 "stamp_files_matched": len({p["file"] for p in pairs}),
                 "layers": layers,
