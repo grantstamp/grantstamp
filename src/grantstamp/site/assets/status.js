@@ -5,6 +5,10 @@
   "use strict";
   var G = window.Grantstamp;
   var results = {};
+  // the project's mirrors: each copy's checkpoint, read where the copy is served
+  var MIRRORS = [["grantstamp.io/registry", "https://grantstamp.io/registry/checkpoint"],
+                 ["grantstamp.github.io/grantstamp-mirror", "https://grantstamp.github.io/grantstamp-mirror/checkpoint"]];
+  var BEHIND = 6 * 3600;   // witnesses cosign every 30 minutes: a copy that keeps up is never this old
 
   function row(name, state, word, detail) {
     results[name] = state;
@@ -104,6 +108,44 @@
       else row("witness", age > 129600 ? "warn" : "up", age > 129600 ? "Stale" : "Operational", detail);
     }).catch(function () { row("witness", "warn", "Unknown", "Could not read the witness file from GitHub"); });
   }
+  // A checkpoint's size, and the time of its newest cosignature. A cosignature holds a key hash, a time and a
+  // signature: 76 bytes. The registry's own signature has no time. Nothing here is checked: an audit does that.
+  function readCheckpoint(t) {
+    var parts = t.split("\n\n");
+    var newest = 0;
+    (parts[1] || "").split("\n").forEach(function (line) {
+      if (line.indexOf("\u2014 ") !== 0) return;
+      var raw;
+      try { raw = atob(line.slice(line.lastIndexOf(" ") + 1)); } catch (e) { return; }
+      if (raw.length !== 76) return;
+      var at = 0;
+      for (var i = 4; i < 12; i++) at = at * 256 + raw.charCodeAt(i);
+      newest = Math.max(newest, at);
+    });
+    return { size: parseInt(parts[0].split("\n")[1], 10), newest: newest };
+  }
+  function getText(url, ms) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, ms);
+    return fetch(url, { cache: "no-store", signal: ctl.signal }).then(function (r) {
+      clearTimeout(timer);
+      if (!r.ok) throw new Error(r.status);
+      return r.text();
+    });
+  }
+  function mirrors() {
+    Promise.all(MIRRORS.map(function (m) {
+      return getText(m[1], 20000).then(readCheckpoint).catch(function () { return null; });
+    })).then(function (got) {
+      var now = Date.now() / 1000, behind = 0;
+      var notes = got.map(function (cp, i) {
+        if (!cp || !cp.newest) { behind++; return MIRRORS[i][0] + " could not be read"; }
+        if (now - cp.newest > BEHIND) behind++;
+        return MIRRORS[i][0] + " holds " + cp.size + " entries, cosigned " + ago(now - cp.newest);
+      });
+      row("mirrors", behind ? "warn" : "up", behind ? "Behind" : "Operational", notes.join(". ") + ".");
+    });
+  }
   function pypi(name, id, running) {
     G.getJSON("https://pypi.org/pypi/" + name + "/json", 20000).then(function (j) {
       text(id, j.info.version);
@@ -117,5 +159,7 @@
   }).catch(function () { text("v-site", "Build details not published"); });
 
   check();
+  mirrors();
   setInterval(check, 60000);
+  setInterval(mirrors, 300000);
 })();
