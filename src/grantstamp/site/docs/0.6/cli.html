@@ -37,12 +37,12 @@
 <p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
 <h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
 <pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
-                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
+                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
 
 Grantstamp: ownership registry for AI agents. Agents ask first.
 
 positional arguments:
-  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
+  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
     keygen              create an Ed25519 key (owner or agent)
     fingerprint         fingerprint a file or folder locally (no network)
     check               check a file or folder against the registry
@@ -65,6 +65,7 @@ positional arguments:
     anchor              anchor a log's cosigned checkpoints to Bitcoin, once an hour (for a
                         scheduled job)
     log                 the registry's transparency log
+    registries          the project's signed list of registries that checks go to (0.7)
     mirror              copy the log and the listed stamps into a folder any web host can
                         serve
     trigger             start a mirror or witness workflow on GitHub: once, in a loop, or from
@@ -117,6 +118,7 @@ options:
                         [--purpose {interoperability,security-research,preservation,accessibility,education,personal-backup}]
                         [--token TOKEN] [--anonymous] [--no-recipes] [--exit-code] [--json]
                         [--via-hosts] [--host HOST] [--policy POLICY] [--max-age MAX_AGE]
+                        [--registries] [--allow-partial]
                         path
 
 positional arguments:
@@ -137,6 +139,10 @@ options:
                         fallback)
   --policy POLICY       log policy file (default: the pinned one)
   --max-age MAX_AGE     with --via-hosts: oldest witnessed checkpoint accepted, in seconds
+  --registries          experimental (0.7): check against every registry on the signed list,
+                        each through its map. Run grantstamp registries update first
+  --allow-partial       with --registries: a registry that does not answer does not keep the
+                        check from allowing
 </code></pre>
 <h3 id="grantstamp-owner"><code>grantstamp owner</code><a class="anchor" href="#grantstamp-owner" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp owner [-h]
@@ -570,6 +576,75 @@ options:
   --max-age MAX_AGE
   --json
 </code></pre>
+<h3 id="grantstamp-registries"><code>grantstamp registries</code><a class="anchor" href="#grantstamp-registries" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp registries [-h] {update,show,add,drop,keygen,sign} ...
+
+positional arguments:
+  {update,show,add,drop,keygen,sign}
+    update              take the newest list from the project's log, through mirrors
+    show                the registries a check goes to, with your own changes
+    add                 add a registry on this machine only
+    drop                drop a registry on this machine only
+    keygen              make a key for a root or a list (keep it offline)
+    sign                add your signature to a root or a list
+
+options:
+  -h, --help            show this help message and exit
+</code></pre>
+<h4 id="grantstamp-registries-update"><code>grantstamp registries update</code><a class="anchor" href="#grantstamp-registries-update" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp registries update [-h] [--root ROOT] [--from URL] [--json]
+
+options:
+  -h, --help   show this help message and exit
+  --root ROOT  a root to start from, if this release ships none
+  --from URL   a copy of the project's log to read first (a mirror, or a folder)
+  --json
+</code></pre>
+<h4 id="grantstamp-registries-show"><code>grantstamp registries show</code><a class="anchor" href="#grantstamp-registries-show" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp registries show [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json
+</code></pre>
+<h4 id="grantstamp-registries-add"><code>grantstamp registries add</code><a class="anchor" href="#grantstamp-registries-add" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp registries add [-h] file
+
+positional arguments:
+  file        the registry's entry, as JSON, in the list's form
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-registries-drop"><code>grantstamp registries drop</code><a class="anchor" href="#grantstamp-registries-drop" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp registries drop [-h] url
+
+positional arguments:
+  url
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-registries-keygen"><code>grantstamp registries keygen</code><a class="anchor" href="#grantstamp-registries-keygen" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp registries keygen [-h] out
+
+positional arguments:
+  out         file for the private key
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-registries-sign"><code>grantstamp registries sign</code><a class="anchor" href="#grantstamp-registries-sign" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp registries sign [-h] --key KEY [--out OUT] file
+
+positional arguments:
+  file        the document, or a document already signed by others
+
+options:
+  -h, --help  show this help message and exit
+  --key KEY   your private key file
+  --out OUT   write here instead of over the file
+</code></pre>
 <h3 id="grantstamp-mirror"><code>grantstamp mirror</code><a class="anchor" href="#grantstamp-mirror" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp mirror [-h] [--also ALSO] [--registry-records REGISTRY_RECORDS]
                          [--no-records] [--policy POLICY] [--max-age MAX_AGE] [--json]
@@ -900,12 +975,13 @@ options:
 </code></pre>
 <h3 id="grantstamp-admin"><code>grantstamp admin</code><a class="anchor" href="#grantstamp-admin" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp admin [-h] [--db DB]
-                        {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats} ...
+                        {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats} ...
 
 positional arguments:
-  {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats}
+  {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats}
     log-key             print the log's verifier key from the stored registry key (compare
                         before pinning)
+    log-registries      put a signed root or list of registries into the log (0.7)
     build-map           write and log a new generation of the check map now
     rotate-map-key      change the token key: copies of older maps stop matching
     verify-identity     record an identity you checked by hand
@@ -939,6 +1015,15 @@ options:
 </code></pre>
 <h4 id="grantstamp-admin-log-key"><code>grantstamp admin log-key</code><a class="anchor" href="#grantstamp-admin-log-key" title="Link to this section">#</a></h4>
 <pre><code class="language-text">usage: grantstamp admin log-key [-h]
+
+options:
+  -h, --help  show this help message and exit
+</code></pre>
+<h4 id="grantstamp-admin-log-registries"><code>grantstamp admin log-registries</code><a class="anchor" href="#grantstamp-admin-log-registries" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin log-registries [-h] file
+
+positional arguments:
+  file        the signed root or list, as JSON
 
 options:
   -h, --help  show this help message and exit
