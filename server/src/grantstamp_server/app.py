@@ -2051,8 +2051,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
             # with the publisher each file was verified to be signed by, so that a stamp this owner outranks
             # (files signed by a publisher they proved and its owner did not) does not hold their policy hostage
-            shared = [{"sha256": f["sha256"], **({"publisher_verified": json.loads(f["publisher"])} if f["publisher"] else {})}
-                      for f in store.db.query("SELECT sha256, publisher FROM files WHERE stamp_id = ? LIMIT 5000", (sid,))]
+            shared = [{"sha256": f["sha256"], "size": f["size"],   # the stamp's own files, as its owner sent them
+                       **({"publisher_verified": json.loads(f["publisher"])} if f["publisher"] else {})}
+                      for f in store.db.query("SELECT sha256, size, publisher FROM files WHERE stamp_id = ? LIMIT 5000",
+                                              (sid,))]
             co_owners = [x for x in coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
                          if not x.get("outranked")]
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):

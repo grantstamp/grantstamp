@@ -66,6 +66,7 @@ class Options:
     recipe_budget: float = 5.0  # seconds spent on owners' procedures in one fingerprint, at most
     recipe_spent: float = field(default=0.0)
     recipes: tuple[dict[str, Any], ...] = ()  # owner-defined procedures to run on files they apply to
+    boilerplate: bool = True  # leave out files that many projects carry word for word (BOILERPLATE)
     excluded: int = field(default=0)
     skipped: int = field(default=0)
     truncated: int = field(default=0)
@@ -226,6 +227,9 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
                     if info.file_size > opts.max_member_bytes:
                         opts.skipped += 1
                         continue
+                    if opts.boilerplate and is_boilerplate(info.filename):
+                        opts.excluded += 1
+                        continue
                     data = zf.read(info)
                     out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
                 opts.skipped += max(0, len(infos) - opts.max_archive_members)
@@ -238,6 +242,9 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
                     if count >= opts.max_archive_members or member.size > opts.max_member_bytes:
                         opts.skipped += 1
                         continue
+                    if opts.boilerplate and is_boilerplate(member.name):
+                        opts.excluded += 1
+                        continue
                     fh = tf.extractfile(member)
                     if fh is None:
                         continue
@@ -246,6 +253,21 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
     except (zipfile.BadZipFile, tarfile.TarError, OSError, RuntimeError):
         pass
     return out
+
+
+# Files that many projects carry word for word: licence texts, ignore lists, codes of conduct, empty package
+# markers. An exact copy of one says nothing about who owns the project, so a fingerprint of a folder leaves them
+# out, when registering and when checking alike, unless asked not to. A file fingerprinted on its own is kept.
+BOILERPLATE = (
+    "license", "license.*", "license-*", "licence", "licence.*", "licence-*", "copying", "copying.*", "unlicense",
+    ".gitignore", ".gitattributes", ".gitkeep", ".keep", ".npmignore", ".dockerignore", ".editorconfig",
+    "code_of_conduct.*", "code-of-conduct.*", "py.typed",
+)
+
+
+def is_boilerplate(rel: str) -> bool:
+    name = rel.lower().rsplit("/", 1)[-1].rsplit("!/", 1)[-1]
+    return any(fnmatch.fnmatch(name, pat) for pat in BOILERPLATE)
 
 
 # Third-party runtime files that ship inside many builds. Registering them would
@@ -298,7 +320,7 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                     opts.skipped += 1
                     continue
                 rel = p.relative_to(root).as_posix()
-                if opts.exclude and _excluded(rel, opts.exclude):
+                if (opts.exclude and _excluded(rel, opts.exclude)) or (opts.boilerplate and is_boilerplate(rel)):
                     opts.excluded += 1
                     continue
                 todo.append((p, rel))

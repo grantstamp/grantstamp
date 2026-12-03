@@ -78,9 +78,9 @@ spec/               grantstamp-protocol-v0.2.md
 <p><strong>Markers</strong> (<code>markers.py</code>): <code>GRANTSTAMP:1:stamp_&lt;16 chars&gt;</code> in ASCII or UTF-16LE. <code>grantstamp marker &lt;stamp&gt; --lang c|cpp|csharp|rust|...</code> prints a snippet that keeps the notice in release builds (<code>__attribute__((used))</code>, <code>/include:</code> for MSVC, <code>AssemblyMetadata</code> for .NET, <code>#[used]</code> for Rust).</p>
 <p><strong>Sampling</strong> (<code>sampling.py</code>): when a layer has more features than a cap (262,144 when registering, 65,536 when checking), keep only hashes whose top <code>s</code> bits are zero, increasing <code>s</code> until the count fits. Two sampled sets stay comparable: filter both to the larger <code>s</code>.</p>
 <p><strong>Background</strong> (<code>background.py</code>): curated Windows/MSVC/runtime strings, plus every string and chunk seen in at least 5 (strings) or 3 (chunks) of 2,106 Linux system executables. This gives 66,758 string hashes and 375 chunk hashes, removed on both sides. Rebuild or extend it with <code>scripts/build_background.py</code>.</p>
-<p><strong>Excludes</strong>: <code>grantstamp register</code> skips common third-party runtimes (vcruntime, msvcp, steam_api, SDL2, libcef, UnityPlayer, ...) unless <code>--no-default-excludes</code> is passed.</p>
+<p><strong>Excludes</strong>: <code>grantstamp register</code> skips common third-party runtimes (vcruntime, msvcp, steam_api, SDL2, libcef, UnityPlayer, ...) unless <code>--no-default-excludes</code> is passed. A fingerprint of a folder, for registering or checking, also leaves out files that many projects carry word for word: licence texts (<code>LICENSE</code>, <code>COPYING</code>), ignore lists (<code>.gitignore</code>), codes of conduct and empty package markers. A file fingerprinted on its own is kept.</p>
 <h2 id="matching-and-bands-grantstamp_servermatchingpy">Matching and bands (<code>grantstamp_server/matching.py</code>)<a class="anchor" href="#matching-and-bands-grantstamp_servermatchingpy" title="Link to this section">#</a></h2>
-<p>For each (query file, registered file) pair, a layer's containment is <code>max(hits / |query features|, hits / |registered features|)</code>, both measured at the larger sampling rate. Hashes held by three or more owners are ignored.</p>
+<p>For each (query file, registered file) pair, a layer's containment is <code>max(hits / |query features|, hits / |registered features|)</code>, both measured at the larger sampling rate. Hashes held by three or more owners of live stamps are ignored.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -123,7 +123,7 @@ spec/               grantstamp-protocol-v0.2.md
 </tr>
 <tr>
 <td>exact</td>
-<td>same SHA-256 gives <strong>exact</strong>. A SHA-256 registered by two or more owners counts only as low.</td>
+<td>same SHA-256 gives <strong>exact</strong>, for a checked file of at least 1 KiB. A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing.</td>
 <td></td>
 <td></td>
 </tr>
