@@ -178,6 +178,19 @@ class Registry:
     next_keys: list[dict[str, Any]]
     anchors: str                 # where its anchors are published
     retired: str | None
+    mirrors: tuple[str, ...] = ()   # hosts that serve copies of its log and map, read before the registry itself
+
+    def policy(self) -> note.Policy:
+        """Its log's witness policy, as a check opens its log with: its key, its witnesses, and a quorum of so many
+        of them."""
+        names = sorted(self.log["witnesses"])
+        group = "listed-quorum" if "listed-quorum" not in names else "listed-quorum-2"
+        lines = [f"log {self.log['vkey']}", *(f"witness {n} {self.log['witnesses'][n]}" for n in names),
+                 f"group {group} {self.log['quorum']} {' '.join(names)}", f"quorum {group}"]
+        try:
+            return note.Policy.parse("\n".join(lines) + "\n")
+        except ValueError as exc:
+            raise ListError(f"{self.url}: its log's keys do not read: {exc}") from None
 
     @classmethod
     def parse(cls, d: Any) -> "Registry":
@@ -208,8 +221,11 @@ class Registry:
         if anchors and urlparse(anchors).scheme != "https":
             raise ListError(f"{url}: the anchors address must be https")
         nxt = d.get("next_keys") or []
+        mirrors = d.get("mirrors") or []
+        if not isinstance(mirrors, list) or any(urlparse(str(m)).scheme != "https" for m in mirrors):
+            raise ListError(f"{url}: mirrors must be https addresses")
         return cls(url, operator.strip(), log, tuple(outside), _keys(d.get("keys"), url), _keys(nxt, url) if nxt else [],
-                   anchors, retired)
+                   anchors, retired, tuple(str(m).rstrip("/") for m in mirrors))
 
 
 @dataclass(frozen=True)

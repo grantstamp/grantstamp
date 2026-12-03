@@ -276,9 +276,53 @@ def cmd_check_nodes(args):
         sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
 
 
+def cmd_check_registries(args):
+    """Experimental (0.7): check against every registry on the signed list, each through its map."""
+    try:
+        from grantstamp_server.nodecheck import check_registries
+    except ImportError:
+        sys.exit("checking through maps runs the registry's matching code: pip install grantstamp-server")
+    from . import registries as reg
+    from .fingerprint import Options, fingerprint
+
+    if args.token:
+        sys.exit("licence tokens are checked by the registry only: drop --registries to use them")
+    state, local = reg.load_state(), reg.load_local()
+    if not state.get("list"):
+        sys.exit("no list of registries yet: run grantstamp registries update")
+    lst = reg.RegistryList.parse(state["list"])
+    regs = reg.effective(lst, local) + reg.closed(lst, local)
+    res = check_registries(fingerprint(args.path, Options()), args.use, regs, purpose=args.purpose,
+                           allow_partial=args.allow_partial, max_age=args.max_age)
+    res["list"], res["stale"] = lst.version, reg.stale(state)
+    if args.json:
+        out(res, True)
+    else:
+        print(f"decision: {res['decision']}  (list {lst.version}, {len(regs)} registries)")
+        for why in res["reasons"]:
+            print(f"  because of {why}")
+        for o in res["owners"]:
+            print(f"  owner {o['owner']} at {o['registry']}")
+        for p in res["registries"]:
+            if "error" in p:
+                print(f"  {p['registry']}: no answer ({p['error'][:120]})")
+            else:
+                v = p["answer"]["verdict"]
+                print(f"  {p['registry']}: {v['decision']}" + (f", {v['band']} match with {v['stamp']}" if v["stamp"] else "")
+                      + (" (closed)" if p["closed"] else ""))
+        print("not covered this way: " + ", ".join(res["not_covered"]))
+        if res["stale"]:
+            print("the project's log has not been seen cosigned in the last 30 days: this list may be out of date")
+    if args.exit_code:
+        d = res["decision"]
+        sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
+
+
 def cmd_check(args):
     from .fingerprint import Options, fingerprint
 
+    if args.registries:
+        return cmd_check_registries(args)
     if args.via_hosts:
         return cmd_check_nodes(args)
 
@@ -1464,6 +1508,11 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--host", action="append", help="a mirror to read the check map from (repeatable; the registry is the fallback)")
     c.add_argument("--policy", help="log policy file (default: the pinned one)")
     c.add_argument("--max-age", type=int, default=7200, help="with --via-hosts: oldest witnessed checkpoint accepted, in seconds")
+    c.add_argument("--registries", action="store_true",
+                   help="experimental (0.7): check against every registry on the signed list, each through its map. "
+                        "Run grantstamp registries update first")
+    c.add_argument("--allow-partial", dest="allow_partial", action="store_true",
+                   help="with --registries: a registry that does not answer does not keep the check from allowing")
     c.set_defaults(func=cmd_check)
 
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)

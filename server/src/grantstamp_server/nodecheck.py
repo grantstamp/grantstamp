@@ -204,3 +204,62 @@ def check_any(bundle: dict[str, Any], use: str, *, registry: str, candidates: li
         res["skipped"] = skipped
         return res
     raise MapError("no host gave an answer that passes every check: " + " | ".join(skipped))
+
+
+def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpose: str | None = None,
+                     allow_partial: bool = False, max_age: int | None = 7200,
+                     http: httpx.Client | dict[str, httpx.Client] | None = None) -> dict[str, Any]:
+    """A check against every registry on the list, each read through its map from hosts (0.7, Section 2).
+
+    regs: grantstamp.registries.Registry entries, those the list names and those that closed in good standing.
+    A match at a registry that closed leads to "ask", never "deny" or "allow". A registry that does not answer
+    counts as not answering, never as clear: the check cannot allow, unless allow_partial. Within one registry
+    its own rules apply, as in a check of that registry alone. Across registries the most restrictive decision
+    applies. When strong matches come from two or more registries, which upload came first cannot be shown yet
+    (order proofs come later in 0.7), so a check that would deny asks instead, and the answer names every owner.
+
+    http: one client for all, or one for each registry's address (tests)."""
+    per: list[dict[str, Any]] = []
+    for r in regs:
+        client = http.get(r.url) if isinstance(http, dict) else http
+        candidates = [(Source(h, http=client), Source(h, http=client)) for h in r.mirrors]
+        candidates.append((Source(r.url + "/log", http=client), Source(r.url, http=client)))
+        entry: dict[str, Any] = {"registry": r.url, "operator": r.operator, "closed": r.retired == "closed"}
+        try:
+            entry["answer"] = check_any(bundle, use, registry=r.url, candidates=candidates, policy=r.policy(),
+                                        purpose=purpose, max_age=max_age, http=client)
+        except (MapError, LogError, FileNotFoundError, httpx.HTTPError, ValueError) as exc:
+            entry["error"] = str(exc)
+        per.append(entry)
+    missing = [p["registry"] for p in per if "error" in p]
+    strong = [p for p in per if "answer" in p and any(RANK[m["band"]] >= RANK["medium"] for m in p["answer"]["matches"])]
+    unordered = len(strong) >= 2
+    decided: list[tuple[str, dict[str, Any]]] = []
+    for p in per:
+        if "answer" not in p:
+            continue
+        d = p["answer"]["verdict"]["decision"]
+        if d == "no-claim":
+            continue
+        if p["closed"]:
+            d = "ask"                                   # a registry that closed: a match there asks
+        elif unordered and d == "deny":
+            d = "ask"                                   # who came first cannot be shown yet
+        decided.append((d, p))
+    decision = max((d for d, _ in decided), key=lambda d: STRICT[d], default="no-claim")
+    reasons = []
+    if unordered:
+        reasons.append("strong matches at " + ", ".join(p["registry"] for p in strong)
+                       + ", and which came first cannot be shown yet")
+    if any(p["closed"] for _, p in decided):
+        reasons.append("a match at a registry that closed")
+    if missing and not allow_partial and STRICT.get(decision, 0) < STRICT["ask"]:
+        decision = "ask"
+        reasons.append("no answer from " + ", ".join(missing))
+    owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in p["answer"]["matches"]
+                     if RANK[m["band"]] >= RANK["medium"]})
+    covered = {tuple(p["answer"].get("not_covered") or ()) for p in per if "answer" in p}
+    return {"via": "check maps of every registry", "decision": decision, "reasons": reasons,
+            "owners": [{"registry": reg, "owner": oid} for reg, oid in owners],
+            "missing": missing, "partial": bool(missing) and allow_partial,
+            "not_covered": sorted({x for c in covered for x in c}), "registries": per}
