@@ -4,6 +4,8 @@ This repository is a mirror of the [Grantstamp](https://grantstamp.io) registry'
 
 Nobody has to trust a mirror. Every reader checks what it serves.
 
+When the registry cannot be read, a run publishes the last good copy again and says so in its summary. Once the newest cosignature in the copy is more than six hours old, the run fails, so you see that your mirror has fallen behind.
+
 ## Run your own
 
 1. Fork this repository.

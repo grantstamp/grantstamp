@@ -102,9 +102,11 @@ jobs:
           curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$registry/healthz" || true
           published="https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}/registry"
           dest=src/grantstamp/site/registry
-          python -m grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file" \
-            || python -m grantstamp mirror "$published" "$dest" --policy "$origin_file" \
-            || echo "no mirror in this deploy"
+          if ! python -m grantstamp mirror "$registry/log" "$dest" --also "$published" --policy "$origin_file"; then
+            echo "::warning::The registry could not be copied. This deploy keeps the last good copy."
+            echo "The registry could not be copied. This deploy kept the last good copy." >> "$GITHUB_STEP_SUMMARY"
+            python -m grantstamp mirror "$published" "$dest" --policy "$origin_file" || echo "no mirror in this deploy"
+          fi
       - name: Copy the log's Bitcoin anchors into /registry/anchors/
         run: |
           if git fetch -q --depth 1 origin anchors 2>/dev/null; then

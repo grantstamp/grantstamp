@@ -363,3 +363,36 @@ def test_a_step_that_finds_the_registry_closed_leaves_its_work_to_the_next_run(t
     for name in ("Save the state when the log grew", "Hand the cosignature to the registry"):
         at = kit_lines.index(f"- name: {name}")
         assert kit_lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'", name
+
+
+def _age_check(tmp_path, cosigned_at: list[float]) -> subprocess.CompletedProcess:
+    """Run the mirror kit's own age check on a checkpoint whose cosignatures carry these times."""
+    import base64
+    import yaml
+
+    steps = yaml.safe_load((KIT / "mirror.yml").read_text())["jobs"]["copy"]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == "Fail when the copy is old")
+    lines = ["registry.example/log", "139", base64.b64encode(bytes(32)).decode(), ""]
+    lines.append("— registry.example/log " + base64.b64encode(bytes(68)).decode())   # the log's own signature
+    for i, t in enumerate(cosigned_at):
+        raw = bytes(4) + int(t).to_bytes(8, "big") + bytes(64)
+        lines.append(f"— witness{i}.example/w " + base64.b64encode(raw).decode())
+    (tmp_path / "site").mkdir(parents=True)
+    (tmp_path / "site" / "checkpoint").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+
+
+def test_a_mirror_whose_copy_falls_behind_fails_and_says_so(tmp_path):
+    """Until 0.6.9, mirror jobs that could not read the registry published their old copy again and stayed green
+    for two days. The kit now fails once the newest cosignature in its copy is more than six hours old."""
+    import time
+
+    now = time.time()
+    fresh = _age_check(tmp_path / "a", [now - 7 * 3600, now - 1200])
+    assert fresh.returncode == 0 and "0.3 hours old" in fresh.stdout
+    old = _age_check(tmp_path / "b", [now - 7 * 3600])
+    assert old.returncode == 1 and "::error::This copy has fallen behind" in old.stdout
+    assert _age_check(tmp_path / "c", []).returncode == 1      # no cosignature at all
+    copy = next(s["run"] for s in __import__("yaml").safe_load((KIT / "mirror.yml").read_text())["jobs"]["copy"]["steps"]
+                if s.get("name") == "Copy and check")
+    assert "::warning::" in copy and "GITHUB_STEP_SUMMARY" in copy   # a fallback is said, not hidden
