@@ -410,6 +410,7 @@ class MapService:
         self._last_try = 0.0
         self._key_lock = threading.Lock()
         self._key_entry: dict[str, Any] | None = None
+        self._latest: dict[str, Any] | None = None   # the newest whole generation, once read (0.7)
 
     def key_entry(self) -> dict[str, Any]:
         """The log entry that holds the current token key's statement. When the newest such entry names another
@@ -429,17 +430,28 @@ class MapService:
             self._key_entry = {"key_id": key_id, "seq": seq, **payload}
             return self._key_entry
 
-    def latest(self) -> dict[str, Any] | None:
-        """The newest logged notice: (its log entry and the notice itself, if this server still has it)."""
+    def latest(self, *, fresh: bool = False) -> dict[str, Any] | None:
+        """The newest logged notice: (its log entry and the notice itself, if this server still has it).
+
+        Once a whole generation is read, it is kept in memory. Only this server logs new generations, and it
+        reads the newest again each time it does. So the token service and /map/latest.json leave the database
+        asleep (0.7). The sweep reads it fresh too, so a generation that another server logged, as while a
+        deploy runs two, shows up at the next sweep."""
+        held = self._latest
+        if not fresh and held is not None and (self.out_dir / str(held["notice"]["generation"]) / "notice.json").is_file():
+            return held
         row = self.store.db.one("SELECT seq, digest FROM log WHERE kind = 'map.generation' ORDER BY seq DESC LIMIT 1")
         if not row:
+            self._latest = None
             return None
         gen = self.store.meta_get("map_generation")
         f = self.out_dir / str(gen) / "notice.json" if gen else None
         notice = json.loads(f.read_bytes()) if f and f.is_file() else None
         if notice and digest_json(notice) != row["digest"]:
             notice = None
-        return {"seq": row["seq"], "digest": row["digest"], "notice": notice}
+        out = {"seq": row["seq"], "digest": row["digest"], "notice": notice}
+        self._latest = out if notice else None
+        return out
 
     def restore(self) -> dict[str, Any] | None:
         """Write the current generation's files again when this server lost them, without a new log entry.
@@ -482,7 +494,7 @@ class MapService:
         return notice
 
     def needs_build(self) -> bool:
-        latest = self.latest()
+        latest = self.latest(fresh=True)
         if latest is None or latest["notice"] is None:
             return True
         if latest["notice"]["epoch"] != epoch_of():
@@ -506,8 +518,9 @@ class MapService:
         if not self._lock.acquire(blocking=force):
             return None
         try:
-            latest = self.latest()
+            latest = self.latest(fresh=True)
             if latest is not None and latest["notice"] is None and not force and self.restore():
+                self.latest(fresh=True)   # kept in memory again
                 return None       # the files were lost (a restart): the same generation is back, nothing new to log
             if not force and (time.time() - self._last_try < self.MIN_INTERVAL or not self.needs_build()):
                 return None
@@ -523,6 +536,7 @@ class MapService:
             for old in self.out_dir.iterdir() if self.out_dir.is_dir() else ():   # keep this one and the last
                 if old.is_dir() and old.name.isdigit() and int(old.name) < gen - 1:
                     shutil.rmtree(old, ignore_errors=True)
+            self.latest(fresh=True)   # the new one, kept in memory
             return notice
         finally:
             self._lock.release()

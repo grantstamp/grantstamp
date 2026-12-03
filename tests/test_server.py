@@ -412,7 +412,8 @@ def test_only_real_work_runs_the_sweep(registry, monkeypatch):
         http.get(path)
         if app.state.cache["work"][0] != before:
             worked.append(path)
-    assert swept == worked == ["/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000", "/map/latest.json"]
+    # the newest map comes from memory since 0.7, as tokens do: neither is work that wakes the database
+    assert swept == worked == ["/v1/log/head", "/log/checkpoint", "/s/stamp_0000000000000000"]
     assert "Disallow: /log/" in http.get("/robots.txt").text
 
 

@@ -254,7 +254,7 @@ def test_while_resting_the_api_says_when_it_opens_and_pages_still_work(registry,
     assert "retry-after" in r.headers["access-control-expose-headers"]
     assert http.head("/v1/log/head").status_code == 503
     assert http.post("/v1/check", json={}).status_code == 503
-    assert http.get("/map/latest.json").status_code == 503      # it reads the database too
+    assert http.get("/map/latest.json").status_code == 404      # not held back since 0.7: this registry has no map
     page = http.get("/s/gs_abc")                                 # a stamp link, opened by a person
     assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
     assert "opens again at 10:30 UTC" in page.text
@@ -272,6 +272,48 @@ def test_while_resting_the_api_says_when_it_opens_and_pages_still_work(registry,
             app.state.cache[name] = (made - 4 * 3600, value)
     assert http.get("/v1/status").status_code == http.get("/v1/stats").status_code == 200
     assert reads == []
+
+
+def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_map(tmp_path, monkeypatch, builds):
+    """0.7: the token service and /map/latest.json answer from memory. So they neither wait for the database nor
+    wake it, and a check through hosts works while the registry rests."""
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier, make_client
+    from grantstamp.crypto import generate_key
+    from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.nodemap import epoch_of
+
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps")),
+                     verifier=FakeVerifier())
+    http = TestClient(app)
+    owner = make_client({"http": http}, generate_key())
+    owner.create_owner("Starfall Studio", "legal@starfall.example", None)
+    owner.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="Starfall Courier",
+                   policy={"preset": "standard"})
+    made = app.state.maps.refresh(force=True)
+    _resting({"app": app}, monkeypatch, 10 * 3600 + 20 * 60)
+    db = app.state.store.db
+    monkeypatch.setattr(db, "may_use", app.state.may_use)        # a use of the database now raises, as on Neon
+    reads: list[str] = []
+    real = db.query
+    monkeypatch.setattr(db, "query", lambda *a, **k: reads.append(a[0]) or real(*a, **k))
+    assert http.get("/v1/log/head").status_code == 503             # the API rests
+    latest = http.get("/map/latest.json")
+    assert latest.status_code == 200 and latest.json()["generation"] == made["generation"]
+    r = http.post("/v1/tokens", json={"epoch": epoch_of(), "exact": ["ab" * 32]})
+    assert r.status_code == 200 and r.json()["generation"] == made["generation"] and len(r.json()["tokens"]["exact"]) == 1
+    assert http.get(f"/map/{made['generation']}/notice.json").status_code == 200
+    assert reads == []                                             # nothing read, so nothing woken
+
+    # after a restart nothing is held yet: the newest map is not known without the database, and the database
+    # layer refuses the read before it reaches the database, which rests
+    app.state.maps._latest = None
+    r = http.get("/map/latest.json")
+    assert r.status_code == 503 and "opens again at 10:30 UTC" in r.json()["detail"]
 
 
 def test_while_resting_with_no_snapshot_status_says_so_and_does_not_call_the_database_down(registry, monkeypatch):
@@ -644,6 +686,8 @@ def test_a_body_without_its_length_is_counted_as_it_comes(registry, monkeypatch)
     assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]
     ok = registry["http"].post("/v1/log/cosign", content=iter([b"not a ", b"cosignature"]))
     assert ok.status_code == 422                                    # under the limit, the handler gets it all
+    r = registry["http"].post("/v1/tokens", content=chunks())      # the token service skips the database gate (0.7)
+    assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]   # but not the limit
 
 
 def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):

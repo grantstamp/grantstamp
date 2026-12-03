@@ -251,8 +251,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     return resting_response(request, until)
                 cache["work"] = (time.monotonic(), None)
                 await run_in_threadpool(sweep_if_due)
-            elif not app.state.database_sleeps and request.url.path != "/healthz":
-                await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
+            else:
+                if request.method not in ("GET", "HEAD", "OPTIONS") and not await read_body(request, s.max_body):
+                    return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+                if not app.state.database_sleeps and request.url.path != "/healthz":
+                    await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
         finally:
             db_scope.reset(scope)
@@ -315,10 +318,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         app.mount("/assets", StaticFiles(directory=str(site / "assets")), name="assets")
 
     def uses_database(path: str) -> bool:
-        """The requests that need the database anyway: the API, the log, the stamp pages and the newest map, but
-        not status, stats or the API's own documentation. The wake budget gates exactly these."""
-        return (path.startswith(("/v1/", "/log/", "/s/")) or path == "/map/latest.json") \
-            and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json")
+        """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats,
+        the API's own documentation, the token service or the map. The wake budget gates exactly these. Tokens and
+        the newest map come from memory since 0.7, so a check through hosts works while the registry rests."""
+        return path.startswith(("/v1/", "/log/", "/s/")) \
+            and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json", "/v1/tokens", "/v1/tokens/key")
 
     def resting_until(late: float = 0.0) -> float | None:
         """None while requests may reach the database. Otherwise when the registry opens again (wake.py)."""

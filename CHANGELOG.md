@@ -12,6 +12,7 @@
 - **A build of the map never stops on one row.** A hash that is a listed stamp's marker value loses its exact entry, and a rate or count out of range is kept within range.
 - **Crowded features count for nothing.** Matching ignores a feature or a file that more than 1,024 live files hold, as one entry of the map names no more.
 - **Every public request reads the database a fixed number of times.** On the free plans each read takes about 170 ms. A test now counts the reads of each public request and of a map build, and none may grow with the data. The list of stamps read four times for each owner on the page, and now reads three times in all. A badge read the whole stamp, 11 times, and now reads three times. A map build read a few times for each stamp, and now reads as often however many stamps there are.
+- **Tokens and the newest map leave the database asleep.** The registry keeps the newest map generation in memory, and reads it again only when it builds one, or in the sweep. So the token service and `/map/latest.json` read nothing, and no longer count as work that wakes the database. A check through hosts now works while the registry rests. A signed caller of the token service still needs the database, for now. A body sent to the token service is still held to the size limit.
 
 ## 0.6.9 (2026-12-03)
 
