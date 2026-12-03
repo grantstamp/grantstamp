@@ -20,7 +20,7 @@ from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
 from grantstamp.fingerprint.background import is_background
-from .atrest import INDEXED, AtRest, SealError
+from .atrest import INDEXED, SEALED, AtRest, SealError
 from .db import Database
 
 # What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
@@ -124,7 +124,8 @@ class NoRegistryKey(RuntimeError):
 class Store:
     def __init__(self, db: Database, registry_key_pem: str | None = None, *, make_key: bool = True):
         """make_key: whether a database with no registry key gets one, as on a registry's first start. Operator
-        commands never make one, since a key made there would seal what the registry cannot open."""
+        commands pass False. They never make a key, since a key made there would seal what the registry cannot
+        open, and they never seal anything before the registry itself has, with the key it checked."""
         self.db = db
         self._registry_key_pem = registry_key_pem
         self._make_key = make_key
@@ -151,7 +152,7 @@ class Store:
             else:
                 pem = self.meta_get("registry_key_pem")
                 if pem is None:
-                    if not self._make_key:
+                    if not self._make_key or self.meta_get("at_rest_check") is not None:   # a key sealed it before
                         raise NoRegistryKey("this database holds no registry key. Set GRANTSTAMP_REGISTRY_KEY to the "
                                             "key the registry runs with")
                     key = generate_key()
@@ -168,6 +169,9 @@ class Store:
         if self._at_rest is None:
             seal = AtRest(self.registry_key())
             check = self.meta_get("at_rest_check")
+            if check is None and not self._make_key:
+                raise SealError("the registry has not sealed this database yet. Start it once with this version "
+                                "first: operator commands then follow the key it was started with")
             if check is not None:
                 try:
                     seal.open(check, field="check", row="registry")
@@ -178,30 +182,57 @@ class Store:
             self._at_rest = seal
         return self._at_rest
 
-    def keep_less(self) -> dict[str, int]:
-        """Seal what is kept at rest and drop file paths, for rows kept before 0.7 did so. Runs at start. It first
-        checks that the registry key opens what an earlier start sealed, so a registry started with another key
-        stops here, before it could seal anything twice or send alerts it cannot read."""
+    def _kept_sealed(self, value: str | None, field: str, row: str, *, check: bool) -> str | None:
+        """A value as it should be kept: sealed. With check, a value that only looks sealed, but does not open with
+        the key that the check value proved right, is plain text from before sealing, and is sealed too."""
+        seal = self.at_rest()
+        if not value or not isinstance(value, str):
+            return value
+        if seal.is_sealed(value):
+            if not check:
+                return value
+            try:
+                seal.open(value, field=field, row=row)
+                return value
+            except SealError:
+                pass
+        return seal.seal(value, field=field, row=row)
+
+    def keep_less(self, *, compact: bool = False) -> dict[str, int]:
+        """Seal what is kept at rest and drop file paths. Runs at every start, and in the sweep, so it also catches
+        rows that a registry before 0.7 wrote while a deploy ran both. It first checks that the registry key opens
+        what an earlier start sealed, so a registry started with another key stops here, before it could seal
+        anything twice or send alerts it cannot read.
+
+        The first run looks at every row. Later runs look only at rows not yet sealed. compact: after the first
+        run changed anything, rewrite the tables, so that the plain values it replaced leave no copy in the
+        database's free space."""
         seal = self.at_rest()                     # another registry key stops here
         if self.meta_get("at_rest_check") is None:
             self.meta_set("at_rest_check", seal.seal("grantstamp", field="check", row="registry") or "")
         done = {"paths": 0, "owners": 0, "identities": 0}
-        if self.meta_get("at_rest") == "v1":
-            return done
+        first = self.meta_get("at_rest") != "v1"
+        mark = f"{SEALED}%"
         with self.db.transaction():
             done["paths"] = int((self.db.one("SELECT COUNT(*) AS n FROM files WHERE path <> ''") or {}).get("n") or 0)
-            self.db.execute("UPDATE files SET path = '' WHERE path <> ''")
-            for o in self.db.query("SELECT id, contact, webhook_url FROM owners"):
-                new = {f: seal.seal(o[f], field=f, row=o["id"]) if o[f] and not seal.is_sealed(o[f]) else o[f]
-                       for f in ("contact", "webhook_url")}
+            if done["paths"]:
+                self.db.execute("UPDATE files SET path = '' WHERE path <> ''")
+            owners = self.db.query("SELECT id, contact, webhook_url FROM owners" + (
+                "" if first else " WHERE (contact <> '' AND contact NOT LIKE ?) OR (webhook_url <> '' AND "
+                                 "webhook_url NOT LIKE ?)"), () if first else (mark, mark))
+            for o in owners:
+                new = {f: self._kept_sealed(o[f], f, o["id"], check=first) for f in ("contact", "webhook_url")}
                 if new != {f: o[f] for f in new}:
                     self.db.execute("UPDATE owners SET contact = ?, webhook_url = ? WHERE id = ?",
                                     (new["contact"], new["webhook_url"], o["id"]))
                     done["owners"] += 1
-            for r in self.db.query("SELECT owner_id, provider, subject, name, profile_url, note FROM identities"):
+            ids = self.db.query("SELECT owner_id, provider, subject, name, profile_url, note FROM identities" + (
+                "" if first else " WHERE subject NOT LIKE ? OR (name <> '' AND name NOT LIKE ?) OR (profile_url <> '' "
+                                 "AND profile_url NOT LIKE ?) OR (note <> '' AND note NOT LIKE ?)"),
+                () if first else (f"{INDEXED}%", mark, mark, mark))
+            for r in ids:
                 row = f"{r['owner_id']}:{r['provider']}"
-                new = {f: seal.seal(r[f], field=f, row=row) if r[f] and not seal.is_sealed(r[f]) else r[f]
-                       for f in ("name", "profile_url", "note")}
+                new = {f: self._kept_sealed(r[f], f, row, check=first) for f in ("name", "profile_url", "note")}
                 new["subject"] = r["subject"] if r["subject"].startswith(INDEXED) else \
                     seal.index(r["subject"], field=r["provider"])
                 if new != {f: r[f] for f in new}:
@@ -211,6 +242,8 @@ class Store:
                                      r["provider"]))
                     done["identities"] += 1
             self.meta_set("at_rest", "v1")
+        if first and compact and any(done.values()):
+            self.db.compact(("files", "owners", "identities"))
         return done
 
     def secret(self) -> bytes:
@@ -345,6 +378,15 @@ class Store:
         self.log_append("owner.created", oid, {"name": name, "jwk": jwk})
         return self.owner(oid)  # type: ignore[return-value]
 
+    def owner_row(self, oid: str) -> dict[str, Any] | None:
+        """An owner account as kept, without its private contact and webhook address, which stay sealed. For
+        everything that does not need them, so that a value that does not open never stops anything else."""
+        row = self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
+        if row:
+            row.pop("contact", None)
+            row.pop("webhook_url", None)
+        return row
+
     def owner(self, oid: str) -> dict[str, Any] | None:
         """An owner account as kept, with its private contact and webhook address opened. Operator use only."""
         row = self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
@@ -358,7 +400,7 @@ class Store:
                         (self.at_rest().seal(contact, field="contact", row=oid), oid))
 
     def owner_public(self, oid: str) -> dict[str, Any] | None:
-        o = self.owner(oid)
+        o = self.owner_row(oid)
         if not o:
             return None
         domains = self.db.query(

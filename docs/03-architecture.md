@@ -66,7 +66,7 @@ This is the usual path. `POST /v1/check` does these steps in order.
 
 ## A check through a mirror
 
-This path is experimental and off by default. It lets a mirror answer a check without being trusted, and without learning anything about the file.
+This path is experimental and off by default. It lets a mirror answer a check without being trusted, and without learning the file's fingerprints. While a map is small, a check fetches all of it, so the mirror cannot tell which parts the check needed. From a larger map it fetches only those parts, and the mirror sees which.
 
 ![A check through a mirror in five steps: get the log checkpoint, get the check map's notice, ask the token service for tokens, get the map pieces, then grade the evidence locally.](img/check-through-mirrors.svg)
 
@@ -106,7 +106,7 @@ One limit remains. The token service runs at the registry, so a check through mi
 - **Every stamp carries its owner's claim.** The client signs a claim over the title, version, policy and file hashes. The registry stores and publishes it. So the registry cannot create or change a stamp on its own, and anyone can check that with `grantstamp audit`.
 - **Mirrors hold no names, contacts or fingerprints.** They hold the log, the public records of listed stamps, and keyed tokens.
 - **Outbound requests are SSRF-guarded.** Webhooks, domain checks and agent key directories must be https and resolve to public addresses. Dev mode relaxes this.
-- **Registry key.** It signs receipts, log heads and webhooks, and from 0.7 it seals private data at rest. It is generated on first start and stored in the database, or provided as `GRANTSTAMP_REGISTRY_KEY` (PEM) so it survives database resets. Only the second keeps it out of the database, so that a copy of the database cannot open what is sealed. A registry that keeps it in the database says so in its log at every start.
+- **Registry key.** It signs receipts, log heads and webhooks, and from 0.7 it seals private data at rest. It is generated on first start and stored in the database, or provided as `GRANTSTAMP_REGISTRY_KEY` (PEM) so it survives database resets. Only the second keeps it out of the database, so that a copy of the database cannot open what is sealed. A registry that keeps it in the database, or holds a copy of it there, says so in its log at every start. `grantstamp admin drop-stored-key` removes the copy.
 
 ## Scaling path
 

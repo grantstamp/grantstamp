@@ -266,3 +266,33 @@ def test_postgres_wake_budget_counts_saves_and_survives_a_restart():
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_seals_rows_kept_before_and_rewrites_the_tables():
+    import psycopg
+
+    from grantstamp_server.app import create_app
+    from grantstamp_server.atrest import SEALED
+    from grantstamp_server.config import Settings
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    url = PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}"
+    try:
+        settings = Settings(db_url=url, public_url="http://testserver", dev=True, require_identity=False)
+        store = create_app(settings, clock=midday()).state.store
+        store.db.execute("INSERT INTO owners (id, name, contact, url, webhook_url, created) VALUES (?, ?, ?, ?, ?, 0)",
+                         ("owner_old", "Old", "old@example.org", None, "https://hooks.example/old"))
+        store.db.execute("INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256) VALUES "
+                         "('stamp_old', 'owner_old', 'secret/plans.txt', 10, 'text', ?)", ("ab" * 32,))
+        store.meta_set("at_rest", "")
+        again = create_app(settings, clock=midday()).state.store              # seals, then VACUUM FULL
+        raw = again.db.one("SELECT contact, webhook_url FROM owners WHERE id = 'owner_old'")
+        assert raw["contact"].startswith(SEALED) and again.owner("owner_old")["contact"] == "old@example.org"
+        assert again.db.one("SELECT path FROM files WHERE stamp_id = 'stamp_old'")["path"] == ""
+        again.db.execute("INSERT INTO meta (k, v) VALUES ('after', 'compact') ON CONFLICT (k) DO NOTHING")
+        assert again.meta_get("after") == "compact"                            # the connection works on after it
+    finally:
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")

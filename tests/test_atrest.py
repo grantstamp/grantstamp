@@ -142,6 +142,105 @@ def test_rows_kept_before_are_sealed_once_at_start(tmp_path):
     assert dict(third.db.one("SELECT contact, webhook_url FROM owners WHERE id = 'owner_old'")) == sealed
 
 
+def test_a_value_that_only_looks_sealed_is_sealed_too_and_one_that_does_not_open_breaks_nothing(tmp_path, owner,
+                                                                                                registry):
+    store = registry["app"].state.store
+    # kept before sealing began: a contact that happens to start like a sealed value
+    store.db.execute("INSERT INTO owners (id, name, contact, url, created) VALUES ('owner_odd', 'Odd', ?, NULL, 0)",
+                     (SEALED + "not really",))
+    store.meta_set("at_rest", "")
+    again = create_app(registry["settings"]).state.store
+    assert again.owner("owner_odd")["contact"] == SEALED + "not really"
+    # a value that does not open, however it got there, stops nothing but what needs it
+    again.db.execute("UPDATE owners SET contact = ?, webhook_url = ? WHERE id = ?",
+                     (SEALED + "AAAA", SEALED + "AAAA", owner["id"]))
+    http = TestClient(create_app(registry["settings"]))
+    assert http.get("/v1/stamps").status_code == 200 and http.get(f"/v1/owners/{owner['id']}").status_code == 200
+    assert again.owner_public(owner["id"])["name"] == "Starfall Studio"
+    with pytest.raises(SealError):
+        again.owner(owner["id"])
+
+
+def test_rows_an_older_registry_writes_during_a_deploy_are_sealed_by_the_sweep(registry):
+    store = registry["app"].state.store
+    store.db.execute("INSERT INTO owners (id, name, contact, url, webhook_url, created) VALUES (?, ?, ?, ?, ?, 0)",
+                     ("owner_late", "Late", "late@example.org", None, "https://hooks.example/late"))
+    store.db.execute("INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, "
+                     "verified_at) VALUES ('owner_late', 'linkedin', 'li-late', 'Late Name', NULL, "
+                     "'[\"IDENTITY\"]', NULL, 0)")
+    store.db.execute("INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256) VALUES "
+                     "('stamp_late', 'owner_late', 'late/plans.txt', 10, 'text', ?)", ("cd" * 32,))
+    assert store.identity_holder("linkedin", "li-late") is None                # as an older registry left it
+    done = store.keep_less()                                                   # what the sweep runs
+    assert done == {"paths": 1, "owners": 1, "identities": 1}
+    raw = store.db.one("SELECT contact, webhook_url FROM owners WHERE id = 'owner_late'")
+    assert raw["contact"].startswith(SEALED) and raw["webhook_url"].startswith(SEALED)
+    assert store.identity_holder("linkedin", "li-late") == "owner_late"
+    assert store.keep_less() == {"paths": 0, "owners": 0, "identities": 0}   # nothing left to do
+
+
+def test_the_first_sealing_leaves_no_plain_copy_in_the_database_file(tmp_path):
+    db_url = f"sqlite:///{tmp_path}/old.db"
+    settings = Settings(db_url=db_url, public_url="http://testserver", dev=True, require_identity=False)
+    store = create_app(settings).state.store
+    for i in range(40):
+        store.db.execute("INSERT INTO owners (id, name, contact, url, webhook_url, created) VALUES (?, ?, ?, ?, ?, 0)",
+                         (f"owner_{i}", "Old", f"person{i}@example.org", None, f"https://hooks.example/t{i}"))
+        store.db.execute("INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256) VALUES "
+                         "('stamp_old', 'owner_old', ?, 10, 'text', ?)", (f"secret/plans{i}.txt", "ab" * 32))
+    store.meta_set("at_rest", "")
+    create_app(settings)
+    data = b"".join(p.read_bytes() for p in tmp_path.glob("old.db*"))
+    assert b"example.org" not in data and b"hooks.example" not in data and b"secret/plans" not in data
+
+
+def test_operator_commands_wait_until_the_registry_has_sealed(tmp_path, monkeypatch):
+    from grantstamp.cli import main
+    from grantstamp.crypto import private_key_to_pem
+    pem = private_key_to_pem(generate_key()).decode()
+    db_url = f"sqlite:///{tmp_path}/r.db"
+    store = create_app(Settings(db_url=db_url, public_url="http://testserver", dev=True, require_identity=False,
+                                registry_key_pem=pem)).state.store
+    store.db.execute("DELETE FROM meta WHERE k = 'at_rest_check'")                # as before 0.7 first started
+    monkeypatch.setenv("GRANTSTAMP_DB", db_url)
+    monkeypatch.setenv("GRANTSTAMP_REGISTRY_KEY", private_key_to_pem(generate_key()).decode())   # a wrong key
+    with pytest.raises(SystemExit, match="not sealed this database yet"):
+        main(["admin", "stats"])
+
+
+def test_a_contact_must_be_text(registry):
+    from grantstamp.crypto import public_jwk
+    for bad in (5, ["a"], {"a": 1}, True):
+        r = registry["http"].post("/v1/owners", json={"name": "X", "contact": bad, "jwk": public_jwk(generate_key())})
+        assert r.status_code == 400, bad
+
+
+def test_a_stored_copy_of_the_registry_key_is_named_at_start_and_can_be_dropped(tmp_path, monkeypatch, caplog):
+    from grantstamp.cli import main
+    from grantstamp.crypto import private_key_to_pem
+    db_url = f"sqlite:///{tmp_path}/r.db"
+    base = dict(db_url=db_url, public_url="http://testserver", require_identity=False)
+    store = create_app(Settings(**base, dev=True)).state.store                  # first started without the setting
+    pem = store.meta_get("registry_key_pem")
+    caplog.clear()
+    create_app(Settings(**base, registry_key_pem=pem))                         # then given it
+    assert "also holds the registry key" in caplog.text
+    monkeypatch.setenv("GRANTSTAMP_DB", db_url)
+    monkeypatch.delenv("GRANTSTAMP_REGISTRY_KEY", raising=False)
+    with pytest.raises(SystemExit, match="GRANTSTAMP_REGISTRY_KEY"):
+        main(["admin", "drop-stored-key"])
+    monkeypatch.setenv("GRANTSTAMP_REGISTRY_KEY", pem)
+    main(["admin", "drop-stored-key"])
+    assert store.meta_get("registry_key_pem") is None
+    caplog.clear()
+    create_app(Settings(**base, registry_key_pem=pem))
+    assert "holds" not in caplog.text and "kept in the database" not in caplog.text
+    from grantstamp_server.store import NoRegistryKey
+    with pytest.raises(NoRegistryKey):                                         # and without it, it stops
+        create_app(Settings(**base))
+    assert store.meta_get("registry_key_pem") is None                          # without making a key of its own
+
+
 def test_a_registry_started_with_another_key_stops_before_it_seals_anything(tmp_path):
     from grantstamp.crypto import private_key_to_pem
     db_url = f"sqlite:///{tmp_path}/r.db"

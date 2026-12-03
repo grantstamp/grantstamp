@@ -1795,6 +1795,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--without-notice", dest="without_notice", action="store_true",
                    help="uphold without an answered or lapsed notice, for example when the owner agrees")
     x.add_argument("--reopen", action="store_true", help="change a case that was already decided")
+    x = asub.add_parser("drop-stored-key", help="delete the copy of the registry key that the database holds, once "
+                                                "GRANTSTAMP_REGISTRY_KEY gives it, so a copy of the database cannot "
+                                                "open what is sealed")
+    x.add_argument("--different", action="store_true",
+                   help="also when the stored key is not the one GRANTSTAMP_REGISTRY_KEY gives. Keep a copy first")
     asub.add_parser("stats")
     ad.set_defaults(func=cmd_admin)
     return p

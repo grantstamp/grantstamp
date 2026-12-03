@@ -2,9 +2,12 @@
 # Copyright 2026 The Grantstamp Authors
 """What the registry keeps sealed in its database: owners' private contacts and webhook addresses, and the names,
 links and notes from identity checks. The key comes from the registry key. When the settings give that key
-(GRANTSTAMP_REGISTRY_KEY), as they should in production, the database does not hold it, so a copy of the database
-alone, such as a leaked backup, does not hold them either. Identity subjects, which the registry only compares and
-never shows, are kept as keyed hashes.
+(GRANTSTAMP_REGISTRY_KEY), as they should in production, and the database keeps no copy of it, a copy of the
+database alone, such as a leaked backup, does not hold them either. Identity subjects, which the registry only
+compares and never shows, are kept as keyed hashes.
+
+Sealing keeps these values from whoever reads the database. It does not stop whoever can write to it, who could
+change far more than these. So a value kept before sealing began still opens as it is, and the sweep seals it.
 
 This does not hide them from whoever runs the registry, who holds the registry key. A sealed value names the field
 and the row it belongs to, so it cannot be moved to another.
@@ -61,7 +64,8 @@ class AtRest:
         if not value or not value.startswith(SEALED):
             return value
         try:
-            raw = base64.urlsafe_b64decode(value[len(SEALED):] + "=" * (-len(value) % 4))
+            body = value[len(SEALED):]
+            raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
             return self._aead.decrypt(raw[:12], raw[12:], self._bound(field, row)).decode()
         except (InvalidTag, ValueError) as exc:
             raise SealError(f"a sealed {field} does not open with this registry key") from exc

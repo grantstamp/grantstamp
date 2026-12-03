@@ -359,6 +359,27 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
     return {"generation": notice["generation"] if notice else None, "dir": str(maps.out_dir), "notice": notice}
 
 
+def drop_stored_key(store: Store, settings: Any, *, different: bool = False) -> dict[str, Any]:
+    """Delete the copy of the registry key that the database holds, once the settings give the key. A registry
+    keeps one when it first started without GRANTSTAMP_REGISTRY_KEY. While it does, a copy of the database could
+    open what the registry seals in it."""
+    from grantstamp.crypto import private_key_from_pem, public_jwk
+
+    if not getattr(settings, "registry_key_pem", None):
+        raise SystemExit("set GRANTSTAMP_REGISTRY_KEY to the registry's key first. Without it, the registry would "
+                         "make a new key at its next start, and stop, since that key opens nothing it sealed")
+    stored = store.meta_get("registry_key_pem")
+    if stored is None:
+        return {"dropped": False, "note": "the database holds no registry key"}
+    same = public_jwk(private_key_from_pem(stored)) == public_jwk(store.registry_key())
+    if not same and not different:
+        raise SystemExit("the database holds another registry key than GRANTSTAMP_REGISTRY_KEY gives. Receipts it "
+                         "signed check against its public key, without it. Keep a copy of it if you want one, then "
+                         "run this again with --different")
+    store.db.execute("DELETE FROM meta WHERE k = 'registry_key_pem'")
+    return {"dropped": True, "same_as_settings": same}
+
+
 def log_key(store: Store, settings: Any) -> dict[str, Any]:
     """The log's verifier key, read from the stored registry key: compare it with /v1/log/policy before pinning."""
     from grantstamp import note

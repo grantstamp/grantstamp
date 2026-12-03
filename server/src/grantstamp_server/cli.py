@@ -81,6 +81,8 @@ def admin(args) -> None:
         res = ops.approve_recovery(store, args.recovery, args.note, days=args.days)
     elif args.admin_cmd == "agent-limit":
         res = ops.set_agent_limit(store, args.agent, args.per_minute)
+    elif args.admin_cmd == "drop-stored-key":
+        res = ops.drop_stored_key(store, env, different=args.different)
     elif args.admin_cmd == "owner-edit":
         res = ops.edit_owner(store, args.owner, name=args.name, url=args.url, contact=args.contact)
     else:
