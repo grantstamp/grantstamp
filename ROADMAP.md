@@ -28,6 +28,9 @@ Each version is proven by tests before it ships, including tests on real infrast
 - When two uploads at two registries are about ten hours apart, and both logs kept their beacons and anchors, anyone can check from Bitcoin which came first, once the earlier registry's log has a witness its operator does not run. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files, and the proof opens them from hosts. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs. An anchor counts only for a log that a witness outside its registry cosigns.
 - When the order cannot be shown, a check that would deny asks instead, and names both owners. Registries never open cases by themselves.
 - Blinded tokens: a token service learns nothing about the features it is sent, and cannot make one match a map entry it does not match.
+- A sealed map: every entry is filed under a token and sealed with that token's key. A host, a mirror or a crawler without the content sees only tokens and sealed entries. A file's owner and policy open only for someone who holds enough of the file to match it.
+- The registry keeps less: no file paths, and private contacts, webhook addresses and identity records encrypted at rest. A check fetches the whole map while it is small, so a host cannot tell which parts it needed.
+- The pinned witness policy requires a witness the project does not run.
 - Token, map and tile reads, and order proofs, leave the registry's database asleep.
 - A registry that cannot be reached is named in every check, and the check cannot allow. One that closed in good standing stays readable while its token service answers, and a match there leads to "ask". One retired for misbehaviour is skipped, and named.
 
@@ -37,6 +40,12 @@ Each version is proven by tests before it ships, including tests on real infrast
 - Every upload is checked, and checked again for a day.
 - The rules within one registry, such as publishers and exclusive stamps, hold across registries.
 - A stamp signed with a key its owner has since replaced may move to a registry that never knew that key, with proof the destination checks itself.
+- Registering without being read: an owner registers through the blinded function too, so a registry never holds readable fingerprints, paths or the titles of unlisted stamps. A record opens only with its stamp id or with the content. Listed stamps stay public, by their owners' choice.
+
+## 0.9: no single holder of the keys
+
+- The token key is split among independent registries, so no single operator can evaluate it alone or test guesses offline, and a registry's stamps stay checkable while it is down.
+- Every registry on the list has witnesses its operator does not run, and clients require them.
 
 ## 1.0: stable and tested
 
