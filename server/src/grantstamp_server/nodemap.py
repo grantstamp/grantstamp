@@ -343,7 +343,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         for h, r in enumerate(file_order))
     # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
     oids = [r["owner_id"] for r in stamp_order]
-    domains, idents = store.verified_domains_of(oids), store.identities_of(oids)
+    domains, idents = store.verified_domains_of(oids, at=now), store.identities_of(oids, at=now)   # as of the notice
     owners = {oid: {"verified": any(not d["new"] for d in domains[oid]),
                     "identity": (store.identity_from(idents[oid]) or {}).get("label") or "Not on record"}
               for oid in domains}
@@ -411,6 +411,7 @@ class MapService:
         self._key_lock = threading.Lock()
         self._key_entry: dict[str, Any] | None = None
         self._latest: dict[str, Any] | None = None   # the newest whole generation, once read (0.7)
+        self._latest_lock = threading.Lock()
 
     def key_entry(self) -> dict[str, Any]:
         """The log entry that holds the current token key's statement. When the newest such entry names another
@@ -438,11 +439,10 @@ class MapService:
         asleep (0.7). The sweep reads it fresh too, so a generation that another server logged, as while a
         deploy runs two, shows up at the next sweep."""
         held = self._latest
-        if not fresh and held is not None and (self.out_dir / str(held["notice"]["generation"]) / "notice.json").is_file():
+        if not fresh and self._whole(held):
             return held
         row = self.store.db.one("SELECT seq, digest FROM log WHERE kind = 'map.generation' ORDER BY seq DESC LIMIT 1")
         if not row:
-            self._latest = None
             return None
         gen = self.store.meta_get("map_generation")
         f = self.out_dir / str(gen) / "notice.json" if gen else None
@@ -450,8 +450,26 @@ class MapService:
         if notice and digest_json(notice) != row["digest"]:
             notice = None
         out = {"seq": row["seq"], "digest": row["digest"], "notice": notice}
-        self._latest = out if notice else None
+        with self._latest_lock:   # a read that began before a newer generation was held never puts back an older one
+            now_held = self._latest
+            if notice and (now_held is None or row["seq"] >= now_held["seq"]):
+                self._latest = out
+            elif fresh and not notice and now_held is not None and row["seq"] >= now_held["seq"]:
+                self._latest = None   # the files of the newest generation are gone: nothing whole is held
         return out
+
+    def _whole(self, held: dict[str, Any] | None) -> bool:
+        return held is not None and (self.out_dir / str(held["notice"]["generation"]) / "notice.json").is_file()
+
+    def busy(self) -> bool:
+        """Whether a build, a restore or a refresh is running."""
+        return self._lock.locked()
+
+    def held_current(self) -> bool:
+        """Whether a whole generation of this epoch is held in memory. If not, the map service has work to do:
+        bring back the files after a restart, or build the new epoch's map."""
+        held = self._latest
+        return self._whole(held) and held["notice"].get("epoch") == epoch_of()
 
     def restore(self) -> dict[str, Any] | None:
         """Write the current generation's files again when this server lost them, without a new log entry.
@@ -492,6 +510,19 @@ class MapService:
             shutil.rmtree(trial, ignore_errors=True)
         self.store.meta_set("map_generation", str(gen))
         return notice
+
+    def bring_back(self) -> None:
+        """At start: write the current generation's files again if this server lost them, and hold it in memory,
+        without building a new one. A host without a disk of its own starts empty after every restart, and map
+        and token requests do not run the sweep, so without this the map would wait for other work (0.7)."""
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            latest = self.latest(fresh=True)
+            if latest is not None and latest["notice"] is None and self.restore():
+                self.latest(fresh=True)
+        finally:
+            self._lock.release()
 
     def needs_build(self) -> bool:
         latest = self.latest(fresh=True)

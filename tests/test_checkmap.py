@@ -585,3 +585,70 @@ def test_a_host_one_generation_ahead_of_the_log_is_still_used(reg, builds):
     view = checkmap.open_map(opened, mirror.Source("http://testserver", http=http))
     assert view.generation == newer["generation"] - 1      # the one the trusted log names, which the host keeps
 
+
+
+def _poll(http, path, want=200, seconds=10.0):
+    import time as time_
+
+    end = time_.monotonic() + seconds
+    while True:
+        r = http.get(path)
+        if r.status_code == want or time_.monotonic() > end:
+            return r
+        time_.sleep(0.05)
+
+
+def test_after_a_restart_the_map_comes_back_with_no_other_work(reg, builds, monkeypatch):
+    """0.7: map and token requests do not run the sweep. A registry that restarted brings its map back at start,
+    and a map request nudges the map service when nothing is held. Neither builds a new generation."""
+    register(reg, builds)
+    first = reg["maps"].refresh(force=True)
+    store = reg["app"].state.store
+    count = lambda: store.db.one("SELECT COUNT(*) AS n FROM log WHERE kind = 'map.generation'")["n"]  # noqa: E731
+    n = count()
+    shutil.rmtree(reg["tmp"] / "maps")                             # a restart on a host without a disk of its own
+    settings = reg["app"].state.settings
+    again = create_app(settings, verifier=FakeVerifier())          # brings the map back at start
+    monkeypatch.setattr(again.state, "database_sleeps", True)      # as on Postgres: map requests run no sweep
+    http = TestClient(again)
+    got = _poll(http, "/map/latest.json")
+    assert got.status_code == 200 and got.json()["generation"] == first["generation"] and count() == n
+
+    # nothing held again, and the files gone: a map request asks the map service to catch up
+    shutil.rmtree(reg["tmp"] / "maps")
+    again.state.maps._latest = None
+    got = _poll(http, "/map/latest.json")
+    assert got.status_code == 200 and got.json()["generation"] == first["generation"] and count() == n
+
+    # a new epoch: the map held is of the last one, so a map request has the next one built
+    from grantstamp_server import nodemap
+
+    later = nodemap.epoch_of() + 1
+    monkeypatch.setattr(nodemap, "epoch_of", lambda ts=None: later)
+    again.state.maps._last_try = 0.0
+    import time as time_
+
+    end = time_.monotonic() + 10
+    while json.loads(http.get("/map/latest.json").text)["generation"] == first["generation"] and time_.monotonic() < end:
+        time_.sleep(0.05)
+    assert json.loads(http.get(f"/map/{first['generation'] + 1}/notice.json").text)["epoch"] == later
+
+
+def test_a_restore_after_a_domain_came_of_age_gives_the_same_map(reg, builds, monkeypatch):
+    """A map's owners are read as of the time in its notice. So a domain that comes of age, which logs nothing,
+    does not stop a restart from bringing back the same generation."""
+    from grantstamp_server import store as store_mod
+
+    register(reg, builds)
+    store = reg["app"].state.store
+    made_at = store_mod.now()
+    store.db.execute("INSERT INTO domains (owner_id, domain, challenge, method, verified_at, created, registered_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",            # verified, but new at the build: not counted yet
+                     (reg["owner"]["id"], "starfall.example", "c", "dns", made_at - 60, made_at - 120,
+                      made_at - store.domain_min_age + 3600))
+    first = reg["maps"].refresh(force=True)
+    later = made_at + 2 * 3600                                     # an hour after the build, it counts
+    monkeypatch.setattr(store_mod, "now", lambda: later)
+    assert store.owner_public(reg["owner"]["id"])["verified"] is True
+    shutil.rmtree(reg["tmp"] / "maps")
+    assert reg["maps"].restore() is not None and reg["maps"].latest()["notice"]["generation"] == first["generation"]

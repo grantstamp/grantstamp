@@ -36,7 +36,7 @@ POLICY = {"preset": "standard", "contact": "legal@studio.example"}
 BUDGET = {
     "healthz": 0, "status": 4, "stats": 8, "log tail": 1, "log page": 1, "log head": 1, "log policy": 0,
     "checkpoint latest": 1, "checkpoint": 2, "tile": 1, "entries tile": 1, "proof": 2, "map latest": 0,
-    "map notice": 0, "owner": 5, "stamp": 9, "stamp proof": 15, "stamp page": 11, "badge": 3, "stamps": 3,
+    "map notice": 0, "owner": 5, "stamp": 10, "stamp proof": 15, "stamp page": 12, "badge": 3, "stamps": 3,
     "beacons": 1, "tokens key": 0, "recipes": 1, "pow": 0, "well-known": 0, "status page": 0, "stamps page": 0,
     "home": 0, "tokens": 0, "check": 21,
 }
@@ -76,6 +76,13 @@ class World:
             (d / f"f{i}.c").write_text("\n".join(f"int v{len(self.stamps)}_{i}_{j} = {self.rng.randrange(10**9)};"
                                                 for j in range(400)))
         return d
+
+    def sign_files(self, publishers: int) -> None:
+        """The first stamp's files, signed by this many publishers, as the registry records verified signatures."""
+        rows = self.store.db.query("SELECT id FROM files WHERE stamp_id = ? ORDER BY id", (self.stamps[0],))
+        for i, r in enumerate(rows):
+            who = {"publisher": f"Publisher {i % publishers}", "issuer": "Test CA"}
+            self.store.db.execute("UPDATE files SET publisher = ? WHERE id = ?", (json.dumps(who), r["id"]))
 
     def grow(self, owners: int, stamps: int, beacons: int) -> None:
         for _ in range(owners):
@@ -148,8 +155,10 @@ def db_url(request, tmp_path):
 def test_no_public_request_reads_more_as_the_registry_grows(tmp_path, db_url):
     w = World(tmp_path, db_url)
     w.grow(owners=1, stamps=2, beacons=3)
+    w.sign_files(1)
     small, small_build = w.measure(), w.build_reads
     w.grow(owners=2, stamps=6, beacons=4)
+    w.sign_files(3)                                   # more publishers on the same stamp read no more
     large, large_build = w.measure(), w.build_reads
     assert large_build <= small_build, f"a map build reads more with more stamps: {small_build}, then {large_build}"
     assert set(large) == set(BUDGET)

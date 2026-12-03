@@ -381,6 +381,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return thread
 
     app.state.background = background
+    if s.map_enabled:   # the map's files come back at once after a restart, if the registry is open
+        background(maps.bring_back, "the check map's return after a restart")
+    map_nudged = [0.0]
+
+    def map_due() -> None:
+        """Map and token requests do not run the sweep. So when no whole map of this epoch is held, they ask the
+        map service to catch up in the background, while the registry is open and the service is not already at
+        work, at most once every five seconds (0.7)."""
+        if maps.held_current() or maps.busy() or time.monotonic() - map_nudged[0] < 5 or resting_until() is not None:
+            return
+        map_nudged[0] = time.monotonic()
+        background(maps.refresh, "the check map's refresh")
 
     def sweep() -> list[dict[str, Any]]:
         lapsed = store.lapse_overdue_notices()
@@ -515,6 +527,35 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def anonymous(request: Request) -> Principal:
         return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
+
+    # Signed callers of the token service, by key id: when their key was last read, the key, and who they are.
+    token_callers: dict[str, tuple[float, Any, Principal]] = {}
+    TOKEN_CALLER_TTL = 600
+
+    async def token_caller(request: Request, body: bytes) -> Principal:
+        """Who calls the token service (0.7). A signed caller's key is kept in memory after the first look. While
+        the registry is open it is read again after ten minutes. While the registry rests, the kept key still
+        checks the signature and its nonce, so a replay is caught, and a key never seen counts as anonymous. So
+        the token service reads the database only now and then, and never while the registry rests."""
+        if "signature-input" not in request.headers:
+            return anonymous(request)
+        resting = resting_until() is not None
+
+        def kept(kid: str):
+            hit = token_callers.get(kid)
+            return hit[1] if hit and (resting or time.monotonic() - hit[0] < TOKEN_CALLER_TTL) else None
+
+        try:
+            return token_callers[_verify(request, body, kept)][2]
+        except HTTPException as exc:
+            if "unknown key" not in str(exc.detail):
+                raise                          # a key it knows, and a signature or nonce that does not hold
+            if resting:
+                return anonymous(request)
+        p = await principal(request, body)     # open, and not kept or kept too long: read it, and keep it
+        if p.kid:
+            token_callers[p.kid] = (time.monotonic(), store.public_key(p.kid), p)
+        return p
 
     async def principal(request: Request, body: bytes) -> Principal:
         if "signature-input" not in request.headers:
@@ -1143,21 +1184,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
         body = await request.body()
-        # A signed caller's key is in the database. While the registry rests, every caller counts as anonymous,
-        # so the token service answers without waking it (0.7). Signing only raises the caller's limit.
-        p = anonymous(request) if resting_until() is not None else await principal(request, body)
+        p = await token_caller(request, body)
         data = parse_json(body)
         blinded = data.get("blinded")
         asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k != "epoch"}
-        ratelimit(request, p, cost=price(asked))   # every feature counts, blinded or not
         current = epoch_of()
         epoch = data.get("epoch", current)
         late = epoch == current - 1 and time.time() < current * EPOCH_SECONDS + GRACE_SECONDS
         if not isinstance(epoch, int) or not (epoch == current or late):
             raise HTTPException(400, f"epoch must be {current}" + (f" or {current - 1}" if late else ""))
+        map_due()
+        # what may still need the database comes before the charge: a caller turned away while the registry
+        # rests pays nothing
+        held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can refuse a
+        said = token_key_said() if blinded is not None else None   # host serving an old one
+        ratelimit(request, p, cost=price(asked))   # every feature counts, blinded or not
+
         def work() -> dict[str, Any]:
             if blinded is not None:
-                return {**blinded_for(maps.key, epoch, blinded), "token_key": token_key_said()}
+                return {**blinded_for(maps.key, epoch, blinded), "token_key": said}
             return {"tokens": tokens_for(maps.key, epoch, data)}
         try:
             await asyncio.wait_for(token_slots.acquire(), TOKEN_WAIT)
@@ -1170,14 +1215,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, str(exc)) from None
         finally:
             token_slots.release()
-        current = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can
-        return {"epoch": epoch, "key_id": maps.key.key_id(), **out,  # refuse a host serving an old one
-                "generation": current.get("generation"), "made": current.get("made")}
+        return {"epoch": epoch, "key_id": maps.key.key_id(), **out,
+                "generation": held.get("generation"), "made": held.get("made")}
 
     @app.get("/map/latest.json")
     def map_latest():
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
+        map_due()
         latest = maps.latest()
         if not latest or not latest["notice"]:
             raise HTTPException(503, "the first map is still being built")
@@ -2430,7 +2475,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # do the signatures on the caller's files that matched this stamp name a publisher its owner has
             # proven to be? A third-party file elsewhere in the caller's folder does not count.
             matched_pubs = {signer[i] for i in r["evidence"].get("query_idx", []) if i in signer}
-            proof = {fp: store.publisher_proof(stamp["owner_id"], fp) for fp in matched_pubs}
+            names = store.proven_names(stamp["owner_id"]) if matched_pubs else []   # once, not once per publisher
+            proof = {fp: store.publisher_proof(stamp["owner_id"], fp, names) for fp in matched_pubs}
             proven_any = any(proof.values())
             unproven = sorted(fp for fp, how in proof.items() if not how) if not proven_any else []
             provenance = store.stamp_publishers(stamp["id"], stamp["owner_id"]) if unproven else {}

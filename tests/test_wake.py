@@ -296,7 +296,11 @@ def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_ma
                    policy={"preset": "standard"})
     agent = make_client({"http": http}, generate_key())
     agent.create_agent("Prober")
+    known_key = generate_key()
+    known = make_client({"http": http}, known_key)
+    known.create_agent("Known prober")
     made = app.state.maps.refresh(force=True)
+    known._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["ef" * 32]}, sign=True)   # its key, kept
     _resting({"app": app}, monkeypatch, 10 * 3600 + 20 * 60)
     db = app.state.store.db
     monkeypatch.setattr(db, "may_use", app.state.may_use)        # a use of the database now raises, as on Neon
@@ -310,7 +314,18 @@ def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_ma
     assert r.status_code == 200 and r.json()["generation"] == made["generation"] and len(r.json()["tokens"]["exact"]) == 1
     assert http.get(f"/map/{made['generation']}/notice.json").status_code == 200
     signed = agent._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["cd" * 32]}, sign=True)
-    assert signed["generation"] == made["generation"]               # a signed caller counts as anonymous meanwhile
+    assert signed["generation"] == made["generation"]               # a key never seen counts as anonymous meanwhile
+    import json as json_
+
+    from grantstamp.httpsig import sign_request
+    raw = json_.dumps({"epoch": epoch_of(), "exact": ["cd" * 32]}, separators=(",", ":")).encode()
+    headers = {"content-type": "application/json",
+               **sign_request("POST", "http://testserver/v1/tokens", raw, known_key)}
+    assert http.post("/v1/tokens", content=raw, headers=headers).status_code == 200   # a kept key checks it
+    replayed = http.post("/v1/tokens", content=raw, headers=headers)
+    assert replayed.status_code == 401 and "nonce" in replayed.text                 # and its nonce, while resting too
+    bad = {**headers, "Signature": headers["Signature"][:-6] + "AAAAA:"}
+    assert http.post("/v1/tokens", content=raw, headers=bad).status_code == 401      # a kept key, a bad signature
     assert reads == []                                             # nothing read, so nothing woken
 
     # after a restart nothing is held yet: the newest map is not known without the database, and the database

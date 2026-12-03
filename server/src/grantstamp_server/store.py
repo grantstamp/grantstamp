@@ -463,16 +463,18 @@ class Store:
         nothing, and are left out unless asked for."""
         return self.identities_of([oid], include_expired=include_expired)[oid]
 
-    def identities_of(self, oids: Iterable[str], *, include_expired: bool = False) -> dict[str, list[dict[str, Any]]]:
+    def identities_of(self, oids: Iterable[str], *, include_expired: bool = False,
+                      at: int | None = None) -> dict[str, list[dict[str, Any]]]:
         """identities() for many owners, in one read for every 500. A list or a map build reads them so, not
-        once for each owner."""
+        once for each owner. at: the time that decides what has expired, now unless given. A map build gives
+        the time in its notice, so building again gives the same map."""
         ids = list(dict.fromkeys(oids))
         out: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
         for part in _parts(ids):
             rows = self.db.query("SELECT owner_id, provider, subject, name, profile_url, categories, verified_at, note, "
                                  f"expires FROM identities WHERE owner_id IN ({_marks(part)}) "
                                  "AND (expires IS NULL OR expires > ? OR ?) ORDER BY verified_at",
-                                 (*part, now(), include_expired))
+                                 (*part, now() if at is None else at, include_expired))
             for row in rows:
                 oid = row.pop("owner_id")
                 for f in ("name", "profile_url", "note"):
@@ -484,16 +486,18 @@ class Store:
             rows.sort(key=lambda r: LEVELS.index(r["level"]))
         return out
 
-    def verified_domains_of(self, oids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    def verified_domains_of(self, oids: Iterable[str], *, at: int | None = None) -> dict[str, list[dict[str, Any]]]:
         """Each owner's verified domains, oldest first, in one read for every 500. A domain registered very
-        recently proves little: it is marked new, and does not count yet."""
+        recently proves little: it is marked new, and does not count yet. at: the time that decides what is new,
+        now unless given, as for identities_of."""
         ids = list(dict.fromkeys(oids))
         out: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
+        when = now() if at is None else at
         for part in _parts(ids):
             for d in self.db.query("SELECT owner_id, domain, method, verified_at, registered_at FROM domains "
                                    f"WHERE owner_id IN ({_marks(part)}) AND verified_at IS NOT NULL ORDER BY verified_at",
                                    tuple(part)):
-                d["new"] = d["registered_at"] is not None and d["registered_at"] > now() - self.domain_min_age
+                d["new"] = d["registered_at"] is not None and d["registered_at"] > when - self.domain_min_age
                 out[d.pop("owner_id")].append(d)
         return out
 
@@ -524,9 +528,14 @@ class Store:
     def proven_names(self, oid: str) -> list[tuple[str, str]]:
         """(level, name) for each name the registry has checked for this owner: certificate organisations and
         operator-checked identities. The owner account's own name is chosen by the owner and never counts."""
+        return self.proven_names_of([oid])[oid]
+
+    def proven_names_of(self, oids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
+        """proven_names() for many owners, in one read for every 500."""
         # an identity another registry attested is shown, never counted as proof: it was not checked here
-        return [(r["level"], r["name"]) for r in self.identities(oid)
-                if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
+        return {oid: [(r["level"], r["name"]) for r in rows
+                      if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
+                for oid, rows in self.identities_of(oids).items()}
 
     def erase_identity(self, oid: str, provider: str | None = None) -> int:
         """Delete identity records (all, or one provider's), for example on a deletion request. Expired ones
@@ -765,12 +774,14 @@ class Store:
         return row["stamp_id"] if row else None
 
     # ------------------------------------------------------------ publisher signatures
-    def publisher_proof(self, oid: str, publisher: str) -> str | None:
+    def publisher_proof(self, oid: str, publisher: str, names: list[tuple[str, str]] | None = None) -> str | None:
         """How the registry knows this owner is the named publisher: "publisher" (they signed a challenge with
-        that certificate), "operator" (the operator checked that name), or None (not proven)."""
+        that certificate), "operator" (the operator checked that name), or None (not proven). names: the owner's
+        proven names, when already read."""
         from grantstamp.publisher import same_party
 
-        return next((level for level, name in self.proven_names(oid) if same_party(publisher, name)), None)
+        names = self.proven_names(oid) if names is None else names
+        return next((level for level, name in names if same_party(publisher, name)), None)
 
     def stamp_publishers(self, sid: str, oid: str) -> dict[str, Any]:
         """Who signed the stamp's executables (verified by the registry), and whether the owner has proven
@@ -780,8 +791,9 @@ class Store:
         if not rows:
             return {}
         signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows]
+        names = self.proven_names(oid)   # read once, however many publishers signed (0.7)
         for s_ in signed:
-            s_["proven_by"] = self.publisher_proof(oid, s_["publisher"])
+            s_["proven_by"] = self.publisher_proof(oid, s_["publisher"], names)
             s_["is_owner"] = s_["proven_by"] is not None
         return {"signed_by": signed, "publisher_mismatch": any(not s_["is_owner"] for s_ in signed),
                 "signed_by_owner": any(s_["proven_by"] == "publisher" for s_ in signed)}
@@ -801,8 +813,8 @@ class Store:
                                    "AND status IN ('noticed', 'answered', 'appealed', 'upheld', 'lapsed')", tuple(part)):
                 found[r["stamp_id"]].append(r)
 
-        def newest(rows: list[dict[str, Any]], when: str) -> dict[str, Any] | None:
-            return max(rows, key=lambda r: (r[when] is not None, r[when] or 0), default=None)
+        def newest(rows: list[dict[str, Any]], when: str) -> dict[str, Any] | None:   # ties settled by id
+            return max(rows, key=lambda r: (r[when] is not None, r[when] or 0, r["id"]), default=None)
 
         out: dict[str, dict[str, Any] | None] = {}
         for sid, rows in found.items():

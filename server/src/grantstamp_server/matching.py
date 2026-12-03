@@ -167,7 +167,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         signer = next((json.loads(r["publisher"]).get("publisher") for r in live if r.get("publisher")), None)
         if signer and len({r["owner_id"] for r in live}) >= 2:
             # an owner who proved they are the file's signer is not contested by owners who did not
-            proven = [r for r in live if store.publisher_proof(r["owner_id"], signer)]
+            names = store.proven_names_of(r["owner_id"] for r in live)   # one read, however many hold it (0.7)
+            proven = [r for r in live if store.publisher_proof(r["owner_id"], signer, names[r["owner_id"]])]
             live = proven or live
         if len({r["owner_id"] for r in live}) >= common_owners or len(live) > MAX_HOLDERS:
             common_sha.add(sha)   # held by so many owners that it says nothing about any one of them
