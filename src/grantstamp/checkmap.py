@@ -28,6 +28,7 @@ from .util import canonical_json, digest_json
 
 TOKEN_BYTES = 16
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
+WHOLE_MAP_BUNDLES = 64      # a map of up to this many bundles (16,384 tokens) is fetched whole by every check
 
 DOCS = ("files.json", "index.json", "owners.json", "stamps.json")   # what a notice's digests cover
 
@@ -75,14 +76,18 @@ class MapView:
 
     def lookup(self, tokens: set[str]) -> dict[str, list[int]]:
         """token -> file references, for the tokens present. Every other token is proven absent: it falls
-        inside a verified, sorted bundle without being in it (or before the first leaf)."""
+        inside a verified, sorted bundle without being in it (or before the first leaf).
+
+        A small map is fetched whole, every bundle in order, whatever the tokens. So a host cannot tell which
+        parts a check needed, and so which registered files it came near."""
         found: dict[str, list[int]] = {}
-        wanted: dict[int, set[str]] = {}
+        wanted: dict[int, set[str]] = {i: set() for i in range(len(self.index))} \
+            if len(self.index) <= WHOLE_MAP_BUNDLES else {}
         for t in tokens:
             i = bisect.bisect_right(self.index, t) - 1
             if i >= 0:
                 wanted.setdefault(i, set()).add(t)
-        for i, ts in wanted.items():
+        for i, ts in sorted(wanted.items()):
             leaves = dict(self._bundle(i))
             for t in ts:
                 if t in leaves:

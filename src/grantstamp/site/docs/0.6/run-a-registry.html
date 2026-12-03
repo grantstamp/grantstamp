@@ -200,7 +200,7 @@ git remote add origin https://github.com/&lt;org&gt;/grantstamp.git &amp;&amp; g
 <ul>
 <li><code>GRANTSTAMP_DB</code>: the Neon connection string.</li>
 <li><code>GRANTSTAMP_PUBLIC_URL</code>: <code>https://registry.grantstamp.io</code>.</li>
-<li><code>GRANTSTAMP_REGISTRY_KEY</code>: a PEM key that keeps receipts verifiable even if the database is reset. Generate it locally with <code>python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"</code>.</li>
+<li><code>GRANTSTAMP_REGISTRY_KEY</code>: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with <code>python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"</code>.</li>
 <li><code>GRANTSTAMP_LINKEDIN_CLIENT_ID</code> and <code>GRANTSTAMP_LINKEDIN_CLIENT_SECRET</code>: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and <code>https://registry.grantstamp.io/v1/identity/linkedin/callback</code> listed under Auth &gt; Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.</li>
 </ul>
 <p>Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.</p>
@@ -293,6 +293,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <h2 id="agent-integrations">Agent integrations<a class="anchor" href="#agent-integrations" title="Link to this section">#</a></h2>
 <p>See <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/README.md">../integrations/README.md</a>: Claude Code (MCP and enforced hook), Claude Desktop, Cursor, VS Code, plain HTTP, the Python client, and instructions for AI providers.</p>
 <h2 id="operating-the-registry">Operating the registry<a class="anchor" href="#operating-the-registry" title="Link to this section">#</a></h2>
+<p>Operator commands need the same <code>GRANTSTAMP_REGISTRY_KEY</code> as the registry, since they open what it sealed. The Render shell already has it. Without it, or with another key, they stop before they change anything. They also stop until the registry has started once with 0.6.7.</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -332,6 +333,10 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td>suspend an abusive owner or stamp</td>
 <td><code>grantstamp admin --db ... owner-status own_... suspended</code> stops the owner registering or changing stamps and takes their stamps out of search. Their stamps keep matching until you also run <code>stamp-status stamp_... suspended</code> for each.</td>
+</tr>
+<tr>
+<td>remove the copy of the registry key that a database kept from its first start, once <code>GRANTSTAMP_REGISTRY_KEY</code> gives it (the registry's log says when there is one)</td>
+<td><code>grantstamp admin --db ... drop-stored-key</code></td>
 </tr>
 <tr>
 <td>correct an owner's name, website or private contact</td>
@@ -522,9 +527,9 @@ grantstamp admin resolve &lt;case&gt; rejected --note &quot;the owner showed a d
 <p>The rules are in <a href="accountability.html">Who can stamp, and conflicts</a> and the <a href="case-policy.html">case policy</a>.</p>
 <h3 id="backups-and-rolling-back">Backups and rolling back<a class="anchor" href="#backups-and-rolling-back" title="Link to this section">#</a></h3>
 <ul>
-<li><strong>Before an upgrade,</strong> take a Neon snapshot or branch of the database (Neon console &gt; Branches &gt; Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database.</li>
+<li><strong>Before an upgrade,</strong> take a Neon snapshot or branch of the database (Neon console &gt; Branches &gt; Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database. 0.6.7 is the exception. At its first start it seals private data and clears file paths, and an older version cannot read what is sealed. So make the branch before you upgrade to 0.6.7, and to roll back past it, restore that branch. The branch holds the plain values that 0.6.7 seals, so delete it once you no longer need to roll back. Neon also keeps the database's history for its restore window.</li>
 <li><strong>To roll back,</strong> redeploy the previous image or commit on Render. If the new version wrote data the old one cannot read, restore the branch you made.</li>
-<li><strong>Keep <code>GRANTSTAMP_REGISTRY_KEY</code> somewhere safe</strong> off Render. Without it, receipts and log heads issued so far cannot be verified against a new key.</li>
+<li><strong>Keep <code>GRANTSTAMP_REGISTRY_KEY</code> somewhere safe</strong> off Render. Without it, receipts and log heads issued so far cannot be verified against a new key, and what the registry sealed cannot be opened.</li>
 </ul>
 <h3 id="releasing-a-new-version">Releasing a new version<a class="anchor" href="#releasing-a-new-version" title="Link to this section">#</a></h3>
 <ol>

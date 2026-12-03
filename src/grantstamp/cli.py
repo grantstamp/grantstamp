@@ -407,6 +407,7 @@ def cmd_register(args):
     print(f"fingerprinted {s['files']} files ({human_bytes(s['bytes'])}) in {time.time() - t:.1f}s; "
           f"excluded {b['stats']['excluded']} third-party files; content stays on this machine")
     signed = sorted({e["signed_by"]["publisher"] for e in b["files"] if isinstance(e.get("signed_by"), dict)})
+    paths = [e["path"] for e in b["files"]]   # kept here: a registration sends each file's place, not its path
     if args.dry_run and not (key_path("owner").exists() and load_config().get("owner_id")):
         print(json.dumps(s, indent=2))
         return
@@ -423,7 +424,7 @@ def cmd_register(args):
             if pre.get("outranked"):
                 print("note: these earlier stamps cover files signed by a publisher you have proven to be, and their "
                       "owners have not. They do not block you; agents will follow your stamp, and their owners are told.")
-                _print_owners(pre["outranked"])
+                _print_owners(pre["outranked"], paths)
                 print()
             if pre.get("signed_by_others"):
                 print(f"note: some files are signed by {', '.join(pre['signed_by_others'])}, a publisher you have not "
@@ -432,7 +433,7 @@ def cmd_register(args):
                       "files are someone else's, leave them out with --exclude.\n")
         except RegistryError as exc:
             if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
-                _refused(exc.detail)
+                _refused(exc.detail, paths)
             if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
                 sys.exit(_needs_text(exc.detail))
             raise
@@ -445,7 +446,7 @@ def cmd_register(args):
         return
     if others:
         print("This content is already stamped by other owners, who share it under the same policy:\n")
-        _print_owners(others)
+        _print_owners(others, paths)
         if not args.yes and input("\nRegister as a co-owner? [y/N] ").strip().lower() != "y":
             sys.exit("nothing was registered")
     def keep(sid: str, i: int, upload: dict) -> None:
@@ -460,7 +461,7 @@ def cmd_register(args):
         if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
             sys.exit(_needs_text(exc.detail))
         if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
-            _refused(exc.detail)
+            _refused(exc.detail, paths)
         raise
     stamp = res["stamp"]
     if res.get("receipt"):
@@ -484,9 +485,9 @@ def cmd_register(args):
         _write_manifest(c, stamp["id"], args.title, args.version, Path(args.path))
 
 
-def _refused(detail: dict[str, Any]) -> None:
+def _refused(detail: dict[str, Any], paths: list[str] | None = None) -> None:
     print(f"NOT REGISTERED: {detail.get('error') or 'your claim conflicts with an earlier stamp'}.\n")
-    _print_owners(detail["existing"])
+    _print_owners(detail["existing"], paths)
     if detail.get("refusal"):  # the registry's signed refusal: proof of what was refused, when, and why
         rdir = home_dir() / "refusals"
         rdir.mkdir(parents=True, exist_ok=True)
@@ -500,7 +501,8 @@ def _needs_text(detail: dict[str, Any]) -> str:
     return "NOT REGISTERED: before you can stamp, this owner needs\n  - " + "\n  - ".join(detail["needs"])
 
 
-def _print_owners(items: list[dict[str, Any]]) -> None:
+def _print_owners(items: list[dict[str, Any]], paths: list[str] | None = None) -> None:
+    from .client import local_path
     from .util import iso
 
     for x in items:
@@ -512,7 +514,8 @@ def _print_owners(items: list[dict[str, Any]]) -> None:
             print(f"    owner: {o.get('name')} (name chosen by the account); {label}; "
                   f"contact: {o.get('public_contact') or 'none given'}; {x['page']}")
         if x.get("matched_files"):
-            print(f"    your files that match it: {', '.join(x['matched_files'][:8])}"
+            named = [local_path(str(f), paths) for f in x["matched_files"][:8]]   # the registry knows no paths
+            print(f"    your files that match it: {', '.join(named)}"
                   + (" ..." if len(x["matched_files"]) > 8 else ""))
         for why in x.get("conflict", []):
             print(f"    conflict: {why}")
@@ -1793,6 +1796,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--without-notice", dest="without_notice", action="store_true",
                    help="uphold without an answered or lapsed notice, for example when the owner agrees")
     x.add_argument("--reopen", action="store_true", help="change a case that was already decided")
+    x = asub.add_parser("drop-stored-key", help="delete the copy of the registry key that the database holds, once "
+                                                "GRANTSTAMP_REGISTRY_KEY gives it, so a copy of the database cannot "
+                                                "open what is sealed")
+    x.add_argument("--different", action="store_true",
+                   help="also when the stored key is not the one GRANTSTAMP_REGISTRY_KEY gives. Keep a copy first")
     asub.add_parser("stats")
     ad.set_defaults(func=cmd_admin)
     return p

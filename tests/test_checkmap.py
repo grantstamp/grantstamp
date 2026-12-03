@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from conftest import FakeVerifier, make_client
 from grantstamp import checkmap, mirror, note, tlog
 from grantstamp.crypto import generate_key
-from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
 
 try:
     from grantstamp_server.app import create_app
@@ -383,3 +383,34 @@ def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_kee
         reg["maps"].refresh(force=True)
     kept = sorted(int(p.name) for p in (reg["tmp"] / "maps").iterdir() if p.name.isdigit())
     assert len(kept) == 2 and kept[1] == kept[0] + 1
+
+
+def test_a_check_fetches_a_small_map_whole(reg, builds, monkeypatch):
+    # A host learns nothing from which bundles a check fetches: while the map is small, every check fetches all of
+    # them, in order, whatever it holds.
+    import random
+    register(reg, builds)
+    rnd = random.Random(7)                                                 # enough tokens for a few bundles
+    text = ["\n".join(f"line {rnd.randrange(10**12)} of the notes" for _ in range(300)).encode() for _ in range(4)]
+    reg["owner"]["client"].register({"files": [entry_from_bytes(t, f"notes{i}.txt") for i, t in enumerate(text)]},
+                                    title="Notes", policy=POLICY)
+    notice = reg["maps"].refresh(force=True)
+    bundles = (notice["map"]["size"] + 255) // 256
+    assert 1 < bundles <= checkmap.WHOLE_MAP_BUNDLES
+
+    def fetched(bundle):
+        got, real = [], mirror.Source.get
+
+        def get(self, path, **kw):
+            if "/tile/entries/" in path:
+                got.append(path)
+            return real(self, path, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(mirror.Source, "get", get)
+            via_hosts(reg, bundle, use_last_seen=False)
+        return got
+    near = fetched(fingerprint(builds["release"]))
+    far = fetched({"files": [entry_from_bytes(b"nothing like the game at all, " * 30, "x.txt")]})
+    assert near == far and len(near) == bundles                            # the same parts, for any file
+    monkeypatch.setattr(checkmap, "WHOLE_MAP_BUNDLES", 1)                  # a large map: only what is needed
+    assert len(fetched({"files": [entry_from_bytes(b"nothing like the game at all, " * 30, "x.txt")]})) < bundles

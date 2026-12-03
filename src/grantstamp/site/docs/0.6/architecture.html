@@ -320,7 +320,7 @@
 <li><strong>Answer</strong> with the bands, decisions, guidance text and a receipt signed by the registry.</li>
 </ol>
 <h2 id="a-check-through-a-mirror">A check through a mirror<a class="anchor" href="#a-check-through-a-mirror" title="Link to this section">#</a></h2>
-<p>This path is experimental and off by default. It lets a mirror answer a check without being trusted, and without learning anything about the file.</p>
+<p>This path is experimental and off by default. It lets a mirror answer a check without being trusted, and without learning the file's fingerprints. While a map is small, a check fetches all of it, so the mirror cannot tell which parts the check needed. From a larger map it fetches only those parts, and the mirror sees which.</p>
 <figure class="diagram scroll-x" tabindex="0" role="region" aria-label="A check through a mirror in five steps: get the log checkpoint, get the check map's notice, ask the token service for tokens, get the map pieces, then grade the evidence locally. (scrolls sideways on a small screen)">
 <svg viewBox="0 0 720 418" role="img" aria-label="A check through a mirror, in five steps. One: the agent gets the log checkpoint from the mirror and checks the registry&#x27;s signature and the witnesses&#x27; cosignatures. Two: it gets the check map&#x27;s notice and checks it against the log. Three: it asks the token service for the tokens of its file, which is counted against a rate limit. Four: it gets the parts of the map where those tokens would be, which proves each token present or absent. Five: it grades the evidence and applies the owner&#x27;s policy on its own machine.">
 <rect class="bg" width="720" height="418" rx="10"/>
@@ -401,7 +401,7 @@
 <li><strong>Every stamp carries its owner's claim.</strong> The client signs a claim over the title, version, policy and file hashes. The registry stores and publishes it. So the registry cannot create or change a stamp on its own, and anyone can check that with <code>grantstamp audit</code>.</li>
 <li><strong>Mirrors hold no names, contacts or fingerprints.</strong> They hold the log, the public records of listed stamps, and keyed tokens.</li>
 <li><strong>Outbound requests are SSRF-guarded.</strong> Webhooks, domain checks and agent key directories must be https and resolve to public addresses. Dev mode relaxes this.</li>
-<li><strong>Registry key.</strong> It signs receipts, log heads and webhooks. It is generated on first start and stored in the database, or provided as <code>GRANTSTAMP_REGISTRY_KEY</code> (PEM) so it survives database resets.</li>
+<li><strong>Registry key.</strong> It signs receipts, log heads and webhooks, and from 0.6.7 it seals private data at rest. It is generated on first start and stored in the database, or provided as <code>GRANTSTAMP_REGISTRY_KEY</code> (PEM) so it survives database resets. Only the second keeps it out of the database, so that a copy of the database cannot open what is sealed. A registry that keeps it in the database, or holds a copy of it there, says so in its log at every start. <code>grantstamp admin drop-stored-key</code> removes the copy.</li>
 </ul>
 <h2 id="scaling-path">Scaling path<a class="anchor" href="#scaling-path" title="Link to this section">#</a></h2>
 <table tabindex="0">

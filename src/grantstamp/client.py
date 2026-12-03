@@ -42,6 +42,28 @@ def resting_until(r: httpx.Response) -> int | None:
     return int(until) if isinstance(until, (int, float)) and not isinstance(until, bool) else None
 
 
+def registration_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
+    """What a registration sends: everything but the folder's name and the files' names and paths, which a
+    registry does not need and which are often the most revealing part. Each file is named by its place instead,
+    as "#3", and a file that came out of an archive says so, since a stamp's size counts the archive and not what
+    is in it."""
+    files = []
+    for i, e in enumerate(bundle.get("files", [])):
+        e2 = {k: v for k, v in e.items() if k != "path"}
+        e2["path"] = f"#{i}"
+        if "!/" in str(e.get("path", "")):
+            e2["member"] = True
+        files.append(e2)
+    return {**{k: v for k, v in bundle.items() if k in ("format", "generator", "kind", "recipes")}, "files": files}
+
+
+def local_path(name: str, paths: list[str] | None) -> str:
+    """A file the registry named by its place ("#3"), named again by its path on this machine."""
+    if paths and name.startswith("#") and name[1:].isdigit() and int(name[1:]) < len(paths):
+        return paths[int(name[1:])]
+    return name
+
+
 def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     """What a check sends: hashes, sizes, file types, embedded markers and the publisher named in a verified
     signature. Not the folder's name and not file names or paths, which are often the most revealing part."""
@@ -549,10 +571,12 @@ class Client:
         """Register a stamp. ``exclusive=False`` shares the content with other owners who use the same
         policy. ``dry_run=True`` stores nothing and returns who else already stamps this content; a
         conflicting earlier stamp raises RegistryError 409 either way. ``keep(stamp_id, i, upload)`` is
-        called as each upload is accepted, so an upload that went in is kept even if a later one fails."""
+        called as each upload is accepted, so an upload that went in is kept even if a later one fails.
+        Files go without their names or paths: the registry names a file by its place, as "#3"."""
         if dry_run and not self.supports("dry-run"):
             # an older registry would ignore the flag and register for real
             raise RegistryError(501, "this registry does not support dry runs (it runs an older version)")
+        bundle = registration_bundle(bundle)   # no file names or paths leave this machine
         files = bundle["files"]
         parts: list[list[dict[str, Any]]] = []
         cur: list[dict[str, Any]] = []

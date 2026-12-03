@@ -35,12 +35,14 @@ from grantstamp import bitcoin, claims, commit, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
-from grantstamp.crypto import SignatureError, jwk_to_public_key, jws_decode_unverified, jws_sign, jws_verify, thumbprint
+from grantstamp.crypto import (SignatureError, jwk_to_public_key, jws_decode_unverified, jws_sign, jws_verify,
+                               private_key_from_pem, public_jwk, thumbprint)
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
+from .atrest import SealError
 from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
@@ -154,6 +156,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.domain_min_age = s.domain_min_age_days * 86400
     store.registry_key(s.registry_key_pem)
     store.secret()
+    store.keep_less(compact=True)      # sealed at rest, and no file paths: rows kept before 0.6.7, and since
+    stored = store.meta_get("registry_key_pem")
+    if not s.registry_key_pem and not s.dev:
+        logger.warning("the registry key is kept in the database, so a copy of the database could open what is "
+                       "sealed in it. Give the key as GRANTSTAMP_REGISTRY_KEY instead")
+    elif s.registry_key_pem and stored:
+        same = public_jwk(private_key_from_pem(stored)) == public_jwk(store.registry_key())
+        logger.warning("the database also holds %s, so a copy of the database %s. Remove it with "
+                       "`grantstamp admin drop-stored-key`",
+                       "the registry key" if same else "an older registry key, which the registry no longer uses",
+                       "could open what is sealed in it" if same else "holds a key it does not need")
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
@@ -377,6 +390,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             cached("beacons", 600, lambda: background(beacons.tick, "the beacon"))
         # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
         cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
+        cached("seal", 600, store.keep_less)   # what an older registry wrote during a deploy gets sealed too
         renew_snapshots()
         if store.db.on_use is not None:   # the wake budget's counts survive a restart
             store.meta_set("wake", json.dumps(app.state.wake.state()))
@@ -577,7 +591,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(401, "this endpoint needs a request signed with an owner key")
         if oid is not None and p.pid != oid:
             raise HTTPException(403, "signed by a different owner")
-        o = store.owner(p.pid)
+        o = store.owner_row(p.pid)
         if not o or o["status"] != "active":
             raise HTTPException(403, "owner account is not active")
         return p.pid
@@ -616,7 +630,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         owner's acceptance of the current Terms."""
         if not s.require_identity:
             return
-        o = store.owner(oid) or {}
+        o = store.owner_row(oid) or {}
         needs: list[dict[str, str]] = []
         if not store.identity(oid):
             needs.append({"code": "identity", "text": "an identity on record: run `grantstamp owner sign-in` "
@@ -894,7 +908,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if alerts:
             store.mark_alerts_sent([a["id"] for a in alerts if a.get("id")])
         for a in alerts:
-            o = store.owner(a["owner_id"])
+            try:
+                o = store.owner(a["owner_id"])
+            except SealError:   # a webhook address that does not open: this alert is not sent, and no other waits
+                logger.error("the webhook address of %s does not open", a["owner_id"])
+                continue
             if not o or not o.get("webhook_url"):
                 continue
             fmt = o.get("webhook_format") or "json"
@@ -1151,6 +1169,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         data = parse_json(body)
         jwk = data.get("jwk")
         name = one_line(data.get("name"), "name", 100)
+        if data.get("contact") is not None and not isinstance(data.get("contact"), str):
+            raise HTTPException(400, "contact must be text")
+        contact = one_line(data.get("contact"), "contact", 300, required=False)
         if looks_like_a_check(name or ""):
             raise HTTPException(400, "an owner name cannot claim to be verified or read like the registry's own "
                                      "labels; the registry says what it checked")
@@ -1166,7 +1187,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         _verify(request, body, lambda k: pub if k == kid else None)
         p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
         ratelimit(request, p, cost=5)
-        owner = store.create_owner(name, data.get("contact"), data.get("url"), jwk)
+        owner = store.create_owner(name, contact, data.get("url"), jwk)
         if isinstance(data.get("public_contact"), str) and data["public_contact"].strip():
             store.set_public_contact(owner["id"], valid_contact(data["public_contact"]))
         if data.get("accept_terms") == s.terms_version:
@@ -1230,8 +1251,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             who = li.fetch(code, _redirect_uri())
         except Exception:  # noqa: BLE001
             return page("LinkedIn did not answer", "Nothing was changed. Please try again in a few minutes.", 502)
-        on_record = {r["subject"] for r in store.identities(rec["owner_id"]) if r["provider"] == "linkedin"}
-        if who.get("subject") not in on_record:
+        if not store.has_identity(rec["owner_id"], "linkedin", who.get("subject")):
             return page("This is not the LinkedIn account on record",
                         "Nothing was changed. Sign in with the LinkedIn account that stands behind this owner "
                         "account, or write to the registry operator.", 403)
@@ -1266,7 +1286,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         _verify(request, body, lambda k: pub if k == kid else None)
         p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
         ratelimit(request, p, cost=10)
-        if not store.owner(oid):
+        if not store.owner_row(oid):
             raise HTTPException(404, "no such owner")
         if store.key_info(kid):
             raise HTTPException(409, "this key is already registered")
@@ -1348,7 +1368,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return recovery_callback(state, code, error, page)
         try:
             oid, exp, _sig = state.split(".")
-            good = hmac.compare_digest(state, _state(oid, int(exp))) and int(exp) >= now() and store.owner(oid)
+            good = hmac.compare_digest(state, _state(oid, int(exp))) and int(exp) >= now() and store.owner_row(oid)
         except ValueError:
             good = False
         if not good:
@@ -1387,7 +1407,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             who = json.loads(pending) if good else {}
         except ValueError:
             who = {}
-        if not who or who["e"] < now() or not store.owner(who["o"]):
+        if not who or who["e"] < now() or not store.owner_row(who["o"]):
             return HTMLResponse(notice_page("This link has expired", "Start again with: grantstamp owner sign-in"),
                                 status_code=400)
         if form.get("accept", [""])[0] != "yes":
@@ -1863,7 +1883,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         _verify(request, body, lambda k: pub if k == kid else None)
         p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
         ratelimit(request, p, cost=5)
-        agent = store.create_agent(name, data.get("url"), data.get("contact"), jwk)
+        if data.get("contact") is not None and not isinstance(data.get("contact"), str):
+            raise HTTPException(400, "contact must be text")
+        agent = store.create_agent(name, data.get("url"), one_line(data.get("contact"), "contact", 300, required=False),
+                                   jwk)
         return {"agent": {k: agent[k] for k in ("id", "name", "url", "trust", "created")}, "kid": kid}
 
     @app.get("/v1/agents/{aid}")
@@ -1948,7 +1971,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], "co_owners": co_owners,
             "outranked": outranked,
-            "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner(oid)["name"]),  # type: ignore[index]
+            "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner_row(oid)["name"]),  # type: ignore[index]
             "page": f"{s.public_url}/s/{sid}",
             "receipt": registration_receipt(sid, oid, claim, entry),
         }

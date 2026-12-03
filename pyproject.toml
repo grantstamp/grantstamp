@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grantstamp"
-version = "0.6.6"
+version = "0.6.7"
 description = "Open ownership registry and check protocol for AI agents: owners publish fingerprints and policies, agents check before they touch a file."
 readme = "README.md"
 license = "Apache-2.0"

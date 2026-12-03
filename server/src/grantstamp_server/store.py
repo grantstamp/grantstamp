@@ -20,6 +20,7 @@ from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
 from grantstamp.fingerprint.background import is_background
+from .atrest import INDEXED, SEALED, AtRest, SealError
 from .db import Database
 
 # What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
@@ -117,10 +118,20 @@ LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
 
 
+class NoRegistryKey(RuntimeError):
+    """The database holds no registry key, and none was given."""
+
+
 class Store:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, registry_key_pem: str | None = None, *, make_key: bool = True):
+        """make_key: whether a database with no registry key gets one, as on a registry's first start. Operator
+        commands pass False. They never make a key, since a key made there would seal what the registry cannot
+        open, and they never seal anything before the registry itself has, with the key it checked."""
         self.db = db
+        self._registry_key_pem = registry_key_pem
+        self._make_key = make_key
         self._registry_key: Ed25519PrivateKey | None = None
+        self._at_rest: AtRest | None = None
         self._secret: bytes | None = None
         self._daily: tuple[str, bytes] | None = None
         self.domain_min_age = 90 * 86400  # seconds; set from Settings.domain_min_age_days
@@ -136,17 +147,121 @@ class Store:
 
     def registry_key(self, pem_override: str | None = None) -> Ed25519PrivateKey:
         if self._registry_key is None:
+            pem_override = pem_override or self._registry_key_pem
             if pem_override:
                 self._registry_key = private_key_from_pem(pem_override)
             else:
                 pem = self.meta_get("registry_key_pem")
                 if pem is None:
+                    if not self._make_key or self.meta_get("at_rest_check") is not None:   # a key sealed it before
+                        raise NoRegistryKey("this database holds no registry key. Set GRANTSTAMP_REGISTRY_KEY to the "
+                                            "key the registry runs with")
                     key = generate_key()
                     self.db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING",
                                     ("registry_key_pem", private_key_to_pem(key).decode()))
                     pem = self.meta_get("registry_key_pem")
                 self._registry_key = private_key_from_pem(pem)  # type: ignore[arg-type]
         return self._registry_key
+
+    def at_rest(self) -> AtRest:
+        """What seals private data in this database, with a key from the registry key. It first opens the value
+        that the registry sealed at its first start with sealing, so that another registry key stops here, before
+        it seals anything the registry could not open, or fails to open what the registry sealed."""
+        if self._at_rest is None:
+            seal = AtRest(self.registry_key())
+            check = self.meta_get("at_rest_check")
+            if check is None and not self._make_key:
+                raise SealError("the registry has not sealed this database yet. Start it once with this version "
+                                "first: operator commands then follow the key it was started with")
+            if check is not None:
+                try:
+                    seal.open(check, field="check", row="registry")
+                except SealError as exc:
+                    raise SealError("this database was sealed with another registry key. Run the registry, and "
+                                    "its operator commands, with the key it was started with "
+                                    "(GRANTSTAMP_REGISTRY_KEY)") from exc
+            self._at_rest = seal
+        return self._at_rest
+
+    def _kept_sealed(self, value: str | None, field: str, row: str, *, check: bool) -> str | None:
+        """A value as it should be kept: sealed. With check, a value that only looks sealed, but does not open with
+        the key that the check value proved right, is plain text from before sealing, and is sealed too."""
+        seal = self.at_rest()
+        if not value or not isinstance(value, str):
+            return value
+        if seal.is_sealed(value):
+            if not check:
+                return value
+            try:
+                seal.open(value, field=field, row=row)
+                return value
+            except SealError:
+                pass
+        return seal.seal(value, field=field, row=row)
+
+    def keep_less(self, *, compact: bool = False) -> dict[str, int]:
+        """Seal what is kept at rest and drop file paths. Runs at every start, and in the sweep, so it also catches
+        rows that a registry before 0.6.7 wrote while a deploy ran both. It first checks that the registry key opens
+        what an earlier start sealed, so a registry started with another key stops here, before it could seal
+        anything twice or send alerts it cannot read.
+
+        The first run looks at every row. Later runs look only at rows not yet sealed. compact: after the first
+        run changed anything, rewrite the tables, so that the plain values it replaced leave no copy in the
+        database's free space."""
+        seal = self.at_rest()                     # another registry key stops here
+        if self.meta_get("at_rest_check") is None:
+            self.meta_set("at_rest_check", seal.seal("grantstamp", field="check", row="registry") or "")
+        done = {"paths": 0, "owners": 0, "identities": 0, "cases": 0, "agents": 0}
+        first = self.meta_get("at_rest") != "v1"
+        mark = f"{SEALED}%"
+        with self.db.transaction():
+            done["paths"] = int((self.db.one("SELECT COUNT(*) AS n FROM files WHERE path <> ''") or {}).get("n") or 0)
+            if done["paths"]:
+                self.db.execute("UPDATE files SET path = '' WHERE path <> ''")
+            owners = self.db.query("SELECT id, contact, webhook_url FROM owners" + (
+                "" if first else " WHERE (contact <> '' AND contact NOT LIKE ?) OR (webhook_url <> '' AND "
+                                 "webhook_url NOT LIKE ?)"), () if first else (mark, mark))
+            for o in owners:
+                new = {f: self._kept_sealed(o[f], f, o["id"], check=first) for f in ("contact", "webhook_url")}
+                if new != {f: o[f] for f in new}:
+                    self.db.execute("UPDATE owners SET contact = ?, webhook_url = ? WHERE id = ?",
+                                    (new["contact"], new["webhook_url"], o["id"]))
+                    done["owners"] += 1
+            ids = self.db.query("SELECT owner_id, provider, subject, name, profile_url, note FROM identities" + (
+                "" if first else " WHERE subject NOT LIKE ? OR (name <> '' AND name NOT LIKE ?) OR (profile_url <> '' "
+                                 "AND profile_url NOT LIKE ?) OR (note <> '' AND note NOT LIKE ?)"),
+                () if first else (f"{INDEXED}%", mark, mark, mark))
+            for r in ids:
+                row = f"{r['owner_id']}:{r['provider']}"
+                new = {f: self._kept_sealed(r[f], f, row, check=first) for f in ("name", "profile_url", "note")}
+                new["subject"] = r["subject"] if r["subject"].startswith(INDEXED) else \
+                    seal.index(r["subject"], field=r["provider"])
+                if new != {f: r[f] for f in new}:
+                    self.db.execute("UPDATE identities SET subject = ?, name = ?, profile_url = ?, note = ? "
+                                    "WHERE owner_id = ? AND provider = ?",
+                                    (new["subject"], new["name"], new["profile_url"], new["note"], r["owner_id"],
+                                     r["provider"]))
+                    done["identities"] += 1
+            cases = self.db.query("SELECT id, claimant, contact FROM disputes" + (
+                "" if first else " WHERE (claimant <> '' AND claimant NOT LIKE ?) OR (contact <> '' AND "
+                                 "contact NOT LIKE ?)"), () if first else (mark, mark))
+            for c in cases:
+                new = {f: self._kept_sealed(c[f], f, c["id"], check=first) for f in ("claimant", "contact")}
+                if new != {f: c[f] for f in new}:
+                    self.db.execute("UPDATE disputes SET claimant = ?, contact = ? WHERE id = ?",
+                                    (new["claimant"], new["contact"], c["id"]))
+                    done["cases"] += 1
+            agents = self.db.query("SELECT id, contact FROM agents" + (
+                "" if first else " WHERE contact <> '' AND contact NOT LIKE ?"), () if first else (mark,))
+            for a in agents:
+                new_contact = self._kept_sealed(a["contact"], "contact", a["id"], check=first)
+                if new_contact != a["contact"]:
+                    self.db.execute("UPDATE agents SET contact = ? WHERE id = ?", (new_contact, a["id"]))
+                    done["agents"] += 1
+            self.meta_set("at_rest", "v1")
+        if first and compact and any(done.values()):
+            self.db.compact(("files", "owners", "identities", "disputes", "agents"))
+        return done
 
     def secret(self) -> bytes:
         if self._secret is None:
@@ -275,16 +390,34 @@ class Store:
         oid = new_id(brand.ID_OWNER)
         with self.db.transaction():
             self.db.execute("INSERT INTO owners (id, name, contact, url, created) VALUES (?, ?, ?, ?, ?)",
-                            (oid, name, contact, url, now()))
+                            (oid, name, self.at_rest().seal(contact, field="contact", row=oid), url, now()))
             self.add_key(thumbprint(jwk), "owner", oid, jwk)
         self.log_append("owner.created", oid, {"name": name, "jwk": jwk})
         return self.owner(oid)  # type: ignore[return-value]
 
+    def owner_row(self, oid: str) -> dict[str, Any] | None:
+        """An owner account as kept, without its private contact and webhook address, which stay sealed. For
+        everything that does not need them, so that a value that does not open never stops anything else."""
+        row = self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
+        if row:
+            row.pop("contact", None)
+            row.pop("webhook_url", None)
+        return row
+
     def owner(self, oid: str) -> dict[str, Any] | None:
-        return self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
+        """An owner account as kept, with its private contact and webhook address opened. Operator use only."""
+        row = self.db.one("SELECT * FROM owners WHERE id = ?", (oid,))
+        if row:
+            for f in ("contact", "webhook_url"):
+                row[f] = self.at_rest().open(row.get(f), field=f, row=oid)
+        return row
+
+    def set_private_contact(self, oid: str, contact: str) -> None:
+        self.db.execute("UPDATE owners SET contact = ? WHERE id = ?",
+                        (self.at_rest().seal(contact, field="contact", row=oid), oid))
 
     def owner_public(self, oid: str) -> dict[str, Any] | None:
-        o = self.owner(oid)
+        o = self.owner_row(oid)
         if not o:
             return None
         domains = self.db.query(
@@ -313,6 +446,8 @@ class Store:
                              "FROM identities WHERE owner_id = ? AND (expires IS NULL OR expires > ? OR ?) "
                              "ORDER BY verified_at", (oid, now(), include_expired))
         for row in rows:
+            for f in ("name", "profile_url", "note"):
+                row[f] = self.at_rest().open(row[f], field=f, row=f"{oid}:{row['provider']}")
             row["categories"] = json.loads(row["categories"])
             row["level"] = identity_level(row["provider"], row["categories"])
         rows.sort(key=lambda r: LEVELS.index(r["level"]))
@@ -365,17 +500,27 @@ class Store:
 
     def identity_holder(self, provider: str, subject: str) -> str | None:
         """The owner account a verified person already stands behind, if any."""
-        row = self.db.one("SELECT owner_id FROM identities WHERE provider = ? AND subject = ?", (provider, subject))
+        row = self.db.one("SELECT owner_id FROM identities WHERE provider = ? AND subject = ?",
+                          (provider, self.at_rest().index(subject, field=provider)))
         return row["owner_id"] if row else None
+
+    def has_identity(self, oid: str, provider: str, subject: str | None) -> bool:
+        """Whether this person, by the subject the provider gave, stands behind this owner account."""
+        return bool(subject) and self.db.one(
+            "SELECT 1 AS x FROM identities WHERE owner_id = ? AND provider = ? AND subject = ?",
+            (oid, provider, self.at_rest().index(subject, field=provider))) is not None   # type: ignore[arg-type]
 
     def set_identity(self, oid: str, provider: str, subject: str, name: str, profile_url: str | None,
                      categories: list[str], note: str | None = None, expires: int | None = None) -> None:
         with self.db.transaction():
             self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, provider))
+            seal, row = self.at_rest(), f"{oid}:{provider}"
             self.db.execute(
                 "INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, verified_at, "
                 "expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (oid, provider, subject, name, profile_url, json.dumps(sorted(categories)), note, now(), expires))
+                (oid, provider, seal.index(subject, field=provider), seal.seal(name, field="name", row=row) or "",
+                 seal.seal(profile_url, field="profile_url", row=row), json.dumps(sorted(categories)),
+                 seal.seal(note, field="note", row=row), now(), expires))
             level = identity_level(provider, categories)
             logged: dict[str, Any] = {"provider": provider, "level": level}
             if level in PUBLIC_NAME_LEVELS:  # names from LinkedIn are not written to the public log, even hashed
@@ -387,7 +532,8 @@ class Store:
         self.log_append("owner.contact", oid, {"public_contact": contact})
 
     def set_webhook(self, oid: str, url: str | None, fmt: str) -> None:
-        self.db.execute("UPDATE owners SET webhook_url = ?, webhook_format = ? WHERE id = ?", (url, fmt, oid))
+        self.db.execute("UPDATE owners SET webhook_url = ?, webhook_format = ? WHERE id = ?",
+                        (self.at_rest().seal(url, field="webhook_url", row=oid), fmt, oid))
 
     def domain_challenge(self, oid: str, domain: str, kid: str) -> dict[str, Any]:
         row = self.db.one("SELECT * FROM domains WHERE owner_id = ? AND domain = ?", (oid, domain))
@@ -416,15 +562,24 @@ class Store:
         aid = new_id(brand.ID_AGENT)
         with self.db.transaction():
             self.db.execute("INSERT INTO agents (id, name, url, contact, trust, created) VALUES (?, ?, ?, ?, ?, ?)",
-                            (aid, name, url, contact, trust, now()))
+                            (aid, name, url, self.at_rest().seal(contact, field="contact", row=aid), trust, now()))
             self.add_key(thumbprint(jwk), "agent", aid, jwk)
         return self.agent(aid)  # type: ignore[return-value]
 
-    def agent(self, aid: str) -> dict[str, Any] | None:
-        return self.db.one("SELECT * FROM agents WHERE id = ?", (aid,))
+    def agent(self, aid: str, *, private: bool = False) -> dict[str, Any] | None:
+        """An agent as kept. Its contact, which stays sealed, comes opened only when asked for (operator use)."""
+        return self._agent(self.db.one("SELECT * FROM agents WHERE id = ?", (aid,)), private)
 
     def agent_by_url(self, url: str) -> dict[str, Any] | None:
-        return self.db.one("SELECT * FROM agents WHERE url = ?", (url,))
+        return self._agent(self.db.one("SELECT * FROM agents WHERE url = ?", (url,)), False)
+
+    def _agent(self, row: dict[str, Any] | None, private: bool) -> dict[str, Any] | None:
+        if row:
+            if private:
+                row["contact"] = self.at_rest().open(row.get("contact"), field="contact", row=row["id"])
+            else:
+                row.pop("contact", None)
+        return row
 
     # ------------------------------------------------------------ lost-key recovery
     def create_recovery(self, oid: str, kid: str, jwk: dict[str, Any]) -> dict[str, Any]:
@@ -553,8 +708,8 @@ class Store:
     def cases_under_way(self, sid: str) -> list[dict[str, Any]]:
         """Cases about this stamp that an arbiter is acting on: noticed, answered, or under appeal. A case
         nobody has reviewed yet is not counted, since anyone can open one."""
-        return self.db.query("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('noticed', 'answered', "
-                             "'appealed')", (sid,))
+        return self._without_claimant(self.db.query(
+            "SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('noticed', 'answered', 'appealed')", (sid,)))
 
     def moved_here(self, log: str, origin_stamp: str) -> str | None:
         row = self.db.one("SELECT stamp_id FROM moves WHERE origin_registry = ? AND origin_stamp = ?",
@@ -828,8 +983,9 @@ class Store:
     def holding_case(self, sid: str, appeal_days: int) -> dict[str, Any] | None:
         """A case that suspended this stamp and is not final yet: under appeal, or decided within the time to
         appeal. While any one holds, the suspended stamp still blocks conflicting registrations."""
-        for row in self.db.query("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
-                                 "ORDER BY resolved DESC", (sid,)):
+        for row in self._without_claimant(self.db.query(
+                "SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
+                "ORDER BY resolved DESC", (sid,))):
             if row.get("appeal_decided"):
                 continue
             if row["status"] == "appealed" and json.loads(row["appeal"] or "{}").get("from") == "rejected":
@@ -860,7 +1016,7 @@ class Store:
                     "INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, chunks_s, chunks_k, "
                     "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash, recipes, publisher) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (sid, owner_id, str(e.get("path", ""))[:1024], int(e.get("size", 0)), e.get("kind"),
+                    (sid, owner_id, "", int(e.get("size", 0)), e.get("kind"),   # no path: a registry needs none
                      str(e["sha256"]).lower(),
                      *(x for k in SIM_LAYER_NAMES
                        for x in ((lay[k]["s"], len(lay[k]["h"])) if lay[k] else (None, None))),
@@ -880,8 +1036,8 @@ class Store:
                 for m in e.get("markers", []) or []:
                     if m == sid:
                         self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
-                if "!/" not in str(e.get("path", "")):
-                    added_bytes += int(e.get("size", 0))
+                if not e.get("member") and "!/" not in str(e.get("path", "")):   # a file inside an archive
+                    added_bytes += int(e.get("size", 0))                         # is counted in the archive
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
         return {"files": len(files), "features": n_feats}
@@ -1027,15 +1183,31 @@ class Store:
         self.db.execute(
             "INSERT INTO disputes (id, stamp_id, claimant, contact, reason, evidence, status, created) "
             "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
-            (did, stamp_id, claimant, contact, reason, json.dumps(evidence), now()))
+            (did, stamp_id, self.at_rest().seal(claimant, field="claimant", row=did),
+             self.at_rest().seal(contact, field="contact", row=did), reason, json.dumps(evidence), now()))
         self.log_append("dispute.opened", did, {"stamp": stamp_id})  # the claimant is not in the public log
         return self.dispute(did)  # type: ignore[return-value]
 
     def dispute(self, did: str) -> dict[str, Any] | None:
+        """A case, with the claimant's name and contact opened: for the operator, and for the stamp's owner once
+        a notice was issued."""
         row = self.db.one("SELECT * FROM disputes WHERE id = ?", (did,))
         if row:
             row["evidence"] = json.loads(row["evidence"] or "[]")
+            for f in ("claimant", "contact"):
+                row[f] = self.at_rest().open(row.get(f), field=f, row=did)
         return row
+
+    def open_case(self, row: dict[str, Any]) -> dict[str, Any]:
+        """A case row with the claimant's name and contact opened, for the operator."""
+        return {**row, **{f: self.at_rest().open(row.get(f), field=f, row=row["id"]) for f in ("claimant", "contact")}}
+
+    @staticmethod
+    def _without_claimant(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for r in rows:
+            r.pop("claimant", None)
+            r.pop("contact", None)
+        return rows
 
     @staticmethod
     def _signed(signed: tuple[str, str] | None) -> dict[str, str]:
@@ -1060,8 +1232,8 @@ class Store:
 
     def lapse_overdue_notices(self) -> list[dict[str, Any]]:
         """Suspend stamps whose owners let an operator notice pass unanswered. Returns the lapsed cases."""
-        rows = self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
-                             "AND notice_sent_to IS NOT NULL", (now(),))
+        rows = self._without_claimant(self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
+                                                    "AND notice_sent_to IS NOT NULL", (now(),)))
         for d in rows:
             with self.db.transaction():
                 self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",

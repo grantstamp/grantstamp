@@ -15,8 +15,10 @@ from .db import Database
 from .store import Store
 
 
-def open_store(db_url: str) -> Store:
-    return Store(Database(db_url))
+def open_store(db_url: str, registry_key_pem: str | None = None) -> Store:
+    """The registry's database, with the registry key the registry runs with, so that what the registry sealed
+    opens here too. It never makes a key of its own."""
+    return Store(Database(db_url), registry_key_pem, make_key=False)
 
 
 def verify_domain(store: Store, owner_id: str, domain: str, note: str = "manual") -> dict[str, Any]:
@@ -35,7 +37,7 @@ def trust_agent(store: Store, agent_id: str, trust: str = "trusted") -> dict[str
     if not store.agent(agent_id):
         raise SystemExit(f"no such agent {agent_id}")
     store.set_agent_trust(agent_id, trust)
-    return store.agent(agent_id) or {}
+    return store.agent(agent_id, private=True) or {}
 
 
 def approve_recovery(store: Store, recovery_id: str, note: str, *, days: int | None = None) -> dict[str, Any]:
@@ -63,7 +65,7 @@ def set_agent_limit(store: Store, agent_id: str, per_minute: int) -> dict[str, A
     if per_minute < 0 or per_minute > 1_000_000:
         raise SystemExit("the limit must be between 0 and 1,000,000 requests a minute")
     store.set_agent_limit(agent_id, per_minute)
-    return store.agent(agent_id) or {}
+    return store.agent(agent_id, private=True) or {}
 
 
 def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]:
@@ -295,7 +297,8 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
 
 
 def list_disputes(store: Store, status: str = "open") -> list[dict[str, Any]]:
-    return store.db.query("SELECT * FROM disputes WHERE status = ? ORDER BY created", (status,))
+    return [store.open_case(r) for r in store.db.query("SELECT * FROM disputes WHERE status = ? ORDER BY created",
+                                                       (status,))]
 
 
 def queue(store: Store) -> dict[str, Any]:
@@ -348,6 +351,27 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
         store.log_append("map.key_rotated", "map", {"at": int(time.time())})
     notice = maps.refresh(force=True)
     return {"generation": notice["generation"] if notice else None, "dir": str(maps.out_dir), "notice": notice}
+
+
+def drop_stored_key(store: Store, settings: Any, *, different: bool = False) -> dict[str, Any]:
+    """Delete the copy of the registry key that the database holds, once the settings give the key. A registry
+    keeps one when it first started without GRANTSTAMP_REGISTRY_KEY. While it does, a copy of the database could
+    open what the registry seals in it."""
+    from grantstamp.crypto import private_key_from_pem, public_jwk
+
+    if not getattr(settings, "registry_key_pem", None):
+        raise SystemExit("set GRANTSTAMP_REGISTRY_KEY to the registry's key first. Without it, the registry would "
+                         "make a new key at its next start, and stop, since that key opens nothing it sealed")
+    stored = store.meta_get("registry_key_pem")
+    if stored is None:
+        return {"dropped": False, "note": "the database holds no registry key"}
+    same = public_jwk(private_key_from_pem(stored)) == public_jwk(store.registry_key())
+    if not same and not different:
+        raise SystemExit("the database holds another registry key than GRANTSTAMP_REGISTRY_KEY gives. Receipts it "
+                         "signed check against its public key, without it. Keep a copy of it if you want one, then "
+                         "run this again with --different")
+    store.db.execute("DELETE FROM meta WHERE k = 'registry_key_pem'")
+    return {"dropped": True, "same_as_settings": same}
 
 
 def log_key(store: Store, settings: Any) -> dict[str, Any]:
@@ -405,9 +429,11 @@ def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str
     if not changes:
         raise SystemExit("nothing to change: give --name, --url or --contact")
     for field, v in changes.items():
+        if field == "contact":   # kept sealed, and never logged
+            store.set_private_contact(owner_id, v)
+            continue
         store.db.execute(f"UPDATE owners SET {field} = ? WHERE id = ?", (v, owner_id))
-        if field != "contact":   # one entry per field, so each can be checked against the owner's current record
-            store.log_append("owner.updated", owner_id, {field: v})
+        store.log_append("owner.updated", owner_id, {field: v})   # one entry per field, checked one by one
     return store.owner_public(owner_id) or {}
 
 

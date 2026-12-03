@@ -900,10 +900,10 @@ options:
 </code></pre>
 <h3 id="grantstamp-admin"><code>grantstamp admin</code><a class="anchor" href="#grantstamp-admin" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp admin [-h] [--db DB]
-                        {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats} ...
+                        {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats} ...
 
 positional arguments:
-  {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,stats}
+  {verify-domain,log-key,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats}
     log-key             print the log's verifier key from the stored registry key (compare
                         before pinning)
     build-map           write and log a new generation of the check map now
@@ -918,6 +918,9 @@ positional arguments:
     approve-recovery    after checking who asks: let a new key take over an owner account
     agent-limit         give one agent its own rate limit (requests a minute; 0 = its class's)
     owner-edit          correct an owner's chosen name, website or private contact
+    drop-stored-key     delete the copy of the registry key that the database holds, once
+                        GRANTSTAMP_REGISTRY_KEY gives it, so a copy of the database cannot
+                        open what is sealed
 
 options:
   -h, --help            show this help message and exit
@@ -1098,6 +1101,14 @@ options:
   --without-notice      uphold without an answered or lapsed notice, for example when the
                         owner agrees
   --reopen              change a case that was already decided
+</code></pre>
+<h4 id="grantstamp-admin-drop-stored-key"><code>grantstamp admin drop-stored-key</code><a class="anchor" href="#grantstamp-admin-drop-stored-key" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin drop-stored-key [-h] [--different]
+
+options:
+  -h, --help   show this help message and exit
+  --different  also when the stored key is not the one GRANTSTAMP_REGISTRY_KEY gives. Keep a
+               copy first
 </code></pre>
 <h4 id="grantstamp-admin-stats"><code>grantstamp admin stats</code><a class="anchor" href="#grantstamp-admin-stats" title="Link to this section">#</a></h4>
 <pre><code class="language-text">usage: grantstamp admin stats [-h]

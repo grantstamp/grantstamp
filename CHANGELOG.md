@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.7 (2026-12-03)
+
+The registry keeps less. At its first start it seals what it kept before and clears file paths, and a version before it cannot read what is sealed. So make a branch of the database before you upgrade.
+
+- **The registry keeps less.** A registration no longer sends the folder's name or the files' names and paths: each file is named by its place, as checks already did, and a file from an archive says so. The registry keeps no paths at all, and clears those it kept before, including any that older clients still send. A conflict still names your own files by their paths, on your machine.
+- **Private data sealed at rest.** Owners' private contacts and webhook URLs, the names, links and notes from identity checks, agents' contacts, and the names and contacts of people who open cases are encrypted in the database with AES-256-GCM, under a key derived from the registry key. When `GRANTSTAMP_REGISTRY_KEY` gives that key and the database keeps no copy of it, a copy of the database alone does not hold them. A registry says at every start when its database holds the key, and `grantstamp admin drop-stored-key` removes a copy that an earlier start kept. Each sealed value names its field and row. The identifier each identity check gives is kept only as a keyed hash. Rows kept before are sealed at the next start, and the tables are then rewritten, so the plain values leave no copy behind. The sweep seals anything an older registry writes while a deploy runs both. A registry started with a different registry key, or without its key, stops at once, before it seals anything.
+- **Operator commands use the registry's own key.** `grantstamp admin` takes `GRANTSTAMP_REGISTRY_KEY` from the same settings as the registry, never makes a key, and stops when the key is missing or wrong, or when the registry has not yet started with this version.
+- **Small maps are fetched whole.** A check through hosts fetches every bundle of a map of up to 64 bundles, in order, whatever it looks up. So a host cannot tell which parts a check needed.
+
 ## 0.6.6 (2026-12-03)
 
 - **Fixed: a feature listed many times counted many times.** An upload could list one feature twenty times, and matching counted twenty hits. So a file could grade high on a single string, and a late claim on one chunk of someone else's file, listed four times, passed the conflict check and then graded high on their content. Now an upload keeps each feature once, and matching counts each feature once for each file, also for features kept before.

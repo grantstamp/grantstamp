@@ -503,6 +503,30 @@ class Database:
         with self.transaction():
             self._raw_execute(sql, params)
 
+    def compact(self, tables: Sequence[str]) -> None:
+        """Rewrite these tables, so that values replaced in them leave no copy in the database's free space. SQLite
+        rewrites the whole file. Postgres rewrites each table (VACUUM FULL), which locks it while it runs. A hosted
+        Postgres may still keep older pages in its own history, for its restore window."""
+        with self.lock:
+            if self._in_tx:
+                raise RuntimeError("compact runs outside a transaction")
+            self._ensure_connection()
+            try:
+                if self.dialect == "sqlite":
+                    self.conn.execute("VACUUM")
+                    self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                else:
+                    self.conn.autocommit = True
+                    try:
+                        for t in tables:
+                            if not t.isidentifier():
+                                raise ValueError("a table name")
+                            self.conn.execute(f"VACUUM FULL {t}")
+                    finally:
+                        self.conn.autocommit = False
+            finally:
+                self._ended()
+
     def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> None:
         rows = [tuple(r) for r in rows]
         if not rows:
