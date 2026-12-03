@@ -356,7 +356,10 @@ class Database:
         import psycopg  # type: ignore
         from psycopg.rows import dict_row  # type: ignore
 
-        self.conn = psycopg.connect(self.url, autocommit=False, row_factory=dict_row, connect_timeout=20,
+        # Autocommit: a read or a single write outside a transaction is one round trip, not three (BEGIN, the
+        # statement, COMMIT). A hosted database is far away, about 57 ms each way from the first registry's host.
+        # A transaction says BEGIN itself (0.7).
+        self.conn = psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=20,
                                     keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
 
     def _reconnect(self) -> None:
@@ -450,6 +453,8 @@ class Database:
                 self._ensure_connection()
             if outer and self.dialect == "sqlite":
                 self.conn.execute("BEGIN IMMEDIATE")
+            elif outer:
+                self.conn.execute("BEGIN")   # the connection autocommits, so a transaction begins itself
             self._in_tx += 1
             try:
                 yield
@@ -500,6 +505,18 @@ class Database:
             self.on_use(True)
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
+        if self.dialect == "postgres":
+            with self.lock:
+                if not self._in_tx:   # one statement, committed as it runs: one round trip
+                    self._ensure_connection()
+                    try:
+                        self._raw_execute(sql, params)
+                    except BaseException:
+                        self._recover()
+                        raise
+                    finally:
+                        self._ended()
+                    return
         with self.transaction():
             self._raw_execute(sql, params)
 
@@ -515,15 +532,11 @@ class Database:
                 if self.dialect == "sqlite":
                     self.conn.execute("VACUUM")
                     self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                else:
-                    self.conn.autocommit = True
-                    try:
-                        for t in tables:
-                            if not t.isidentifier():
-                                raise ValueError("a table name")
-                            self.conn.execute(f"VACUUM FULL {t}")
-                    finally:
-                        self.conn.autocommit = False
+                else:   # outside any transaction, as VACUUM must be: the connection autocommits
+                    for t in tables:
+                        if not t.isidentifier():
+                            raise ValueError("a table name")
+                        self.conn.execute(f"VACUUM FULL {t}")
             finally:
                 self._ended()
 
@@ -543,9 +556,7 @@ class Database:
             try:
                 for attempt in (1, 2):
                     try:
-                        rows = self._raw_execute(sql, params).fetchall()
-                        if self.dialect == "postgres":
-                            self.conn.commit()  # end the implicit read transaction
+                        rows = self._raw_execute(sql, params).fetchall()   # on Postgres, autocommitted
                         return [dict(r) for r in rows]
                     except Exception as exc:  # noqa: BLE001
                         self._recover()

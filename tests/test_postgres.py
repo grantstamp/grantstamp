@@ -296,3 +296,46 @@ def test_postgres_seals_rows_kept_before_and_rewrites_the_tables():
     finally:
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_a_read_or_a_single_write_is_one_statement_and_a_transaction_begins_itself(tmp_path):
+    """On a hosted database far away, each statement is a round trip. Before 0.7 every read was three: BEGIN, the
+    statement and COMMIT. The connection now autocommits, and only a transaction sends BEGIN and COMMIT."""
+    import psycopg
+
+    from grantstamp_server.db import Database
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    db = None
+    try:
+        db = Database(PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}")
+        idle = psycopg.pq.TransactionStatus.IDLE
+        trace = tmp_path / "trace"
+        with open(trace, "w") as fh:
+            db.conn.pgconn.trace(fh.fileno())
+            db.query("SELECT COUNT(*) AS n FROM log")
+            assert db.conn.info.transaction_status == idle            # nothing left open by a read
+            db.execute("INSERT INTO meta (k, v) VALUES ('probe', '1') ON CONFLICT (k) DO UPDATE SET v = excluded.v")
+            assert db.conn.info.transaction_status == idle            # nor by a single write
+            with db.transaction():
+                db.execute("UPDATE meta SET v = '2' WHERE k = 'probe'")
+                assert db.one("SELECT v FROM meta WHERE k = 'probe'")["v"] == "2"
+            db.conn.pgconn.untrace()
+        sent = [line.split("\t")[-1].strip().strip('"').split()[0] for line in trace.read_text().splitlines()
+                if "\tF\t" in line and ("\tQuery\t" in line or "\tParse\t" in line)]
+        assert sent == ["SELECT", "INSERT", "BEGIN", "UPDATE", "SELECT", "COMMIT"], sent
+        with pytest.raises(psycopg.Error):
+            db.query("SELECT * FROM no_such_table")
+        assert db.one("SELECT v FROM meta WHERE k = 'probe'")["v"] == "2"   # a failed read leaves it usable
+        with pytest.raises(RuntimeError):
+            with db.transaction():
+                db.execute("UPDATE meta SET v = '3' WHERE k = 'probe'")
+                raise RuntimeError("undo")
+        assert db.one("SELECT v FROM meta WHERE k = 'probe'")["v"] == "2"   # a failed transaction is rolled back
+    finally:
+        if db is not None:
+            db.close()   # so nothing it holds keeps the schema from being dropped
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")
