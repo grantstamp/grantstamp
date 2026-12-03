@@ -42,6 +42,7 @@ from typing import Any
 from grantstamp import tlog
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
+from .beacons import KIND as BEACON
 from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
 
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -275,8 +276,10 @@ class MapService:
             return True
         if latest["notice"].get("key_id") != self.key.key_id():   # made before key ids, or under a rotated key
             return True
-        later = self.store.db.one("SELECT COUNT(*) AS n FROM log WHERE seq > ? AND kind <> 'map.generation'",
-                                  (latest["seq"],))
+        # a map generation, or a Bitcoin beacon every hour, changes nothing a map holds: without this, every
+        # beacon made a new generation, which mirrors could rarely copy before witnesses cosigned it
+        later = self.store.db.one("SELECT COUNT(*) AS n FROM log WHERE seq > ? AND kind NOT IN (?, ?)",
+                                  (latest["seq"], "map.generation", BEACON))
         return bool(later and later["n"])
 
     def refresh(self, force: bool = False) -> dict[str, Any] | None:

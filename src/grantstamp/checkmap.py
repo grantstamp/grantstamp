@@ -119,6 +119,15 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None) -> Map
         hint = json.loads(hosts.get("map/latest.json"))
         gen = int(hint["generation"])
         notice = json.loads(hosts.get(f"map/{gen}/notice.json"))
+        if digest_json(notice) != entry["digest"] and gen > 1:
+            # A host can be one generation ahead of the log a check trusts: the registry logs a new map, and the
+            # witnesses cosign it some minutes later. Hosts keep the generation before, so use that one.
+            try:
+                before = json.loads(hosts.get(f"map/{gen - 1}/notice.json"))
+            except FileNotFoundError:
+                before = None
+            if isinstance(before, dict) and digest_json(before) == entry["digest"]:
+                gen, notice = gen - 1, before
     except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
         raise MapError(f"no host served the current map: {exc}") from exc
     if digest_json(notice) != entry["digest"]:

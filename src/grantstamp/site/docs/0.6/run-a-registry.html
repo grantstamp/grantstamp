@@ -270,7 +270,8 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <li>
 <p><strong>Checks through hosts (experimental).</strong> Set <code>GRANTSTAMP_MAP=1</code> to publish the check map and run the token service.</p>
 <ul>
-<li>A new generation is built when stamps change, at most every 10 minutes, and logged.</li>
+<li>A new generation is built when stamps change, at most every 10 minutes, and logged. A Bitcoin beacon is no change (0.6.8).</li>
+<li>The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).</li>
 <li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry.</li>
 <li><code>grantstamp admin rotate-map-key</code> makes every older copy useless, at once.</li>
 <li>The web server builds maps of up to 400,000 features. For a bigger one, run <code>grantstamp admin build-map</code> on a machine with more memory.</li>

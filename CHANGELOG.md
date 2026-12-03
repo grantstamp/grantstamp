@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.8 (2026-12-03)
+
+- **Fixed: a new check map every hour.** Since 0.6.5, each hourly Bitcoin beacon counted as a change, so the registry built and logged a new map every hour, though nothing in it had changed. A mirror trusts the log only up to the last cosigned checkpoint, and the newest map was usually logged after it, so most mirror runs copied the log but not the map. Now a beacon is no change.
+- **A host one map ahead of the log is still used.** A copy or a check that finds a host serving a map that the log it trusts does not name yet uses the map before, which hosts keep.
+
 ## 0.6.7 (2026-12-03)
 
 The registry keeps less. At its first start it seals what it kept before and clears file paths, and a version before it cannot read what is sealed. So make a branch of the database before you upgrade.

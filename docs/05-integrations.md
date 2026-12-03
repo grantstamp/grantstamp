@@ -137,7 +137,8 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 3. **Independent witnesses.** Ask operators of [C2SP witnesses](https://c2sp.org/tlog-witness) to witness the log, or ask someone you trust to run `grantstamp witness serve`. Add each one as `witness NAME KEY URL`. The registry pushes new checkpoints to every witness with a URL. Raise the quorum as they join, for example `group two 2 github w1 w2; quorum two`. A witness must never also run a host.
 4. **Checks through hosts (experimental).** Set `GRANTSTAMP_MAP=1` to publish the check map and run the token service.
 
-    - A new generation is built when stamps change, at most every 10 minutes, and logged.
+    - A new generation is built when stamps change, at most every 10 minutes, and logged. A Bitcoin beacon is no change (0.6.8).
+    - The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).
     - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry.
     - `grantstamp admin rotate-map-key` makes every older copy useless, at once.
     - The web server builds maps of up to 400,000 features. For a bigger one, run `grantstamp admin build-map` on a machine with more memory.
