@@ -557,3 +557,28 @@ def test_a_check_fetches_a_small_map_whole(reg, builds, monkeypatch):
     assert near == far and len(near) == bundles                            # the same parts, for any file
     monkeypatch.setattr(checkmap, "WHOLE_MAP_BUNDLES", 1)                  # a large map: only what is needed
     assert len(fetched({"files": [entry_from_bytes(b"nothing like the game at all, " * 30, "x.txt")]})) < bundles
+
+
+def test_a_beacon_makes_no_new_map_and_a_change_does(reg, builds):
+    from grantstamp_server.beacons import KIND as BEACON
+    register(reg, builds)
+    maps, store = reg["maps"], reg["app"].state.store
+    first = maps.refresh(force=True)
+    store.log_append(BEACON, "0" * 64, {"height": 800000})   # what the hourly Bitcoin beacon logs
+    assert not maps.needs_build()                          # before 0.6.8, every beacon made a new generation
+    register(reg, builds, "debug_O0", "Starfall Courier Debug")
+    assert maps.needs_build()
+    assert maps.refresh(force=True)["generation"] == first["generation"] + 1
+
+
+def test_a_host_one_generation_ahead_of_the_log_is_still_used(reg, builds):
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    opened = mirror.open_log(mirror.Source("http://testserver/log", http=http), policy_of(reg))   # the log a check trusts
+    register(reg, builds, "debug_O0", "Starfall Courier Debug")
+    newer = reg["maps"].refresh(force=True)                 # logged, but after the log the check trusts
+    assert json.loads(http.get("/map/latest.json").text)["generation"] == newer["generation"]
+    view = checkmap.open_map(opened, mirror.Source("http://testserver", http=http))
+    assert view.generation == newer["generation"] - 1      # the one the trusted log names, which the host keeps
+
