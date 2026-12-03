@@ -210,7 +210,7 @@ class Store:
         seal = self.at_rest()                     # another registry key stops here
         if self.meta_get("at_rest_check") is None:
             self.meta_set("at_rest_check", seal.seal("grantstamp", field="check", row="registry") or "")
-        done = {"paths": 0, "owners": 0, "identities": 0}
+        done = {"paths": 0, "owners": 0, "identities": 0, "cases": 0, "agents": 0}
         first = self.meta_get("at_rest") != "v1"
         mark = f"{SEALED}%"
         with self.db.transaction():
@@ -241,9 +241,25 @@ class Store:
                                     (new["subject"], new["name"], new["profile_url"], new["note"], r["owner_id"],
                                      r["provider"]))
                     done["identities"] += 1
+            cases = self.db.query("SELECT id, claimant, contact FROM disputes" + (
+                "" if first else " WHERE (claimant <> '' AND claimant NOT LIKE ?) OR (contact <> '' AND "
+                                 "contact NOT LIKE ?)"), () if first else (mark, mark))
+            for c in cases:
+                new = {f: self._kept_sealed(c[f], f, c["id"], check=first) for f in ("claimant", "contact")}
+                if new != {f: c[f] for f in new}:
+                    self.db.execute("UPDATE disputes SET claimant = ?, contact = ? WHERE id = ?",
+                                    (new["claimant"], new["contact"], c["id"]))
+                    done["cases"] += 1
+            agents = self.db.query("SELECT id, contact FROM agents" + (
+                "" if first else " WHERE contact <> '' AND contact NOT LIKE ?"), () if first else (mark,))
+            for a in agents:
+                new_contact = self._kept_sealed(a["contact"], "contact", a["id"], check=first)
+                if new_contact != a["contact"]:
+                    self.db.execute("UPDATE agents SET contact = ? WHERE id = ?", (new_contact, a["id"]))
+                    done["agents"] += 1
             self.meta_set("at_rest", "v1")
         if first and compact and any(done.values()):
-            self.db.compact(("files", "owners", "identities"))
+            self.db.compact(("files", "owners", "identities", "disputes", "agents"))
         return done
 
     def secret(self) -> bytes:
@@ -545,15 +561,24 @@ class Store:
         aid = new_id(brand.ID_AGENT)
         with self.db.transaction():
             self.db.execute("INSERT INTO agents (id, name, url, contact, trust, created) VALUES (?, ?, ?, ?, ?, ?)",
-                            (aid, name, url, contact, trust, now()))
+                            (aid, name, url, self.at_rest().seal(contact, field="contact", row=aid), trust, now()))
             self.add_key(thumbprint(jwk), "agent", aid, jwk)
         return self.agent(aid)  # type: ignore[return-value]
 
-    def agent(self, aid: str) -> dict[str, Any] | None:
-        return self.db.one("SELECT * FROM agents WHERE id = ?", (aid,))
+    def agent(self, aid: str, *, private: bool = False) -> dict[str, Any] | None:
+        """An agent as kept. Its contact, which stays sealed, comes opened only when asked for (operator use)."""
+        return self._agent(self.db.one("SELECT * FROM agents WHERE id = ?", (aid,)), private)
 
     def agent_by_url(self, url: str) -> dict[str, Any] | None:
-        return self.db.one("SELECT * FROM agents WHERE url = ?", (url,))
+        return self._agent(self.db.one("SELECT * FROM agents WHERE url = ?", (url,)), False)
+
+    def _agent(self, row: dict[str, Any] | None, private: bool) -> dict[str, Any] | None:
+        if row:
+            if private:
+                row["contact"] = self.at_rest().open(row.get("contact"), field="contact", row=row["id"])
+            else:
+                row.pop("contact", None)
+        return row
 
     # ------------------------------------------------------------ lost-key recovery
     def create_recovery(self, oid: str, kid: str, jwk: dict[str, Any]) -> dict[str, Any]:
@@ -682,8 +707,8 @@ class Store:
     def cases_under_way(self, sid: str) -> list[dict[str, Any]]:
         """Cases about this stamp that an arbiter is acting on: noticed, answered, or under appeal. A case
         nobody has reviewed yet is not counted, since anyone can open one."""
-        return self.db.query("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('noticed', 'answered', "
-                             "'appealed')", (sid,))
+        return self._without_claimant(self.db.query(
+            "SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('noticed', 'answered', 'appealed')", (sid,)))
 
     def moved_here(self, log: str, origin_stamp: str) -> str | None:
         row = self.db.one("SELECT stamp_id FROM moves WHERE origin_registry = ? AND origin_stamp = ?",
@@ -957,8 +982,9 @@ class Store:
     def holding_case(self, sid: str, appeal_days: int) -> dict[str, Any] | None:
         """A case that suspended this stamp and is not final yet: under appeal, or decided within the time to
         appeal. While any one holds, the suspended stamp still blocks conflicting registrations."""
-        for row in self.db.query("SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
-                                 "ORDER BY resolved DESC", (sid,)):
+        for row in self._without_claimant(self.db.query(
+                "SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
+                "ORDER BY resolved DESC", (sid,))):
             if row.get("appeal_decided"):
                 continue
             if row["status"] == "appealed" and json.loads(row["appeal"] or "{}").get("from") == "rejected":
@@ -1156,15 +1182,31 @@ class Store:
         self.db.execute(
             "INSERT INTO disputes (id, stamp_id, claimant, contact, reason, evidence, status, created) "
             "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
-            (did, stamp_id, claimant, contact, reason, json.dumps(evidence), now()))
+            (did, stamp_id, self.at_rest().seal(claimant, field="claimant", row=did),
+             self.at_rest().seal(contact, field="contact", row=did), reason, json.dumps(evidence), now()))
         self.log_append("dispute.opened", did, {"stamp": stamp_id})  # the claimant is not in the public log
         return self.dispute(did)  # type: ignore[return-value]
 
     def dispute(self, did: str) -> dict[str, Any] | None:
+        """A case, with the claimant's name and contact opened: for the operator, and for the stamp's owner once
+        a notice was issued."""
         row = self.db.one("SELECT * FROM disputes WHERE id = ?", (did,))
         if row:
             row["evidence"] = json.loads(row["evidence"] or "[]")
+            for f in ("claimant", "contact"):
+                row[f] = self.at_rest().open(row.get(f), field=f, row=did)
         return row
+
+    def open_case(self, row: dict[str, Any]) -> dict[str, Any]:
+        """A case row with the claimant's name and contact opened, for the operator."""
+        return {**row, **{f: self.at_rest().open(row.get(f), field=f, row=row["id"]) for f in ("claimant", "contact")}}
+
+    @staticmethod
+    def _without_claimant(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for r in rows:
+            r.pop("claimant", None)
+            r.pop("contact", None)
+        return rows
 
     @staticmethod
     def _signed(signed: tuple[str, str] | None) -> dict[str, str]:
@@ -1189,8 +1231,8 @@ class Store:
 
     def lapse_overdue_notices(self) -> list[dict[str, Any]]:
         """Suspend stamps whose owners let an operator notice pass unanswered. Returns the lapsed cases."""
-        rows = self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
-                             "AND notice_sent_to IS NOT NULL", (now(),))
+        rows = self._without_claimant(self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
+                                                    "AND notice_sent_to IS NOT NULL", (now(),)))
         for d in rows:
             with self.db.transaction():
                 self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",

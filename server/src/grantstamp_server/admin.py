@@ -37,7 +37,7 @@ def trust_agent(store: Store, agent_id: str, trust: str = "trusted") -> dict[str
     if not store.agent(agent_id):
         raise SystemExit(f"no such agent {agent_id}")
     store.set_agent_trust(agent_id, trust)
-    return store.agent(agent_id) or {}
+    return store.agent(agent_id, private=True) or {}
 
 
 def approve_recovery(store: Store, recovery_id: str, note: str, *, days: int | None = None) -> dict[str, Any]:
@@ -65,7 +65,7 @@ def set_agent_limit(store: Store, agent_id: str, per_minute: int) -> dict[str, A
     if per_minute < 0 or per_minute > 1_000_000:
         raise SystemExit("the limit must be between 0 and 1,000,000 requests a minute")
     store.set_agent_limit(agent_id, per_minute)
-    return store.agent(agent_id) or {}
+    return store.agent(agent_id, private=True) or {}
 
 
 def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]:
@@ -297,7 +297,8 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
 
 
 def list_disputes(store: Store, status: str = "open") -> list[dict[str, Any]]:
-    return store.db.query("SELECT * FROM disputes WHERE status = ? ORDER BY created", (status,))
+    return [store.open_case(r) for r in store.db.query("SELECT * FROM disputes WHERE status = ? ORDER BY created",
+                                                       (status,))]
 
 
 def queue(store: Store) -> dict[str, Any]:

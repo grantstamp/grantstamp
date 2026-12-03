@@ -170,13 +170,22 @@ def test_rows_an_older_registry_writes_during_a_deploy_are_sealed_by_the_sweep(r
                      "'[\"IDENTITY\"]', NULL, 0)")
     store.db.execute("INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256) VALUES "
                      "('stamp_late', 'owner_late', 'late/plans.txt', 10, 'text', ?)", ("cd" * 32,))
+    store.db.execute("INSERT INTO disputes (id, stamp_id, claimant, contact, reason, evidence, status, created) "
+                     "VALUES ('dsp_late', 'stamp_late', 'Claire Claimant', 'claire@example.org', 'mine', '[]', 'open', 0)")
+    store.db.execute("INSERT INTO agents (id, name, url, contact, trust, created) VALUES "
+                     "('agt_late', 'Late Agent', NULL, 'ops@agent.example', 'registered', 0)")
     assert store.identity_holder("linkedin", "li-late") is None                # as an older registry left it
     done = store.keep_less()                                                   # what the sweep runs
-    assert done == {"paths": 1, "owners": 1, "identities": 1}
+    assert done == {"paths": 1, "owners": 1, "identities": 1, "cases": 1, "agents": 1}
     raw = store.db.one("SELECT contact, webhook_url FROM owners WHERE id = 'owner_late'")
     assert raw["contact"].startswith(SEALED) and raw["webhook_url"].startswith(SEALED)
     assert store.identity_holder("linkedin", "li-late") == "owner_late"
-    assert store.keep_less() == {"paths": 0, "owners": 0, "identities": 0}   # nothing left to do
+    case = store.db.one("SELECT claimant, contact FROM disputes WHERE id = 'dsp_late'")
+    assert case["claimant"].startswith(SEALED) and case["contact"].startswith(SEALED)
+    assert store.dispute("dsp_late")["contact"] == "claire@example.org"
+    assert store.agent("agt_late", private=True)["contact"] == "ops@agent.example"
+    assert "contact" not in store.agent("agt_late")                            # not where it is not needed
+    assert store.keep_less() == {"paths": 0, "owners": 0, "identities": 0, "cases": 0, "agents": 0}   # nothing left
 
 
 def test_the_first_sealing_leaves_no_plain_copy_in_the_database_file(tmp_path):
@@ -206,6 +215,24 @@ def test_operator_commands_wait_until_the_registry_has_sealed(tmp_path, monkeypa
     monkeypatch.setenv("GRANTSTAMP_REGISTRY_KEY", private_key_to_pem(generate_key()).decode())   # a wrong key
     with pytest.raises(SystemExit, match="not sealed this database yet"):
         main(["admin", "stats"])
+
+
+def test_a_case_keeps_the_claimant_sealed_and_an_agent_its_contact(registry, owner, builds):
+    from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+    from grantstamp_server import admin
+    store = registry["app"].state.store
+    sid = owner["client"].register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="Courier")["stamp"]["id"]
+    r = registry["http"].post("/v1/disputes", json={"stamp_id": sid, "claimant": "Claire Claimant",
+                                                    "contact": "claire@example.org", "reason": "it is mine"})
+    assert r.status_code in (200, 201), r.text
+    did = r.json()["id"]
+    raw = store.db.one("SELECT claimant, contact FROM disputes WHERE id = ?", (did,))
+    assert raw["claimant"].startswith(SEALED) and raw["contact"].startswith(SEALED)
+    assert [c["contact"] for c in admin.list_disputes(store) if c["id"] == did] == ["claire@example.org"]
+    aid = make_client(registry, generate_key()).create_agent("Agent", None, "ops@agent.example")["agent"]["id"]
+    assert store.db.one("SELECT contact FROM agents WHERE id = ?", (aid,))["contact"].startswith(SEALED)
+    assert admin.trust_agent(store, aid)["contact"] == "ops@agent.example"
+    assert "contact" not in registry["http"].get(f"/v1/agents/{aid}").json()
 
 
 def test_a_contact_must_be_text(registry):

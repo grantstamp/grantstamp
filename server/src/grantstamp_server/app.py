@@ -1901,7 +1901,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         _verify(request, body, lambda k: pub if k == kid else None)
         p = Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
         ratelimit(request, p, cost=5)
-        agent = store.create_agent(name, data.get("url"), data.get("contact"), jwk)
+        if data.get("contact") is not None and not isinstance(data.get("contact"), str):
+            raise HTTPException(400, "contact must be text")
+        agent = store.create_agent(name, data.get("url"), one_line(data.get("contact"), "contact", 300, required=False),
+                                   jwk)
         return {"agent": {k: agent[k] for k in ("id", "name", "url", "trust", "created")}, "kid": kid}
 
     @app.get("/v1/agents/{aid}")
