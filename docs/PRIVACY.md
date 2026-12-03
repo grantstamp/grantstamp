@@ -1,6 +1,6 @@
 # Privacy notice
 
-*Effective 27 November 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
+*Effective 3 December 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
 
 **What we never receive:** your files. All fingerprinting happens on your machine or in your browser.
 
@@ -27,9 +27,9 @@ IP addresses are used in memory for rate limiting. They are not written to the d
 
 **When you register as an owner**, we store the name you chose, your private contact, public contact, website, public key, domain verification records (including the date the domain was registered), the version of the Terms you accepted and when, stamps (fingerprints, metadata, policy and any fingerprint procedures you publish) and webhook URL.
 
-**When you register a stamp**, the client sends each file's fingerprints, size and type, and for a signed file its signature, the certificates in it, and any signed manifest. It does not send the folder's name or the files' names and paths. It names each file by its place in the upload instead, such as "#3". From version 0.7 we keep no file paths, including those that older clients sent.
+**When you register a stamp**, the client sends each file's fingerprints, size and type, and for a signed file its signature, the certificates in it, and any signed manifest. It does not send the folder's name or the files' names and paths. It names each file by its place in the upload instead, such as "#3". From version 0.6.7 we keep no file paths, including those that older clients sent.
 
-**What we keep sealed:** from version 0.7, we encrypt your private contact, your webhook URL, the names, profile links and notes from identity checks, an agent's contact, and the name and contact you give when you open a case. The key comes from the registry's own key, which we keep apart from the database. The identifier an identity check gives us, such as the one LinkedIn gives, we keep only as a keyed hash, since we only ever compare it. So a copy of the database alone does not hold any of them. We can still read them, to run the registry.
+**What we keep sealed:** from version 0.6.7, we encrypt your private contact, your webhook URL, the names, profile links and notes from identity checks, an agent's contact, and the name and contact you give when you open a case. The key comes from the registry's own key, which we keep apart from the database. The identifier an identity check gives us, such as the one LinkedIn gives, we keep only as a keyed hash, since we only ever compare it. So a copy of the database alone does not hold any of them. We can still read them, to run the registry.
 
 **When you put an identity on record:**
 

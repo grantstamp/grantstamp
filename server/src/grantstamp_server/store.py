@@ -201,7 +201,7 @@ class Store:
 
     def keep_less(self, *, compact: bool = False) -> dict[str, int]:
         """Seal what is kept at rest and drop file paths. Runs at every start, and in the sweep, so it also catches
-        rows that a registry before 0.7 wrote while a deploy ran both. It first checks that the registry key opens
+        rows that a registry before 0.6.7 wrote while a deploy ran both. It first checks that the registry key opens
         what an earlier start sealed, so a registry started with another key stops here, before it could seal
         anything twice or send alerts it cannot read.
 

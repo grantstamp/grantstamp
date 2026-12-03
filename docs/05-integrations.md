@@ -69,7 +69,7 @@ Storage is what fills first. It was measured at about 76 KB of database per regi
 
     - `GRANTSTAMP_DB`: the Neon connection string.
     - `GRANTSTAMP_PUBLIC_URL`: `https://registry.grantstamp.io`.
-    - `GRANTSTAMP_REGISTRY_KEY`: a PEM key that keeps receipts verifiable even if the database is reset. From 0.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with `python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"`.
+    - `GRANTSTAMP_REGISTRY_KEY`: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with `python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"`.
     - `GRANTSTAMP_LINKEDIN_CLIENT_ID` and `GRANTSTAMP_LINKEDIN_CLIENT_SECRET`: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and `https://registry.grantstamp.io/v1/identity/linkedin/callback` listed under Auth > Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.
 
     Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.
@@ -163,7 +163,7 @@ See [../integrations/README.md](../integrations/README.md): Claude Code (MCP and
 
 ## 5.12 Operating the registry
 
-Operator commands need the same `GRANTSTAMP_REGISTRY_KEY` as the registry, since they open what it sealed. The Render shell already has it. Without it, or with another key, they stop before they change anything. They also stop until the registry has started once with 0.7.
+Operator commands need the same `GRANTSTAMP_REGISTRY_KEY` as the registry, since they open what it sealed. The Render shell already has it. Without it, or with another key, they stop before they change anything. They also stop until the registry has started once with 0.6.7.
 
 | Task | Command |
 | --- | --- |
@@ -244,7 +244,7 @@ The rules are in [Who can stamp, and conflicts](accountability.md) and the [case
 
 ### Backups and rolling back
 
-- **Before an upgrade,** take a Neon snapshot or branch of the database (Neon console > Branches > Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database. 0.7 is the exception. At its first start it seals private data and clears file paths, and an older version cannot read what is sealed. So make the branch before you upgrade to 0.7, and to roll back past it, restore that branch. The branch holds the plain values that 0.7 seals, so delete it once you no longer need to roll back. Neon also keeps the database's history for its restore window.
+- **Before an upgrade,** take a Neon snapshot or branch of the database (Neon console > Branches > Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database. 0.6.7 is the exception. At its first start it seals private data and clears file paths, and an older version cannot read what is sealed. So make the branch before you upgrade to 0.6.7, and to roll back past it, restore that branch. The branch holds the plain values that 0.6.7 seals, so delete it once you no longer need to roll back. Neon also keeps the database's history for its restore window.
 - **To roll back,** redeploy the previous image or commit on Render. If the new version wrote data the old one cannot read, restore the branch you made.
 - **Keep `GRANTSTAMP_REGISTRY_KEY` somewhere safe** off Render. Without it, receipts and log heads issued so far cannot be verified against a new key, and what the registry sealed cannot be opened.
 

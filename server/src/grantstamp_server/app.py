@@ -157,7 +157,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.domain_min_age = s.domain_min_age_days * 86400
     store.registry_key(s.registry_key_pem)
     store.secret()
-    store.keep_less(compact=True)      # sealed at rest, and no file paths: rows kept before 0.7, and since
+    store.keep_less(compact=True)      # sealed at rest, and no file paths: rows kept before 0.6.7, and since
     stored = store.meta_get("registry_key_pem")
     if not s.registry_key_pem and not s.dev:
         logger.warning("the registry key is kept in the database, so a copy of the database could open what is "

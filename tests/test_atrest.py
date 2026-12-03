@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Grantstamp Authors
-"""The registry keeps less (0.7): no file paths, and private owner data sealed at rest with a key from the
+"""The registry keeps less (0.6.7): no file paths, and private owner data sealed at rest with a key from the
 registry key, so a copy of the database alone does not hold them."""
 
 import zipfile
@@ -59,7 +59,7 @@ def test_the_registry_keeps_no_path_even_from_an_older_client(registry, owner, t
     outside = sum(e["size"] for e in b["files"] if "!/" not in e["path"])
     assert res["stamp"]["bytes"] == outside                                   # an archive's files count once
     assert all(e["path"].startswith("#") for upload in res["sent"] for e in upload["files"])   # what was sent
-    monkeypatch.setattr(client_mod, "registration_bundle", lambda bundle: bundle)   # a client before 0.7
+    monkeypatch.setattr(client_mod, "registration_bundle", lambda bundle: bundle)   # a client before 0.6.7
     older = owner["client"].register(b, title="Falcon, from an older client", exclusive=False)
     kept = store.db.query("SELECT path FROM files WHERE stamp_id = ?", (older["stamp"]["id"],))
     assert len(kept) == len(b["files"]) and {r["path"] for r in kept} == {""}
@@ -121,7 +121,7 @@ def test_rows_kept_before_are_sealed_once_at_start(tmp_path):
     settings = Settings(db_url=db_url, public_url="http://testserver", dev=True, require_identity=False)
     app = create_app(settings)
     store = app.state.store
-    # what a registry before 0.7 kept: paths, and private data as plain text
+    # what a registry before 0.6.7 kept: paths, and private data as plain text
     store.db.execute("INSERT INTO owners (id, name, contact, url, webhook_url, created) VALUES (?, ?, ?, ?, ?, 0)",
                      ("owner_old", "Old", "old@example.org", None, "https://hooks.example/old"))
     store.db.execute("INSERT INTO identities (owner_id, provider, subject, name, profile_url, categories, note, "
@@ -210,7 +210,7 @@ def test_operator_commands_wait_until_the_registry_has_sealed(tmp_path, monkeypa
     db_url = f"sqlite:///{tmp_path}/r.db"
     store = create_app(Settings(db_url=db_url, public_url="http://testserver", dev=True, require_identity=False,
                                 registry_key_pem=pem)).state.store
-    store.db.execute("DELETE FROM meta WHERE k = 'at_rest_check'")                # as before 0.7 first started
+    store.db.execute("DELETE FROM meta WHERE k = 'at_rest_check'")                # as before 0.6.7 first started
     monkeypatch.setenv("GRANTSTAMP_DB", db_url)
     monkeypatch.setenv("GRANTSTAMP_REGISTRY_KEY", private_key_to_pem(generate_key()).decode())   # a wrong key
     with pytest.raises(SystemExit, match="not sealed this database yet"):
