@@ -122,3 +122,27 @@ def test_a_match_at_a_registry_that_closed_asks(two, tmp_path):
     closed = dataclasses.replace(b.entry, retired="closed")
     res = check_registries(fingerprint(work), "train", [a.entry, closed], http={a.url: a.http, b.url: b.http})
     assert res["decision"] == "ask" and "a match at a registry that closed" in res["reasons"]
+
+
+def _picture(folder, name, seed):
+    """A small picture of noise: over 1 KiB, so a byte-for-byte copy can match exactly."""
+    import random
+
+    from PIL import Image
+
+    rng = random.Random(seed)
+    img = Image.new("RGB", (64, 64))
+    img.putdata([(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(64 * 64)])
+    img.save(folder / name)
+
+
+def test_an_image_no_map_could_check_asks_and_one_matched_byte_for_byte_does_not(two, tmp_path):
+    pytest.importorskip("PIL")
+    a, b = two
+    work = _work(tmp_path, "courier")
+    _picture(work, "cover.png", 3)
+    plain = _check(work, two)
+    assert plain["decision"] == "ask" and plain["images_unchecked"] and "only your own registry" in plain["reasons"][-1]
+    a.register(work, "Starfall Courier")                              # the same image, byte for byte, at a
+    res = _check(work, two)
+    assert res["images_unchecked"] == [] and res["decision"] == "deny"

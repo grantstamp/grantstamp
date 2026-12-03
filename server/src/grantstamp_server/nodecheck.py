@@ -169,7 +169,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                         "owner": {"id": s["owner"], "verified": bool(s.get("owner_verified")),
                                   "identity": s.get("owner_identity")},
                         "evidence": {"files_matched": r["evidence"]["files_matched"],
-                                     "query_files": r["evidence"]["query_files"]}})
+                                     "query_files": r["evidence"]["query_files"],
+                                     "exact_idx": r["evidence"].get("exact_idx", [])}})
     order = {r["stamp_id"]: (r["score"], r["created"]) for r in results}   # the registry's own order
     matches.sort(key=lambda m: (-RANK[m["band"]], not m["owner"]["verified"], -order[m["stamp"]["id"]][0],
                                 order[m["stamp"]["id"]][1]))
@@ -256,10 +257,20 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpo
     if missing and not allow_partial and STRICT.get(decision, 0) < STRICT["ask"]:
         decision = "ask"
         reasons.append("no answer from " + ", ".join(missing))
+    # A map holds no image hashes. So an image that no registry matched byte for byte, such as a photo saved again,
+    # could still be someone's, and only the user's own registry could check it: it asks.
+    files = bundle.get("files") or []
+    images = {i for i, e in enumerate(files) if isinstance(e, dict) and e.get("dhash")}
+    exact = {i for p in per if "answer" in p for m in p["answer"]["matches"] for i in m["evidence"].get("exact_idx", [])}
+    unchecked = sorted(images - exact)
+    if unchecked and STRICT.get(decision, 0) < STRICT["ask"]:
+        decision = "ask"
+        reasons.append(f"{len(unchecked)} image files that no map can check: only your own registry checks images")
     owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in p["answer"]["matches"]
                      if RANK[m["band"]] >= RANK["medium"]})
     covered = {tuple(p["answer"].get("not_covered") or ()) for p in per if "answer" in p}
     return {"via": "check maps of every registry", "decision": decision, "reasons": reasons,
             "owners": [{"registry": reg, "owner": oid} for reg, oid in owners],
             "missing": missing, "partial": bool(missing) and allow_partial,
+            "images_unchecked": [files[i].get("path") or i for i in unchecked],
             "not_covered": sorted({x for c in covered for x in c}), "registries": per}
