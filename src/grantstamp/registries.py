@@ -48,6 +48,27 @@ def sign(doc: dict[str, Any], keys: list) -> dict[str, Any]:
     return {"signed": doc, "signatures": [{"keyid": thumbprint(k), "sig": b64url(sign_bytes(k, data))} for k in keys]}
 
 
+def good_signatures(envelope: dict[str, Any], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The signatures on an envelope that these keys made, each key once, in the order given."""
+    try:
+        data = canonical_json(envelope["signed"])
+    except (KeyError, TypeError, ValueError):
+        return []
+    by_id = {thumbprint(k): k for k in keys}
+    out, seen = [], set()
+    for s in envelope.get("signatures") or []:
+        kid = s.get("keyid") if isinstance(s, dict) else None
+        if kid not in by_id or kid in seen:
+            continue
+        try:
+            if verify_bytes(jwk_to_public_key(by_id[kid]), b64url_decode(str(s.get("sig", ""))), data):
+                out.append({"keyid": kid, "sig": s["sig"]})
+                seen.add(kid)
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
 def digest(envelope: dict[str, Any]) -> str:
     """The hash a later list names: of the signed part, without the signatures."""
     return "sha256:" + digest_json(envelope["signed"])
@@ -303,15 +324,18 @@ def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Re
     local = local or {}
     drops = {str(u).rstrip("/") for u in local.get("drop", [])}
     out = [r for r in lst.registries if not r.retired and r.url not in drops]
-    have = {r.url for r in out} | {r.log["origin"] for r in out}
-    left = {r.url for r in lst.registries if r.retired} | {r.log["origin"] for r in lst.registries if r.retired}
+    def names(r: Registry) -> set[str]:   # a registry is known by its address, its log, and its log's key
+        return {r.url, r.log["origin"], str(r.log["vkey"])}
+
+    have = set().union(*(names(r) for r in out)) if out else set()
+    left = set().union(*(names(r) for r in lst.registries if r.retired)) if any(r.retired for r in lst.registries) else set()
     for d in local.get("add", []):
         r = Registry.parse(d)
-        if r.retired or r.url in left or r.log["origin"] in left:
-            continue   # a user's own addition cannot bring back a registry the list retired
-        if r.url not in have and r.log["origin"] not in have and r.url not in drops:
+        if r.retired or names(r) & left:
+            continue   # a user's own addition cannot bring back a registry the list retired, under any name
+        if not names(r) & have and r.url not in drops:
             out.append(r)
-            have |= {r.url, r.log["origin"]}
+            have |= names(r)
     return out
 
 
@@ -348,7 +372,50 @@ def load_local() -> dict[str, Any]:
 
 
 def save_local(local: dict[str, Any]) -> None:
-    _file("registries.local.json").write_text(json.dumps(local, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    _write("registries.local.json", json.dumps(local, indent=1, sort_keys=True) + "\n")
+
+
+def _open_newest(policy: note.Policy, everywhere: list[str], floor: list[Any], http: Any) -> Any:
+    """The project's log at the newest checkpoint any place shows, opened with tiles and entries from any one
+    place that has them right. A dishonest or broken place cannot hold the client on an older checkpoint: if
+    the newest one seen cannot be opened anywhere, nothing is. floor: checkpoints seen before, which the newest
+    must extend."""
+    from . import mirror, tlog
+    from .client import RegistryError
+
+    errors = (mirror.LogError, FileNotFoundError, RegistryError, OSError, ValueError)
+    notes: list[tuple[note.Checkpoint, str]] = []
+    for place in everywhere:
+        try:
+            text = mirror.Source(place, http=http).get("checkpoint", first_only=True).decode("utf-8")
+            notes.append((note.verify_checkpoint(text, policy).checkpoint, text))
+        except errors:
+            continue
+    if not notes:
+        raise ListError("the project's log could not be read from any place")
+    newest, text = max(notes, key=lambda n: n[0].size)
+    opened, why = None, []
+    for place in [*everywhere, None]:   # one place at a time, then all of them together
+        source = mirror.Source(*(everywhere if place is None else [place]), http=http)
+        try:
+            candidate = mirror.open_log(source, policy, checkpoint_text=text)
+            found = [e for e in candidate.entries() if e["kind"] in KINDS]
+            opened = (candidate, found)
+            break
+        except errors as exc:
+            why.append(f"{place or 'all places'}: {exc}")
+    if opened is None:
+        raise ListError(f"the newest checkpoint of the project's log, at {newest.size} entries, could not be opened "
+                        "from any place: " + " | ".join(why)[:400])
+    for cp in [c for c, _ in notes] + floor:
+        if cp.size > newest.size:
+            raise ListError(f"the project's log was seen at {cp.size} entries before, and shows only {newest.size} now")
+        if cp.size == newest.size and cp.root != newest.root:
+            raise ListError("the project's log shows two different histories")
+        if cp.size < newest.size and not tlog.verify_consistency(cp.size, newest.size, cp.root, newest.root,
+                                                                 opened[0].tree.consistency_proof(cp.size)):
+            raise ListError("the project's log shows two different histories")
+    return opened
 
 
 def update(shipped: dict[str, Any], state: dict[str, Any] | None = None, *, places: list[str] | tuple[str, ...] = (),
@@ -356,72 +423,66 @@ def update(shipped: dict[str, Any], state: dict[str, Any] | None = None, *, plac
     """Bring the accepted root and list up to date from the project's log, read through mirrors.
 
     The walk starts from the root this release ships. Every newer root in the log must follow it, signed by enough
-    keys of the one before and of its own. The newest list in the log must be signed by the newest root's list
-    keys, follow the list this machine accepted before through every list between, and not be older than the
-    newest list the release knows. Each root and list is read by its hash from the first place whose copy is
-    exactly what the log holds. The places named here come first, then those the root names."""
+    keys of the one before and of its own. The log is read with the newest root's witness policy and addresses:
+    the one this machine accepted before, re-checked, and again with a newer one when the log holds one. The
+    newest list in the log must be signed by the list keys of the root in force when it was logged, follow the
+    list this machine accepted before through every list between, and not be older than the newest list the
+    release knows. Each root and list is read by its hash from the first place whose copy is exactly what the log
+    holds. The places named here come first, then those the newest root names."""
     from . import mirror
 
-    from . import tlog
-    from .client import RegistryError
-
+    state = state or {}
     trusted = first_root(shipped)
-    if not trusted.log_policy:
-        raise ListError("this root names no log for the lists")
-    policy = note.Policy.parse(trusted.log_policy)
-    everywhere = [*[str(p).rstrip("/") for p in places], *trusted.log_urls]
-    source = mirror.Source(*everywhere, http=http)
-    # The newest checkpoint any place shows, so that one stale or blocked place cannot hold a client on an old
-    # list. Every other place's checkpoint, and the one this machine saw before, must be part of the same history.
-    shown = []
-    for place in everywhere:
-        try:
-            shown.append(mirror.open_log(source, policy, checkpoint_from=mirror.Source(place, http=http)))
-        except (mirror.LogError, FileNotFoundError, RegistryError, OSError, ValueError):
-            continue
-    if not shown:
-        raise ListError("the project's log could not be read from any place")
-    opened = max(shown, key=lambda o: o.checkpoint.size)
-    before = [o.checkpoint for o in shown]
-    if (state or {}).get("checkpoint"):
-        try:
-            before.append(note.verify_checkpoint(state["checkpoint"], policy).checkpoint)
+    known = [e for e in state.get("roots") or [] if Root.parse(e).version > trusted.version]
+    try:
+        current = walk_roots(trusted, known, logged=lambda _d: True) if known else trusted   # logged when accepted
+    except ListError:
+        current, known = trusted, []
+    floor = []
+    if state.get("checkpoint"):
+        try:   # checked when it was saved: what this machine saw stays the floor, under whatever policy
+            floor.append(note.Checkpoint.parse(str(state["checkpoint"]).split("\n\n", 1)[0] + "\n"))
         except ValueError:
             pass
-    newest = opened.checkpoint
-    for cp in before:
-        if cp.size > newest.size:
-            raise ListError(f"the project's log was seen at {cp.size} entries before, and shows only {newest.size} now")
-        if cp.size == newest.size and cp.root != newest.root:
-            raise ListError("the project's log shows two different histories")
-        if cp.size < newest.size and not tlog.verify_consistency(cp.size, newest.size, cp.root, newest.root,
-                                                                 opened.tree.consistency_proof(cp.size)):
-            raise ListError("the project's log shows two different histories")
-    try:
-        found = [e for e in opened.entries() if e["kind"] in KINDS]
-    except (mirror.LogError, FileNotFoundError) as exc:
-        raise ListError(f"the project's log: {exc}") from None
-    held = {e["subject"] for e in found}
+    for _ in range(4):   # a newer root may name another policy: read the log again with it
+        if not current.log_policy:
+            raise ListError("this root names no log for the lists")
+        policy = note.Policy.parse(current.log_policy)
+        everywhere = list(dict.fromkeys([*[str(p).rstrip("/") for p in places], *current.log_urls]))
+        opened, found = _open_newest(policy, everywhere, floor, http)
+        held = {e["subject"] for e in found}
 
-    def logged(d: str) -> bool:
-        return d in held
+        def logged(d: str) -> bool:
+            return d in held
 
-    bases = [w[:-4] if w.endswith("/log") else w for w in source.where]
+        bases = [w[:-4] if w.endswith("/log") else w for w in everywhere]
 
-    def fetch(e: dict[str, Any]) -> dict[str, Any]:
-        name = "registries/" + str(e["subject"]).replace(":", "-") + ".json"
-        env = mirror.registries_copy(bases, name, e["digest"], http)
-        if env is None:
-            raise ListError(f"no copy of {name} matches the project's log")
-        return env
+        def fetch(e: dict[str, Any]) -> dict[str, Any]:
+            if not mirror.REGISTRIES_SUBJECT.fullmatch(str(e["subject"])):
+                raise ListError(f"entry {e['seq']} names no root or list by its hash")
+            name = "registries/" + str(e["subject"]).replace(":", "-") + ".json"
+            env = mirror.registries_copy(bases, name, e["digest"], http)
+            if env is None:
+                raise ListError(f"no copy of {name} matches the project's log")
+            return env
 
-    root, root_env = trusted, shipped
-    newer = [env for env in (fetch(e) for e in found if e["kind"] == "registries.root")
-             if Root.parse(env).version > trusted.version]
-    if newer:
-        root, root_env = walk_roots(trusted, newer, logged=logged), newer[-1]
+        # roots in log order: the one in force at each position, walked from the shipped root
+        in_force: dict[int, tuple[Root, list[dict[str, Any]]]] = {}
+        root, chain = trusted, []
+        for e in found:
+            if e["kind"] == "registries.root":
+                env = fetch(e)
+                if Root.parse(env).version > root.version:
+                    root, chain = walk_roots(root, [env], logged=logged), chain + [env]
+            in_force[e["seq"]] = (root, list(chain))
+        newest_root, newest_chain = root, chain
+        if newest_root.log_policy == current.log_policy and tuple(newest_root.log_urls) == tuple(current.log_urls):
+            break
+        current, floor = newest_root, floor + [opened.checkpoint]
+    else:
+        raise ListError("the project's log keeps naming another policy")
     lists = [e for e in found if e["kind"] == "registries.list"]
-    saved = (state or {}).get("list")
+    saved = state.get("list")
     seen = RegistryList.parse(saved) if saved else None
     accepted = seen
     if lists:
@@ -431,13 +492,31 @@ def update(shipped: dict[str, Any], state: dict[str, Any] | None = None, *, plac
             if at is None:
                 raise ListError(f"list {seen.version}, accepted before, is not in the project's log")
             between = [fetch(e) for e in lists[at + 1:-1]]
-        accepted = accept(fetch(lists[-1]), root, seen, between, newest_known=NEWEST_LIST, logged=logged)
-    return {"root": root_env, "list": accepted.envelope if accepted else None, "checkpoint": opened.note,
-            "fresh_at": opened.verified.fresh_at, "log_size": opened.checkpoint.size, "checked": int(time.time())}
+        signer = in_force[lists[-1]["seq"]][0]   # the root in force when the newest list was logged
+        accepted = accept(fetch(lists[-1]), signer, seen, between, newest_known=NEWEST_LIST, logged=logged)
+    return {"root": newest_chain[-1] if newest_chain else shipped, "roots": newest_chain, "list": accepted.envelope if accepted else None,
+            "checkpoint": opened.note, "fresh_at": opened.verified.fresh_at, "log_size": opened.checkpoint.size,
+            "checked": int(time.time())}
+
+
+def _write(name: str, data: str) -> None:
+    """Write a whole file or nothing: a crash leaves the file before, never half of one."""
+    import os
+    import tempfile
+
+    target = _file(name)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix="." + target.name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def save_state(state: dict[str, Any]) -> None:
-    _file("registries.json").write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
+    _write("registries.json", json.dumps(state, sort_keys=True) + "\n")
 
 
 def stale(state: dict[str, Any], now: float | None = None) -> bool:

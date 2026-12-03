@@ -385,8 +385,9 @@ class Database:
 
         if self.conn.closed or getattr(self.conn, "broken", False):
             self._reconnect()
-        elif self.conn.info.transaction_status == psycopg.pq.TransactionStatus.INERROR:
-            self.conn.rollback()
+        elif self.conn.info.transaction_status in (psycopg.pq.TransactionStatus.INERROR,
+                                                   psycopg.pq.TransactionStatus.INTRANS):
+            self.conn.rollback()   # a transaction left open: with autocommit, nothing else would end it
         elif time.monotonic() - self._last_used > self.IDLE_PROBE_SECONDS:
             try:
                 self.conn.execute("SELECT 1")
@@ -451,10 +452,16 @@ class Database:
             outer = self._in_tx == 0
             if outer:
                 self._ensure_connection()
-            if outer and self.dialect == "sqlite":
-                self.conn.execute("BEGIN IMMEDIATE")
-            elif outer:
-                self.conn.execute("BEGIN")   # the connection autocommits, so a transaction begins itself
+            try:
+                if outer and self.dialect == "sqlite":
+                    self.conn.execute("BEGIN IMMEDIATE")
+                elif outer:
+                    self.conn.execute("BEGIN")   # the connection autocommits, so a transaction begins itself
+            except BaseException:
+                if outer:
+                    self._recover()
+                    self._ended()   # a use that failed at its start still began
+                raise
             self._in_tx += 1
             try:
                 yield

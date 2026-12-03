@@ -219,13 +219,15 @@ class OpenedLog:
 
 def open_log(source: Source, policy: note.Policy, *, max_age: int | None = None,
              last: note.Checkpoint | None = None, now: int | None = None,
-             checkpoint_from: Source | None = None) -> OpenedLog:
+             checkpoint_from: Source | None = None, checkpoint_text: str | None = None) -> OpenedLog:
     """Check a source's checkpoint and its tree. With last, also check the source has not rewritten
     the history that was seen before, and is not showing an older view than that.
 
     checkpoint_from: read the checkpoint there, and tiles from source (for example a local copy first).
+    checkpoint_text: a checkpoint already read, to open with source's tiles.
     """
-    text = (checkpoint_from or source).get("checkpoint", first_only=True).decode("utf-8")
+    text = checkpoint_text if checkpoint_text is not None else \
+        (checkpoint_from or source).get("checkpoint", first_only=True).decode("utf-8")
     try:
         verified = note.verify_checkpoint(text, policy, max_age=max_age, now=now)
     except ValueError as exc:

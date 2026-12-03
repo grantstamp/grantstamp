@@ -426,3 +426,148 @@ def test_the_command_line_makes_keys_signs_and_follows_the_list_from_a_copy_of_t
     shown = json.loads(run("show", "--json").stdout)
     assert shown["registries"] == ["https://registry.example", "https://third.example"] and shown["stale"] is True
     assert "may be out of date" in run("show").stdout
+
+
+@server
+def test_two_runs_at_once_log_one_list_2_and_the_other_is_refused(tmp_path, monkeypatch):
+    """The check and the entry are one transaction, with other writers to the log held off. On Postgres two
+    operators who log different lists 2 at once get one in the log and a refusal, never both (0.7)."""
+    import os
+    import threading
+    import time as time_
+    import uuid
+
+    pg = os.environ.get("GRANTSTAMP_TEST_PG")
+    if not pg:
+        pytest.skip("set GRANTSTAMP_TEST_PG to a Postgres URL to run")
+    import psycopg
+
+    from grantstamp import registries as reg_mod
+    from grantstamp_server.store import Store
+    from grantstamp_server.db import Database
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(pg, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    url = pg + ("&" if "?" in pg else "?") + f"options=-csearch_path%3D{schema}"
+    stores = []
+    try:
+        stores = [Store(Database(url)), Store(Database(url))]
+        chain = lists(1)
+        for env in (ROOT1, chain[0]):
+            admin.log_registries(stores[0], env)
+        real = reg_mod.accept
+
+        def slow(*a, **k):   # widen the window between the check and the entry
+            out = real(*a, **k)
+            time_.sleep(0.4)
+            return out
+
+        monkeypatch.setattr(reg_mod, "accept", slow)
+        twos = [sign(list_doc(2, digest(chain[0]), REGS), LIST_KEYS[:2]),
+                sign(list_doc(2, digest(chain[0]), REGS[:1]), LIST_KEYS[:2])]
+        outcome: list[str] = []
+
+        def run(i):
+            try:
+                admin.log_registries(stores[i], twos[i])
+                outcome.append("logged")
+            except SystemExit as exc:
+                outcome.append(f"refused: {exc}")
+
+        threads = [threading.Thread(target=run, args=(i,)) for i in (0, 1)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert sorted(o.split(":")[0] for o in outcome) == ["logged", "refused"], outcome
+        kinds = [r["kind"] for r in stores[0].db.query("SELECT kind FROM log ORDER BY seq")]
+        assert kinds.count("registries.list") == 2
+    finally:
+        for st in stores:
+            st.db.close()
+        with psycopg.connect(pg, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+# ---------------------------------------------------------------- what the second review found (0.7)
+def _with_root(tmp_path):
+    app, http = _registry(tmp_path)
+    log = {"policy": http.get("/v1/log/policy").text, "urls": ["https://registry.example/log"]}
+    return app, http, log, sign({**root_doc(1, ROOT_KEYS, LIST_KEYS), "log": log}, ROOT_KEYS[:2])
+
+
+@server
+def test_one_wrong_tile_at_one_place_cannot_hold_a_client_on_an_older_list(tmp_path):
+    from grantstamp import mirror, note, registries
+
+    app, http, log, root1 = _with_root(tmp_path)
+    chain = lists(2)
+    for env in (root1, chain[0]):
+        admin.log_registries(app.state.store, env)
+    old = tmp_path / "old"                                          # a mirror at list 1, honest but behind
+    mirror.pull(mirror.Source("http://testserver/log", http=http), old, note.Policy.parse(log["policy"]))
+    admin.log_registries(app.state.store, chain[1])
+    (old / "tile/0/000.p/3").write_bytes(b"\x00" * 96)              # one wrong file, at a path the newer tree has
+    got = registries.update(root1, {}, places=[str(old), "http://testserver/log"], http=http)
+    assert got["list"] == chain[1] and got["log_size"] == 3          # the newest checkpoint, from the place that has it
+    import httpx
+
+    (old / "checkpoint").write_bytes(http.get("/log/checkpoint").content)   # it shows the newest checkpoint,
+    gone = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))   # and nobody else answers
+    with pytest.raises(ListError, match="could not be opened from any place"):   # never an older one instead
+        registries.update(root1, {}, places=[str(old)], http=gone)
+
+
+@server
+def test_a_newer_root_names_the_policy_the_log_is_read_with(tmp_path):
+    from grantstamp import note, registries
+
+    app, http, log, root1 = _with_root(tmp_path)
+    w = note.Signer("witness.example", note.SIG_COSIGNATURE, generate_key()).verifier.vkey
+    strict = {"policy": log["policy"].split("\n")[0] + f"\nwitness w {w}\nquorum w\n", "urls": ["https://new.example"]}
+    new_keys = [generate_key() for _ in range(3)]
+    root2 = sign({**root_doc(2, new_keys, LIST_KEYS), "log": strict}, ROOT_KEYS[:2] + new_keys[:2])
+    for env in (root1, root2, lists(1)[0]):
+        admin.log_registries(app.state.store, env)
+    with pytest.raises(ListError):        # root 2 wants a witness that never cosigned: the log does not open with it
+        registries.update(root1, {}, places=["http://testserver/log"], http=http)
+
+
+@server
+def test_a_root_with_new_list_keys_leaves_the_list_logged_before_it_good(tmp_path):
+    from grantstamp import registries
+
+    app, http, log, root1 = _with_root(tmp_path)
+    chain = lists(1)
+    for env in (root1, chain[0]):
+        admin.log_registries(app.state.store, env)
+    new_keys, new_lists = [generate_key() for _ in range(3)], [generate_key() for _ in range(3)]
+    root2 = sign({**root_doc(2, new_keys, new_lists), "log": log}, ROOT_KEYS[:2] + new_keys[:2])
+    admin.log_registries(app.state.store, root2)
+    got = registries.update(root1, {}, places=["http://testserver/log"], http=http)
+    assert got["root"] == root2 and got["list"] == chain[0]          # signed under the root in force when logged
+    list2 = sign(list_doc(2, digest(chain[0]), REGS), new_lists[:2])
+    admin.log_registries(app.state.store, list2)                     # the next one, under the new keys
+    assert registries.update(root1, got, places=["http://testserver/log"], http=http)["list"] == list2
+    with pytest.raises(SystemExit, match="list 3"):                  # the old list keys sign nothing more
+        admin.log_registries(app.state.store, sign(list_doc(3, digest(list2), REGS), LIST_KEYS[:2]))
+
+
+@server
+def test_the_log_keeps_only_the_signed_part_and_the_signatures_that_count(tmp_path):
+    app, http, log, root1 = _with_root(tmp_path)
+    junk = {**root1, "note": "a private remark",
+            "signatures": root1["signatures"] + [{"keyid": "x", "sig": "y", "who": "a phone"}]}
+    admin.log_registries(app.state.store, junk)
+    served = http.get("/" + _name(root1)).json()
+    assert served == {"signed": root1["signed"], "signatures": root1["signatures"]}
+
+
+def test_a_retired_registry_cannot_come_back_under_a_new_name_with_its_log_key():
+    from grantstamp import registries
+
+    bad = entry("bad.example", retired="misbehaviour")
+    lst = registries.RegistryList.parse(sign(list_doc(1, None, [entry("registry.example"), bad]), LIST_KEYS[:2]))
+    again = {**entry("bad2.example"), "log": {**bad["log"], "origin": "bad2.example/log"}, "keys": bad["keys"]}
+    assert "https://bad2.example" not in [r.url for r in registries.effective(lst, {"add": [again]})]

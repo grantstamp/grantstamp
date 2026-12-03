@@ -393,7 +393,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """Map and token requests do not run the sweep. So when no whole map of this epoch is held, they ask the
         map service to catch up in the background, while the registry is open and the service is not already at
         work, at most once every five seconds (0.7)."""
-        if maps.held_current() or maps.busy() or time.monotonic() - map_nudged[0] < 5 or resting_until() is not None:
+        if maps.held_current() or maps.busy() or time.monotonic() - map_nudged[0] < 5 or resting_until() is not None \
+                or not maps.may_catch_up():
             return
         map_nudged[0] = time.monotonic()
         background(maps.refresh, "the check map's refresh")
@@ -535,30 +536,38 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # Signed callers of the token service, by key id: when their key was last read, the key, and who they are.
     token_callers: dict[str, tuple[float, Any, Principal]] = {}
     TOKEN_CALLER_TTL = 600
+    app.state.token_callers, app.state.agent_limits = token_callers, agent_limits
 
     async def token_caller(request: Request, body: bytes) -> Principal:
-        """Who calls the token service (0.7). A signed caller's key is kept in memory after the first look. While
-        the registry is open it is read again after ten minutes. While the registry rests, the kept key still
-        checks the signature and its nonce, so a replay is caught, and a key never seen counts as anonymous. So
-        the token service reads the database only now and then, and never while the registry rests."""
+        """Who calls the token service (0.7). A signed caller's key is kept in memory for ten minutes from when
+        the database last confirmed it, so a key revoked since counts for ten minutes at most. While kept, it
+        checks the signature and its nonce, so a replay is caught, with no read. A key not kept, or kept too long,
+        is read again while the registry is open, and counts as anonymous while it rests: a request that cannot
+        be checked is never charged to someone else."""
         if "signature-input" not in request.headers:
             return anonymous(request)
-        resting = resting_until() is not None
 
         def kept(kid: str):
             hit = token_callers.get(kid)
-            return hit[1] if hit and (resting or time.monotonic() - hit[0] < TOKEN_CALLER_TTL) else None
+            return hit[1] if hit and time.monotonic() - hit[0] < TOKEN_CALLER_TTL else None
 
         try:
             return token_callers[_verify(request, body, kept)][2]
         except HTTPException as exc:
             if "unknown key" not in str(exc.detail):
                 raise                          # a key it knows, and a signature or nonce that does not hold
-            if resting:
+            if resting_until() is not None:
                 return anonymous(request)
-        p = await principal(request, body)     # open, and not kept or kept too long: read it, and keep it
+        try:
+            p = await principal(request, body)     # open, and not kept or kept too long: read it, and keep it
+        except HTTPException:
+            for kid in [k for k, hit in token_callers.items() if time.monotonic() - hit[0] >= TOKEN_CALLER_TTL]:
+                token_callers.pop(kid, None)       # what the database no longer confirms is not kept
+            raise
         if p.kid:
-            token_callers[p.kid] = (time.monotonic(), store.public_key(p.kid), p)
+            if len(token_callers) >= 10_000:
+                token_callers.clear()
+            token_callers[p.kid] = (time.monotonic(), await run_in_threadpool(store.public_key, p.kid), p)
         return p
 
     async def principal(request: Request, body: bytes) -> Principal:
@@ -607,8 +616,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if p.ptype != "agent" or not p.pid:
             return None
         hit = agent_limits.get(p.pid)
-        if hit and time.monotonic() - hit[0] < 60:
-            return hit[1]
+        if hit and (time.monotonic() - hit[0] < 60 or resting_until() is not None):
+            return hit[1]   # while the registry rests, the last limit known (0.7)
+        if resting_until() is not None:
+            return None     # never looked up, and the database rests: the general limit for its class
         row = store.agent(p.pid) or {}
         if len(agent_limits) > 10_000:
             agent_limits.clear()
@@ -1201,7 +1212,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # what may still need the database comes before the charge: a caller turned away while the registry
         # rests pays nothing
         held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can refuse a
-        said = token_key_said() if blinded is not None else None   # host serving an old one
+        said = await run_in_threadpool(token_key_said) if blinded is not None else None   # host serving an old one
         ratelimit(request, p, cost=price(asked))   # every feature counts, blinded or not
 
         def work() -> dict[str, Any]:

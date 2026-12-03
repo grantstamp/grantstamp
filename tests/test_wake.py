@@ -326,7 +326,15 @@ def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_ma
     assert replayed.status_code == 401 and "nonce" in replayed.text                 # and its nonce, while resting too
     bad = {**headers, "Signature": headers["Signature"][:-6] + "AAAAA:"}
     assert http.post("/v1/tokens", content=raw, headers=bad).status_code == 401      # a kept key, a bad signature
+    for pid, (at, limit) in list(app.state.agent_limits.items()):
+        app.state.agent_limits[pid] = (at - 120, limit)              # its own limit, last read two minutes ago
+    later = known._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["aa" * 32]}, sign=True)
+    assert later["generation"] == made["generation"]               # the last limit known, while resting
     assert reads == []                                             # nothing read, so nothing woken
+    for kid, (at, key, who) in list(app.state.token_callers.items()):
+        app.state.token_callers[kid] = (at - 601, key, who)          # kept longer than ten minutes
+    stale = known._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["bb" * 32]}, sign=True)
+    assert stale["generation"] == made["generation"] and reads == []  # counts as anonymous, unread, while resting
 
     # after a restart nothing is held yet: the newest map is not known without the database, and the database
     # layer refuses the read before it reaches the database, which rests
@@ -734,3 +742,66 @@ def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
     (copy / "tile" / "0").mkdir(parents=True)
     (copy / "tile" / "0" / "000").write_bytes(b"a tile")
     assert Source("https://registry.example/log", str(copy), http=resting).get("tile/0/000") == b"a tile"
+
+
+def test_a_kept_token_caller_key_lasts_ten_minutes_from_its_last_confirmation(tmp_path, builds):
+    """A revoked key counts as its caller for ten minutes at most, then the database says no (0.7)."""
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier, make_client
+    from grantstamp.crypto import generate_key
+    from grantstamp.util import now
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.nodemap import epoch_of
+
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps")),
+                     verifier=FakeVerifier())
+    http = TestClient(app)
+    key = generate_key()
+    agent = make_client({"http": http}, key)
+    agent.create_agent("Prober")
+    app.state.maps.refresh(force=True)
+    body = {"epoch": epoch_of(), "exact": ["ab" * 32]}
+    agent._request("POST", "/v1/tokens", body, sign=True)                      # kept
+    app.state.store.db.execute("UPDATE keys SET revoked = ? WHERE pid IN (SELECT id FROM agents)", (now(),))
+    agent._request("POST", "/v1/tokens", {**body, "exact": ["cd" * 32]}, sign=True)   # still kept: under ten minutes
+    for kid, (at, k, who) in list(app.state.token_callers.items()):
+        app.state.token_callers[kid] = (at - 601, k, who)
+    from grantstamp.client import RegistryError
+
+    with pytest.raises(RegistryError) as refused:
+        agent._request("POST", "/v1/tokens", {**body, "exact": ["ef" * 32]}, sign=True)
+    assert refused.value.status == 401 and not app.state.token_callers               # and it is no longer kept
+
+
+def test_a_map_request_reads_nothing_while_a_build_could_not_start(tmp_path, monkeypatch, builds):
+    """After a build, the next may not start for ten minutes. A map request in a new epoch then leaves the map
+    service alone, rather than read the database for nothing every five seconds (0.7)."""
+    import time as time_
+
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier, make_client
+    from grantstamp.crypto import generate_key
+    from grantstamp_server import nodemap
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps")),
+                     verifier=FakeVerifier())
+    http = TestClient(app)
+    make_client({"http": http}, generate_key()).create_owner("Studio", "s@example.org", None)
+    made = app.state.maps.refresh(force=True)
+    monkeypatch.setattr(app.state, "database_sleeps", True)         # map requests run no sweep, as on Postgres
+    later = nodemap.epoch_of() + 1
+    monkeypatch.setattr(nodemap, "epoch_of", lambda ts=None: later)
+    reads: list[str] = []
+    real = app.state.store.db.query
+    monkeypatch.setattr(app.state.store.db, "query", lambda *a, **k: reads.append(a[0]) or real(*a, **k))
+    for _ in range(3):
+        assert http.get("/map/latest.json").json()["generation"] == made["generation"]
+    time_.sleep(0.3)
+    assert reads == []

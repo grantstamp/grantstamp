@@ -107,7 +107,7 @@ def cmd_registries(args):
     """The project's signed list of registries (0.7): update it from the project's log, show it, and keep your own
     changes on top. keygen and sign are for whoever holds the project's list and root keys, offline."""
     from . import registries as reg
-    from .crypto import generate_key, load_private_key, public_jwk, save_private_key
+    from .crypto import generate_key, load_private_key, public_jwk
 
     def read(path: str) -> Any:
         try:
@@ -116,17 +116,28 @@ def cmd_registries(args):
             sys.exit(f"cannot read {path}: {exc}")
 
     if args.registries_cmd == "keygen":
-        target = Path(args.out)
-        if target.exists():
-            sys.exit(f"{target} already exists: pick another file")
+        import os
+
+        from .crypto import private_key_to_pem
+
+        target = Path(args.out).expanduser()
         key = generate_key()
-        save_private_key(key, target)
+        try:   # a new file only: never over another, and never through a link
+            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            sys.exit(f"{target} already exists: pick another file")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(private_key_to_pem(key))
         print(json.dumps(public_jwk(key)))
         print(f"wrote {target}. Keep it offline. The line above is its public key, for a root.", file=sys.stderr)
         return
     if args.registries_cmd == "sign":
         doc = read(args.file)
         envelope = doc if isinstance(doc, dict) and "signed" in doc else {"signed": doc, "signatures": []}
+        try:   # a root or a list that reads, before anyone signs it
+            (reg.Root if (envelope.get("signed") or {}).get("_type") == reg.ROOT_TYPE else reg.RegistryList).parse(envelope)
+        except (reg.ListError, AttributeError) as exc:
+            sys.exit(f"not signed: {exc}")
         key = load_private_key(args.key)
         fresh = reg.sign(envelope["signed"], [key])["signatures"][0]
         envelope["signatures"] = [x for x in envelope.get("signatures") or [] if x.get("keyid") != fresh["keyid"]] + [fresh]

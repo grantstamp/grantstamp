@@ -403,35 +403,44 @@ def log_registries(store: Store, envelope: Any) -> dict[str, Any]:
 
     signed = envelope.get("signed") if isinstance(envelope, dict) else None
     what = signed.get("_type") if isinstance(signed, dict) else None
-    roots = store.registries_logged("registries.root")
 
     def logged(_digest: str) -> bool:   # what came before is in the log, and this one is about to be
         return True
 
-    try:
-        if what == reg.ROOT_TYPE:
-            if roots:
-                current = reg.walk_roots(reg.first_root(roots[0]), roots[1:], logged=logged)
-                new_root = reg.walk_roots(current, [envelope], logged=logged)
+    # the checks and the entry in one transaction, with other writers to the log held off: two runs at once
+    # could otherwise both follow the same last list, and log two lists with one number
+    with store.db.transaction():
+        if store.db.dialect == "postgres":
+            store.db.execute("LOCK TABLE log IN SHARE ROW EXCLUSIVE MODE")
+        roots = store.registries_logged("registries.root")
+        try:
+            if what == reg.ROOT_TYPE:
+                if roots:
+                    current = reg.walk_roots(reg.first_root(roots[0]), roots[1:], logged=logged)
+                    new_root = reg.walk_roots(current, [envelope], logged=logged)
+                    keys = current.root_keys + new_root.root_keys
+                else:
+                    new_root = reg.first_root(envelope)
+                    keys = new_root.root_keys
+                kind, version = "registries.root", new_root.version
+            elif what == reg.LIST_TYPE:
+                if not roots:
+                    raise reg.ListError("log a root before any list")
+                root = reg.walk_roots(reg.first_root(roots[0]), roots[1:], logged=logged)
+                lists = store.registries_logged("registries.list")
+                seen = reg.RegistryList.parse(lists[-1]) if lists else None
+                new_list = reg.accept(envelope, root, seen, logged=logged)
+                if seen is not None and new_list.version == seen.version:
+                    raise reg.ListError(f"list {new_list.version} is in the log already")
+                kind, version, keys = "registries.list", new_list.version, root.list_keys
             else:
-                new_root = reg.first_root(envelope)
-            kind, version = "registries.root", new_root.version
-        elif what == reg.LIST_TYPE:
-            if not roots:
-                raise reg.ListError("log a root before any list")
-            root = reg.walk_roots(reg.first_root(roots[0]), roots[1:], logged=logged)
-            lists = store.registries_logged("registries.list")
-            seen = reg.RegistryList.parse(lists[-1]) if lists else None
-            new_list = reg.accept(envelope, root, seen, logged=logged)
-            if seen is not None and new_list.version == seen.version:
-                raise reg.ListError(f"list {new_list.version} is in the log already")
-            kind, version = "registries.list", new_list.version
-        else:
-            raise reg.ListError("this is neither a root nor a list of registries")
-    except reg.ListError as exc:
-        raise SystemExit(str(exc)) from None
-    entry = store.log_append(kind, reg.digest(envelope), envelope)
-    return {"seq": entry["seq"], "kind": kind, "version": version, "digest": reg.digest(envelope)}
+                raise reg.ListError("this is neither a root nor a list of registries")
+        except reg.ListError as exc:
+            raise SystemExit(str(exc)) from None
+        # what the log keeps, and everyone serves for good: the signed part, and only the signatures that count
+        clean = {"signed": envelope["signed"], "signatures": reg.good_signatures(envelope, keys)}
+        entry = store.log_append(kind, reg.digest(clean), clean)
+    return {"seq": entry["seq"], "kind": kind, "version": version, "digest": reg.digest(clean)}
 
 
 def export_owner(store: Store, owner_id: str) -> dict[str, Any]:

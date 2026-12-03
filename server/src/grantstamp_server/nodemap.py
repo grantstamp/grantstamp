@@ -412,6 +412,8 @@ class MapService:
         self._key_entry: dict[str, Any] | None = None
         self._latest: dict[str, Any] | None = None   # the newest whole generation, once read (0.7)
         self._latest_lock = threading.Lock()
+        self._too_large: tuple[int, int] | None = None   # (epoch, log size) at which the map was too large to build
+        self._log_size_seen = 0
 
     def key_entry(self) -> dict[str, Any]:
         """The log entry that holds the current token key's statement. When the newest such entry names another
@@ -464,6 +466,16 @@ class MapService:
     def busy(self) -> bool:
         """Whether a build, a restore or a refresh is running."""
         return self._lock.locked()
+
+    def may_catch_up(self) -> bool:
+        """Whether asking for a refresh now could bring anything. Not within MIN_INTERVAL of the last build, and
+        not after a map too large to build here until the epoch or the log moves on: either would only read
+        the database again for nothing (0.7)."""
+        if self._latest is None and not self._last_try:
+            return True                                  # nothing held, nothing tried: a restore may do it
+        if time.time() - self._last_try < self.MIN_INTERVAL:
+            return False
+        return self._too_large != (epoch_of(), self._log_size_seen)
 
     def held_current(self) -> bool:
         """Whether a whole generation of this epoch is held in memory. If not, the map service has work to do:
@@ -558,8 +570,14 @@ class MapService:
             self._last_try = time.time()
             self.key_entry()                    # the key's statement goes into the log before any map made with it
             gen = int(self.store.meta_get("map_generation") or 0) + 1
-            notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
-                           common_owners=self.common_owners)
+            size = self.store.db.one("SELECT COUNT(*) AS n FROM log")
+            self._log_size_seen = int(size["n"]) if size else 0
+            try:
+                notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
+                               common_owners=self.common_owners)
+            except RuntimeError:
+                self._too_large = (epoch_of(), self._log_size_seen)   # until the epoch or the log moves on
+                raise
             with self.store.db.transaction():   # all three, or none: a generation is never left half recorded
                 self.store.meta_set("map_generation", str(gen))
                 self.store.meta_set("map_notice", _json(notice).decode())   # so a restart can write the same files again
