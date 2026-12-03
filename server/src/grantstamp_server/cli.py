@@ -34,9 +34,16 @@ def serve(args) -> None:
 
 def admin(args) -> None:
     from . import admin as ops
+    from .atrest import SealError
     from .config import Settings
+    from .store import NoRegistryKey
 
-    store = ops.open_store(args.db or Settings.from_env().db_url)
+    env = Settings.from_env()
+    store = ops.open_store(args.db or env.db_url, env.registry_key_pem)
+    try:
+        store.at_rest()   # the registry's own key, or stop here, before anything is sealed with another
+    except (SealError, NoRegistryKey) as exc:
+        raise SystemExit(f"grantstamp admin: {exc}") from exc
     if args.admin_cmd == "verify-domain":
         res: Any = ops.verify_domain(store, args.owner, args.domain, args.note)
     elif args.admin_cmd == "trust-agent":

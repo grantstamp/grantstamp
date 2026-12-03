@@ -20,7 +20,7 @@ from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
 from grantstamp.fingerprint.background import is_background
-from .atrest import INDEXED, AtRest
+from .atrest import INDEXED, AtRest, SealError
 from .db import Database
 
 # What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
@@ -117,9 +117,17 @@ LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
 
 
+class NoRegistryKey(RuntimeError):
+    """The database holds no registry key, and none was given."""
+
+
 class Store:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, registry_key_pem: str | None = None, *, make_key: bool = True):
+        """make_key: whether a database with no registry key gets one, as on a registry's first start. Operator
+        commands never make one, since a key made there would seal what the registry cannot open."""
         self.db = db
+        self._registry_key_pem = registry_key_pem
+        self._make_key = make_key
         self._registry_key: Ed25519PrivateKey | None = None
         self._at_rest: AtRest | None = None
         self._secret: bytes | None = None
@@ -137,11 +145,15 @@ class Store:
 
     def registry_key(self, pem_override: str | None = None) -> Ed25519PrivateKey:
         if self._registry_key is None:
+            pem_override = pem_override or self._registry_key_pem
             if pem_override:
                 self._registry_key = private_key_from_pem(pem_override)
             else:
                 pem = self.meta_get("registry_key_pem")
                 if pem is None:
+                    if not self._make_key:
+                        raise NoRegistryKey("this database holds no registry key. Set GRANTSTAMP_REGISTRY_KEY to the "
+                                            "key the registry runs with")
                     key = generate_key()
                     self.db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING",
                                     ("registry_key_pem", private_key_to_pem(key).decode()))
@@ -150,21 +162,29 @@ class Store:
         return self._registry_key
 
     def at_rest(self) -> AtRest:
-        """What seals private data in this database, with a key from the registry key."""
+        """What seals private data in this database, with a key from the registry key. It first opens the value
+        that the registry sealed at its first start with sealing, so that another registry key stops here, before
+        it seals anything the registry could not open, or fails to open what the registry sealed."""
         if self._at_rest is None:
-            self._at_rest = AtRest(self.registry_key())
+            seal = AtRest(self.registry_key())
+            check = self.meta_get("at_rest_check")
+            if check is not None:
+                try:
+                    seal.open(check, field="check", row="registry")
+                except SealError as exc:
+                    raise SealError("this database was sealed with another registry key. Run the registry, and "
+                                    "its operator commands, with the key it was started with "
+                                    "(GRANTSTAMP_REGISTRY_KEY)") from exc
+            self._at_rest = seal
         return self._at_rest
 
     def keep_less(self) -> dict[str, int]:
         """Seal what is kept at rest and drop file paths, for rows kept before 0.7 did so. Runs at start. It first
         checks that the registry key opens what an earlier start sealed, so a registry started with another key
         stops here, before it could seal anything twice or send alerts it cannot read."""
-        seal = self.at_rest()
-        check = self.meta_get("at_rest_check")
-        if check is None:
+        seal = self.at_rest()                     # another registry key stops here
+        if self.meta_get("at_rest_check") is None:
             self.meta_set("at_rest_check", seal.seal("grantstamp", field="check", row="registry") or "")
-        else:
-            seal.open(check, field="check", row="registry")
         done = {"paths": 0, "owners": 0, "identities": 0}
         if self.meta_get("at_rest") == "v1":
             return done

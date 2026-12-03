@@ -156,6 +156,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     store.registry_key(s.registry_key_pem)
     store.secret()
     store.keep_less()                  # sealed at rest, and no file paths: rows kept before 0.7, once
+    if not s.registry_key_pem and not s.dev:
+        logger.warning("the registry key is kept in the database, so a copy of the database could open what is "
+                       "sealed in it. Give the key as GRANTSTAMP_REGISTRY_KEY instead")
     tree = LogTree(store, s.public_url, s.log_origin, s.witness_policy, s.log_mirrors)
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)

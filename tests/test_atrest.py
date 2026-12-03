@@ -152,6 +152,33 @@ def test_a_registry_started_with_another_key_stops_before_it_seals_anything(tmp_
                             registry_key_pem=other))
 
 
+def test_operator_commands_open_what_the_registry_sealed(tmp_path, monkeypatch, capsys):
+    """Operator commands run apart from the web service. They take the registry key from the same settings, and
+    never make a key of their own: one made there would seal what the registry cannot open."""
+    from grantstamp.cli import main
+    from grantstamp.crypto import public_jwk, private_key_to_pem
+    pem = private_key_to_pem(generate_key()).decode()
+    db_url = f"sqlite:///{tmp_path}/r.db"
+    store = create_app(Settings(db_url=db_url, public_url="http://testserver", dev=True, require_identity=False,
+                                registry_key_pem=pem)).state.store
+    oid = store.create_owner("Starfall", "legal@starfall.example", None, public_jwk(generate_key()))["id"]
+    monkeypatch.setenv("GRANTSTAMP_DB", db_url)
+    monkeypatch.delenv("GRANTSTAMP_REGISTRY_KEY", raising=False)
+    for cmd in (["admin", "stats"], ["admin", "owner-edit", oid, "--contact", "x@example.org"]):
+        with pytest.raises(SystemExit, match="GRANTSTAMP_REGISTRY_KEY"):
+            main(cmd)
+    assert store.meta_get("registry_key_pem") is None                          # no key made on the way
+    monkeypatch.setenv("GRANTSTAMP_REGISTRY_KEY", private_key_to_pem(generate_key()).decode())
+    with pytest.raises(SystemExit, match="another registry key"):
+        main(["admin", "export-owner", oid])
+    monkeypatch.setenv("GRANTSTAMP_REGISTRY_KEY", pem)
+    capsys.readouterr()
+    main(["admin", "export-owner", oid])
+    assert "legal@starfall.example" in capsys.readouterr().out
+    main(["admin", "owner-edit", oid, "--contact", "new-legal@starfall.example"])
+    assert store.owner(oid)["contact"] == "new-legal@starfall.example"         # the registry opens it
+
+
 def test_the_operator_changes_a_private_contact_sealed(registry, owner):
     from grantstamp_server import admin
     store = registry["app"].state.store

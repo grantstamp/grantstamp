@@ -15,8 +15,10 @@ from .db import Database
 from .store import Store
 
 
-def open_store(db_url: str) -> Store:
-    return Store(Database(db_url))
+def open_store(db_url: str, registry_key_pem: str | None = None) -> Store:
+    """The registry's database, with the registry key the registry runs with, so that what the registry sealed
+    opens here too. It never makes a key of its own."""
+    return Store(Database(db_url), registry_key_pem, make_key=False)
 
 
 def verify_domain(store: Store, owner_id: str, domain: str, note: str = "manual") -> dict[str, Any]:

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Grantstamp Authors
 """What the registry keeps sealed in its database: owners' private contacts and webhook addresses, and the names,
-links and notes from identity checks. The key comes from the registry key, which lives in the settings and not in
-the database. So a copy of the database alone, such as a leaked backup, does not hold them. Identity subjects,
-which the registry only compares and never shows, are kept as keyed hashes.
+links and notes from identity checks. The key comes from the registry key. When the settings give that key
+(GRANTSTAMP_REGISTRY_KEY), as they should in production, the database does not hold it, so a copy of the database
+alone, such as a leaked backup, does not hold them either. Identity subjects, which the registry only compares and
+never shows, are kept as keyed hashes.
 
 This does not hide them from whoever runs the registry, who holds the registry key. A sealed value names the field
 and the row it belongs to, so it cannot be moved to another.
