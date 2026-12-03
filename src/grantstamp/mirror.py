@@ -35,6 +35,9 @@ from . import note, tlog
 from .util import canonical_json, digest_json, home_dir, sha256_hex
 
 GENESIS = "0" * 64
+REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
+REGISTRIES_SUBJECT = re.compile(r"sha256:[0-9a-f]{64}")
+REGISTRIES_LIMIT = 1 << 20   # a root or a list is small: a host that sends more is cut off
 
 
 class LogError(ValueError):
@@ -101,9 +104,9 @@ class Source:
             raise RegistryError(503, f"{path}: the registry is resting", resting)
         raise FileNotFoundError(f"{path} not found" + (f" ({'; '.join(errors)})" if errors else ""))
 
-    def maybe(self, path: str) -> bytes | None:
+    def maybe(self, path: str, *, limit: int | None = None) -> bytes | None:
         try:
-            return self.get(path)
+            return self.get(path, limit=limit)
         except FileNotFoundError:
             return None
 
@@ -560,6 +563,20 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     index_doc = {"origin": cp.origin, "size": cp.size, "updated": int(time.time()),
                  "stamps": sorted((summary(r) for r in held.values()), key=lambda x: -(x["created"] or 0))}
     _write_atomic(rec_dir / "index.json", json.dumps(index_doc, sort_keys=True).encode())
+    # roots and lists of registries that the log holds (0.7), by the hash of their signed part, so a client can read
+    # them here when the project's own addresses are blocked. A copy counts only if it is exactly what was logged.
+    places = [*also, *[w[:-4] if w.endswith("/log") else w for w in source.where]]
+    for e in entries:
+        if e["kind"] not in REGISTRIES_KINDS or not REGISTRIES_SUBJECT.fullmatch(str(e["subject"])):
+            continue
+        name = "registries/" + e["subject"].replace(":", "-") + ".json"
+        if (dest / name).is_file():
+            continue
+        found = registries_copy(places, name, e["digest"], source.http)
+        if found is not None:
+            _write_once(dest / name, canonical_json(found))
+        else:
+            report["problems"].append(f"{name} not copied: no copy found that matches the log")
     if any(e["kind"] == "map.generation" for e in entries):   # the check map: every mirror can serve checks
         from .checkmap import copy_generation, open_map
 
@@ -573,6 +590,22 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     _write_atomic(dest / "policy", policy.text().encode())
     _write_atomic(dest / "checkpoint", opened.note.encode())   # last, so it never names tiles not yet written
     return report
+
+
+def registries_copy(places: list[str], name: str, logged_digest: str, http: httpx.Client | None) -> Any:
+    """The first copy of a logged root or list, among these places, that is exactly what the log holds: its hash
+    is the entry's digest, so its signatures are the logged ones too. None if no place has one."""
+    from .client import RegistryError
+
+    for place in places:
+        try:
+            raw = Source(place, http=http).maybe(name, limit=REGISTRIES_LIMIT)
+            env = json.loads(raw) if raw else None
+        except (ValueError, httpx.HTTPError, OSError, RegistryError):
+            continue
+        if env is not None and digest_json(env) == logged_digest:
+            return env
+    return None
 
 
 def _fetch_record(source: Source, registry: str | None, sid: str) -> dict[str, Any] | None:

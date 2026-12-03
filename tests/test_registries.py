@@ -191,3 +191,85 @@ def test_a_users_own_addition_cannot_bring_back_a_registry_the_list_retired():
     back = {"add": [{**bad, "retired": None}, {**entry("other.example"), "log": bad["log"]}, {**gone, "retired": None}]}
     assert [r.url for r in effective(lst, back)] == ["https://registry.example", "https://second.example"]
     assert [r.url for r in closed(lst, back)] == ["https://gone.example"]       # read only as closed
+
+
+# ---------------------------------------------------------------- the project's log holds every root and list (0.7)
+try:
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier
+    from grantstamp_server import admin
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+except ImportError:  # pragma: no cover
+    create_app = None
+
+server = pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+
+
+def _registry(tmp_path):
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False), verifier=FakeVerifier())
+    return app, TestClient(app)
+
+
+def _name(env):
+    return "registries/" + digest(env).replace(":", "-") + ".json"
+
+
+@server
+def test_the_log_takes_roots_and_lists_only_in_order(tmp_path):
+    import json
+
+    app, http = _registry(tmp_path)
+    store = app.state.store
+    chain = lists(3)
+    with pytest.raises(SystemExit, match="log a root before any list"):
+        admin.log_registries(store, chain[0])
+    assert admin.log_registries(store, ROOT1)["version"] == 1
+    assert admin.log_registries(store, chain[0])["version"] == 1
+    with pytest.raises(SystemExit, match="does not follow"):
+        admin.log_registries(store, chain[2])                       # list 2 is missing
+    with pytest.raises(SystemExit, match="in the log already"):
+        admin.log_registries(store, chain[0])
+    forged = sign(list_doc(2, digest(chain[0]), REGS), [LIST_KEYS[0], generate_key()])
+    with pytest.raises(SystemExit, match="list 2"):                 # one list key is not enough
+        admin.log_registries(store, forged)
+    assert admin.log_registries(store, chain[1])["version"] == 2
+    new_keys = [generate_key() for _ in range(3)]
+    with pytest.raises(SystemExit, match="root 2"):                 # a new root needs the old root's keys too
+        admin.log_registries(store, sign(root_doc(2, new_keys, LIST_KEYS), new_keys[:2]))
+    assert admin.log_registries(store, sign(root_doc(2, new_keys, LIST_KEYS), ROOT_KEYS[:2] + new_keys[:2]))["version"] == 2
+    with pytest.raises(SystemExit, match="neither a root nor a list"):
+        admin.log_registries(store, {"signed": {"_type": "something else"}, "signatures": []})
+    r = http.get("/" + _name(chain[1]))                             # served by its hash, exactly as logged
+    assert r.status_code == 200 and json.loads(r.content) == chain[1]
+    assert http.get("/registries/sha256-" + "0" * 64 + ".json").status_code == 404
+    assert http.get("/registries/list.json").status_code == 404
+
+
+@server
+def test_a_mirror_copies_every_logged_root_and_list_and_only_exact_copies(tmp_path):
+    import json
+
+    from grantstamp import mirror, note
+    from grantstamp.util import canonical_json
+
+    app, http = _registry(tmp_path)
+    chain = lists(2)
+    for env in (ROOT1, *chain):
+        admin.log_registries(app.state.store, env)
+    policy = note.Policy.parse(http.get("/v1/log/policy").text)
+    bad = tmp_path / "bad"                                          # a copy whose signatures were changed
+    (bad / "registries").mkdir(parents=True)
+    tampered = {"signed": chain[1]["signed"], "signatures": chain[1]["signatures"][:1]}
+    (bad / _name(chain[1])).write_bytes(canonical_json(tampered))
+    report = mirror.pull(mirror.Source("http://testserver/log", http=http), tmp_path / "copy", policy, also=[str(bad)])
+    assert report["problems"] == []
+    for env in (ROOT1, *chain):
+        assert json.loads((tmp_path / "copy" / _name(env)).read_text()) == env   # the logged one, not the tampered one
+    # a copy that finds no exact copy anywhere says so, and writes nothing
+    app.state.store.db.execute("UPDATE log_openings SET payload = ? WHERE seq = (SELECT MAX(seq) FROM log)",
+                               (canonical_json(tampered).decode(),))
+    report = mirror.pull(mirror.Source("http://testserver/log", http=http), tmp_path / "copy2", policy)
+    assert any("not copied" in p for p in report["problems"]) and not (tmp_path / "copy2" / _name(chain[1])).exists()

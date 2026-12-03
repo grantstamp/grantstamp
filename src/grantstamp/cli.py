@@ -1744,6 +1744,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("domain")
     x.add_argument("--note", default="manual review")
     asub.add_parser("log-key", help="print the log's verifier key from the stored registry key (compare before pinning)")
+    x = asub.add_parser("log-registries", help="put a signed root or list of registries into the log (0.7)")
+    x.add_argument("file", help="the signed root or list, as JSON")
     x = asub.add_parser("build-map", help="write and log a new generation of the check map now")
     x.add_argument("--out", help="folder for the map files (default: GRANTSTAMP_MAP_DIR)")
     x = asub.add_parser("rotate-map-key", help="change the token key: copies of older maps stop matching")

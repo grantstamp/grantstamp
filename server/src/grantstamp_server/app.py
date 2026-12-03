@@ -321,7 +321,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats,
         the API's own documentation, the token service or the map. The wake budget gates exactly these. Tokens and
         the newest map come from memory since 0.7, so a check through hosts works while the registry rests."""
-        return path.startswith(("/v1/", "/log/", "/s/")) \
+        return path.startswith(("/v1/", "/log/", "/s/", "/registries/")) \
             and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json", "/v1/tokens", "/v1/tokens/key")
 
     def resting_until(late: float = 0.0) -> float | None:
@@ -1190,6 +1190,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if f is None:
             raise HTTPException(404, "no such map file")
         return FileResponse(f, headers=immutable)
+
+    @app.get("/registries/{name}")
+    def registries_file(name: str):
+        """A root or a list of registries that the log holds, named by the hash of its signed part:
+        registries/sha256-<hex>.json. Mirrors copy them, so a client reads them where the registry is blocked."""
+        m = re.fullmatch(r"sha256-([0-9a-f]{64})\.json", name)
+        data = store.registries_file("sha256:" + m.group(1)) if m else None
+        if data is None:
+            raise HTTPException(404, "no such root or list in this log")
+        return Response(data, media_type="application/json", headers=immutable)
 
     @app.get("/v1/log/proof/{seq}")
     def log_proof(seq: int, size: int | None = None):

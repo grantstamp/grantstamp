@@ -52,7 +52,9 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 # not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
 # A beacon's payload is Bitcoin's block headers, public too.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
-                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots", "token.key"})
+                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots", "token.key",
+                          "registries.root", "registries.list"})
+REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
 
 
@@ -373,6 +375,18 @@ class Store:
                 (entry["seq"], entry["ts"], kind, subject, entry["digest"], prev, entry["hash"]),
             )
         return entry
+
+    def registries_logged(self, kind: str) -> list[dict[str, Any]]:
+        """Every root, or every list of registries, that this log holds, oldest first."""
+        rows = self.db.query("SELECT o.payload FROM log l JOIN log_openings o ON o.seq = l.seq WHERE l.kind = ? "
+                             "ORDER BY l.seq", (kind,))
+        return [json.loads(r["payload"]) for r in rows]
+
+    def registries_file(self, subject: str) -> bytes | None:
+        """A logged root or list, by the hash of its signed part, as the log keeps it."""
+        row = self.db.one("SELECT o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                          "WHERE l.kind IN (?, ?) AND l.subject = ?", (*REGISTRIES_KINDS, subject))
+        return row["payload"].encode() if row else None
 
     _LOG_SELECT = ("SELECT l.*, CASE WHEN s.public = 1 THEN s.salt END AS salt FROM log l "
                    "LEFT JOIN log_salts s ON s.seq = l.seq ")
