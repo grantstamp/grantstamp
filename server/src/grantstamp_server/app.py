@@ -817,12 +817,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return seed, await run_in_threadpool(lambda: commit.root_and_parts(seed, [file_parts(e) for e in files]))
 
     def check_leaves(files: list[dict[str, Any]] | None) -> None:
-        """What a commitment can hold: at most commit.MAX_LEAVES features in each layer of a file, as a
-        registration keeps, and an image hash of 16 hex digits."""
+        """What a file entry must be before anything is stored or built from it: a SHA-256 in hex, a size, and in
+        each layer a sampling rate from 0 to 63 and features of 16 hex digits, at most commit.MAX_LEAVES of them,
+        as a registration keeps. And an image hash of 16 hex digits."""
         for e in files or []:
+            if not isinstance(e, dict) or not (isinstance(e.get("sha256"), str) and re.fullmatch(r"[0-9a-fA-F]{64}", e["sha256"])):
+                raise HTTPException(400, "each file needs sha256: 64 hex digits")
+            size = e.get("size", 0)
+            if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size < 2 ** 63:
+                raise HTTPException(400, "size: a whole number of bytes")
             for k in ("chunks", "strings", "winnow", "symbols"):
                 lay = e.get(k)
-                if isinstance(lay, dict) and isinstance(lay.get("h"), list) and len(lay["h"]) > commit.MAX_LEAVES:
+                if lay is None:
+                    continue
+                if not (isinstance(lay, dict) and isinstance(lay.get("s"), int) and not isinstance(lay["s"], bool)
+                        and 0 <= lay["s"] <= 63 and isinstance(lay.get("h"), list)
+                        and all(isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{16}", h) for h in lay["h"])):
+                    raise HTTPException(400, f"{k}: s (0 to 63) and h (features of 16 hex digits)")
+                if len(lay["h"]) > commit.MAX_LEAVES:
                     raise HTTPException(400, f"{k}: at most {commit.MAX_LEAVES} features in one file")
             if e.get("dhash") is not None and not (isinstance(e["dhash"], str) and re.fullmatch(r"[0-9a-fA-F]{16}", e["dhash"])):
                 raise HTTPException(400, "dhash: 16 hex digits")
@@ -1998,8 +2010,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
             # with the publisher each file was verified to be signed by, so that a stamp this owner outranks
             # (files signed by a publisher they proved and its owner did not) does not hold their policy hostage
-            shared = [{"sha256": f["sha256"], **({"publisher_verified": json.loads(f["publisher"])} if f["publisher"] else {})}
-                      for f in store.db.query("SELECT sha256, publisher FROM files WHERE stamp_id = ? LIMIT 5000", (sid,))]
+            shared = [{"sha256": f["sha256"], "size": f["size"],   # the stamp's own files, as its owner sent them
+                       **({"publisher_verified": json.loads(f["publisher"])} if f["publisher"] else {})}
+                      for f in store.db.query("SELECT sha256, size, publisher FROM files WHERE stamp_id = ? LIMIT 5000",
+                                              (sid,))]
             co_owners = [x for x in coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
                          if not x.get("outranked")]
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):

@@ -47,6 +47,9 @@ THRESHOLDS = {
     "recipe": {"high": (12, 0.6), "medium": (8, 0.35), "low": (8, 0.1)},
 }
 MAX_QUERY_RECIPES = 64
+# An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
+# The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
+MIN_EXACT_BYTES = 1024
 
 
 class QueryError(ValueError):
@@ -58,6 +61,7 @@ class QFile:
     idx: int
     path: str
     sha256: str
+    size: int = 0
     layers: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
     dhash: str | None = None
     markers: list[str] = field(default_factory=list)
@@ -75,7 +79,11 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
     for i, e in enumerate(files):
         if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
             raise QueryError(f"file {i}: sha256 (64 hex chars) is required")
-        q = QFile(idx=i, path=str(e.get("path", ""))[:512], sha256=e["sha256"].lower())
+        try:
+            size = max(0, int(e.get("size") or 0))
+        except (TypeError, ValueError) as exc:
+            raise QueryError(f"file {i}: size must be a number") from exc
+        q = QFile(idx=i, path=str(e.get("path", ""))[:512], sha256=e["sha256"].lower(), size=size)
         for name in SIM_LAYERS:
             lay = e.get(name)
             if not lay:
@@ -137,7 +145,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         return []
 
     # ------------------------------------------------------------ exact
-    shas = sorted({q.sha256 for q in qfiles})
+    shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
     exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE sha256 IN ({IN})", shas)
     by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in exact_rows:
@@ -147,7 +155,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # exclusively. Suspended and withdrawn stamps never weaken anyone else's match.
     meta = {r["id"]: r for r in db.in_batches("SELECT id, exclusive, status FROM stamps WHERE id IN ({IN})",
                                               sorted({r["stamp_id"] for r in exact_rows}))}
-    shared_sha = set()
+    shared_sha, common_sha = set(), set()
     for sha, rows in by_sha.items():
         live = [r for r in rows if meta.get(r["stamp_id"], {}).get("status") in statuses]
         signer = next((json.loads(r["publisher"]).get("publisher") for r in live if r.get("publisher")), None)
@@ -155,7 +163,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             # an owner who proved they are the file's signer is not contested by owners who did not
             proven = [r for r in live if store.publisher_proof(r["owner_id"], signer)]
             live = proven or live
-        if len({r["owner_id"] for r in live}) >= 2 and any(meta[r["stamp_id"]]["exclusive"] for r in live):
+        if len({r["owner_id"] for r in live}) >= common_owners:
+            common_sha.add(sha)   # held by so many owners that it says nothing about any one of them
+        elif len({r["owner_id"] for r in live}) >= 2 and any(meta[r["stamp_id"]]["exclusive"] for r in live):
             shared_sha.add(sha)
 
     # ------------------------------------------------------------ feature lookups
@@ -168,8 +178,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
                              [u64_to_i64(h) for h in all_h], prefix=[LAYER_IDS[name]])
         m: dict[int, list[int]] = defaultdict(list)
-        for r in rows:
-            m[i64_to_u64(r["h"])].append(int(r["file_id"]))
+        for r in rows:   # a file counts once for each feature, however often an upload listed it
+            if int(r["file_id"]) not in m[i64_to_u64(r["h"])]:
+                m[i64_to_u64(r["h"])].append(int(r["file_id"]))
             candidate_fids.add(int(r["file_id"]))
         hits_by_layer[name] = m
     recipe_h = sorted({h for q in qfiles for _s, hs in q.recipes.values() for h in hs})
@@ -177,7 +188,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         m = defaultdict(list)
         for r in db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
                                [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):
-            m[i64_to_u64(r["h"])].append(int(r["file_id"]))
+            if int(r["file_id"]) not in m[i64_to_u64(r["h"])]:
+                m[i64_to_u64(r["h"])].append(int(r["file_id"]))
             candidate_fids.add(int(r["file_id"]))
         hits_by_layer["recipe"] = m
 
@@ -207,15 +219,18 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
     stamps: dict[str, dict[str, Any]] = {}
+    live_stamps: set[str] = set()
     if stamp_ids:
         for r in db.in_batches("SELECT id, owner_id, status, created FROM stamps WHERE id IN ({IN})", sorted(stamp_ids)):
-            if r["status"] in statuses and r["owner_id"] != exclude_owner:
-                stamps[r["id"]] = r
+            if r["status"] in statuses:
+                live_stamps.add(r["id"])
+                if r["owner_id"] != exclude_owner:
+                    stamps[r["id"]] = r
 
-    # suppress features shared by many owners
+    # suppress features shared by many owners: owners of live stamps, as for exact copies and in the check map
     for name, m in hits_by_layer.items():
         for h in list(m):
-            owners = {meta[f]["owner_id"] for f in m[h] if f in meta}
+            owners = {meta[f]["owner_id"] for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps}
             if len(owners) >= common_owners:
                 del m[h]
 
@@ -223,7 +238,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # evidence[(q.idx, fid)] = dict
     evidence: dict[tuple[int, int], dict[str, Any]] = defaultdict(dict)
     for q in qfiles:
-        for r in by_sha.get(q.sha256, []):
+        for r in (by_sha.get(q.sha256, []) if q.sha256 not in common_sha else []):
             ev = evidence[(q.idx, int(r["id"]))]
             ev["exact"] = True
             ev["shared"] = q.sha256 in shared_sha

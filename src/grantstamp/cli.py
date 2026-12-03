@@ -400,7 +400,7 @@ def cmd_register(args):
         own = tuple(recipes_mod.load(r) for r in args.recipe or ())
     except recipes_mod.RecipeError as exc:
         sys.exit(f"recipe: {exc}")
-    opts = Options(cap=REF_CAP, exclude=excludes, recipes=own, signatures=True)
+    opts = Options(cap=REF_CAP, exclude=excludes, recipes=own, signatures=True, boilerplate=not args.no_default_excludes)
     t = time.time()
     b = fingerprint(args.path, opts)
     s = summarize(b)
@@ -1468,7 +1468,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--license-url", dest="license_url")
     r.add_argument("--request-url", dest="request_url")
     r.add_argument("--exclude", action="append", help="glob of files to skip (repeatable)")
-    r.add_argument("--no-default-excludes", action="store_true", help="also register common third-party runtimes")
+    r.add_argument("--no-default-excludes", action="store_true",
+                   help="also register common third-party runtimes, and licence texts and other files many projects carry")
     r.add_argument("--manifest", action="store_true", help="write a signed grantstamp.json into the folder")
     r.add_argument("--unlisted", action="store_true",
                    help="keep the stamp out of search; it still matches checks and has a page")

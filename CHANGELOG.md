@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.6 (2026-12-03)
+
+- **Fixed: a feature listed many times counted many times.** An upload could list one feature twenty times, and matching counted twenty hits. So a file could grade high on a single string, and a late claim on one chunk of someone else's file, listed four times, passed the conflict check and then graded high on their content. Now an upload keeps each feature once, and matching counts each feature once for each file, also for features kept before.
+- **Uploads are checked.** Every file entry must have a SHA-256 of 64 hex digits, a size, and in each layer a sampling rate from 0 to 63 and features of 16 hex digits. Before, a bad entry could be stored, and later stop a build of the check map.
+- **Fixed: an empty file or a licence text matched as an exact copy.** A check counted any byte-identical file as an exact copy, however small or common. So once a stamp held an empty file, every check of a folder with an empty file was told to stop, and later exclusive stamps that held one were refused. Now a checked file under 1 KiB is never an exact copy, by its own size, which a stamp cannot change. A file that three or more owners hold counts for nothing, as a feature does. Only owners of live stamps count toward that, for features too. And a fingerprint of a folder leaves out licence texts, ignore lists, codes of conduct and empty package markers, when registering and when checking alike.
+
 ## 0.6.5 (2026-12-01)
 
 - **Anyone can hand the registry Bitcoin headers.** On its host, the registry could not reach either source: mempool.space failed with no route over IPv6, and blockstream.info answered 429 Too Many Requests. So 0.6.4 logged no beacon. Now `POST /v1/bitcoin/headers` takes headers from anyone. The registry checks each one against Bitcoin's rules from its pinned block, so nobody who feeds it has to be trusted. The project's half-hourly job hands in new headers with `grantstamp bitcoin feed`, from GitHub's network. The registry's own fetches now use IPv4 only, unless a proxy carries them.

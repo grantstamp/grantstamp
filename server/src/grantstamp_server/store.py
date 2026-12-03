@@ -57,8 +57,9 @@ UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes 
 
 def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
     """The features stored for one uploaded file, as (layer id, signed 64-bit value): recipe features, the
-    similarity layers without background features, and the image hash's bands."""
-    rows = []
+    similarity layers without background features, and the image hash's bands. Each once, however often the
+    upload listed it: a feature listed twenty times is still one feature."""
+    rows: list[tuple[int, int]] = []
     for lay_ in (e.get("recipes") or {}).values():   # features are salted with the recipe's digest by whoever computed them
         rows.extend((LAYER_IDS["recipe"], u64_to_i64(hex_to_u64(hx))) for hx in lay_["h"])
     for name in SIM_LAYER_NAMES:
@@ -71,7 +72,7 @@ def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
                 rows.append((LAYER_IDS[name], u64_to_i64(h)))
     if e.get("dhash"):
         rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
-    return rows
+    return list(dict.fromkeys(rows))
 
 
 def parts_of(sha256: str, dhash: str | None, features: Iterable[tuple[int, int]],

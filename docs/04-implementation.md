@@ -55,11 +55,11 @@ The browser checker (`site/assets/grantstamp-check.js`) implements exactly the s
 
 **Background** (`background.py`): curated Windows/MSVC/runtime strings, plus every string and chunk seen in at least 5 (strings) or 3 (chunks) of 2,106 Linux system executables. This gives 66,758 string hashes and 375 chunk hashes, removed on both sides. Rebuild or extend it with `scripts/build_background.py`.
 
-**Excludes**: `grantstamp register` skips common third-party runtimes (vcruntime, msvcp, steam_api, SDL2, libcef, UnityPlayer, ...) unless `--no-default-excludes` is passed.
+**Excludes**: `grantstamp register` skips common third-party runtimes (vcruntime, msvcp, steam_api, SDL2, libcef, UnityPlayer, ...) unless `--no-default-excludes` is passed. A fingerprint of a folder, for registering or checking, also leaves out files that many projects carry word for word: licence texts (`LICENSE`, `COPYING`), ignore lists (`.gitignore`), codes of conduct and empty package markers. A file fingerprinted on its own is kept.
 
 ## Matching and bands (`grantstamp_server/matching.py`)
 
-For each (query file, registered file) pair, a layer's containment is `max(hits / |query features|, hits / |registered features|)`, both measured at the larger sampling rate. Hashes held by three or more owners are ignored.
+Each feature counts once for each registered file, however often an upload listed it (0.6.6). For each (query file, registered file) pair, a layer's containment is `max(hits / |query features|, hits / |registered features|)`, both measured at the larger sampling rate. Hashes held by three or more owners of live stamps are ignored.
 
 | Layer | high (hits, containment) | medium | low |
 | --- | --- | --- | --- |
@@ -68,7 +68,7 @@ For each (query file, registered file) pair, a layer's containment is `max(hits 
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance <= 4 | <= 10 | none |
-| exact | same SHA-256 gives **exact**. A SHA-256 registered by two or more owners counts only as low. |
+| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB. A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing (0.6.6). |
 
 Per stamp:
 
