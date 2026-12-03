@@ -149,7 +149,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
     # ------------------------------------------------------------ exact
     shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
-    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE sha256 IN ({IN})", shas)
+    # the registered file must be large enough too, by its own word, as in the check map: one claimed as small
+    # matches nothing exactly, and counts toward no one's commonness
+    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE size >= ? AND "
+                               "sha256 IN ({IN})", shas, prefix=[MIN_EXACT_BYTES])
     by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in exact_rows:
         by_sha[r["sha256"]].append(r)

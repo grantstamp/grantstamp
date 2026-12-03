@@ -40,6 +40,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import shutil
 import threading
@@ -53,6 +54,7 @@ from grantstamp.util import canonical_json, digest_json, i64_to_u64
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS
 from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
 
+logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
 if MAX_HOLDERS != sealmap.MAX_ITEMS:   # matching ignores what one entry of the map cannot name
     raise ImportError("matching.MAX_HOLDERS and sealmap.MAX_ITEMS must agree")
@@ -222,6 +224,16 @@ class Sealer:
         return self._mac(f"order {self.generation} {what} {ident}", hashlib.sha256)
 
 
+def _rate_and_count(row: dict[str, Any], layer: str) -> tuple[int, int]:
+    """A layer's rate and count as a record holds them. Uploads are checked since 0.7. A row kept before that
+    could hold anything, and one row must never stop a build."""
+    try:
+        s, k = int(row[f"{layer}_s"] or 0), int(row[f"{layer}_k"] or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+    return min(max(s, 0), 63), min(max(k, 0), 2 ** 32 - 1)
+
+
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None) -> dict[str, Any]:
@@ -273,8 +285,9 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                        len({owner_of[f] for f in fids}) >= common_owners}
                for layer, held in holders.items()}
     markers = {sealmap.marker_value(r["id"]): r["id"] for r in stamp_rows if r["listed"]}
-    if set(markers) & set(holders["exact"]):
-        raise RuntimeError("a listed stamp's marker value is a registered file's hash")
+    for value in set(markers) & set(holders["exact"]):   # no file has such a hash: one claimed it, and loses it
+        logger.warning("a registered hash is a listed stamp's marker value: its files' exact entry is left out")
+        del holders["exact"][value]
 
     # The function's whole output for each feature: its token, and the keys of its entry.
     outputs: dict[tuple[str, bytes], bytes] = {}
@@ -299,7 +312,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
             continue
         if layer == "exact" and value in markers:   # a listed stamp, by its marker
             sid = markers[value]
-            items = [(stamp_handle[sid], sealer.stamp_key(sid))]
+            items = [(stamp_handle[sid] | sealmap.STAMP_ITEM, sealer.stamp_key(sid))]
         elif value in ignored[layer]:
             items = []
         elif layer == "exact":
@@ -324,8 +337,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         sealmap.seal(sealmap.file_keys(sealer.record_key(int(r["id"])), generation),
                      sealmap.context(key_id, generation, "file", str(h)),
                      sealmap.encode_file_record(stamp_handle[r["stamp_id"]], sealer.stamp_key(r["stamp_id"]),
-                                                {n: (int(r[f"{n}_s"] or 0), int(r[f"{n}_k"] or 0))
-                                                 for n in SIM_LAYER_NAMES}, bool(r["publisher"])))
+                                                {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
+                                                bool(r["publisher"])))
         for h, r in enumerate(file_order))
     owners: dict[str, dict[str, Any]] = {}
     sealed_stamps = []
@@ -364,6 +377,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         "shares": shares, "common_owners": common_owners, "seal_salt": salt.hex(),
         "map": {"size": size, "root": base64.b64encode(root).decode()},
         "digests": {name: "sha256:" + hashlib.sha256(data).hexdigest() for name, data in sorted(docs.items())},
+        "sizes": {name: len(data) for name, data in sorted(docs.items())},   # so a reader stops at the right length
         "stamps": len(stamp_rows), "files": len(file_rows),
     }
     _write(gdir / "notice.json", _json(notice))

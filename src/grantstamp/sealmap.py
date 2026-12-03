@@ -30,6 +30,7 @@ from .oprf import ORDER, OUTPUT_BYTES
 FORMAT = "sealed1"
 TOKEN_BYTES = 16
 HANDLE_BYTES = 4
+STAMP_ITEM = 1 << 31                 # the top bit of a handle marks an item that names a stamp, by its marker
 VALUE_BYTES = 32
 ITEM_BYTES = HANDLE_BYTES + VALUE_BYTES
 MAX_ITEMS = 1024                     # files behind one entry at most: one leaf must fit a tile bundle
@@ -131,6 +132,19 @@ def recover(points: Sequence[tuple[int, int]]) -> int:
     return secret
 
 
+def at(points: Sequence[tuple[int, int]], x: int) -> int:
+    """The value at x of the polynomial through these points: a share beyond the first t must give its own y."""
+    total = 0
+    for i, (xi, yi) in enumerate(points):
+        num, den = 1, 1
+        for j, (xj, _y) in enumerate(points):
+            if j != i:
+                num = num * (x - xj) % ORDER
+                den = den * (xi - xj) % ORDER
+        total = (total + yi * num * pow(den, -1, ORDER)) % ORDER
+    return total
+
+
 def x_of(token: bytes) -> int:
     """Where a token's share lies: the token read as a number."""
     return int.from_bytes(token, "big")
@@ -205,6 +219,8 @@ def decode_file_record(plaintext: bytes) -> dict[str, Any]:
     layers = {}
     for i, layer in enumerate(SIM_LAYERS):
         p = at + 5 * i
+        if plaintext[p] > 63:
+            raise SealedError(f"a file record with a {layer} rate above 63")
         layers[layer] = (plaintext[p], int.from_bytes(plaintext[p + 1:p + 5], "big"))
     return {"stamp": int.from_bytes(plaintext[:HANDLE_BYTES], "big"), "stamp_key": plaintext[HANDLE_BYTES:at],
             "layers": layers, "signed": bool(plaintext[at + 5 * len(SIM_LAYERS)] & 1)}
@@ -216,13 +232,23 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
     return data.ljust(max(STAMP_RECORD_MIN, 1 << (len(data) - 1).bit_length()), b" ")
 
 
+STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
+                "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str}
+
+
 def decode_stamp_record(plaintext: bytes) -> dict[str, Any]:
     try:
         doc = json.loads(plaintext)
     except ValueError:
         raise SealedError("a stamp record that is not JSON") from None
-    if not isinstance(doc, dict) or not isinstance(doc.get("name"), str) or not isinstance(doc.get("owner"), str):
-        raise SealedError("a stamp record without a name or an owner")
+    if not isinstance(doc, dict):
+        raise SealedError("a stamp record that is not an object")
+    for field, kind in STAMP_FIELDS.items():
+        if not isinstance(doc.get(field), kind) or (kind is int and isinstance(doc.get(field), bool)):
+            raise SealedError(f"a stamp record whose {field} is missing or of the wrong kind")
+    for field in ("title", "version"):
+        if not isinstance(doc.get(field), (str, type(None))):
+            raise SealedError(f"a stamp record whose {field} is of the wrong kind")
     return doc
 
 

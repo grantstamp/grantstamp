@@ -27,14 +27,14 @@ from typing import Any
 
 import httpx
 
-from grantstamp import note
-from grantstamp.checkmap import MapError, Opened, ask_tokens, features, marker_values, open_entries, open_map
+from grantstamp import note, sealmap
+from grantstamp.checkmap import MapError, Opened, ask_tokens, features, open_entries, open_map
 from grantstamp.mirror import LogError, Source, last_seen, open_log, remember
 from grantstamp.policy import evaluate
 from grantstamp.util import hex_to_u64, u64_to_i64
 
 from .db import Database
-from .matching import RANK, SIM_LAYERS, match
+from .matching import MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, match, parse_query
 from .store import LAYER_IDS, Store
 
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
@@ -64,13 +64,25 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
                     st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0))
     for h, f in sorted(opened.files.items()):
         st = opened.stamps[f["stamp"]]
+        # a size the exact rule lets through: the map has an exact entry only for a file of at least that size
         db.execute("INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, chunks_s, chunks_k, strings_s, strings_k, "
-                   "winnow_s, winnow_k, symbols_s, symbols_k) VALUES (?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   f"winnow_s, winnow_k, symbols_s, symbols_k) VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (h + 1, st["name"], st["owner"], exact_by_handle.get(h, f"not-matched-{h}"),
                     *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)]))
     if feat_rows:
         db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", feat_rows)
     return store
+
+
+def _markers_found(e: Any, found: set[str]) -> Any:
+    """A file entry with only the markers whose stamps the map found by them. Matching takes a marker for a stamp's
+    id. An unlisted stamp opened by its features is named by an alias here, which no marker may borrow."""
+    if not isinstance(e, dict):
+        return e
+    hint = e.get("manifest_hint")
+    marks = e.get("markers")
+    return {**e, "markers": [m for m in marks if isinstance(m, str) and m in found] if isinstance(marks, list) else [],
+            "manifest_hint": hint if isinstance(hint, dict) and hint.get("stamp") in found else None}
 
 
 def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts: Source, policy: note.Policy,
@@ -93,9 +105,16 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     witnessed = policy.quorum != "none"
     opened = open_log(log, policy, max_age=max_age if witnessed else None, last=last, now=now)
     view = open_map(opened, hosts, now=now)
+    if view.notice["shares"] != sealmap.thresholds(THRESHOLDS):   # else a record could stay shut on a real match
+        raise MapError("the map's thresholds are not the ones this grantstamp grades with: update one of the two")
+    try:
+        qfiles = parse_query(bundle)   # the markers matching itself would read, read the same way
+    except QueryError as exc:
+        raise MapError(f"the bundle cannot be checked: {exc}") from None
+    named_stamps = {m for q in qfiles for m in q.markers} | {q.manifest_stamp for q in qfiles if q.manifest_stamp}
+    marks = {sealmap.marker_value(m).hex(): m for m in sorted(named_stamps)}
     feats = features(bundle)
-    marks = marker_values(bundle)   # listed stamps named by markers, asked for with the file hashes
-    feats["exact"] = sorted(set(feats["exact"]) | set(marks))
+    feats["exact"] = sorted(set(feats["exact"]) | set(marks))   # asked for with the file hashes, unseen
     tokens = {} if tokens is None else tokens
     epoch = int(view.notice["epoch"])
     named = (view.notice.get("tokens") or {}).get("key") if isinstance(view.notice.get("tokens"), dict) else None
@@ -127,10 +146,14 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     exact_feats = [v for v in feats["exact"] if v not in marks]
     exact_toks = [t for v, t in zip(feats["exact"], toks["exact"]) if v not in marks]
     store = _local_store(sealed, {**feats, "exact": exact_feats}, {**toks, "exact": exact_toks})
-    results = match(store, bundle, common_owners=int(view.notice["common_owners"]))
+    found_by_marker = {sealed.stamps[sh]["name"] for sh in sealed.markers.values() if sh in sealed.stamps}
+    graded = {**bundle, "files": [_markers_found(e, found_by_marker) for e in bundle.get("files", [])]}
+    results = match(store, graded, common_owners=int(view.notice["common_owners"]))
     by_name = {st["name"]: st for st in sealed.stamps.values()}
     matches = []
     for r in results:
+        if RANK[r["band"]] < RANK["medium"]:   # as the registry answers anyone who does not sign: no weak matches
+            continue
         s = by_name[r["stamp_id"]]
         if RANK[r["band"]] >= RANK["medium"]:
             decision = evaluate(s["policy"], use, purpose=purpose)
@@ -147,9 +170,12 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                                   "identity": s.get("owner_identity")},
                         "evidence": {"files_matched": r["evidence"]["files_matched"],
                                      "query_files": r["evidence"]["query_files"]}})
-    strong = [m for m in matches if RANK[m["band"]] >= RANK["medium"]]
-    top = max(strong, key=lambda m: (STRICT[m["decision"]["action"]], RANK[m["band"]])) if strong else \
-        (matches[0] if matches else None)
+    order = {r["stamp_id"]: (r["score"], r["created"]) for r in results}   # the registry's own order
+    matches.sort(key=lambda m: (-RANK[m["band"]], not m["owner"]["verified"], -order[m["stamp"]["id"]][0],
+                                order[m["stamp"]["id"]][1]))
+    strong = [(i, m) for i, m in enumerate(matches) if RANK[m["band"]] >= RANK["medium"]]
+    top = max(strong, key=lambda x: (STRICT[x[1]["decision"]["action"]], RANK[x[1]["band"]], -x[0]))[1] if strong \
+        else (matches[0] if matches else None)
     return {
         "via": "check map", "generation": view.generation, "log_size": opened.checkpoint.size,
         "map_made": view.notice.get("made"), "registry_generation": current,

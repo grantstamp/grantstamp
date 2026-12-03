@@ -56,23 +56,38 @@ class Source:
         self.http = http or httpx.Client(timeout=timeout, follow_redirects=True,
                                          headers={"accept-encoding": "gzip, identity"})
 
-    def _one(self, base: str, path: str) -> bytes | None:
+    def _one(self, base: str, path: str, limit: int | None = None) -> bytes | None:
         if base.startswith(("https://", "http://")):
-            r = self.http.get(f"{base}/{path}")
-            if r.status_code == 404:
-                return None
-            r.raise_for_status()
-            return r.content
+            if limit is None:
+                r = self.http.get(f"{base}/{path}")
+                if r.status_code == 404:
+                    return None
+                r.raise_for_status()
+                return r.content
+            with self.http.stream("GET", f"{base}/{path}") as r:   # decoded as it comes, so a bomb stops early
+                if r.status_code == 404:
+                    return None
+                r.raise_for_status()
+                out = bytearray()
+                for part in r.iter_bytes():
+                    out += part
+                    if len(out) > limit:
+                        raise OSError(f"{path} is longer than the {limit} bytes it can be")
+                return bytes(out)
         f = Path(base) / path
-        return f.read_bytes() if f.is_file() else None
+        if not f.is_file():
+            return None
+        if limit is not None and f.stat().st_size > limit:
+            raise OSError(f"{path} is longer than the {limit} bytes it can be")
+        return f.read_bytes()
 
-    def get(self, path: str, *, first_only: bool = False) -> bytes:
+    def get(self, path: str, *, first_only: bool = False, limit: int | None = None) -> bytes:
         from .client import RegistryError, resting_until
 
         errors, resting = [], None
         for base in self.where[:1] if first_only else self.where:
             try:
-                data = self._one(base, path)
+                data = self._one(base, path, limit)
             except httpx.HTTPStatusError as exc:
                 resting = resting_until(exc.response) or resting
                 errors.append(f"{base}: {exc}")

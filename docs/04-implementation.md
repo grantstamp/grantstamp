@@ -68,7 +68,7 @@ Each feature counts once for each registered file, however often an upload liste
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance <= 4 | <= 10 | none |
-| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB. A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing. |
+| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7). A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing. |
 
 Per stamp:
 

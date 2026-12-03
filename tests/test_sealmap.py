@@ -248,6 +248,11 @@ def test_a_check_needs_the_whole_output_to_open_anything(reg, monkeypatch):
         via_hosts(reg, {"files": [_file(strings=held)]})
 
 
+def _stamp_doc(**kw):
+    return {"name": "stp_1", "owner": "own_1", "status": "active", "exclusive": True, "created": 1, "policy": {},
+            "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record", **kw}
+
+
 def _fake_view(files, stamps, generation=3, need=None):
     return checkmap.MapView(generation, {"key_id": "k", "shares": need or {"chunks": 4, "strings": 2, "winnow": 6,
                                                                           "symbols": 20}},
@@ -257,7 +262,7 @@ def _fake_view(files, stamps, generation=3, need=None):
 def test_a_record_that_should_open_and_does_not_is_a_bad_map():
     gen, record_key, stamp_key = 3, 12345, secrets.token_bytes(32)
     stamp = sealmap.seal(sealmap.stamp_keys(stamp_key, gen), sealmap.context("k", gen, "stamp", "0"),
-                         sealmap.encode_stamp_record({"name": "stp_1", "owner": "own_1"}))
+                         sealmap.encode_stamp_record(_stamp_doc()))
     rec = sealmap.encode_file_record(0, stamp_key, {}, False)
     good = sealmap.seal(sealmap.file_keys(record_key, gen), sealmap.context("k", gen, "file", "0"), rec)
     out = secrets.token_bytes(64)
@@ -327,12 +332,132 @@ def test_the_records_and_entries_keep_their_shape():
     assert len(rec) == 64 and sealmap.decode_file_record(rec) == {
         "stamp": 3, "stamp_key": b"\7" * 32, "signed": True,
         "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
-    doc = {"name": "stp_1", "owner": "own_1", "policy": {"preset": "standard"}}
+    doc = _stamp_doc(policy={"preset": "standard"})
     assert len(sealmap.encode_stamp_record(doc)) == 256 and sealmap.decode_stamp_record(sealmap.encode_stamp_record(doc)) == doc
     assert len(sealmap.encode_stamp_record({**doc, "title": "x" * 300})) == 512
+    for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}):
+        with pytest.raises(sealmap.SealedError):
+            sealmap.decode_stamp_record(sealmap.encode_stamp_record({**doc, **bad}))
     assert sealmap.marker_value("stp_1") != hashlib.sha256(b"grantstamp marker stp_1").digest()
     assert len(sealmap.encode_entry([])) == len(sealmap.encode_entry(items[:1])) and sealmap.decode_entry(
         sealmap.encode_entry([])) == []
     assert sealmap.decode_stamps(sealmap.encode_stamps([b"a" * 30, b"b" * 40])) == [b"a" * 30, b"b" * 40]
     with pytest.raises(sealmap.SealedError):
         sealmap.decode_entry(plain[:-1])
+
+
+def _same(reg, bundle, use="port"):
+    got, want = via_hosts(reg, bundle, use), make_client(reg).check(bundle, use=use)
+    pair = (got["verdict"]["band"], got["verdict"]["decision"]), (want["verdict"]["band"], want["verdict"]["decision"])
+    assert pair[0] == pair[1], pair
+    return got
+
+
+def test_no_one_row_stops_a_build(reg):
+    listed = register(reg, [_file(strings=_values(30, 30))])
+    register(reg, [_file(sha=sealmap.marker_value(listed["id"]).hex())], who=1, title="Taker")   # a marker's value
+    store = reg["app"].state.store
+    fid = store.db.one("SELECT id FROM files WHERE stamp_id = ?", (listed["id"],))["id"]
+    store.db.execute("UPDATE files SET strings_s = 99 WHERE id = ?", (fid,))       # a rate no upload may send now
+    notice = reg["maps"].refresh(force=True)
+    assert notice and notice["files"] == 2
+    got = via_hosts(reg, {"files": [_file(markers=[listed["id"]])]})
+    assert got["verdict"]["stamp"] == listed["id"]                                 # the marker still finds its stamp
+
+
+def test_hosts_and_the_registry_agree_where_they_used_to_part(reg):
+    one = "%016x" % 7
+    register(reg, [_file(strings=[one] * 20)])                                       # one string, twenty times
+    big_as_small = hashlib.sha256(b"five thousand bytes, said to be ten").hexdigest()
+    register(reg, [_file(sha=big_as_small, size=10)], who=1, title="Said small")
+    reg["maps"].refresh(force=True)
+    _same(reg, {"files": [_file(strings=[one])]})
+    _same(reg, {"files": [_file(sha=big_as_small, size=5000)]})
+
+
+def test_three_holders_with_one_said_small_agree_too(reg):
+    shared = hashlib.sha256(b"three hold this one").hexdigest()
+    for who, size in ((0, 4096), (1, 4096), (2, 10)):
+        register(reg, [_file(sha=shared, size=size)], who=who, exclusive=False, title=f"Holder {who}")
+    reg["maps"].refresh(force=True)
+    got = _same(reg, {"files": [_file(sha=shared)]})
+    assert sorted(m["owner"]["id"] for m in got["matches"]) == sorted(o["id"] for o in reg["owners"][:2])
+
+
+def test_a_map_whose_thresholds_are_not_the_clients_is_refused(reg, monkeypatch):
+    from grantstamp_server import nodemap
+    held = _values(31, 30)
+    register(reg, [_file(strings=held)])
+    raised = {k: v + 1 for k, v in sealmap.thresholds(THRESHOLDS).items()}
+    monkeypatch.setattr(nodemap.sealmap, "thresholds", lambda table: raised)
+    reg["maps"].refresh(force=True)
+    monkeypatch.undo()
+    with pytest.raises(checkmap.MapError, match="thresholds"):
+        via_hosts(reg, {"files": [_file(strings=held[:10])]})
+
+
+def test_markers_count_through_hosts_as_they_count_at_the_registry(reg):
+    listed = register(reg, [_file(strings=_values(32, 30))])
+    reg["maps"].refresh(force=True)
+    _same(reg, {"files": [_file(markers=[1] * 16 + [listed["id"]])]})              # read as matching reads them
+    _same(reg, {"files": [_file(sha=sealmap.marker_value(listed["id"]).hex())]})  # a hash that is a marker's value
+
+
+def test_an_alias_is_no_marker(reg):
+    register(reg, [_file(strings=_values(33, 40))], who=1, listed=False, title="Hidden")
+    reg["maps"].refresh(force=True)
+    feats = _values(33, 40)[:8]
+    alias = next(m["stamp"]["id"] for m in via_hosts(reg, {"files": [_file(strings=feats)]})["matches"])
+    assert alias.startswith("unlisted_")
+    _same(reg, {"files": [_file(strings=feats, markers=[alias])]})
+
+
+def test_weak_matches_are_left_out_as_the_registry_leaves_them_out(reg):
+    held = _values(34, 200)
+    register(reg, [_file(strings=held)])
+    reg["maps"].refresh(force=True)
+    probe = {"files": [_file(strings=held[:20] + _values(35, 60))]}                # 20 hits: a low band
+    got, want = via_hosts(reg, probe), make_client(reg).check(probe, use="port")
+    assert got["matches"] == [] and want["matches"] == []
+    store = reg["app"].state.store                                                 # low it is, at the registry
+    from grantstamp_server.matching import match
+    assert [r["band"] for r in match(store, probe)] == ["low"]
+
+
+def test_what_a_bad_map_holds_stops_the_check_with_a_map_error():
+    bad = bytearray(sealmap.encode_file_record(0, b"\1" * 32, {}, False))
+    bad[36] = 99                                                                   # the chunks rate byte
+    with pytest.raises(sealmap.SealedError, match="above 63"):
+        sealmap.decode_file_record(bytes(bad))
+    with pytest.raises(sealmap.SealedError):
+        sealmap.decode_stamps(b"\0\0\0\5abc")
+
+
+def test_a_host_that_serves_too_much_or_a_broken_bundle_is_skipped(reg, tmp_path):
+    import json as _json
+    import shutil
+    from grantstamp import tlog
+    from grantstamp_server.nodecheck import check_any
+    held = _values(36, 30)
+    register(reg, [_file(strings=held)])
+    reg["maps"].refresh(force=True)
+    gen = _json.loads(reg["http"].get("/map/latest.json").text)["generation"]
+    def host(name):
+        d = tmp_path / name
+        shutil.copytree(reg["tmp"] / "maps" / str(gen), d / "map" / str(gen))
+        (d / "map" / "latest.json").write_text(_json.dumps({"generation": gen}))
+        return d
+    long = host("long")
+    (long / "map" / str(gen) / "files.bin").write_bytes(b"\0" * (10 << 20))        # far longer than its notice says
+    cut = host("cut")
+    size = _json.loads((cut / "map" / str(gen) / "notice.json").read_text())["map"]["size"]
+    entries = cut / "map" / str(gen) / tlog.tile_path("entries", 0, tlog.tile_width(0, 0, size))
+    entries.write_bytes(entries.read_bytes()[:-3])
+    http = reg["http"]
+    log = mirror.Source("http://testserver/log", http=http)
+    got = check_any({"files": [_file(strings=held[:10])]}, "port", registry="http://testserver",
+                    candidates=[(log, mirror.Source(str(long))), (log, mirror.Source(str(cut))),
+                                (log, mirror.Source("http://testserver", http=http))],
+                    policy=note.Policy.parse(http.get("/v1/log/policy").text), http=http, use_last_seen=False)
+    assert len(got["skipped"]) == 2 and got["verdict"]["band"] in ("medium", "high")
+    assert "longer than" in got["skipped"][0] and "cannot be read" in got["skipped"][1]

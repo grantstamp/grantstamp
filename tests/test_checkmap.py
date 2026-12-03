@@ -349,8 +349,8 @@ def test_a_mirror_copies_only_the_bytes_it_checked_under_the_right_number(reg, b
     seen = {}
 
     class Flip(mirror.Source):          # honest the first time, other bytes after that
-        def get(self, path, *, first_only=False):
-            data = super().get(path, first_only=first_only)
+        def get(self, path, *, first_only=False, **kw):
+            data = super().get(path, first_only=first_only, **kw)
             seen[path] = seen.get(path, 0) + 1
             if seen[path] > 1 and path.endswith("stamps.bin"):
                 return b"\0" * 64

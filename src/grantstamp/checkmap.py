@@ -33,6 +33,9 @@ BLINDED_PER_CALL = 65_536   # elements in one call to a token service, as the se
 PADDED_AT_LEAST = 64        # each layer's count of blinded elements is padded to a power of two, at least this
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
 WHOLE_MAP_BUNDLES = 64      # a map of up to this many bundles (16,384 tokens) is fetched whole by every check
+NOTICE_LIMIT = 1 << 20      # bytes: what a notice, or the pointer to it, can be at most
+BUNDLE_LIMIT = tlog.TILE_WIDTH * (2 + TOKEN_BYTES + sealmap.SEALED_EXTRA + 2 + sealmap.ITEM_BYTES * sealmap.MAX_ITEMS)
+TILE_LIMIT = tlog.TILE_WIDTH * 32
 
 DOCS = (sealmap.FILE_DOC, "index.json", sealmap.STAMP_DOC)   # what a notice's digests cover
 
@@ -58,8 +61,11 @@ class MapView:
         """A bundle's bytes and leaves, after every check: in the tree, sorted, not overlapping."""
         size = self.notice["map"]["size"]
         width = tlog.tile_width(0, i, size)
-        data = self.source.get(f"map/{self.generation}/" + tlog.tile_path("entries", i, width))
-        raw = tlog.decode_bundle(data)
+        data = self.source.get(f"map/{self.generation}/" + tlog.tile_path("entries", i, width), limit=BUNDLE_LIMIT)
+        try:
+            raw = tlog.decode_bundle(data)
+        except ValueError as exc:
+            raise MapError(f"map bundle {i} cannot be read: {exc}") from None
         if len(raw) != width:
             raise MapError(f"map bundle {i} has the wrong number of leaves")
         out = []
@@ -118,9 +124,9 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None) -> Map
         raise MapError("the log has no check map yet")
     now = int(time.time()) if now is None else now
     try:
-        hint = json.loads(hosts.get("map/latest.json"))
+        hint = json.loads(hosts.get("map/latest.json", limit=NOTICE_LIMIT))
         gen = int(hint["generation"])
-        notice = json.loads(hosts.get(f"map/{gen}/notice.json"))
+        notice = json.loads(hosts.get(f"map/{gen}/notice.json", limit=NOTICE_LIMIT))
     except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
         raise MapError(f"no host served the current map: {exc}") from exc
     if digest_json(notice) != entry["digest"]:
@@ -137,22 +143,26 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None) -> Map
             not isinstance(common, int) or isinstance(common, bool) or common < 2:
         raise MapError("the notice does not say how its records open")
     raw = {}
-    if sorted(notice.get("digests", {})) != sorted(DOCS):
+    sizes = notice.get("sizes")
+    if sorted(notice.get("digests", {})) != sorted(DOCS) or not isinstance(sizes, dict) or sorted(sizes) != sorted(DOCS) \
+            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in sizes.values()):
         raise MapError("the notice does not describe the map's files")
     for name, want in notice["digests"].items():
-        data = hosts.get(f"map/{gen}/{name}")
+        data = hosts.get(f"map/{gen}/{name}", limit=sizes[name])
         if _sha(data) != want:
             raise MapError(f"map file {name} does not match the logged notice")
         raw[name] = data
     try:
         index = json.loads(raw["index.json"])
         files, stamps = sealmap.decode_files(raw[sealmap.FILE_DOC]), sealmap.decode_stamps(raw[sealmap.STAMP_DOC])
+        if not isinstance(index, list) or not all(isinstance(t, str) and len(t) == 2 * TOKEN_BYTES for t in index):
+            raise ValueError("an index of tokens")
     except ValueError as exc:
         raise MapError(f"the map's files cannot be read: {exc}") from None
     if len(files) != notice.get("files") or len(stamps) != notice.get("stamps"):
         raise MapError("the map's records do not add up to its notice")
     size, root = notice["map"]["size"], note._unb64(notice["map"]["root"])
-    tiles = tlog.TileTree(size, lambda p: hosts.get(f"map/{gen}/{p}"), root)
+    tiles = tlog.TileTree(size, lambda p: hosts.get(f"map/{gen}/{p}", limit=TILE_LIMIT), root)
     try:
         tiles.tree()
     except ValueError as exc:
@@ -179,8 +189,9 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
     records, and the stamps found by their markers (docs/design/0.7-sealed-map.md, A check through hosts).
 
     outputs: token -> the function's whole output, kept from the token service's answer. layers: token -> its
-    layer. markers: the tokens a check asked for as markers. An entry the check found but cannot open is an
-    error in the map, which the log holds."""
+    layer. markers: the tokens a check asked for as markers. An item names a stamp when its handle's top bit is
+    set: it counts only for a token asked as a marker, and an item that names a file only for any other. An
+    entry the check found but cannot open is an error in the map, which the log holds."""
     gen, kid, need = view.generation, str(view.notice["key_id"]), view.notice["shares"]
     holders: dict[str, list[int]] = {}
     exact: dict[int, list[int]] = {}
@@ -194,14 +205,16 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
                                                         sealmap.context(kid, gen, "entry", tok), sealed))
         except (KeyError, ValueError) as exc:
             raise MapError(f"the map's entry for token {tok} does not open: {exc}") from None
+        stamp_items = [(h & ~sealmap.STAMP_ITEM, v) for h, v in items if h & sealmap.STAMP_ITEM]
+        items = [(h, v) for h, v in items if not h & sealmap.STAMP_ITEM]
         if tok in markers:
-            if len(items) != 1:
-                raise MapError(f"the map's entry for marker token {tok} does not name one stamp")
-            marker_of[tok] = items[0][0]
-            stamp_keys.setdefault(items[0][0], []).append(items[0][1])
+            if len(stamp_items) == 1:
+                marker_of[tok] = stamp_items[0][0]
+                stamp_keys.setdefault(stamp_items[0][0], []).append(stamp_items[0][1])
             continue
         if not items:   # held by too many owners or files to say anything: it opens nothing
-            common.add(tok)
+            if not stamp_items:
+                common.add(tok)
             continue
         holders[tok] = [h for h, _v in items]
         layer = layers[tok]
@@ -214,8 +227,9 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
     for (h, layer), points in sorted(shares.items()):
         if len(points) >= need[layer]:
             ordered = sorted(points.items())
-            key = sealmap.recover(ordered[:need[layer]])
-            if len(ordered) > need[layer] and sealmap.recover(ordered[-need[layer]:]) != key:
+            base = ordered[:need[layer]]
+            key = sealmap.recover(base)
+            if any(sealmap.at(base, x) != y for x, y in ordered[need[layer]:]):
                 raise MapError(f"the map's shares for file {h} do not agree")   # every share lies on one line
             candidates.setdefault(h, set()).add(key)
     files: dict[int, dict[str, Any]] = {}
@@ -236,15 +250,15 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
     for sh, keys in sorted(stamp_keys.items()):
         if not 0 <= sh < len(view.stamps):
             raise MapError("the map names a stamp it does not have")
-        for k in keys:
-            try:
-                stamps[sh] = sealmap.decode_stamp_record(sealmap.unseal(
-                    sealmap.stamp_keys(k, gen), sealmap.context(kid, gen, "stamp", str(sh)), view.stamps[sh]))
-                break
-            except sealmap.SealedError:
-                continue
-        else:
-            raise MapError(f"the map's stamp record {sh} does not open with the key the map gives for it")
+        if len(set(keys)) != 1:
+            raise MapError(f"the map gives stamp {sh} two keys")
+        try:
+            stamps[sh] = sealmap.decode_stamp_record(sealmap.unseal(
+                sealmap.stamp_keys(keys[0], gen), sealmap.context(kid, gen, "stamp", str(sh)), view.stamps[sh]))
+        except sealmap.SealedError as exc:
+            raise MapError(f"the map's stamp record {sh} does not open with the key the map gives for it: {exc}") from None
+    if len({st["name"] for st in stamps.values()}) != len(stamps):
+        raise MapError("the map names two stamps alike")
     return Opened(holders, files, stamps, marker_of, common)
 
 
@@ -255,18 +269,6 @@ def features(bundle: dict[str, Any]) -> dict[str, list[str]]:
         for n in SIM_LAYERS:
             out[n] += [str(h).lower() for h in (e.get(n) or {}).get("h", [])]
     return {k: sorted(set(v)) for k, v in out.items()}
-
-
-def marker_values(bundle: dict[str, Any]) -> dict[str, str]:
-    """The stamp ids a bundle's files name, in markers or signed manifests, by the value a map files a listed
-    stamp under in its exact layer (grantstamp.sealmap.marker_value), in hex."""
-    ids = set()
-    for e in bundle.get("files", []):
-        ids |= {m for m in (e.get("markers") or [])[:16] if isinstance(m, str) and 0 < len(m) <= 200}
-        hint = e.get("manifest_hint")
-        if isinstance(hint, dict) and isinstance(hint.get("stamp"), str) and 0 < len(hint["stamp"]) <= 200:
-            ids.add(hint["stamp"])
-    return {sealmap.marker_value(i).hex(): i for i in sorted(ids)}
 
 
 def get_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client,
