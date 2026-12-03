@@ -513,9 +513,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     break
         raise HTTPException(401, f"signature rejected: {last}")
 
+    def anonymous(request: Request) -> Principal:
+        return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
+
     async def principal(request: Request, body: bytes) -> Principal:
         if "signature-input" not in request.headers:
-            return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
+            return anonymous(request)
 
         def resolve(kid: str):
             return store.public_key(kid)
@@ -1140,7 +1143,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
         body = await request.body()
-        p = await principal(request, body)
+        # A signed caller's key is in the database. While the registry rests, every caller counts as anonymous,
+        # so the token service answers without waking it (0.7). Signing only raises the caller's limit.
+        p = anonymous(request) if resting_until() is not None else await principal(request, body)
         data = parse_json(body)
         blinded = data.get("blinded")
         asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k != "epoch"}

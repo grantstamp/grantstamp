@@ -294,6 +294,8 @@ def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_ma
     owner.create_owner("Starfall Studio", "legal@starfall.example", None)
     owner.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="Starfall Courier",
                    policy={"preset": "standard"})
+    agent = make_client({"http": http}, generate_key())
+    agent.create_agent("Prober")
     made = app.state.maps.refresh(force=True)
     _resting({"app": app}, monkeypatch, 10 * 3600 + 20 * 60)
     db = app.state.store.db
@@ -307,6 +309,8 @@ def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_ma
     r = http.post("/v1/tokens", json={"epoch": epoch_of(), "exact": ["ab" * 32]})
     assert r.status_code == 200 and r.json()["generation"] == made["generation"] and len(r.json()["tokens"]["exact"]) == 1
     assert http.get(f"/map/{made['generation']}/notice.json").status_code == 200
+    signed = agent._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["cd" * 32]}, sign=True)
+    assert signed["generation"] == made["generation"]               # a signed caller counts as anonymous meanwhile
     assert reads == []                                             # nothing read, so nothing woken
 
     # after a restart nothing is held yet: the newest map is not known without the database, and the database
