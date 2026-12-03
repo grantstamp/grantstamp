@@ -283,9 +283,12 @@ def test_a_host_that_is_gone_is_skipped_like_one_that_lies(reg, builds, tmp_path
 def test_a_restart_brings_the_same_map_back_without_a_new_log_entry(reg, builds):
     from grantstamp_server.nodemap import MapService
 
+    from grantstamp_server.beacons import KIND as BEACON
+
     register(reg, builds)
     first = reg["maps"].refresh(force=True)
     store = reg["maps"].store
+    store.log_append(BEACON, "0" * 64, {"height": 800000})   # an hourly beacon came before the restart (0.7)
     entries = lambda: store.db.one("SELECT COUNT(*) AS n FROM log WHERE kind = 'map.generation'")["n"]  # noqa: E731
     n = entries()
     gdir = reg["tmp"] / "maps" / str(first["generation"])

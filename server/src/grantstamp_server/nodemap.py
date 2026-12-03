@@ -456,8 +456,7 @@ class MapService:
             return None
         if digest_json(was) != row["digest"] or was.get("epoch") != epoch_of() or was.get("key_id") != self.key.key_id():
             return None
-        later = self.store.db.one("SELECT COUNT(*) AS n FROM log WHERE seq > ? AND kind <> 'map.generation'", (row["seq"],))
-        if later and later["n"]:
+        if self.changed_since(row["seq"]):
             return None
         gen = int(was["generation"])
         try:
@@ -488,10 +487,15 @@ class MapService:
             return True
         if latest["notice"].get("key_id") != self.key.key_id():   # made before key ids, or under a rotated key
             return True
-        # a map generation, or a Bitcoin beacon every hour, changes nothing a map holds: without this, every
-        # beacon made a new generation, which mirrors could rarely copy before witnesses cosigned it
+        return self.changed_since(latest["seq"])
+
+    def changed_since(self, seq: int) -> bool:
+        """Whether the log holds anything after seq that a map could hold. A map generation, or the Bitcoin
+        beacon every hour, changes nothing a map holds. Before 0.6.8 every beacon made a new generation, which
+        mirrors could rarely copy before witnesses cosigned it. Until 0.7 a restart after a beacon did the same,
+        and every deploy is a restart."""
         later = self.store.db.one("SELECT COUNT(*) AS n FROM log WHERE seq > ? AND kind NOT IN (?, ?)",
-                                  (latest["seq"], "map.generation", BEACON))
+                                  (seq, "map.generation", BEACON))
         return bool(later and later["n"])
 
     def refresh(self, force: bool = False) -> dict[str, Any] | None:
