@@ -273,3 +273,156 @@ def test_a_mirror_copies_every_logged_root_and_list_and_only_exact_copies(tmp_pa
                                (canonical_json(tampered).decode(),))
     report = mirror.pull(mirror.Source("http://testserver/log", http=http), tmp_path / "copy2", policy)
     assert any("not copied" in p for p in report["problems"]) and not (tmp_path / "copy2" / _name(chain[1])).exists()
+
+
+@server
+def test_a_client_walks_the_logged_roots_and_lists_from_the_root_its_release_ships(tmp_path):
+    from grantstamp import registries
+    from grantstamp.util import canonical_json
+
+    app, http = _registry(tmp_path)
+    store = app.state.store
+    log = {"policy": http.get("/v1/log/policy").text, "urls": ["https://registry.example/log"]}
+    root1 = sign({**root_doc(1, ROOT_KEYS, LIST_KEYS), "log": log}, ROOT_KEYS[:2])
+    chain = lists(5)
+    for env in (root1, chain[0], chain[1]):
+        admin.log_registries(store, env)
+    here = ["http://testserver/log"]
+    state = registries.update(root1, {}, places=here, http=http)
+    assert state["list"] == chain[1] and state["root"] == root1 and state["log_size"] == 3
+    assert registries.stale(state)                                  # this log has no witnesses: never fresh
+    for env in chain[2:]:
+        admin.log_registries(store, env)
+    later = registries.update(root1, state, places=here, http=http)
+    assert later["list"] == chain[4]                                # through lists 3 and 4, each in the log
+
+    # a new root, signed by the old keys and its own, with new list keys: the next list must use them
+    new_root, new_list = [generate_key() for _ in range(3)], [generate_key() for _ in range(3)]
+    root2 = sign({**root_doc(2, new_root, new_list), "log": log}, ROOT_KEYS[:2] + new_root[:2])
+    admin.log_registries(store, root2)
+    list6 = sign(list_doc(6, digest(chain[4]), REGS), new_list[:2])
+    admin.log_registries(store, list6)
+    newest = registries.update(root1, later, places=here, http=http)
+    assert newest["root"] == root2 and newest["list"] == list6
+
+    # a list this machine accepted that the log does not hold: a fork, or the wrong log
+    other = sign(list_doc(9, None, REGS), LIST_KEYS[:2])
+    with pytest.raises(ListError, match="accepted before, is not in the project's log"):
+        registries.update(root1, {"list": other}, places=here, http=http)
+
+    # a place that serves a changed copy is passed over for one that matches the log
+    bad = tmp_path / "bad"
+    (bad / "registries").mkdir(parents=True)
+    (bad / _name(list6)).write_bytes(canonical_json({"signed": list6["signed"], "signatures": []}))
+    assert registries.update(root1, {}, places=[str(bad), *here], http=http)["list"] == list6
+
+
+def test_a_list_is_stale_when_the_projects_log_was_last_seen_cosigned_long_ago():
+    from grantstamp import registries
+
+    now = 1_800_000_000
+    assert registries.stale({"fresh_at": now - 3600}, now) is False
+    assert registries.stale({"fresh_at": now - registries.STALE_AFTER - 1}, now) is True
+    assert registries.stale({}, now) is True
+
+
+def test_a_root_that_names_the_projects_log_must_name_it_fully():
+    from grantstamp import note
+    from grantstamp.registries import Root
+
+    policy = "log " + note.Signer("a.example/log", note.SIG_ED25519, generate_key()).verifier.vkey + "\nquorum none"
+    base = root_doc(1, ROOT_KEYS, LIST_KEYS)
+    for log, why in (({"urls": ["https://a.example/log"]}, "witness policy"),
+                     ({"policy": "not a policy", "urls": ["https://a.example/log"]}, "does not read"),
+                     ({"policy": policy, "urls": ["http://a.example/log"]}, "https"),
+                     ({"policy": policy, "urls": []}, "https")):
+        with pytest.raises(ListError, match=why):
+            Root.parse(sign({**base, "log": log}, ROOT_KEYS[:2]))
+    assert Root.parse(sign({**base, "log": {"policy": policy, "urls": ["https://a.example/log/"]}},
+                           ROOT_KEYS[:2])).log_urls == ("https://a.example/log",)
+
+
+@server
+def test_a_place_that_is_behind_cannot_hold_a_client_back_and_a_log_that_went_back_is_refused(tmp_path):
+    from grantstamp import mirror, note, registries
+    from grantstamp.crypto import private_key_to_pem
+
+    pem = private_key_to_pem(generate_key()).decode()
+
+    def registry(name):
+        app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/{name}.db", public_url="http://testserver", dev=True,
+                                  require_identity=False, registry_key_pem=pem, log_origin="testserver/log"),
+                         verifier=FakeVerifier())
+        return app, TestClient(app)
+
+    app, http = registry("a")
+    log = {"policy": http.get("/v1/log/policy").text, "urls": ["https://registry.example/log"]}
+    root1 = sign({**root_doc(1, ROOT_KEYS, LIST_KEYS), "log": log}, ROOT_KEYS[:2])
+    chain = lists(2)
+    for env in (root1, chain[0]):
+        admin.log_registries(app.state.store, env)
+    old = tmp_path / "old"                                          # a mirror that stopped at list 1
+    mirror.pull(mirror.Source("http://testserver/log", http=http), old, note.Policy.parse(log["policy"]))
+    admin.log_registries(app.state.store, chain[1])
+    state = registries.update(root1, {}, places=[str(old), "http://testserver/log"], http=http)
+    assert state["list"] == chain[1] and state["log_size"] == 3      # the newest checkpoint any place shows
+
+    # the same key and origin, another history: a client that saw it refuses this one
+    other, other_http = registry("b")
+    for env in (root1, chain[0]):
+        admin.log_registries(other.state.store, env)
+    for i in range(3):
+        other.state.store.log_append("bitcoin.beacon", f"{i:064x}", {"height": i})
+    seen = registries.update(root1, {}, places=["http://testserver/log"], http=other_http)
+    with pytest.raises(ListError, match="seen at 5 entries before, and shows only 3 now"):
+        registries.update(root1, seen, places=["http://testserver/log"], http=http)
+
+
+@server
+def test_the_command_line_makes_keys_signs_and_follows_the_list_from_a_copy_of_the_log(tmp_path, monkeypatch):
+    """What the project's key holders and its users run. Keys are made and used offline. A user's machine takes the
+    list from a mirror's copy of the log, and keeps its own changes on top."""
+    import json
+    import subprocess
+    import sys
+
+    from grantstamp import mirror, note
+
+    def run(*argv, ok=True):
+        r = subprocess.run([sys.executable, "-m", "grantstamp", "registries", *map(str, argv)], capture_output=True,
+                           text=True, env={**__import__("os").environ, "GRANTSTAMP_HOME": str(tmp_path / "home")})
+        assert (r.returncode == 0) == ok, r.stderr
+        return r
+
+    pubs = {}
+    for name in ("r1", "r2", "l1"):
+        pubs[name] = json.loads(run("keygen", tmp_path / f"{name}.pem").stdout)
+    assert run("keygen", tmp_path / "r1.pem", ok=False).returncode == 1        # never over a key
+    app, http = _registry(tmp_path)
+    log = {"policy": http.get("/v1/log/policy").text, "urls": ["https://registry.example/log"]}
+    root = {"_type": ROOT_TYPE, "version": 1, "root_keys": [pubs["r1"], pubs["r2"]], "root_threshold": 2,
+            "list_keys": [pubs["l1"]], "list_threshold": 1, "log": log}
+    (tmp_path / "root.json").write_text(json.dumps(root))
+    run("sign", tmp_path / "root.json", "--key", tmp_path / "r1.pem")
+    run("sign", tmp_path / "root.json", "--key", tmp_path / "r2.pem")
+    run("sign", tmp_path / "root.json", "--key", tmp_path / "r2.pem")       # signing twice keeps one signature
+    signed_root = json.loads((tmp_path / "root.json").read_text())
+    assert len(signed_root["signatures"]) == 2
+    (tmp_path / "list.json").write_text(json.dumps(list_doc(1, None, REGS)))
+    run("sign", tmp_path / "list.json", "--key", tmp_path / "l1.pem")
+    for f in ("root.json", "list.json"):
+        admin.log_registries(app.state.store, json.loads((tmp_path / f).read_text()))
+    copy = tmp_path / "copy"
+    mirror.pull(mirror.Source("http://testserver/log", http=http), copy, note.Policy.parse(log["policy"]))
+
+    assert "no list of registries yet" in run("show").stdout
+    assert "ships no root" in run("update", ok=False).stderr
+    shown = json.loads(run("update", "--root", tmp_path / "root.json", "--from", copy, "--json").stdout)
+    assert shown["list"] == 1 and shown["registries"] == ["https://registry.example", "https://second.example"]
+    run("drop", "https://second.example")
+    extra = entry("third.example")
+    (tmp_path / "third.json").write_text(json.dumps(extra))
+    run("add", tmp_path / "third.json")
+    shown = json.loads(run("show", "--json").stdout)
+    assert shown["registries"] == ["https://registry.example", "https://third.example"] and shown["stale"] is True
+    assert "may be out of date" in run("show").stdout

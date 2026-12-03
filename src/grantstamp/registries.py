@@ -20,15 +20,22 @@ A user's own additions and drops stay on the user's machine, on top of the signe
 
 from __future__ import annotations
 
+import json
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from . import note
 from .crypto import jwk_to_public_key, sign_bytes, thumbprint, verify_bytes
-from .util import b64url, b64url_decode, canonical_json, digest_json
+from .util import b64url, b64url_decode, canonical_json, digest_json, home_dir
 
 ROOT_TYPE = "grantstamp-root"
 LIST_TYPE = "grantstamp-registries"
+NEWEST_LIST = 0               # the newest list this release knows: a client never accepts an older one
+STALE_AFTER = 30 * 86400      # with no cosigned checkpoint of the project's log this new, the list may be out of date
+KINDS = ("registries.root", "registries.list")   # how the project's log holds them (0.7)
 
 
 class ListError(ValueError):
@@ -103,6 +110,8 @@ class Root:
     root_threshold: int
     list_keys: list[dict[str, Any]]
     list_threshold: int
+    log_policy: str | None = None    # the project's log, which holds every root and list: its witness policy
+    log_urls: tuple[str, ...] = ()   # and where to read it: the registry's log and mirrors
 
     @classmethod
     def parse(cls, envelope: dict[str, Any]) -> "Root":
@@ -110,8 +119,21 @@ class Root:
         if not isinstance(d, dict) or d.get("_type") != ROOT_TYPE:
             raise ListError("not a root")
         root_keys, list_keys = _keys(d.get("root_keys"), "root"), _keys(d.get("list_keys"), "root")
+        policy, urls = None, ()
+        log = d.get("log")
+        if log is not None:
+            if not isinstance(log, dict) or not isinstance(log.get("policy"), str):
+                raise ListError("root: the project's log needs its witness policy")
+            try:
+                note.Policy.parse(log["policy"])
+            except ValueError as exc:
+                raise ListError(f"root: the project's log policy does not read: {exc}") from None
+            got = log.get("urls")
+            if not isinstance(got, list) or not got or any(urlparse(str(u)).scheme != "https" for u in got):
+                raise ListError("root: the project's log needs one or more https addresses")
+            policy, urls = log["policy"], tuple(str(u).rstrip("/") for u in got)
         return cls(_version(d.get("version"), "root"), root_keys, _threshold(d.get("root_threshold"), root_keys, "root"),
-                   list_keys, _threshold(d.get("list_threshold"), list_keys, "root"))
+                   list_keys, _threshold(d.get("list_threshold"), list_keys, "root"), policy, urls)
 
 
 def first_root(envelope: dict[str, Any]) -> Root:
@@ -275,3 +297,135 @@ def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Re
             out.append(r)
             have |= {r.url, r.log["origin"]}
     return out
+
+
+# ---------------------------------------------------------------- a client's copy of the list (0.7)
+def _file(name: str) -> Path:
+    return home_dir() / name
+
+
+def shipped_root() -> dict[str, Any] | None:
+    """The root this release ships, if any. Clients walk forward from it."""
+    from importlib import resources
+
+    try:
+        return json.loads(resources.files("grantstamp").joinpath("registries_root.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError):
+        return None
+
+
+def load_state() -> dict[str, Any]:
+    """The root and list this machine accepted last, and when the project's log was last seen cosigned."""
+    try:
+        return json.loads(_file("registries.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def load_local() -> dict[str, Any]:
+    """The user's own changes: registries added ("add", full entries) and dropped ("drop", addresses)."""
+    try:
+        d = json.loads(_file("registries.local.json").read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_local(local: dict[str, Any]) -> None:
+    _file("registries.local.json").write_text(json.dumps(local, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def update(shipped: dict[str, Any], state: dict[str, Any] | None = None, *, places: list[str] | tuple[str, ...] = (),
+           http: Any = None) -> dict[str, Any]:
+    """Bring the accepted root and list up to date from the project's log, read through mirrors.
+
+    The walk starts from the root this release ships. Every newer root in the log must follow it, signed by enough
+    keys of the one before and of its own. The newest list in the log must be signed by the newest root's list
+    keys, follow the list this machine accepted before through every list between, and not be older than the
+    newest list the release knows. Each root and list is read by its hash from the first place whose copy is
+    exactly what the log holds. The places named here come first, then those the root names."""
+    from . import mirror
+
+    from . import tlog
+    from .client import RegistryError
+
+    trusted = first_root(shipped)
+    if not trusted.log_policy:
+        raise ListError("this root names no log for the lists")
+    policy = note.Policy.parse(trusted.log_policy)
+    everywhere = [*[str(p).rstrip("/") for p in places], *trusted.log_urls]
+    source = mirror.Source(*everywhere, http=http)
+    # The newest checkpoint any place shows, so that one stale or blocked place cannot hold a client on an old
+    # list. Every other place's checkpoint, and the one this machine saw before, must be part of the same history.
+    shown = []
+    for place in everywhere:
+        try:
+            shown.append(mirror.open_log(source, policy, checkpoint_from=mirror.Source(place, http=http)))
+        except (mirror.LogError, FileNotFoundError, RegistryError, OSError, ValueError):
+            continue
+    if not shown:
+        raise ListError("the project's log could not be read from any place")
+    opened = max(shown, key=lambda o: o.checkpoint.size)
+    before = [o.checkpoint for o in shown]
+    if (state or {}).get("checkpoint"):
+        try:
+            before.append(note.verify_checkpoint(state["checkpoint"], policy).checkpoint)
+        except ValueError:
+            pass
+    newest = opened.checkpoint
+    for cp in before:
+        if cp.size > newest.size:
+            raise ListError(f"the project's log was seen at {cp.size} entries before, and shows only {newest.size} now")
+        if cp.size == newest.size and cp.root != newest.root:
+            raise ListError("the project's log shows two different histories")
+        if cp.size < newest.size and not tlog.verify_consistency(cp.size, newest.size, cp.root, newest.root,
+                                                                 opened.tree.consistency_proof(cp.size)):
+            raise ListError("the project's log shows two different histories")
+    try:
+        found = [e for e in opened.entries() if e["kind"] in KINDS]
+    except (mirror.LogError, FileNotFoundError) as exc:
+        raise ListError(f"the project's log: {exc}") from None
+    held = {e["subject"] for e in found}
+
+    def logged(d: str) -> bool:
+        return d in held
+
+    bases = [w[:-4] if w.endswith("/log") else w for w in source.where]
+
+    def fetch(e: dict[str, Any]) -> dict[str, Any]:
+        name = "registries/" + str(e["subject"]).replace(":", "-") + ".json"
+        env = mirror.registries_copy(bases, name, e["digest"], http)
+        if env is None:
+            raise ListError(f"no copy of {name} matches the project's log")
+        return env
+
+    root, root_env = trusted, shipped
+    newer = [env for env in (fetch(e) for e in found if e["kind"] == "registries.root")
+             if Root.parse(env).version > trusted.version]
+    if newer:
+        root, root_env = walk_roots(trusted, newer, logged=logged), newer[-1]
+    lists = [e for e in found if e["kind"] == "registries.list"]
+    saved = (state or {}).get("list")
+    seen = RegistryList.parse(saved) if saved else None
+    accepted = seen
+    if lists:
+        between: list[dict[str, Any]] = []
+        if seen is not None:
+            at = next((i for i, e in enumerate(lists) if e["subject"] == seen.digest), None)
+            if at is None:
+                raise ListError(f"list {seen.version}, accepted before, is not in the project's log")
+            between = [fetch(e) for e in lists[at + 1:-1]]
+        accepted = accept(fetch(lists[-1]), root, seen, between, newest_known=NEWEST_LIST, logged=logged)
+    return {"root": root_env, "list": accepted.envelope if accepted else None, "checkpoint": opened.note,
+            "fresh_at": opened.verified.fresh_at, "log_size": opened.checkpoint.size, "checked": int(time.time())}
+
+
+def save_state(state: dict[str, Any]) -> None:
+    _file("registries.json").write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def stale(state: dict[str, Any], now: float | None = None) -> bool:
+    """True when the project's log was last seen cosigned more than STALE_AFTER ago, or never: the list may then
+    be out of date, and every answer says so."""
+    fresh = state.get("fresh_at") if state else None
+    return not isinstance(fresh, int) or (now if now is not None else time.time()) - fresh > STALE_AFTER

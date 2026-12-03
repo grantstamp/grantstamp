@@ -103,6 +103,84 @@ def cmd_keygen(args):
     print("back this file up somewhere safe; it is your identity on the registry")
 
 
+def cmd_registries(args):
+    """The project's signed list of registries (0.7): update it from the project's log, show it, and keep your own
+    changes on top. keygen and sign are for whoever holds the project's list and root keys, offline."""
+    from . import registries as reg
+    from .crypto import generate_key, load_private_key, public_jwk, save_private_key
+
+    def read(path: str) -> Any:
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            sys.exit(f"cannot read {path}: {exc}")
+
+    if args.registries_cmd == "keygen":
+        target = Path(args.out)
+        if target.exists():
+            sys.exit(f"{target} already exists: pick another file")
+        key = generate_key()
+        save_private_key(key, target)
+        print(json.dumps(public_jwk(key)))
+        print(f"wrote {target}. Keep it offline. The line above is its public key, for a root.", file=sys.stderr)
+        return
+    if args.registries_cmd == "sign":
+        doc = read(args.file)
+        envelope = doc if isinstance(doc, dict) and "signed" in doc else {"signed": doc, "signatures": []}
+        key = load_private_key(args.key)
+        fresh = reg.sign(envelope["signed"], [key])["signatures"][0]
+        envelope["signatures"] = [x for x in envelope.get("signatures") or [] if x.get("keyid") != fresh["keyid"]] + [fresh]
+        Path(args.out or args.file).write_text(json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"signed with {fresh['keyid']}: {len(envelope['signatures'])} signatures. Hash of the signed part: "
+              f"{reg.digest(envelope)}")
+        return
+    local = reg.load_local()
+    if args.registries_cmd == "add":
+        entry = read(args.file)
+        try:
+            reg.Registry.parse(entry)
+        except reg.ListError as exc:
+            sys.exit(str(exc))
+        local["add"] = [e for e in local.get("add", []) if str(e.get("url")).rstrip("/") != entry["url"].rstrip("/")] + [entry]
+        reg.save_local(local)
+        print(f"added {entry['url']} on this machine")
+        return
+    if args.registries_cmd == "drop":
+        url = args.url.rstrip("/")
+        local["drop"] = sorted(set(local.get("drop", [])) | {url})
+        local["add"] = [e for e in local.get("add", []) if str(e.get("url")).rstrip("/") != url]
+        reg.save_local(local)
+        print(f"dropped {url} on this machine")
+        return
+    state = reg.load_state()
+    if args.registries_cmd == "update":
+        shipped = read(args.root) if args.root else reg.shipped_root()
+        if shipped is None:
+            sys.exit("this release ships no root for the list of registries yet. Give one with --root")
+        try:
+            state = reg.update(shipped, state, places=args.places or [])
+        except reg.ListError as exc:
+            sys.exit(f"the list of registries was not updated: {exc}")
+        reg.save_state(state)
+    lst = reg.RegistryList.parse(state["list"]) if state.get("list") else None
+    shown = {"list": lst.version if lst else None, "root": reg.Root.parse(state["root"]).version if state.get("root") else None,
+             "stale": reg.stale(state), "registries": [r.url for r in reg.effective(lst, local)] if lst else [],
+             "closed": [r.url for r in reg.closed(lst, local)] if lst else [], "local": local}
+    if args.json:
+        out(shown, True)
+        return
+    if lst is None:
+        print("no list of registries yet: run grantstamp registries update")
+        return
+    print(f"list {lst.version}, under root {shown['root']}:")
+    for url in shown["registries"]:
+        print(f"  {url}")
+    for url in shown["closed"]:
+        print(f"  {url} (closed: read, and a match there asks)")
+    if shown["stale"]:
+        print("the project's log has not been seen cosigned in the last 30 days: this list may be out of date")
+
+
 def cmd_fingerprint(args):
     from .fingerprint import QUERY_CAP, REF_CAP, Options, fingerprint, summarize
 
@@ -1595,6 +1673,26 @@ def build_parser() -> argparse.ArgumentParser:
     ls_.add_argument("--json", action="store_true")
     ls_.set_defaults(func=cmd_log_show)
 
+    rg = sub.add_parser("registries", help="the project's signed list of registries that checks go to (0.7)")
+    rsub = rg.add_subparsers(dest="registries_cmd", required=True)
+    x = rsub.add_parser("update", help="take the newest list from the project's log, through mirrors")
+    x.add_argument("--root", help="a root to start from, if this release ships none")
+    x.add_argument("--from", dest="places", action="append", metavar="URL",
+                   help="a copy of the project's log to read first (a mirror, or a folder)")
+    x.add_argument("--json", action="store_true")
+    x = rsub.add_parser("show", help="the registries a check goes to, with your own changes")
+    x.add_argument("--json", action="store_true")
+    x = rsub.add_parser("add", help="add a registry on this machine only")
+    x.add_argument("file", help="the registry's entry, as JSON, in the list's form")
+    x = rsub.add_parser("drop", help="drop a registry on this machine only")
+    x.add_argument("url")
+    x = rsub.add_parser("keygen", help="make a key for a root or a list (keep it offline)")
+    x.add_argument("out", help="file for the private key")
+    x = rsub.add_parser("sign", help="add your signature to a root or a list")
+    x.add_argument("file", help="the document, or a document already signed by others")
+    x.add_argument("--key", required=True, help="your private key file")
+    x.add_argument("--out", help="write here instead of over the file")
+    rg.set_defaults(func=cmd_registries)
     mi = sub.add_parser("mirror", help="copy the log and the listed stamps into a folder any web host can serve")
     mi.add_argument("source", help="where to copy from: the registry's log (https://registry.grantstamp.io/log) or a mirror")
     mi.add_argument("dest", help="folder to create or update")
