@@ -59,7 +59,7 @@ The browser checker (`site/assets/grantstamp-check.js`) implements exactly the s
 
 ## Matching and bands (`grantstamp_server/matching.py`)
 
-For each (query file, registered file) pair, a layer's containment is `max(hits / |query features|, hits / |registered features|)`, both measured at the larger sampling rate. Hashes held by three or more owners of live stamps are ignored.
+Each feature counts once for each registered file, however often an upload listed it (0.6.6). For each (query file, registered file) pair, a layer's containment is `max(hits / |query features|, hits / |registered features|)`, both measured at the larger sampling rate. Hashes held by three or more owners of live stamps are ignored.
 
 | Layer | high (hits, containment) | medium | low |
 | --- | --- | --- | --- |

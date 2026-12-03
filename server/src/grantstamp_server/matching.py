@@ -181,8 +181,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
                              [u64_to_i64(h) for h in all_h], prefix=[LAYER_IDS[name]])
         m: dict[int, list[int]] = defaultdict(list)
-        for r in rows:
-            m[i64_to_u64(r["h"])].append(int(r["file_id"]))
+        for r in rows:   # a file counts once for each feature, however often an upload listed it
+            if int(r["file_id"]) not in m[i64_to_u64(r["h"])]:
+                m[i64_to_u64(r["h"])].append(int(r["file_id"]))
             candidate_fids.add(int(r["file_id"]))
         hits_by_layer[name] = m
     recipe_h = sorted({h for q in qfiles for _s, hs in q.recipes.values() for h in hs})
@@ -190,7 +191,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         m = defaultdict(list)
         for r in db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
                                [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):
-            m[i64_to_u64(r["h"])].append(int(r["file_id"]))
+            if int(r["file_id"]) not in m[i64_to_u64(r["h"])]:
+                m[i64_to_u64(r["h"])].append(int(r["file_id"]))
             candidate_fids.add(int(r["file_id"]))
         hits_by_layer["recipe"] = m
 

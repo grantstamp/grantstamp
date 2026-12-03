@@ -104,3 +104,35 @@ def test_a_folder_leaves_out_what_many_projects_carry_word_for_word(tmp_path):
     assert len(fingerprint(root / "LICENSE")["files"]) == 1                      # a file checked on its own
     assert is_boilerplate("a.zip!/LICENSE.txt") and is_boilerplate("docs/CODE_OF_CONDUCT.md")
     assert not is_boilerplate("src/license_check.py") and not is_boilerplate("EULA.txt")
+
+
+def test_a_feature_listed_many_times_counts_once(reg):
+    from grantstamp.util import hex_to_u64, u64_to_i64
+    one = "%016x" % secrets.randbits(64)
+    sid = register(reg, [_file(strings={"s": 0, "n": 20, "h": [one] * 20})])["id"]
+    store = reg["app"].state.store
+    fid = store.db.one("SELECT id FROM files WHERE stamp_id = ?", (sid,))["id"]
+    assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ?", (fid,))["n"] == 1   # kept once
+    assert verdict(reg, [_file(strings={"s": 0, "n": 1, "h": [one]})])["band"] == "none"   # was high: 20 hits
+    store.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (2, ?, ?)",   # as a registry before kept it
+                         [(u64_to_i64(hex_to_u64(one)), fid)] * 19)
+    assert verdict(reg, [_file(strings={"s": 0, "n": 1, "h": [one]})])["band"] == "none"   # and counted once
+
+
+def test_a_late_claim_cannot_borrow_weight_by_repeating_features(reg):
+    chunks = sorted("%016x" % secrets.randbits(64) for _ in range(40))
+    victim = register(reg, [_file(chunks={"s": 0, "n": 40, "h": chunks})], who=0)
+    register(reg, [_file(chunks={"s": 0, "n": 4, "h": [chunks[0]] * 4})], who=1)     # one chunk, four times
+    got = make_client(reg).check({"files": [_file(chunks={"s": 0, "n": 40, "h": chunks})]}, use="port")
+    assert [m["stamp"]["id"] for m in got["matches"] if m["band"] in ("medium", "high", "exact")] == [victim["id"]]
+
+
+def test_an_upload_with_a_bad_rate_size_or_hash_is_refused(reg):
+    from grantstamp.client import RegistryError
+    one = ["%016x" % 1]
+    for bad in ({"strings": {"s": 64, "n": 1, "h": one}}, {"strings": {"s": -1, "n": 1, "h": one}},
+                {"chunks": {"s": 0, "n": 1, "h": ["not hex at all!"]}}, {"sha256": "zz" * 32}, {"size": -5},
+                {"winnow": {"s": True, "n": 1, "h": one}}):
+        with pytest.raises(RegistryError) as e:
+            register(reg, [_file(**bad)])
+        assert e.value.status == 400, bad
