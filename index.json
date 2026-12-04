@@ -529,7 +529,7 @@
    "witnessed": 1796317255
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978677,
    "file": "138.checkpoint",
    "root": "7xtcA2ej980wi3JkJ4XQ2OmtjMYal6AxZCdJyOzUIG8=",
    "saved": 1796320872,
@@ -537,7 +537,7 @@
    "witnessed": 1796320841
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978677,
    "file": "139.checkpoint",
    "root": "YdbX6WHePbi0QRdubFBmtHF43Nk6B85Z0tMnaQX4jdk=",
    "saved": 1796324460,
@@ -545,7 +545,7 @@
    "witnessed": 1796324442
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978677,
    "file": "140.checkpoint",
    "root": "rFzGaWYfrIzb7vqo7j6ESlHrhjyTC3e/RUgg1/zk92Y=",
    "saved": 1796328051,
@@ -553,7 +553,7 @@
    "witnessed": 1796328034
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978677,
    "file": "141.checkpoint",
    "root": "M6KTAPZDDoZi8Bz/LY+QeMmgwTdHl785y6FTA3iaKiM=",
    "saved": 1796331666,
@@ -561,7 +561,7 @@
    "witnessed": 1796331643
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978677,
    "file": "142.checkpoint",
    "root": "4926dHJlyi0bamFf0CZsEPklPe31zcpvc5BfzGo+oK8=",
    "saved": 1796335266,
@@ -569,7 +569,7 @@
    "witnessed": 1796335250
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978677,
    "file": "143.checkpoint",
    "root": "JN6U6AmHLqxCbl3EwmrUkcCzSRLpR/ohpwrU8NVtotg=",
    "saved": 1796338865,
@@ -577,7 +577,7 @@
    "witnessed": 1796338836
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978682,
    "file": "144.checkpoint",
    "root": "Trqp31R/zLdn9kE1gg+hZtp61F4Ymz5x1CijfxFhHow=",
    "saved": 1796342465,
@@ -585,14 +585,22 @@
    "witnessed": 1796342438
   },
   {
-   "bitcoin": null,
+   "bitcoin": 978684,
    "file": "145.checkpoint",
    "root": "1J4lHds8Nfox0q3ElO+4KlEbjeMdC1JOw8hbY/suXA4=",
    "saved": 1796346188,
    "size": 145,
    "witnessed": 1796346051
+  },
+  {
+   "bitcoin": null,
+   "file": "146.checkpoint",
+   "root": "LotrV7XxQHhpgpkVA+8H6BYHtwE1RlpCFJuBxdlmsaQ=",
+   "saved": 1796349667,
+   "size": 146,
+   "witnessed": 1796349644
   }
  ],
- "checked": 1796346188,
+ "checked": 1796349667,
  "log": "registry.grantstamp.io/log"
 }
