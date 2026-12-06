@@ -349,6 +349,9 @@ def test_a_side_comes_from_the_list_of_registries(tmp_path):
         s.anchors("big.checkpoint", 10)
     with pytest.raises(FileNotFoundError):
         s.anchors("1.checkpoint", 10)
+    bare = orderproof.side_for(dataclasses.replace(r, anchors=""), opened=None, http=http)
+    with pytest.raises(FileNotFoundError, match="no anchor folder"):
+        bare.anchors("index.json", 1024)
     assert orderproof.operator_id(" Studio-A, Inc. ") == orderproof.operator_id("studio a inc")
     assert orderproof.operator_id("Studio A") != orderproof.operator_id("Studio B")
 

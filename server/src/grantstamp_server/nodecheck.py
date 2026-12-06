@@ -31,7 +31,7 @@ from typing import Any, Callable, Sequence
 
 import httpx
 
-from grantstamp import note, sealmap
+from grantstamp import note, orderproof, sealmap
 from grantstamp.checkmap import (MapError, Opened, ask_tokens, features, logged_commitment, matched_features, open_entries,
                                  open_leaves, open_map)
 from grantstamp.mirror import LogError, Source, last_seen, open_log, remember
@@ -120,7 +120,8 @@ def _markers_found(e: Any, found: set[str]) -> Any:
 def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts: Source, policy: note.Policy,
           purpose: str | None = None, max_age: int | None = 7200, http: httpx.Client | None = None,
           now: int | None = None, use_last_seen: bool = True, tokens: dict[Any, dict[str, Any]] | None = None,
-          licences: Callable[[str, str, bool], set[str]] | None = None, openings: Source | None = None) -> dict[str, Any]:
+          licences: Callable[[str, str, bool], set[str]] | None = None, openings: Source | None = None,
+          keep: dict[str, Any] | None = None) -> dict[str, Any]:
     """Answer a check from one host's copy of the log and the check map, trusting nothing it serves.
 
     Rollback: the host's log must extend the newest checkpoint this computer accepted before.
@@ -132,7 +133,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     for a strong match, checked at the registry that holds the stamp: only the user's own registry has one (0.7).
     openings: places that copy the log's public payloads, such as mirrors. With them, the answer also opens the
     leaves the check matched in each file whose record opened, under the commitment its upload logged: what an
-    order proof needs (0.7, Sections 3 and 4).
+    order proof needs (0.7, Sections 3 and 4). keep: given, it gets the log as this answer read it, under
+    "opened", for an order proof to read further.
     """
     http = http or log.http
     now = int(time.time()) if now is None else now
@@ -247,6 +249,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
             return got
         out["openings"] = open_leaves(view, sealed, matched_features(sealed, {**feats, "exact": exact_feats},
                                                                      {**toks, "exact": exact_toks}), commitment)
+    if keep is not None:
+        keep["opened"] = opened
     return {
         **out,
         "via": "check map", "generation": view.generation, "log_size": opened.checkpoint.size,
@@ -406,6 +410,62 @@ def _own_check(own: Any, bundle: dict[str, Any], use: str, purpose: str | None,
     return out
 
 
+MAX_PROOFS = 8   # order proofs one check tries at most: each reads two logs, two maps and two token services
+
+
+def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], dict[str, Any]]]],
+             side_of: Callable[[str], Any]) -> list[dict[str, Any]]:
+    """Order proofs for the files that strong matches at two or more registries hold (0.7, Section 2). Exact
+    copies only, for now. For each such file, a match can be the earlier one when it holds the file byte for
+    byte, names a listed, active stamp, is high or exact, and is no weaker than any other match on the file. The
+    proof must show it first against every other registry that holds the file (grantstamp.orderproof). A file
+    that the client finds signed by a publisher whom a matching stamp's owner has proven is left to the publisher
+    rule, until 0.8. held: file -> (registry's answer, match). Returns, for each file tried, either
+    {"file", "by": {"registry", "stamp"}, "proofs"} or {"file", "why"}."""
+    qfiles = bundle.get("files") or []
+    budget = MAX_PROOFS
+    out: list[dict[str, Any]] = []
+    for i, here in sorted(held.items()):
+        regs_here = {p["registry"] for p, _m in here}
+        if len(regs_here) < 2:
+            continue
+        e = qfiles[i] if 0 <= i < len(qfiles) else None
+        sha = e.get("sha256") if isinstance(e, dict) else None
+        if not isinstance(sha, str):
+            out.append({"file": i, "why": "the file has no exact hash to prove an order with"})
+            continue
+        if any(m.get("publisher_match") for _p, m in here):
+            out.append({"file": i, "why": "a proven publisher signs it: the publisher rule decides, until 0.8"})
+            continue
+        top = max(RANK[m["band"]] for _p, m in here)
+        why = "no match holds it byte for byte for a listed, active stamp, high or exact and as strong as the others"
+        won = None
+        for p, m in here:
+            if i not in (m["evidence"].get("exact_idx") or []) or not m["stamp"].get("listed") \
+                    or m["stamp"].get("status") != "active" or RANK[m["band"]] < max(RANK["high"], top):
+                continue
+            others = sorted(regs_here - {p["registry"]})
+            if budget < len(others):
+                why = f"more than {MAX_PROOFS} order proofs would be needed in one check"
+                break
+            proofs = []
+            for q in others:
+                budget -= 1
+                try:
+                    got = orderproof.order_exact(side_of(p["registry"]), side_of(q), sha, m["stamp"]["id"])
+                except Exception as exc:  # noqa: BLE001  (a side that cannot be read leaves the pair unordered)
+                    got = {"first": None, "why": f"{type(exc).__name__}: {exc}"[:300]}
+                proofs.append({"registry": q, **{k: got[k] for k in ("first", "why", "map_entry", "b") if k in got}})
+                if got["first"] != "a":
+                    why = got["why"]
+                    break
+            else:
+                won = {"file": i, "by": {"registry": p["registry"], "stamp": m["stamp"]["id"]}, "proofs": proofs}
+                break
+        out.append(won or {"file": i, "why": why})
+    return out
+
+
 def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: Any = None,
                      tokens: Sequence[str] = (), purpose: str | None = None, allow_partial: bool = False,
                      max_age: int | None = 7200, skipped: list[str] = (),
@@ -418,9 +478,10 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     not answer, however it fails, counts as not answering, never as clear: the check cannot allow, unless
     allow_partial. Within one registry its own rules apply, as in a check of that registry alone, the publisher
     rule included. Across registries the most restrictive decision applies. When strong matches at two or more
-    registries hold the same checked files, which upload came first cannot be shown yet (order proofs come later
-    in 0.7), so a match there that would deny asks instead, and the answer names every owner. A check that
-    reaches no registry at all cannot allow either.
+    registries hold the same checked files, the check tries an order proof for each file held byte for byte
+    (0.7). A later stamp that a proof shows came after another registry's stamp, on every file its match holds,
+    is set aside, and the answer names it under "preceded". Where no proof holds, a match that would deny asks
+    instead, and the answer names every owner. A check that reaches no registry at all cannot allow either.
 
     own: a grantstamp.client.Client for the user's own registry, which must be on the list. It alone is sent
     anything: the image hashes and procedure features that no map holds, and the licence tokens that cover its
@@ -436,6 +497,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
         raise ValueError(f"your own registry {own_url} is not on the list of registries")
     lic_report: dict[str, Any] = {"sent": 0, "kept_back": 0, "errors": []}
     per: list[dict[str, Any]] = []
+    kept: dict[str, dict[str, Any]] = {}   # each registry's log as its answer read it, for order proofs
     for r in regs:
         client = http.get(r.url) if isinstance(http, dict) else http
         is_own = own_url == r.url.rstrip("/")
@@ -446,7 +508,8 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
         lic = _licence_check(own, tokens, lic_report) if is_own and tokens else None
         try:
             entry["answer"] = check_any(bundle, use, registry=r.url, candidates=candidates, policy=r.policy(),
-                                        purpose=purpose, max_age=max_age, http=client, licences=lic)
+                                        purpose=purpose, max_age=max_age, http=client, licences=lic,
+                                        keep=kept.setdefault(r.url, {}))
         except Exception as exc:  # noqa: BLE001  (however one registry fails, the others still count)
             entry["error"] = f"{type(exc).__name__}: {exc}"[:400]
         if is_own:
@@ -467,12 +530,57 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     def files(m: dict[str, Any]) -> set[int]:
         return set(m["evidence"].get("query_idx") or [])
 
+    # Order proofs (0.7): for files that strong matches at two or more registries hold, none of them closed
+    held: dict[int, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    for p in per:
+        for m in [] if p["closed"] else strong(p):
+            for i in files(m):
+                held.setdefault(i, []).append((p, m))
+    by_url = {r.url: r for r in regs}
+    sides: dict[str, Any] = {}
+
+    def side_of(url: str) -> Any:
+        if url not in sides:
+            opened = kept.get(url, {}).get("opened")
+            if opened is None:
+                raise MapError("its log was not read through its map")
+            client = http.get(url) if isinstance(http, dict) else http
+            sides[url] = orderproof.side_for(by_url[url], orderproof.OnceLog.of(opened), client or opened.source.http)
+        return sides[url]
+
+    contested = {i: here for i, here in held.items() if len({p["registry"] for p, _m in here}) >= 2}
+    order = _ordered(bundle, contested, side_of) if contested else []
+    later: dict[tuple[str, str], set[int]] = {}   # (registry, stamp) -> files on which a proof shows it later
+    for o in order:
+        for pr in o.get("proofs", []) if "by" in o else []:
+            for p, m in contested[o["file"]]:
+                if p["registry"] == pr["registry"] and o["file"] in (m["evidence"].get("exact_idx") or []):
+                    later.setdefault((p["registry"], m["stamp"]["id"]), set()).add(o["file"])
+    by_file = {o["file"]: o["by"] for o in order if "by" in o}
+
+    def aside(p: dict[str, Any], m: dict[str, Any]) -> bool:
+        """A match set aside: a proof shows its stamp later on every file it holds."""
+        return files(m) <= later.get((p["registry"], m["stamp"]["id"]), set()) and bool(files(m))
+
+    named = bundle.get("files") or []
+    preceded = []
+    for p in per:
+        for m in strong(p):
+            if aside(p, m):
+                preceded.append({"registry": p["registry"], "stamp": m["stamp"]["id"], "owner": m["owner"]["id"],
+                                 "files": [named[i].get("path") or i if isinstance(named[i], dict) else i
+                                           for i in sorted(files(m))],
+                                 "by": [{"registry": reg, "stamp": sid}
+                                        for reg, sid in sorted({(by_file[i]["registry"], by_file[i]["stamp"])
+                                                                for i in files(m)})]})
+    live = {id(p): [m for m in strong(p) if not aside(p, m)] for p in per}
+
     unordered: set[str] = set()   # registries holding a strong match on files a strong match elsewhere holds too
     decided: list[tuple[str, dict[str, Any]]] = []
     for p in per:
-        others = set().union(*(files(m) for q in per if q is not p for m in strong(q)))
+        others = set().union(*(files(m) for q in per if q is not p for m in live[id(q)]))
         best = None
-        for m in strong(p):
+        for m in live[id(p)]:
             d = m["decision"]["action"]
             if p["closed"]:
                 d = "ask"                                   # a registry that closed: a match there asks
@@ -488,6 +596,8 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     if len(unordered) >= 2:
         reasons.append("strong matches on the same files at " + ", ".join(sorted(unordered))
                        + ", and which came first cannot be shown yet")
+    if preceded:
+        reasons.append(f"{len(preceded)} later stamps set aside: an order proof shows another registry's stamp first")
     if any(p["closed"] for _, p in decided):
         reasons.append("a match at a registry that closed")
     reached = any("answer" in p for p in per)   # through a map: the own registry alone checks only a few layers
@@ -532,7 +642,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             return False
 
         for p in per:
-            for m in strong(p):
+            for m in live[id(p)]:
                 sid, oid = m["stamp"]["id"], m["owner"]["id"]
                 if not p["own"] and any(token_covers(t_, sid, oid) for t_ in tokens):
                     licences_unchecked.append((p["registry"], sid, "only your own registry checks licences"))
@@ -541,7 +651,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
                     licences_unchecked.append((p["registry"], sid, "the map names this unlisted stamp by an alias, "
                                                "so only a licence for all of its owner's stamps can reach it"))
         licences_unchecked = sorted(set(licences_unchecked))
-    owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in strong(p)})
+    owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in live[id(p)]})
     return {"via": "check maps of every registry", "decision": decision, "reasons": reasons,
             "owners": [{"registry": reg, "owner": oid} for reg, oid in owners],
             "missing": missing, "partial": bool(missing) and allow_partial, "skipped": list(skipped),
@@ -553,4 +663,8 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             "images_unchecked": [qfiles[i].get("path") or i for i in unchecked],
             "not_checked": not_checked,
             "licences_unchecked": [{"registry": reg, "stamp": sid, "why": why} for reg, sid, why in licences_unchecked],
+            "preceded": preceded,
+            "order": [{"file": o["file"], **({"by": o["by"], "proofs": [{k: v for k, v in pr.items() if k != "b"}
+                                                                         for pr in o["proofs"]]}
+                                             if "by" in o else {"why": o["why"]})} for o in order],
             "registries": per}

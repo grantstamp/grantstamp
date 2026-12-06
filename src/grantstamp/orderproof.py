@@ -123,9 +123,11 @@ class Side:
 def side_for(r: Any, opened: OpenedLog, http: httpx.Client) -> Side:
     """A Side from an entry of the list of registries (grantstamp.registries.Registry), its log opened under the
     policy the list pins for it."""
-    folder = Source(r.anchors, http=http)
+    folder = Source(r.anchors, http=http) if r.anchors else None
 
     def anchors(name: str, limit: int) -> bytes:
+        if folder is None:   # no anchor folder on the list: no anchor counts, and nothing is read from here
+            raise FileNotFoundError("the list names no anchor folder for this registry")
         got = folder._one(folder.where[0], name, limit=limit)   # read no further than the limit
         if got is None:
             raise FileNotFoundError(f"{name} is not in the anchor folder")
