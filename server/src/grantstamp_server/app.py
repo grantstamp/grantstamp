@@ -2641,13 +2641,31 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         token = data.get("token")
         if not isinstance(token, str):
             raise HTTPException(400, "token is required")
+        sid = data.get("stamp")
+        if sid is not None and not isinstance(sid, str):
+            raise HTTPException(400, "stamp must be a stamp id")
+        signer: dict[str, str] = {}
 
         def resolve(kid: str):
             info = store.key_info(kid)
-            return jwk_to_public_key(info["jwk"]) if info and info["ptype"] == "owner" else None
+            if info and info["ptype"] == "owner":
+                signer["owner"] = info["pid"]
+                return jwk_to_public_key(info["jwk"])
+            return None
 
         try:
-            payload = verify_license(token, resolve, stamp_id=data.get("stamp"), is_revoked=store.is_revoked)
+            payload = verify_license(token, resolve, stamp_id=sid, is_revoked=store.is_revoked)
+            # A token counts only as its signer's. Before 0.6.10, any owner's key passed for a token that named
+            # another owner as its issuer, so anyone with an owner account could forge a licence in someone
+            # else's name. A check with tokens was never fooled: it takes only the stamp's owner's keys.
+            if payload.get("iss") != signer.get("owner"):
+                raise SignatureError("token signed with a key that is not its issuer's")
+            if sid is not None:
+                st = store.stamp(sid)
+                if st is None:
+                    raise SignatureError("no stamp with this id")
+                if st["owner_id"] != payload["iss"]:
+                    raise SignatureError("token issued by someone who does not own this stamp")
         except SignatureError as exc:
             return {"valid": False, "reason": str(exc)}
         owner = store.owner_public(payload["iss"])

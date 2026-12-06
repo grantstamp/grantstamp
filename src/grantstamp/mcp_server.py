@@ -195,7 +195,8 @@ def get_stamp(stamp_id: str) -> dict[str, Any]:
 
 @server.tool()
 def verify_license_token(token: str, stamp_id: str | None = None) -> dict[str, Any]:
-    """Verify an owner-issued licence token (signature, expiry, revocation, scope)."""
+    """Verify an owner-issued licence token: signed by the owner it names as issuer, not expired or revoked,
+    and, with a stamp id, issued for that stamp by its owner."""
     try:
         return _client().verify_token(token, stamp_id)
     except RegistryError as exc:

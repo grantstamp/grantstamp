@@ -8,6 +8,7 @@ import pytest
 from conftest import make_client
 from grantstamp import hook
 from grantstamp.client import RegistryError, private_bundle, token_covers
+from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 from grantstamp.policy import PolicyError, normalize_policy
 from grantstamp.tokens import issue_license
@@ -55,6 +56,34 @@ def test_licence_tokens_go_only_to_the_stamps_they_were_issued_for(registry, own
     sent.clear()
     assert c.check_with_tokens(b, use="port", tokens=[for_other, for_game])["verdict"]["decision"] == "allow"
     assert sent == [None, [for_game]]
+
+
+def test_a_licence_counts_only_as_its_signers_and_only_for_their_own_stamps(registry, owner, builds):
+    """0.6.10: before, the registry took any owner's key for a token that named another owner as its issuer."""
+    game = stamp(owner, builds["release"])["id"]
+    mallory_key = generate_key()
+    mallory = make_client(registry, mallory_key).create_owner("Mallory", "m@mallory.example",
+                                                               "https://mallory.example")["owner"]["id"]
+    anyone = make_client(registry)
+
+    forged = issue_license(mallory_key, owner_id=owner["id"], subject="Mallory", stamps=[game], uses=["*"])
+    for sid in (game, None):
+        res = anyone.verify_token(forged, sid)
+        assert res["valid"] is False and "issuer" in res["reason"]
+    hers = issue_license(mallory_key, owner_id=mallory, subject="Mallory", stamps=[game], uses=["*"])
+    res = anyone.verify_token(hers, game)
+    assert res["valid"] is False and "does not own this stamp" in res["reason"]
+    assert anyone.verify_token(hers, None)["valid"] is True           # her own token, about no stamp in particular
+    assert anyone.verify_token(hers, "s_unknown")["valid"] is False
+
+    real = issue_license(owner["key"], owner_id=owner["id"], subject="PortCo", stamps=[game], uses=["port"])
+    res = anyone.verify_token(real, game)
+    assert res["valid"] is True and res["owner"]["id"] == owner["id"]
+    # and a check with the forged token was never fooled
+    b = fingerprint(builds["stripped"])
+    assert anyone.check(b, use="port", license_tokens=[forged])["verdict"]["decision"] == "deny"
+    with pytest.raises(RegistryError):
+        anyone._request("POST", "/v1/tokens/verify", {"token": real, "stamp": 5}, sign=False)
 
 
 # ---------------------------------------------------------------- owners' words are data
