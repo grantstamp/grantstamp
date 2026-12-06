@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""Openings in the map (0.7, docs/design/0.7-sealed-map.md, Openings): what a check matched in a registered file
+opens under the commitment its upload logged, from hosts alone, and nothing else does."""
+
+import json
+import shutil
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import FakeVerifier, make_client
+from grantstamp import checkmap, commit, mirror, note, sealmap
+from grantstamp.crypto import generate_key
+from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+
+try:
+    from grantstamp_server import nodemap
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.nodecheck import check as node_check
+except ImportError:  # pragma: no cover
+    create_app = None
+
+pytestmark = pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+POLICY = {"preset": "standard", "contact": "licensing@starfall.example"}
+
+
+@pytest.fixture()
+def reg(tmp_path):
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                        require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps"))
+    app = create_app(settings, verifier=FakeVerifier())
+    r = {"app": app, "http": TestClient(app), "maps": app.state.maps, "tmp": tmp_path}
+    c = make_client(r, generate_key())
+    oid = c.create_owner("Starfall Studio", "legal@starfall.example", "https://starfall.example")["owner"]["id"]
+    r.update(owner={"client": c, "id": oid})
+    return r
+
+
+def register(r, builds, name="release", title="Starfall Courier", listed=True):
+    b = fingerprint(builds[name], Options(cap=REF_CAP))
+    return r["owner"]["client"].register(b, title=title, version="0.9.4", policy=POLICY, listed=listed)["stamp"]
+
+
+def pull(r, dest, **kw):
+    policy = note.Policy.parse(r["http"].get("/v1/log/policy").text)
+    return mirror.pull(mirror.Source("http://testserver/log", http=r["http"]), dest, policy,
+                       registry="http://testserver", **kw)
+
+
+def opens(r, bundle, hosts, places):
+    http = r["http"]
+    policy = note.Policy.parse(http.get("/v1/log/policy").text)
+    return node_check(bundle, "port", registry="http://testserver", log=hosts if hosts.where[0] != "http://testserver"
+                      else mirror.Source("http://testserver/log", http=http), hosts=hosts, policy=policy, http=http,
+                      use_last_seen=False, openings=places)
+
+
+def test_what_a_check_matched_opens_under_the_logged_commitment_from_a_mirror(reg, builds, tmp_path):
+    listed = register(reg, builds)
+    unlisted = register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    rep = pull(reg, dest)
+    assert rep["problems"] == [] and rep["payloads_missing"] == 0
+    here = mirror.Source(str(dest))
+    for name, stamp in (("release", listed), ("debug_O0", unlisted)):
+        got = opens(reg, fingerprint(builds[name]), here, here)
+        assert got["verdict"]["band"] == "exact"
+        o = got["openings"]
+        assert o["errors"] == {} and o["files"]
+        own = [f for f in o["files"].values() if f["stamp"] == stamp["id"] or
+               (not stamp["listed"] and f["stamp"].startswith("unlisted_"))]
+        assert own and any(commit.FILE in {leaf["layer"] for leaf in f["leaves"]} for f in own)   # its exact hash
+        for f in o["files"].values():                    # and the features it shares with every file that opened
+            assert {leaf["layer"] for leaf in f["leaves"]} - {commit.FILE}
+            assert f["entry"] > f["upload"] and len(f["leaves"]) > 10
+    # the registry serves the same, for a check that reads it directly
+    direct = opens(reg, fingerprint(builds["release"]), mirror.Source("http://testserver", http=reg["http"]),
+                   mirror.Source("http://testserver", http=reg["http"]))
+    assert direct["openings"]["errors"] == {} and direct["openings"]["files"]
+
+
+def test_a_feature_the_check_did_not_hold_opens_nothing(reg, builds, tmp_path):
+    """A check opens only what it matched itself: a near copy opens its shared features, never the rest."""
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    pull(reg, dest)
+    here = mirror.Source(str(dest))
+    full = opens(reg, fingerprint(builds["release"]), here, here)["openings"]["files"]
+    near = opens(reg, fingerprint(builds["size_Os"]), here, here)["openings"]["files"]
+    if near:   # a near copy opens fewer leaves, and never the file's own hash
+        n_full = {h: len(f["leaves"]) for h, f in full.items()}
+        for h, f in near.items():
+            assert len(f["leaves"]) <= n_full.get(h, len(f["leaves"]))
+            assert commit.FILE not in {leaf["layer"] for leaf in f["leaves"]}
+
+
+def test_a_host_that_changes_opening_data_or_a_commitment_is_caught(reg, builds, tmp_path):
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    pull(reg, dest)
+    notice = json.loads((dest / "map" / json.loads((dest / "map" / "latest.json").read_text())["generation"].__str__()
+                         / "notice.json").read_text())
+    week = dest / "map" / sealmap.OPEN_DIR / str(notice["epoch"])
+    bundle = fingerprint(builds["release"])
+
+    # every opening file changed in one byte: no place serves it as the index lists it
+    bad = tmp_path / "bad"
+    shutil.copytree(dest, bad)
+    for f in (bad / "map" / sealmap.OPEN_DIR / str(notice["epoch"])).iterdir():
+        data = bytearray(f.read_bytes())
+        data[-1] ^= 1
+        f.write_bytes(bytes(data))
+    got = opens(reg, bundle, mirror.Source(str(bad)), mirror.Source(str(bad)))
+    assert got["verdict"]["band"] == "exact"                                # the check itself still answers
+    assert not got["openings"]["files"] and all("as the index lists it" in e for e in got["openings"]["errors"].values())
+    # with a good place after it, the changed copies are passed over
+    got = opens(reg, bundle, mirror.Source(str(bad), str(dest)), mirror.Source(str(dest)))
+    assert got["openings"]["errors"] == {} and got["openings"]["files"]
+
+    # a commitment changed in the payload files: its digest is not the log's
+    worse = tmp_path / "worse"
+    shutil.copytree(dest, worse)
+    for f in (worse / "payloads").iterdir():
+        held = json.loads(f.read_text())
+        held = {k: ({**v, "commit": {**v["commit"], "root": "00" * 32}} if "commit" in v else v) for k, v in held.items()}
+        f.write_text(json.dumps(held))
+    got = opens(reg, bundle, mirror.Source(str(dest)), mirror.Source(str(worse)))
+    assert not got["openings"]["files"] and all("payload" in e for e in got["openings"]["errors"].values())
+
+    # opening data swapped between two files: each head names its own place in the upload
+    names = sorted(p.name for p in week.iterdir())
+    assert len(names) >= 2
+    swapped = tmp_path / "swapped"
+    shutil.copytree(dest, swapped)
+    sweek = swapped / "map" / sealmap.OPEN_DIR / str(notice["epoch"])
+    a, b = (sweek / names[0]).read_bytes(), (sweek / names[1]).read_bytes()
+    (sweek / names[0]).write_bytes(b)
+    (sweek / names[1]).write_bytes(a)
+    got = opens(reg, bundle, mirror.Source(str(swapped)), mirror.Source(str(dest)))
+    assert len(got["openings"]["files"]) < len(opens(reg, bundle, mirror.Source(str(dest)), mirror.Source(str(dest)))
+                                               ["openings"]["files"]) or got["openings"]["errors"]
+
+
+def test_opening_data_keeps_its_names_within_a_week_and_changes_them_every_week(reg, builds, monkeypatch, tmp_path):
+    register(reg, builds)
+    first = reg["maps"].refresh(force=True)
+    week = lambda n: reg["tmp"] / "maps" / sealmap.OPEN_DIR / str(n["epoch"])   # noqa: E731
+    names = sorted(p.name for p in week(first).iterdir())
+    register(reg, builds, "debug_O0", "Second")                       # a new generation in the same week
+    second = reg["maps"].refresh(force=True)
+    assert second["epoch"] == first["epoch"] and set(names) < {p.name for p in week(second).iterdir()}
+    later = nodemap.epoch_of() + 1
+    monkeypatch.setattr(nodemap, "epoch_of", lambda ts=None: later)
+    third = reg["maps"].refresh(force=True)
+    assert third["epoch"] == later and not set(names) & {p.name for p in week(third).iterdir()}
+    register(reg, builds, "size_Os", "Third")
+    reg["maps"].refresh(force=True)                                    # the generations of the first week are gone
+    assert not week(first).exists() and week(third).is_dir()
+
+
+def test_a_restart_writes_the_same_opening_data_again(reg, builds):
+    register(reg, builds)
+    notice = reg["maps"].refresh(force=True)
+    base = reg["tmp"] / "maps"
+    before = {p.name: p.read_bytes() for p in (base / sealmap.OPEN_DIR / str(notice["epoch"])).iterdir()}
+    shutil.rmtree(base)                                                # a host without a disk of its own
+    assert reg["maps"].restore() is not None
+    after = {p.name: p.read_bytes() for p in (base / sealmap.OPEN_DIR / str(notice["epoch"])).iterdir()}
+    assert after == before
+
+
+def test_each_upload_logs_its_commitment_in_an_entry_of_its_own(reg, builds):
+    stamp = register(reg, builds, listed=False)
+    got = reg["http"].get("/v1/log/commits").json()["commits"]
+    assert len(got) == 1 and got[0]["kind"] == "stamp.commit" and got[0]["subject"].startswith("sha256:")
+    payload = got[0]["payload"]
+    assert sorted(payload) == ["commit", "upload"] and sorted(payload["commit"]) == ["parts", "root"]
+    assert "Unlisted" not in json.dumps(got) and stamp["id"] not in json.dumps(got)   # no title, no id
+    store = reg["app"].state.store
+    row = store.db.one("SELECT seq, entry FROM upload_commits")
+    assert row["entry"] == got[0]["seq"] and row["seq"] == payload["upload"]
+
+
+def test_uploads_from_before_0_7_get_their_commitment_in_an_entry_of_their_own(reg, builds):
+    register(reg, builds)
+    store = reg["app"].state.store
+    store.db.execute("UPDATE upload_commits SET entry = NULL")        # as 0.6.4 to 0.6.10 left them
+    n = len(reg["http"].get("/v1/log/commits").json()["commits"])
+    made = store.commit_old_uploads()
+    assert len(made) == 1 and made[0]["kind"] == "stamp.commit"
+    assert store.db.one("SELECT entry FROM upload_commits")["entry"] == made[0]["seq"]
+    assert store.commit_old_uploads() == [] and len(reg["http"].get("/v1/log/commits").json()["commits"]) == n + 1
+
+
+def test_a_record_that_names_a_commitment_of_another_stamp_or_no_upload_opens_nothing(reg, builds, tmp_path):
+    """A registry could log a commitment entry that repeats one upload's root under another stamp, or names an
+    entry that is no upload, and seal records that point there. The verifier checks both entries' kinds and
+    subjects against the signed log."""
+    first = register(reg, builds)
+    other = register(reg, builds, "debug_O0", "Another")
+    store = reg["app"].state.store
+    mine = store.db.one("SELECT seq, root, parts FROM upload_commits WHERE stamp_id = ?", (first["id"],))
+    theirs = store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?", (other["id"],))
+    bundle = fingerprint(builds["release"])
+    cases = {
+        "another stamp": store.log_append("stamp.commit", other["id"], {
+            "commit": {"root": mine["root"], "parts": int(mine["parts"])}, "upload": int(theirs["seq"])}),
+        "no upload": store.log_append("stamp.commit", first["id"], {
+            "commit": {"root": mine["root"], "parts": int(mine["parts"])},
+            "upload": int(store.db.one("SELECT MIN(seq) AS s FROM log")["s"])}),
+    }
+    for why, entry in cases.items():
+        store.db.execute("UPDATE upload_commits SET entry = ? WHERE stamp_id = ?", (entry["seq"], first["id"]))
+        reg["maps"].refresh(force=True)
+        dest = tmp_path / why.replace(" ", "-")
+        pull(reg, dest)
+        here = mirror.Source(str(dest))
+        got = opens(reg, bundle, here, here)["openings"]
+        theirs_ok = [f for f in got["files"].values() if f["stamp"] == first["id"]]
+        assert not theirs_ok, why
+        assert any(("another stamp" in e) or ("no upload of the same stamp" in e) for e in got["errors"].values()), why

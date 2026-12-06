@@ -89,8 +89,16 @@ def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
     sealed = b"".join(p.read_bytes() for p in (reg["tmp"] / "maps").rglob("*") if p.is_file() and p.name != "notice.json")
     assert not any(word in sealed for word in (b"policy", b"owner", b"exclusive", b"status", b"port"))   # nor records
     assert sorted(p.name for p in gdir.iterdir() if p.is_file()) == ["files.bin", "index.json", "notice.json",
-                                                                     "stamps.bin"]
+                                                                     "openings.json", "stamps.bin"]
     assert notice["format"] == "sealed1" and notice["stamps"] == 2 and notice["files"] >= 2
+    # opening data (0.7): a head for each file and pages of leaf hashes, sealed, under names that say nothing, in
+    # lengths of a few sizes, all listed in an index the notice covers
+    week = reg["tmp"] / "maps" / sealmap.OPEN_DIR / str(notice["epoch"])
+    held = {p.name: p.read_bytes() for p in week.iterdir()}
+    index = sealmap.read_opening_index((gdir / sealmap.OPEN_DOC).read_bytes())
+    assert sorted(held) == sorted(index) and len(held) > notice["files"]
+    assert all(len(d) - sealmap.SEALED_EXTRA in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536) for d in held.values())
+    assert all(checkmap._sha(d) == "sha256:" + index[n][0] for n, d in held.items())
     assert len((gdir / "files.bin").read_bytes()) == notice["files"] * sealmap.FILE_SEALED_BYTES   # each one length
     # the unlisted stamp still matches, under its alias, once the file's own features open it
     got = via_hosts(reg, fingerprint(builds["debug_O0"]))

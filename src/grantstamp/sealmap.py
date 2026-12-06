@@ -9,6 +9,11 @@ that have the feature, and gives for each a share of the file's record key: enou
 the key opens the file's record. A file's exact hash gives the whole key. The file's record holds the key of its
 stamp's record, which holds what an answer needs: owner, status, policy and the rest.
 
+Each item also holds the salt of its file's leaf for that feature in the upload's commitment (grantstamp.commit),
+masked with a key from the file's record key, which changes with every build. The file's record says which
+commitment entry its upload has, the file's place in that upload, and the key of the file's opening data for the
+week. That data, sealed, is what opens the file's leaves under the commitment: what an order proof needs.
+
 This module holds what the registry that builds a map and the client that reads one must agree on. The design
 is docs/design/0.7-sealed-map.md.
 """
@@ -33,16 +38,21 @@ TOKEN_BYTES = 16
 HANDLE_BYTES = 4
 STAMP_ITEM = 1 << 31                 # the top bit of a handle marks an item that names a stamp, by its marker
 VALUE_BYTES = 32
-ITEM_BYTES = HANDLE_BYTES + VALUE_BYTES
+SALT_BYTES = 16                      # a leaf's salt in an upload's commitment (grantstamp.commit)
+ITEM_BYTES = HANDLE_BYTES + VALUE_BYTES + SALT_BYTES
 MAX_ITEMS = 1024                     # files behind one entry at most: one leaf must fit a tile bundle
 NONCE_BYTES = 12
 TAG_BYTES = 16
 SEALED_EXTRA = NONCE_BYTES + TAG_BYTES
-FILE_RECORD_BYTES = 96
+FILE_RECORD_BYTES = 160
+LOG_ID_BYTES = 16
 FILE_SEALED_BYTES = FILE_RECORD_BYTES + SEALED_EXTRA
 STAMP_RECORD_MIN = 256
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
-FILE_DOC, STAMP_DOC = "files.bin", "stamps.bin"
+FILE_DOC, STAMP_DOC, OPEN_DOC = "files.bin", "stamps.bin", "openings.json"
+OPEN_DIR = "open"                    # map/open/<epoch>/<name>: opening data, the same in every generation of a week
+HEAD_MIN, PAGE_MIN = 512, 1024       # the shortest a head and a page are padded to
+_NAME = re.compile(r"[0-9a-f]{32}")
 
 
 class SealedError(ValueError):
@@ -169,22 +179,25 @@ def padded_items(n: int) -> int:
     return 1 << (n - 1).bit_length() if n > 1 else 1
 
 
-def encode_entry(items: Sequence[tuple[int, bytes]]) -> bytes:
-    """A count, then the items (handle, value), padded with zeros to a power of two. An entry without items is a
-    feature the registry holds but ignores, because too many owners or files hold it: it is as long as an entry
-    with one item."""
+def encode_entry(items: Sequence[tuple[int, bytes] | tuple[int, bytes, bytes]]) -> bytes:
+    """A count, then the items (handle, value, masked salt), padded with zeros to a power of two. An item that
+    names a stamp by its marker holds no salt: zeros. An entry without items is a feature the registry holds but
+    ignores, because too many owners or files hold it: it is as long as an entry with one item."""
     if not 0 <= len(items) <= MAX_ITEMS:
         raise ValueError(f"an entry holds 0 to {MAX_ITEMS} items")
     out = bytearray(len(items).to_bytes(2, "big"))
-    for handle, value in items:
-        if len(value) != VALUE_BYTES or not 0 <= handle < 2 ** 32:
-            raise ValueError("an item is a handle and 32 bytes")
-        out += handle.to_bytes(HANDLE_BYTES, "big") + value
+    for item in items:
+        handle, value = item[0], item[1]
+        salt = item[2] if len(item) > 2 else bytes(SALT_BYTES)
+        if len(value) != VALUE_BYTES or len(salt) != SALT_BYTES or not 0 <= handle < 2 ** 32:
+            raise ValueError("an item is a handle, 32 bytes and a salt of 16")
+        out += handle.to_bytes(HANDLE_BYTES, "big") + value + salt
     out += bytes(ITEM_BYTES * (padded_items(len(items)) - len(items)))
     return bytes(out)
 
 
-def decode_entry(plaintext: bytes) -> list[tuple[int, bytes]]:
+def decode_entry(plaintext: bytes) -> list[tuple[int, bytes, bytes]]:
+    """The items of an entry: (handle, value, masked salt)."""
     if len(plaintext) < 2:
         raise SealedError("an entry without a count")
     n = int.from_bytes(plaintext[:2], "big")
@@ -194,14 +207,31 @@ def decode_entry(plaintext: bytes) -> list[tuple[int, bytes]]:
     for i in range(n):
         at = 2 + i * ITEM_BYTES
         items.append((int.from_bytes(plaintext[at:at + HANDLE_BYTES], "big"),
-                      plaintext[at + HANDLE_BYTES:at + ITEM_BYTES]))
+                      plaintext[at + HANDLE_BYTES:at + HANDLE_BYTES + VALUE_BYTES],
+                      plaintext[at + HANDLE_BYTES + VALUE_BYTES:at + ITEM_BYTES]))
     return items
 
 
+def salt_mask(record_key: int, layer: str, token: bytes) -> bytes:
+    """What a leaf's salt is masked with in an entry: from the file's record key, so only someone who opened the
+    file's record unmasks it, and a salt seen in one build says nothing in the next."""
+    return hmac.new(value_bytes(record_key), b"salt\0" + layer.encode() + b"\0" + token,
+                    hashlib.sha256).digest()[:SALT_BYTES]
+
+
+def mask(salt: bytes, record_key: int, layer: str, token: bytes) -> bytes:
+    """Masks a salt, and unmasks a masked one."""
+    if len(salt) != SALT_BYTES:
+        raise ValueError(f"a salt is {SALT_BYTES} bytes")
+    return bytes(a ^ b for a, b in zip(salt, salt_mask(record_key, layer, token)))
+
+
 def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tuple[int, int]],
-                       publisher: bytes | None) -> bytes:
+                       publisher: bytes | None, upload: dict[str, Any] | None = None) -> bytes:
     """The stamp's handle and key, each layer's sampling rate and feature count, a flags byte, and the digest of
-    the publisher that signed the file (grantstamp.publisher.party_digest), or zeros (0.7)."""
+    the publisher that signed the file (grantstamp.publisher.party_digest), or zeros (0.7). Then where its leaves
+    can be opened: the log its upload is in (16 bytes), the entry that holds the upload's commitment (8 bytes), the
+    file's place in that upload (4 bytes) and the key of its opening data for this week (32 bytes), or zeros."""
     out = bytearray(stamp_handle.to_bytes(HANDLE_BYTES, "big") + stamp_key)
     for layer in SIM_LAYERS:
         s, k = layers.get(layer, (0, 0))
@@ -211,8 +241,16 @@ def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tu
     if publisher is not None and (len(publisher) != VALUE_BYTES or not any(publisher)):
         raise ValueError("a publisher's digest is 32 bytes, not all zero")
     out += bytes([1 if publisher is not None else 0]) + (publisher or bytes(VALUE_BYTES))
+    if upload is None:
+        out += bytes(LOG_ID_BYTES + 8 + 4 + VALUE_BYTES)
+    else:
+        log, entry, place, key = upload["log"], upload["entry"], upload["place"], upload["key"]
+        if len(log) != LOG_ID_BYTES or not any(log) or not 0 < entry < 2 ** 63 or not 0 <= place < 2 ** 32 \
+                or len(key) != VALUE_BYTES:
+            raise ValueError("an upload is a log id, an entry above 0, a place and a 32-byte key")
+        out += log + entry.to_bytes(8, "big") + place.to_bytes(4, "big") + key
     if len(stamp_key) != VALUE_BYTES or len(out) > FILE_RECORD_BYTES:
-        raise ValueError("a file record is a stamp handle, a 32-byte key, rates and counts, and a publisher")
+        raise ValueError("a file record is a stamp handle, a 32-byte key, rates and counts, a publisher and an upload")
     return bytes(out.ljust(FILE_RECORD_BYTES, b"\0"))
 
 
@@ -228,10 +266,19 @@ def decode_file_record(plaintext: bytes) -> dict[str, Any]:
         layers[layer] = (plaintext[p], int.from_bytes(plaintext[p + 1:p + 5], "big"))
     flags = at + 5 * len(SIM_LAYERS)
     signed, digest = plaintext[flags], plaintext[flags + 1:flags + 1 + VALUE_BYTES]
-    if signed not in (0, 1) or bool(signed) != any(digest) or any(plaintext[flags + 1 + VALUE_BYTES:]):
+    if signed not in (0, 1) or bool(signed) != any(digest):
         raise SealedError("a file record whose publisher does not read one way")
+    u = flags + 1 + VALUE_BYTES
+    log, entry = plaintext[u:u + LOG_ID_BYTES], int.from_bytes(plaintext[u + LOG_ID_BYTES:u + LOG_ID_BYTES + 8], "big")
+    place = int.from_bytes(plaintext[u + LOG_ID_BYTES + 8:u + LOG_ID_BYTES + 12], "big")
+    key = plaintext[u + LOG_ID_BYTES + 12:u + LOG_ID_BYTES + 12 + VALUE_BYTES]
+    end = u + LOG_ID_BYTES + 12 + VALUE_BYTES
+    if any(plaintext[end:]) or entry >= 2 ** 63 or (entry == 0) != (not any(log)) \
+            or (entry == 0 and (place or any(key))):
+        raise SealedError("a file record whose upload does not read one way")
     return {"stamp": int.from_bytes(plaintext[:HANDLE_BYTES], "big"), "stamp_key": plaintext[HANDLE_BYTES:at],
-            "layers": layers, "signed": bool(signed), "publisher": digest.hex() if signed else None}
+            "layers": layers, "signed": bool(signed), "publisher": digest.hex() if signed else None,
+            "upload": {"log": log, "entry": entry, "place": place, "key": key} if entry else None}
 
 
 def encode_stamp_record(doc: dict[str, Any]) -> bytes:
@@ -242,7 +289,7 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
 
 STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
                 "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str,
-                "publishers": list, "signed_by_owner": bool}
+                "publishers": list, "signed_by_owner": bool, "subject": str}
 PROOF_LEVELS = ("publisher", "operator")
 MAX_PUBLISHERS = 256
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -299,3 +346,69 @@ def marker_value(stamp_id: str) -> bytes:
     can have it as its hash. Only someone who knows the stamp's id asks for it, such as a file that carries the
     id as a marker, or a signed manifest that names it."""
     return hashlib.sha512(b"grantstamp marker " + stamp_id.encode()).digest()[:VALUE_BYTES]
+
+
+def log_id(origin: str) -> bytes:
+    """A log, as a file record names it: the first 16 bytes of SHA-256 of its origin line."""
+    return hashlib.sha256(origin.encode()).digest()[:LOG_ID_BYTES]
+
+
+# ---------------------------------------------------------------- opening data (0.7, revised 6 December 2026)
+def opening_key(seed: bytes, epoch: int, place: int) -> bytes:
+    """The key of one file's opening data for one week: from its upload's seed, which only the registry holds.
+    So the names a host sees change every week, and cannot be followed from one week to the next."""
+    return hmac.new(seed, f"grantstamp opening {epoch} {place}".encode(), hashlib.sha256).digest()
+
+
+def opening_name(key: bytes, epoch: int, what: str) -> str:
+    """The file name of a head ("head") or a page ("page <layer> <number>"), in hex."""
+    return hmac.new(key, f"name {epoch} {what}".encode(), hashlib.sha256).digest()[:16].hex()
+
+
+def _opening_keys(key: bytes, epoch: int) -> bytes:
+    if len(key) != VALUE_BYTES:
+        raise ValueError("an opening key is 32 bytes")
+    return _keys(key, b"grantstamp map opening", f"epoch {epoch}")
+
+
+def _padded(data: bytes, least: int, fill: bytes) -> bytes:
+    return data.ljust(max(least, 1 << (len(data) - 1).bit_length()), fill)
+
+
+def seal_opening(key: bytes, epoch: int, what: str, plaintext: bytes) -> tuple[str, bytes]:
+    """A head or a page, padded to a power of two and sealed: its name, and what a host serves under it."""
+    head = what == "head"
+    data = _padded(plaintext, HEAD_MIN if head else PAGE_MIN, b" " if head else b"\0")
+    return opening_name(key, epoch, what), seal(_opening_keys(key, epoch),
+                                               f"grantstamp opening 1 {epoch} {what}".encode(), data)
+
+
+def open_opening(key: bytes, epoch: int, what: str, sealed: bytes) -> bytes:
+    """What seal_opening sealed, padding included. A head is JSON, and a page is leaf hashes followed by zeros."""
+    return unseal(_opening_keys(key, epoch), f"grantstamp opening 1 {epoch} {what}".encode(), sealed)
+
+
+def opening_index(files: dict[str, bytes]) -> bytes:
+    """The index a notice covers: each opening file's name, digest and length, in order of their names."""
+    rows = [[name, hashlib.sha256(data).hexdigest(), len(data)] for name, data in sorted(files.items())]
+    return json.dumps(rows, separators=(",", ":")).encode()
+
+
+def read_opening_index(data: bytes) -> dict[str, tuple[str, int]]:
+    """An index: {name: (sha256 in hex, length)}. Names are 32 hex digits, in order."""
+    try:
+        rows = json.loads(data)
+    except ValueError:
+        raise SealedError("an index of opening files that is not JSON") from None
+    out: dict[str, tuple[str, int]] = {}
+    if not isinstance(rows, list):
+        raise SealedError("an index of opening files that is not a list")
+    for row in rows:
+        if not (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str) and _NAME.fullmatch(row[0])
+                and isinstance(row[1], str) and _DIGEST.fullmatch(row[1]) and isinstance(row[2], int)
+                and not isinstance(row[2], bool) and SEALED_EXTRA < row[2] <= (64 << 20)):
+            raise SealedError("an index row that is not a name, a digest and a length")
+        if out and row[0] <= next(reversed(out)):
+            raise SealedError("an index of opening files out of order")
+        out[row[0]] = (row[1], row[2])
+    return out

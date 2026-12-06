@@ -60,7 +60,7 @@ from . import arbiter as arbiter_mod
 from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
+from .store import COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 TOKEN_BODY = 8 * 1024 * 1024   # the most a call to the token service may send
@@ -183,7 +183,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.log_append("registry.arbiters", "registry", listed)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
-    maps = MapService(store, map_dir, key_generation=s.token_key_generation, common_owners=s.common_owners)
+    if store.meta_get("log_origin") != tree.origin:   # so a map built elsewhere names this log too (0.7)
+        store.meta_set("log_origin", tree.origin)
+    maps = MapService(store, map_dir, key_generation=s.token_key_generation, common_owners=s.common_owners,
+                      origin=tree.origin)
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
@@ -1140,6 +1143,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                             for r in rows],
                 "bitcoin": beacons.describe() if beacons.enabled else None}
 
+    @app.get("/v1/log/commits")
+    def log_commits(after: int = 0, limit: int = 50):
+        """The entries that hold uploads' commitments, oldest first, with their payloads (0.7): each names its root,
+        its count of parts and its upload's entry. A "stamp.roots" entry is its own upload. The digest of each
+        payload is the one in the log entry, so a mirror keeps only exact copies, and an order proof reads them
+        from mirrors."""
+        rows = store.db.query("SELECT l.seq, l.kind, l.subject, l.digest, o.payload FROM log l "
+                              "JOIN log_openings o ON o.seq = l.seq WHERE l.kind IN (?, ?) AND l.seq > ? "
+                              "ORDER BY l.seq LIMIT ?", (*COMMIT_KINDS, max(0, after), max(1, min(limit, 200))))
+        return {"commits": [{"seq": r["seq"], "kind": r["kind"], "subject": r["subject"], "digest": r["digest"],
+                             "payload": json.loads(r["payload"])} for r in rows]}
+
     # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
     immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}
 
@@ -1255,6 +1270,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(503, "the first map is still being built")
         return JSONResponse({"generation": latest["notice"]["generation"], "seq": latest["seq"], "digest": latest["digest"]},
                             headers={"cache-control": "public, max-age=30", "access-control-allow-origin": "*"})
+
+    @app.get("/map/open/{epoch}/{name}")
+    def map_open_file(epoch: int, name: str):
+        """A file of opening data: a head or a page, sealed, the same in every generation of the week (0.7)."""
+        f = maps.open_file(epoch, name) if s.map_enabled else None
+        if f is None:
+            raise HTTPException(404, "no such opening file")
+        return FileResponse(f, headers=immutable)
 
     @app.get("/map/{generation}/{path:path}")
     def map_file(generation: int, path: str):
@@ -1767,7 +1790,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
                 "policy": policy, "claim": first["opening"]["claim"], "origin": origin,
                 "commit": {"root": root.hex(), "parts": nparts}})
-            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
             for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
                 store.add_claim(sid, "files", u["kid"], u["claim"])
                 store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
@@ -2083,7 +2106,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "register", *claim)
             entry = store.log_append("stamp.registered", sid, logged)
-            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         for x in co_owners:
             store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         for x in outranked:  # the publisher came: the earlier stamp's owner is told, and agents follow the publisher
@@ -2135,7 +2158,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "files", *claim)
             entry = store.log_append("stamp.files", sid, logged)
-            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         return {"stored": counts, "conflicts": []}
 
     @app.put("/v1/stamps/{sid}/policy")

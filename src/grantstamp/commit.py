@@ -12,19 +12,26 @@ neither claim fewer leaves to stay under a cap nor change those numbers later.
 
 Opening one leaf shows its value, its salt and the paths up to the upload's root, and nothing about any other
 value, in that file or another. The verifier picks which leaves to open: the features its own files matched.
-Parts go in the order of their file and layer, and an opening also shows the parts just before and after its
-own. So it shows that its file and layer has no second part, which could hold more leaves than the cap.
+Grading counts only opened leaves, and a part may hold no more leaves than grading counts, so a second part for
+one file and layer gains nothing. Openings show no neighbouring parts (revised on 6 December 2026, after a
+review found that neighbours proved less than they seemed to).
+
+Hosts serve what opens a file's leaves without the registry: for each file, a head and pages of leaf hashes
+(Paged). A page holds PAGE leaf hashes in order, a whole subtree of its part, and the head lists each page's
+first hash and root, and the part's path to the upload's root. A verifier computes its own leaf's hash, fetches
+the one page that would hold it, and checks it up to the root the upload's commitment entry holds (check_paged).
 
 Leaves and inner nodes are hashed as in RFC 6962, with different first bytes, so neither can pass for the other.
 """
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import hmac
 import re
 import secrets
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import tlog
 from .util import canonical_json
@@ -34,6 +41,9 @@ IMAGE = "image"        # the layer whose one leaf is the file's whole 64-bit ima
 SEED_BYTES = 32
 SALT_BYTES = 16
 MAX_LEAVES = 262_144   # leaves in one file and layer, and in each recipe of a file: what a registration keeps
+PAGE = 2048            # leaf hashes in one page of opening data: a power of two, so each page is a whole subtree
+MAP_LAYERS = (FILE, "chunks", "strings", "winnow", "symbols")   # what a map holds, so what openings serve
+HASH_BYTES = 32
 META_KEYS = {"s", "k", "recipes"}
 _LAYER = re.compile(r"[a-z][a-z0-9]{0,31}")
 _VALUE = re.compile(r"[0-9a-f]{16}|[0-9a-f]{64}")
@@ -175,17 +185,123 @@ class Upload:
             return {"file": file, "layer": layer, "value": value, "salt": salt(self.seed, i, layer, value).hex(),
                     "leaf": at, "n": len(tree.leaves), "path": [p.hex() for p in part.inclusion_proof(at)],
                     "part": k, "part_root": part.root().hex(), "meta": meta,
-                    "part_path": [p.hex() for p in self._tree.at().inclusion_proof(k)],
-                    "before": self._shown(k - 1), "after": self._shown(k + 1)}
+                    "part_path": [p.hex() for p in self._tree.at().inclusion_proof(k)]}
         raise OpeningError("this upload has no such file and layer")
 
-    def _shown(self, k: int) -> dict[str, Any] | None:
-        """A neighbouring part as an opening shows it: its file and layer, root, count and meta, and its path."""
-        if not 0 <= k < len(self._parts):
-            return None
-        i, layer, tree, _, meta = self._parts[k]
-        return {"file": i, "layer": layer, "root": tree.at().root().hex(), "n": len(tree.leaves), "meta": meta,
-                "path": [p.hex() for p in self._tree.at().inclusion_proof(k)]}
+
+def _hashes(seed: bytes, i: int, layer: str, values: Iterable[str]) -> list[bytes]:
+    out = []
+    for v in set(values):
+        _check(i, layer, v)
+        out.append(leaf(i, layer, v, salt(seed, i, layer, v)))
+    return sorted(out)
+
+
+def page_roots(hashes: Sequence[bytes]) -> list[tuple[bytes, bytes]]:
+    """Each page's first leaf hash and root."""
+    return [(hashes[j], _root(list(hashes[j:j + PAGE]))) for j in range(0, len(hashes), PAGE)]
+
+
+class Paged:
+    """An upload's commitment, served file by file (0.7). parts_of(i) gives file i's parts, as an upload's files
+    list does. Only the leaves of the upload's own tree stay in memory, one for each file and layer, and one
+    file's leaves at a time."""
+
+    def __init__(self, seed: bytes, count: int, parts_of: Callable[[int], Mapping[str, Part]]):
+        if len(seed) != SEED_BYTES:
+            raise ValueError(f"a seed is {SEED_BYTES} bytes")
+        self.seed, self.count, self._parts_of = seed, count, parts_of
+        self._where: dict[tuple[int, str], int] = {}
+        tops = []
+        for i in range(count):
+            for layer, hashes, meta in self._layers(i):
+                self._where[(i, layer)] = len(tops)
+                tops.append(part_leaf(i, layer, _root(hashes), len(hashes), meta))
+        self._tree = tlog.MemoryTree(tops)
+        self.parts = len(tops)
+
+    def _layers(self, i: int):
+        layers = self._parts_of(i)
+        for layer in sorted(layers):
+            values, meta = layers[layer]
+            hashes = _hashes(self.seed, i, layer, values)
+            if hashes:
+                yield layer, hashes, dict(meta)
+
+    def root(self) -> bytes:
+        return self._tree.at().root()
+
+    def logged(self) -> dict[str, Any]:
+        return {"root": self.root().hex(), "parts": self.parts}
+
+    def file(self, i: int) -> tuple[dict[str, Any], dict[str, list[bytes]]]:
+        """File i's head, and its pages of leaf hashes, for each layer a map holds."""
+        view = self._tree.at()
+        head: dict[str, Any] = {"file": i, "layers": {}}
+        pages: dict[str, list[bytes]] = {}
+        for layer, hashes, meta in self._layers(i):
+            if layer not in MAP_LAYERS:
+                continue
+            k = self._where[(i, layer)]
+            head["layers"][layer] = {"part": k, "n": len(hashes), "meta": meta,
+                                     "pages": [[f.hex(), r.hex()] for f, r in page_roots(hashes)],
+                                     "path": [p.hex() for p in view.inclusion_proof(k)]}
+            pages[layer] = [b"".join(hashes[j:j + PAGE]) for j in range(0, len(hashes), PAGE)]
+        return head, pages
+
+
+def find_page(head_layer: Mapping[str, Any], leaf_hash: bytes) -> int:
+    """The page that would hold a leaf hash: pages are in order of their leaves' hashes."""
+    try:
+        firsts = [bytes.fromhex(p[0]) for p in head_layer["pages"]]
+    except (KeyError, TypeError, ValueError, IndexError) as e:
+        raise OpeningError(f"not a head: {e!r}") from None
+    return max(0, bisect.bisect_right(firsts, leaf_hash) - 1)
+
+
+def check_paged(head_layer: Mapping[str, Any], page_no: int, page: bytes, *, file: int, layer: str, value: str,
+                salt_: bytes, logged: Mapping[str, Any]) -> dict[str, Any]:
+    """Check one leaf, opened from a file's head and one page, against the commitment its upload logged:
+    {"root", "parts"}. page holds the page's leaf hashes, without padding. Returns what check_opening returns."""
+    try:
+        _check(file, layer, value)
+        n, k, meta = int(head_layer["n"]), int(head_layer["part"]), dict(head_layer.get("meta") or {})
+        pages = [(bytes.fromhex(f), bytes.fromhex(r)) for f, r in head_layer["pages"]]
+        path = [bytes.fromhex(p) for p in head_layer["path"]]
+        root, parts = bytes.fromhex(logged["root"]), int(logged["parts"])
+    except OpeningError:
+        raise
+    except (KeyError, TypeError, ValueError, UnicodeError) as e:
+        raise OpeningError(f"not a head: {e!r}") from None
+    if len(salt_) != SALT_BYTES:
+        raise OpeningError(f"a salt is {SALT_BYTES} bytes")
+    if n < 1 or len(pages) != (n + PAGE - 1) // PAGE or not 0 <= page_no < len(pages):
+        raise OpeningError("a head whose pages do not fit its count of leaves")
+    if any(len(f) != HASH_BYTES or len(r) != HASH_BYTES for f, r in pages) \
+            or any(a[0] >= b[0] for a, b in zip(pages, pages[1:])):
+        raise OpeningError("a head whose pages are not in order")
+    if len(page) != HASH_BYTES * min(PAGE, n - page_no * PAGE):
+        raise OpeningError("a page with the wrong number of leaf hashes")
+    hashes = [page[x:x + HASH_BYTES] for x in range(0, len(page), HASH_BYTES)]
+    if any(a >= b for a, b in zip(hashes, hashes[1:])):
+        raise OpeningError("a page whose leaves are not in order")
+    if hashes[0] != pages[page_no][0] or _root(hashes) != pages[page_no][1]:
+        raise OpeningError("a page that is not the one its head names")
+    here = leaf(file, layer, value, salt_)
+    at = bisect.bisect_left(hashes, here)
+    if at == len(hashes) or hashes[at] != here:
+        raise OpeningError("the leaf is not in its page")
+    part_root = _root([r for _, r in pages])   # pages are whole subtrees, so their roots make the part's root
+    try:
+        top = part_leaf(file, layer, part_root, n, meta)
+    except (ValueError, TypeError) as e:
+        raise OpeningError(f"not a head: {e}") from None
+    if not tlog.verify_inclusion(k, parts, top, path, root):
+        raise OpeningError("that file and layer is not under the upload's root")
+    if n > cap(layer, meta):
+        raise OpeningError(f"file {file} has {n} leaves in {layer}, over its cap")
+    return {"file": file, "layer": layer, "value": value, "part": k, "part_root": part_root.hex(), "n": n,
+            "meta": meta}
 
 
 def check_opening(opening: Mapping[str, Any], logged: Mapping[str, Any]) -> dict[str, Any]:
@@ -211,29 +327,14 @@ def check_opening(opening: Mapping[str, Any], logged: Mapping[str, Any]) -> dict
         raise OpeningError("the leaf is not under the root of its file and layer")
     if not tlog.verify_inclusion(k, parts, top, part_path, root):
         raise OpeningError("that file and layer is not under the upload's root")
-    for side, at_k in (("before", k - 1), ("after", k + 1)):
-        near = opening.get(side)
-        if not 0 <= at_k < parts:
-            if near is not None:
-                raise OpeningError(f"the part {side} the first or last one cannot exist")
-            continue
-        try:
-            nf, nl = near["file"], str(near["layer"])
-            nhash = part_leaf(nf, nl, bytes.fromhex(near["root"]), int(near["n"]), dict(near.get("meta") or {}))
-            npath = [bytes.fromhex(p) for p in near["path"]]
-        except (KeyError, TypeError, ValueError, UnicodeError) as e:
-            raise OpeningError(f"the part {side} cannot be read: {e!r}") from None
-        if not isinstance(nf, int) or not tlog.verify_inclusion(at_k, parts, nhash, npath, root):
-            raise OpeningError(f"the part {side} is not under the upload's root")
-        if (side == "before" and not (nf, nl) < (file, layer)) or (side == "after" and not (file, layer) < (nf, nl)):
-            raise OpeningError(f"file {file} has more than one part for the layer {layer}")
     return {"file": file, "layer": layer, "value": value, "part": k, "part_root": part_root.hex(), "n": n,
             "meta": meta}
 
 
 def check_openings(openings: Iterable[Mapping[str, Any]], logged: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Check openings of one upload together. All openings of one file and layer must show the same part, and
-    that part must stay under its cap. So a prover cannot spread one file and layer over parts to pass the cap."""
+    that part must stay under its cap. Grading counts only what is opened, so a second part elsewhere gains
+    nothing."""
     seen: dict[tuple[int, str], tuple[int, str, int, str]] = {}
     out = []
     for o in openings:

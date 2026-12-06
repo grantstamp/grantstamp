@@ -299,6 +299,7 @@ COLUMNS = [
     ("disputes", "notice_jws", "TEXT"),
     ("disputes", "decision_jws", "TEXT"),
     ("files", "commit_seq", "BIGINT"),
+    ("upload_commits", "entry", "BIGINT"),   # the entry that holds the commitment, public (0.7)
     ("disputes", "appeal", "TEXT"),
     ("disputes", "appeal_jws", "TEXT"),
     ("disputes", "appeal_decision_jws", "TEXT"),

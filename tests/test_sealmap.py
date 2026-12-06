@@ -106,7 +106,7 @@ def test_a_record_opens_with_as_many_hits_as_a_band_needs_and_not_one_fewer(reg)
     outs = _outputs_of(reg, view, {"strings": sorted(held[:t["strings"] - 1])})
     for tok, sealed in found.items():
         out = outs[tok]
-        (h, value), = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(out, gen),
+        (h, value, _salt), = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(out, gen),
                                                           sealmap.context(view.notice["key_id"], gen, "entry", tok), sealed))
         points.append((sealmap.x_of(bytes.fromhex(tok)), sealmap.value_int(value)))
     with pytest.raises(sealmap.SealedError):
@@ -251,7 +251,7 @@ def test_a_check_needs_the_whole_output_to_open_anything(reg, monkeypatch):
 def _stamp_doc(**kw):
     return {"name": "stp_1", "owner": "own_1", "status": "active", "exclusive": True, "created": 1, "policy": {},
             "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record",
-            "publishers": [], "signed_by_owner": False, **kw}
+            "publishers": [], "signed_by_owner": False, "subject": "stp_1", **kw}
 
 
 def _fake_view(files, stamps, generation=3, need=None):
@@ -292,7 +292,7 @@ def test_shares_that_do_not_lie_on_one_line_are_a_bad_map():
                                   sealmap.encode_entry([(0, sealmap.value_bytes(y))]))
         layers[tok], outputs[tok] = "strings", o
     with pytest.raises(checkmap.MapError, match="do not agree"):
-        checkmap.open_entries(_fake_view([b"x" * 92], []), found, outputs, layers)
+        checkmap.open_entries(_fake_view([b"x" * sealmap.FILE_SEALED_BYTES], []), found, outputs, layers)
 
 
 def test_sealed_values_open_only_in_their_place():
@@ -325,15 +325,26 @@ def test_shares_rebuild_the_key_from_enough_points_and_from_no_fewer():
 
 
 def test_the_records_and_entries_keep_their_shape():
-    items = [(5, b"\1" * 32), (2, b"\2" * 32), (9, b"\3" * 32)]
+    items = [(5, b"\1" * 32, b"\4" * 16), (2, b"\2" * 32, b"\5" * 16), (9, b"\3" * 32, b"\6" * 16)]
     plain = sealmap.encode_entry(items)
-    assert len(plain) == 2 + 36 * 4 and sealmap.decode_entry(plain) == items
-    assert len(sealmap.encode_entry(items[:1])) == 38
+    assert len(plain) == 2 + 52 * 4 and sealmap.decode_entry(plain) == items      # each item holds a salt (0.7)
+    assert len(sealmap.encode_entry(items[:1])) == 54
+    assert sealmap.decode_entry(sealmap.encode_entry([(5, b"\1" * 32)])) == [(5, b"\1" * 32, bytes(16))]   # a marker's
     signer = bytes.fromhex(publisher.party_digest("Starfall Studio, Inc."))
     rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, signer)
-    assert len(rec) == 96 and sealmap.decode_file_record(rec) == {
-        "stamp": 3, "stamp_key": b"\7" * 32, "signed": True, "publisher": signer.hex(),
+    assert len(rec) == 160 and sealmap.decode_file_record(rec) == {
+        "stamp": 3, "stamp_key": b"\7" * 32, "signed": True, "publisher": signer.hex(), "upload": None,
         "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
+    up = {"log": sealmap.log_id("registry.example/log"), "entry": 2 ** 40, "place": 7, "key": b"\x09" * 32}
+    assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, None, up))["upload"] == up
+    for bad_up in ({**up, "entry": 0}, {**up, "log": bytes(16)}, {**up, "key": b"\x09" * 31}, {**up, "place": -1}):
+        with pytest.raises(ValueError):
+            sealmap.encode_file_record(3, b"\7" * 32, {}, None, bad_up)
+    for at, value in ((89, 1), (105, 1), (149, 1)):                               # an upload that reads two ways
+        bad = bytearray(sealmap.encode_file_record(3, b"\7" * 32, {}, None))
+        bad[at] = value
+        with pytest.raises(sealmap.SealedError, match="upload"):
+            sealmap.decode_file_record(bytes(bad))
     assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, None))["publisher"] is None
     assert signer.hex() == publisher.party_digest("starfall studio")              # the same party, the same digest
     for flags, digest in ((1, bytes(32)), (0, signer), (2, signer)):             # a record that reads two ways

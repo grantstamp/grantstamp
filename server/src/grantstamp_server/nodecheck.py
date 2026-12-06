@@ -32,7 +32,8 @@ from typing import Any, Callable, Sequence
 import httpx
 
 from grantstamp import note, sealmap
-from grantstamp.checkmap import MapError, Opened, ask_tokens, features, open_entries, open_map
+from grantstamp.checkmap import (MapError, Opened, ask_tokens, features, logged_commitment, matched_features, open_entries,
+                                 open_leaves, open_map)
 from grantstamp.mirror import LogError, Source, last_seen, open_log, remember
 from grantstamp.publisher import proof_level_by_digest
 from grantstamp.util import hex_to_u64, u64_to_i64
@@ -119,7 +120,7 @@ def _markers_found(e: Any, found: set[str]) -> Any:
 def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts: Source, policy: note.Policy,
           purpose: str | None = None, max_age: int | None = 7200, http: httpx.Client | None = None,
           now: int | None = None, use_last_seen: bool = True, tokens: dict[Any, dict[str, Any]] | None = None,
-          licences: Callable[[str, str, bool], set[str]] | None = None) -> dict[str, Any]:
+          licences: Callable[[str, str, bool], set[str]] | None = None, openings: Source | None = None) -> dict[str, Any]:
     """Answer a check from one host's copy of the log and the check map, trusting nothing it serves.
 
     Rollback: the host's log must extend the newest checkpoint this computer accepted before.
@@ -129,6 +130,9 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     map's notice names its token key (0.7), the features go to the token service blinded, and every answer must
     prove that this key made it. licences(stamp, owner, listed) gives the uses that the caller's licences unlock
     for a strong match, checked at the registry that holds the stamp: only the user's own registry has one (0.7).
+    openings: places that copy the log's public payloads, such as mirrors. With them, the answer also opens the
+    leaves the check matched in each file whose record opened, under the commitment its upload logged: what an
+    order proof needs (0.7, Sections 3 and 4).
     """
     http = http or log.http
     now = int(time.time()) if now is None else now
@@ -224,7 +228,18 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     strong = [(i, m) for i, m in enumerate(matches) if RANK[m["band"]] >= RANK["medium"] and not m.get("outranked")]
     top = max(strong, key=lambda x: (STRICT[x[1]["decision"]["action"]], RANK[x[1]["band"]], -x[0]))[1] if strong \
         else (matches[0] if matches else None)
+    out: dict[str, Any] = {}
+    if openings is not None:
+        mine = sealmap.log_id(opened.checkpoint.origin)
+
+        def commitment(log: bytes, seq: int) -> dict[str, Any]:
+            if log != mine:
+                raise MapError("its upload is in another log")   # a stamp moved here: read with the origin's log
+            return logged_commitment(opened, openings, seq)
+        out["openings"] = open_leaves(view, sealed, matched_features(sealed, {**feats, "exact": exact_feats},
+                                                                     {**toks, "exact": exact_toks}), commitment)
     return {
+        **out,
         "via": "check map", "generation": view.generation, "log_size": opened.checkpoint.size,
         "map_made": view.notice.get("made"), "registry_generation": current,
         "cosigned_by": sorted(opened.verified.cosigned),

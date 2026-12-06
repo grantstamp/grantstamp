@@ -53,9 +53,11 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 # A beacon's payload is Bitcoin's block headers, public too.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
                           "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots", "token.key",
-                          "registries.root", "registries.list"})
+                          "registries.root", "registries.list", "stamp.commit"})
 REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
+COMMIT_KIND = "stamp.commit"   # an upload's commitment in an entry of its own, with a public payload (0.7)
+COMMIT_KINDS = (COMMIT_KIND, "stamp.roots")   # "stamp.roots" is its own upload: files committed later
 
 
 def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
@@ -1134,13 +1136,33 @@ class Store:
         return {"files": len(files), "features": n_feats}
 
     # ------------------------------------------------------------ what each upload commits to (from 0.6.4)
-    def keep_commitment(self, seq: int, sid: str, seed: bytes, root: bytes, parts: int, file_ids: list[int]) -> None:
+    def keep_commitment(self, seq: int, sid: str, seed: bytes, root: bytes, parts: int, file_ids: list[int],
+                        entry: int | None = None) -> None:
         """The seed stays here: it makes every leaf's salt, so it is what lets the registry open one leaf later.
-        Each file notes the entry that commits to it."""
-        self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files) VALUES (?, ?, ?, ?, ?, ?)",
-                        (seq, sid, seed.hex(), root.hex(), parts, json.dumps(file_ids)))
+        Each file notes the entry that commits to it. entry: the entry that holds the commitment, public."""
+        self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files, entry) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)", (seq, sid, seed.hex(), root.hex(), parts, json.dumps(file_ids), entry))
         for fid in file_ids:
             self.db.execute("UPDATE files SET commit_seq = ? WHERE id = ?", (seq, fid))
+
+    def log_commitment(self, upload: int, sid: str, seed: bytes, root: bytes, parts: int,
+                       file_ids: list[int]) -> dict[str, Any]:
+        """An upload's commitment, in an entry of its own right after the upload, in its transaction (0.7). Its
+        payload holds only the root, the count of parts and the upload's entry, and is public. An unlisted stamp's
+        registration holds its title, so its commitment could not be read from that entry."""
+        entry = self.log_append(COMMIT_KIND, sid, {"commit": {"root": root.hex(), "parts": parts}, "upload": upload})
+        self.keep_commitment(upload, sid, seed, root, parts, file_ids, entry=entry["seq"])
+        return entry
+
+    def commitments_for(self, stamp_ids: list[str]) -> list[dict[str, Any]]:
+        """Every upload commitment of these stamps: its upload's entry, the entry that holds it, its seed, root,
+        count of parts, and its files' ids in their places."""
+        rows = self.db.in_batches("SELECT seq, stamp_id, seed, root, parts, files, entry FROM upload_commits "
+                                  "WHERE stamp_id IN ({IN})", stamp_ids) if stamp_ids else []
+        return [{"seq": int(r["seq"]), "stamp_id": r["stamp_id"], "seed": bytes.fromhex(r["seed"]), "root": r["root"],
+                 "parts": int(r["parts"]), "files": [int(f) for f in json.loads(r["files"])],
+                 "entry": int(r["entry"]) if r["entry"] is not None else None}
+                for r in sorted(rows, key=lambda r: int(r["seq"]))]
 
     def registration_commit(self, sid: str) -> dict[str, Any] | None:
         """What the stamp's registration logged as its commitment, so a mirror can recompute that entry's digest."""
@@ -1148,15 +1170,16 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
-    def _stored_parts(self, file_ids: list[int]) -> list[dict[str, commit.Part]]:
-        """What a set of stored files commits to, in the order given, read back the way file_parts reads a request."""
+    def parts_by_file(self, file_ids: list[int]) -> dict[int, dict[str, commit.Part]]:
+        """What stored files commit to, by their ids, read back the way file_parts reads a request. A few reads
+        for any number of files."""
         rows = {r["id"]: r for r in self.db.in_batches(
             "SELECT id, sha256, dhash, recipes, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
             "symbols_s, symbols_k FROM files WHERE id IN ({IN})", file_ids)}
         feats: dict[int, list[tuple[int, int]]] = {f: [] for f in file_ids}
         for r in self.db.in_batches("SELECT file_id, layer, h FROM feats WHERE file_id IN ({IN})", file_ids):
             feats[r["file_id"]].append((r["layer"], r["h"]))
-        out = []
+        out = {}
         for f in file_ids:
             if f not in rows:
                 continue
@@ -1165,8 +1188,13 @@ class Store:
                     for name in SIM_LAYER_NAMES if r[f"{name}_s"] is not None}
             if r["recipes"]:
                 meta["recipe"] = {"recipes": {rid: [int(x[0]), int(x[1])] for rid, x in json.loads(r["recipes"]).items()}}
-            out.append(parts_of(r["sha256"], r["dhash"], feats[f], meta))
+            out[f] = parts_of(r["sha256"], r["dhash"], feats[f], meta)
         return out
+
+    def _stored_parts(self, file_ids: list[int]) -> list[dict[str, commit.Part]]:
+        """What a set of stored files commits to, in the order given."""
+        got = self.parts_by_file(file_ids)
+        return [got[f] for f in file_ids if f in got]
 
     def upload_commitment(self, seq: int, sid: str) -> "commit.Upload | None":
         """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged."""
@@ -1179,7 +1207,9 @@ class Store:
     def commit_old_uploads(self, stamps: int = 50) -> list[dict[str, Any]]:
         """Files that no commitment covers, from before 0.6.4 or moved here, get their roots: one log entry for each
         stamp, a few stamps at a time, each stamp at once. As the earlier of two uploads, such files date from that
-        entry. Safe to run again: it picks up where it stopped."""
+        entry. Then uploads from 0.6.4 to 0.6.10, whose commitment sits in their own entry's payload, get it in an
+        entry of its own (0.7), so it can be read without an unlisted stamp's title. As the earlier of two, such an
+        upload dates from that entry. Safe to run again: it picks up where it stopped."""
         todo = self.db.query("SELECT DISTINCT stamp_id FROM files WHERE commit_seq IS NULL ORDER BY stamp_id LIMIT ?",
                              (stamps,))
         made = []
@@ -1191,8 +1221,21 @@ class Store:
             root, parts = commit.root_and_parts(seed, self._stored_parts(ids))
             with self.db.transaction():
                 entry = self.log_append("stamp.roots", sid, {"commit": {"root": root.hex(), "parts": parts}})
-                self.keep_commitment(entry["seq"], sid, seed, root, parts, ids)
+                self.keep_commitment(entry["seq"], sid, seed, root, parts, ids, entry=entry["seq"])
             made.append(entry)
+        late = self.db.query("SELECT u.seq, u.stamp_id, u.root, u.parts, l.kind FROM upload_commits u "
+                             "JOIN log l ON l.seq = u.seq WHERE u.entry IS NULL ORDER BY u.seq LIMIT ?", (stamps,))
+        for r in late:
+            with self.db.transaction():
+                if r["kind"] == "stamp.roots":   # its own entry holds it, and its payload is public
+                    seq = int(r["seq"])
+                else:
+                    e = self.log_append(COMMIT_KIND, r["stamp_id"], {"commit": {"root": r["root"], "parts": int(r["parts"])},
+                                                                      "upload": int(r["seq"])})
+                    seq = e["seq"]
+                    made.append(e)
+                self.db.execute("UPDATE upload_commits SET entry = ? WHERE seq = ? AND stamp_id = ?",
+                                (seq, r["seq"], r["stamp_id"]))
         return made
 
     def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None) -> None:

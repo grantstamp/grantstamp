@@ -20,11 +20,11 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
-from . import maptokens, note, oprf, sealmap, tlog
+from . import commit, maptokens, note, oprf, sealmap, tlog
 from .mirror import LogError, OpenedLog, Source, _write_atomic
 from .util import canonical_json, digest_json
 
@@ -37,7 +37,9 @@ NOTICE_LIMIT = 1 << 20      # bytes: what a notice, or the pointer to it, can be
 BUNDLE_LIMIT = tlog.TILE_WIDTH * (2 + TOKEN_BYTES + sealmap.SEALED_EXTRA + 2 + sealmap.ITEM_BYTES * sealmap.MAX_ITEMS)
 TILE_LIMIT = tlog.TILE_WIDTH * 32
 
-DOCS = (sealmap.FILE_DOC, "index.json", sealmap.STAMP_DOC)   # what a notice's digests cover
+DOCS = (sealmap.FILE_DOC, "index.json", sealmap.STAMP_DOC)   # what a check reads
+NOTICE_DOCS = (*DOCS, sealmap.OPEN_DOC)   # what a notice's digests cover: the index of opening files too (0.7)
+OPEN_FILE_LIMIT = 1 << 20                  # a head or a page, sealed: a page of 2,048 hashes is 64 KiB
 
 class MapError(LogError):
     """A host served something that does not match what the log commits to."""
@@ -53,6 +55,31 @@ class MapView:
     source: Source
     tiles: tlog.TileTree
     raw: dict[str, bytes] = field(default_factory=dict)   # the exact bytes checked, by file name
+
+    def openings(self) -> dict[str, tuple[str, int]]:
+        """The index of this week's opening files, checked against the notice: {name: (sha256, length)}. Read only
+        when asked: a check does not need it, an order proof and a mirror do."""
+        if sealmap.OPEN_DOC not in self.raw:
+            data = fetch_checked(self.source, f"map/{self.generation}/{sealmap.OPEN_DOC}",
+                                 self.notice["digests"][sealmap.OPEN_DOC], self.notice["sizes"][sealmap.OPEN_DOC])
+            if data is None:
+                raise MapError("no host served the index of opening files that the notice names")
+            self.raw[sealmap.OPEN_DOC] = data
+        try:
+            return sealmap.read_opening_index(self.raw[sealmap.OPEN_DOC])
+        except sealmap.SealedError as exc:
+            raise MapError(f"the index of opening files cannot be read: {exc}") from None
+
+    def opening_file(self, name: str) -> bytes:
+        """One opening file that the index lists, from the first place that has it exactly."""
+        listed = self.openings().get(name)
+        if listed is None:
+            raise MapError("an opening file the index does not list")
+        data = fetch_checked(self.source, f"map/{sealmap.OPEN_DIR}/{self.notice['epoch']}/{name}", "sha256:" + listed[0],
+                             listed[1])
+        if data is None:
+            raise MapError(f"no host served the opening file {name} as the index lists it")
+        return data
 
     def _bundle(self, i: int) -> list[tuple[str, bytes]]:
         return self._checked_bundle(i)[1]
@@ -156,10 +183,13 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointe
         raise MapError("the notice does not say how its records open")
     raw = {}
     sizes = notice.get("sizes")
-    if sorted(notice.get("digests", {})) != sorted(DOCS) or not isinstance(sizes, dict) or sorted(sizes) != sorted(DOCS) \
-            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in sizes.values()):
+    if sorted(notice.get("digests", {})) != sorted(NOTICE_DOCS) or not isinstance(sizes, dict) \
+            or sorted(sizes) != sorted(NOTICE_DOCS) \
+            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in sizes.values()) \
+            or not all(isinstance(v, str) for v in notice["digests"].values()):
         raise MapError("the notice does not describe the map's files")
-    for name, want in notice["digests"].items():
+    for name in DOCS:
+        want = notice["digests"][name]
         data = hosts.get(f"map/{gen}/{name}", limit=sizes[name])
         if _sha(data) != want:
             raise MapError(f"map file {name} does not match the logged notice")
@@ -193,6 +223,15 @@ class Opened:
     stamps: dict[int, dict[str, Any]]      # stamp handle -> the stamp's record, for the stamps that opened
     markers: dict[str, int]                # token of a marker -> the stamp handle its entry names
     common: set[str] = field(default_factory=set)   # tokens of features the registry holds but ignores
+    salts: dict[tuple[int, str], bytes] = field(default_factory=dict)   # (handle, token) -> the leaf's salt, masked
+    record_keys: dict[int, int] = field(default_factory=dict)   # handle -> the key its record opened with
+
+    def salt(self, handle: int, token: str, layer: str) -> bytes | None:
+        """The salt of the file's leaf for the feature behind this token, unmasked, or None if not known."""
+        masked, key = self.salts.get((handle, token)), self.record_keys.get(handle)
+        if masked is None or key is None:
+            return None
+        return sealmap.mask(masked, key, layer, bytes.fromhex(token))
 
 
 def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, bytes], layers: dict[str, str],
@@ -211,14 +250,18 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
     stamp_keys: dict[int, list[bytes]] = {}
     marker_of: dict[str, int] = {}
     common: set[str] = set()
+    salts: dict[tuple[int, str], bytes] = {}
     for tok, sealed in sorted(found.items()):
         try:
             items = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(outputs[tok], gen),
                                                         sealmap.context(kid, gen, "entry", tok), sealed))
         except (KeyError, ValueError) as exc:
             raise MapError(f"the map's entry for token {tok} does not open: {exc}") from None
-        stamp_items = [(h & ~sealmap.STAMP_ITEM, v) for h, v in items if h & sealmap.STAMP_ITEM]
-        items = [(h, v) for h, v in items if not h & sealmap.STAMP_ITEM]
+        stamp_items = [(h & ~sealmap.STAMP_ITEM, v) for h, v, _s in items if h & sealmap.STAMP_ITEM]
+        for h, _v, masked in items:
+            if not h & sealmap.STAMP_ITEM:
+                salts[(h, tok)] = masked
+        items = [(h, v) for h, v, _s in items if not h & sealmap.STAMP_ITEM]
         if tok in markers:
             if len(stamp_items) == 1:
                 marker_of[tok] = stamp_items[0][0]
@@ -245,15 +288,17 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
                 raise MapError(f"the map's shares for file {h} do not agree")   # every share lies on one line
             candidates.setdefault(h, set()).add(key)
     files: dict[int, dict[str, Any]] = {}
+    record_keys: dict[int, int] = {}
     for h, keys in sorted(candidates.items()):
         if not 0 <= h < len(view.files):
             raise MapError("a map entry names a file the map does not have")
         if len(keys) != 1:
             raise MapError(f"the map gives file {h} two record keys")
+        key = keys.pop() % oprf.ORDER
         try:
             files[h] = sealmap.decode_file_record(sealmap.unseal(
-                sealmap.file_keys(keys.pop() % oprf.ORDER, gen), sealmap.context(kid, gen, "file", str(h)),
-                view.files[h]))
+                sealmap.file_keys(key, gen), sealmap.context(kid, gen, "file", str(h)), view.files[h]))
+            record_keys[h] = key
         except sealmap.SealedError as exc:   # a key the map gave, or as many shares as open a record: it must open
             raise MapError(f"the map's record of file {h} does not open with the key the map gives for it: {exc}") from None
     for rec in files.values():
@@ -271,7 +316,7 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
             raise MapError(f"the map's stamp record {sh} does not open with the key the map gives for it: {exc}") from None
     if len({st["name"] for st in stamps.values()}) != len(stamps):
         raise MapError("the map names two stamps alike")
-    return Opened(holders, files, stamps, marker_of, common)
+    return Opened(holders, files, stamps, marker_of, common, salts, record_keys)
 
 
 def features(bundle: dict[str, Any]) -> dict[str, list[str]]:
@@ -392,6 +437,7 @@ def copy_generation(view: MapView, dest: str | Path) -> int:
     files += [tlog.tile_path(lv, i, w) for lv, i, w in tlog.tile_paths(size)]
     files += [tlog.tile_path("entries", i, tlog.tile_width(0, i, size))
               for i in range((size + tlog.TILE_WIDTH - 1) // tlog.TILE_WIDTH)]
+    index = view.openings()     # so view.raw holds the index too, checked
     for name in files:          # only bytes that were checked are written
         target = gdir / name
         if not target.is_file():
@@ -406,8 +452,169 @@ def copy_generation(view: MapView, dest: str | Path) -> int:
                 data = b"".join(view.tiles.subtree(int(lv) * tlog.TILE_HEIGHT, i * tlog.TILE_WIDTH + k) for k in range(w))
             _write_atomic(target, data)
             n += 1
+    week = dest / "map" / sealmap.OPEN_DIR / str(view.notice["epoch"])
+    for name, (digest, length) in index.items():   # this week's opening data, each file as the index lists it
+        target = week / name
+        if target.is_file() and target.stat().st_size == length and _sha(target.read_bytes()) == "sha256:" + digest:
+            continue
+        _write_atomic(target, view.opening_file(name))
+        n += 1
     _write_atomic(dest / "map" / "latest.json", json.dumps({"generation": view.generation}).encode())
+    kept = []
     for old in (dest / "map").iterdir():   # keep the current generation and the one before it
         if old.is_dir() and old.name.isdigit() and int(old.name) < view.generation - 1:
             shutil.rmtree(old)
+        elif old.is_dir() and old.name.isdigit():
+            try:
+                kept.append(int(json.loads((old / "notice.json").read_bytes())["epoch"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    weeks = dest / "map" / sealmap.OPEN_DIR
+    for old in weeks.iterdir() if weeks.is_dir() and kept else ():   # and the weeks of opening data they list
+        if old.is_dir() and old.name.isdigit() and int(old.name) < min(kept):
+            shutil.rmtree(old)
     return n
+
+
+def fetch_checked(hosts: Source, path: str, digest: str, length: int) -> bytes | None:
+    """An immutable file from the first place that has it exactly as logged: its SHA-256 and length. A place
+    that fails, or serves other bytes, is passed over for the next."""
+    for base in hosts.where:
+        try:
+            data = hosts._one(base, path, limit=length)
+        except (httpx.HTTPError, OSError):
+            continue
+        if data is not None and len(data) == length and _sha(data) == digest:
+            return data
+    return None
+
+
+# ---------------------------------------------------------------- openings (0.7, Sections 3 and 4)
+COMMIT_KINDS = ("stamp.commit", "stamp.roots")    # entries that hold an upload's commitment, with public payloads
+UPLOAD_KINDS = ("stamp.registered", "stamp.files")
+PAYLOADS_LIMIT = 64 << 20
+
+
+def _entry_at(opened: OpenedLog, seq: int) -> dict[str, Any]:
+    """One log entry, checked against the signed tree."""
+    if not 0 < seq <= opened.checkpoint.size:
+        raise MapError(f"entry {seq} is not in the log as signed")
+    try:
+        e = json.loads(opened.bundle((seq - 1) // tlog.TILE_WIDTH)[(seq - 1) % tlog.TILE_WIDTH])
+    except (LogError, ValueError, IndexError, FileNotFoundError) as exc:
+        raise MapError(f"entry {seq} cannot be read: {exc}") from None
+    if not isinstance(e, dict) or e.get("seq") != seq:
+        raise MapError(f"entry {seq} is not where the log puts it")
+    return e
+
+
+def _payload(places: Source, seq: int, digest: str) -> Any:
+    """An entry's public payload, from the first place whose copy is exactly what the log holds: a mirror's
+    payload file for the entry's tile, or the registry's route."""
+    tile = (seq - 1) // tlog.TILE_WIDTH
+    for base in places.where:
+        for path in (f"payloads/{tile}.json", f"v1/log/commits?after={seq - 1}&limit=1"):
+            try:
+                raw = places._one(base, path, limit=PAYLOADS_LIMIT)
+                got = json.loads(raw) if raw else None
+            except (httpx.HTTPError, OSError, ValueError):
+                continue
+            if isinstance(got, dict) and isinstance(got.get("commits"), list):   # the registry's answer
+                got = {str(c.get("seq")): c.get("payload") for c in got["commits"] if isinstance(c, dict)}
+            p = got.get(str(seq)) if isinstance(got, dict) else None
+            if isinstance(p, dict) and digest_json(p) == digest:
+                return p
+    raise MapError(f"no place served the payload of entry {seq} as the log holds it")
+
+
+def logged_commitment(opened: OpenedLog, places: Source, seq: int) -> dict[str, Any]:
+    """The commitment that entry seq holds, and the upload it is for, all as the signed log holds them: its root,
+    its count of parts, the upload's entry, and the subject both entries name. A "stamp.roots" entry is its own
+    upload. A "stamp.commit" entry names an upload of the same subject before it."""
+    e = _entry_at(opened, seq)
+    if e.get("kind") not in COMMIT_KINDS:
+        raise MapError(f"entry {seq} holds no upload's commitment")
+    p = _payload(places, seq, str(e.get("digest")))
+    c = p.get("commit") if isinstance(p.get("commit"), dict) else {}
+    root, parts = c.get("root"), c.get("parts")
+    if not (isinstance(root, str) and len(root) == 64 and all(ch in "0123456789abcdef" for ch in root)
+            and isinstance(parts, int) and not isinstance(parts, bool) and parts > 0):
+        raise MapError(f"entry {seq} holds no commitment that can be read")
+    upload = seq
+    if e["kind"] == "stamp.commit":
+        upload = p.get("upload")
+        if not isinstance(upload, int) or isinstance(upload, bool) or not 0 < upload < seq:
+            raise MapError(f"entry {seq} names no upload before it")
+        u = _entry_at(opened, upload)
+        if u.get("kind") not in UPLOAD_KINDS or u.get("subject") != e.get("subject"):
+            raise MapError(f"entry {seq} names an entry that is no upload of the same stamp")
+    return {"root": root, "parts": parts, "upload": upload, "entry": seq, "subject": e.get("subject"),
+            "kind": e["kind"]}
+
+
+def matched_features(sealed: Opened, feats: dict[str, list[str]], toks: dict[str, list[str]]) -> dict[int, list[tuple[str, str, str]]]:
+    """For each file whose record opened, the check's own features that its entries named: (token, layer, value)."""
+    by_tok = {t: (layer, v) for layer in toks for v, t in zip(feats.get(layer, []), toks[layer])}
+    out: dict[int, list[tuple[str, str, str]]] = {}
+    for tok, handles in sealed.holders.items():
+        if tok not in by_tok:
+            continue
+        layer, v = by_tok[tok]
+        for h in handles:
+            if h in sealed.files:
+                out.setdefault(h, []).append((tok, layer, v))
+    return out
+
+
+def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str, str, str]]],
+                commitment: Callable[[bytes, int], dict[str, Any]]) -> dict[str, Any]:
+    """Open the leaves a check matched, file by file, under each file's upload commitment (0.7).
+
+    matched: handle -> [(token, layer, value)], the features the check computed from its own files and found in
+    entries that name that file, its exact hash among them (matched_features). commitment(log id, entry) gives
+    the commitment entry the file's record names, as the signed log holds it (logged_commitment), or raises
+    MapError. Each file's head and the pages its leaves are in come from hosts, checked against the index the
+    notice covers. Returns {"files": {handle: its upload and opened leaves}, "errors": {handle: why not}}."""
+    epoch = int(view.notice["epoch"])
+    files: dict[int, dict[str, Any]] = {}
+    errors: dict[int, str] = {}
+    for h, feats in sorted(matched.items()):
+        rec = sealed.files.get(h)
+        up = rec.get("upload") if rec else None
+        if not up:
+            errors[h] = "its record names no upload whose leaves can be opened"
+            continue
+        try:
+            logged = commitment(up["log"], up["entry"])
+            st = sealed.stamps.get(rec["stamp"])
+            if st is None or st.get("subject") != logged.get("subject"):
+                raise MapError("its commitment entry names another stamp")
+            key, place = up["key"], up["place"]
+            head = json.loads(sealmap.open_opening(key, epoch, "head",
+                                                   view.opening_file(sealmap.opening_name(key, epoch, "head"))))
+            if not isinstance(head, dict) or head.get("file") != place or not isinstance(head.get("layers"), dict):
+                raise MapError("its opening data is for another file")
+            pages: dict[tuple[str, int], bytes] = {}
+            leaves = []
+            for tok, layer, value in sorted(set(feats)):
+                cl = commit.FILE if layer == "exact" else layer
+                salt = sealed.salt(h, tok, layer)
+                hl = head["layers"].get(cl)
+                if salt is None or not isinstance(hl, dict):
+                    raise MapError(f"its opening data does not cover a feature it matched in {layer}")
+                j = commit.find_page(hl, commit.leaf(place, cl, value, salt))
+                if (cl, j) not in pages:
+                    what = f"page {cl} {j}"
+                    raw = sealmap.open_opening(key, epoch, what, view.opening_file(sealmap.opening_name(key, epoch, what)))
+                    here = commit.HASH_BYTES * min(commit.PAGE, int(hl["n"]) - j * commit.PAGE)
+                    if here <= 0 or any(raw[here:]):
+                        raise MapError("a page that holds more than its head counts")
+                    pages[(cl, j)] = raw[:here]
+                leaves.append(commit.check_paged(hl, j, pages[(cl, j)], file=place, layer=cl, value=value,
+                                                 salt_=salt, logged=logged))
+        except (MapError, sealmap.SealedError, commit.OpeningError, ValueError, KeyError, TypeError) as exc:
+            errors[h] = str(exc)[:300]
+            continue
+        files[h] = {"log": up["log"].hex(), "entry": up["entry"], "upload": logged["upload"], "place": place,
+                    "stamp": st["name"], "leaves": leaves}
+    return {"files": files, "errors": errors}

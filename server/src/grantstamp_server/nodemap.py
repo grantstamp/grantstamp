@@ -42,19 +42,20 @@ import hmac
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from grantstamp import maptokens, oprf, sealmap, tlog
+from grantstamp import commit, maptokens, oprf, sealmap, tlog
 from grantstamp.publisher import party_digest, proof_level
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .beacons import KIND as BEACON
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, signers_of
-from .store import LAYER_IDS, SIM_LAYER_NAMES, Store, signed_by_owner
+from .store import LAYER_IDS, SIM_LAYER_NAMES, Store, private_subject, signed_by_owner
 
 logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -70,7 +71,7 @@ PRICE_EXACT, PRICE_OTHER = 1 / 50, 1 / 250   # rate-limit units for each feature
 TOKEN_SLOTS = 1                    # calls to the token service at work at once: the work is all CPU
 TOKEN_WAIT = 20                    # seconds a call waits for its turn before it is told to come back
 BUILD_LIMIT = 400_000              # features: about what a 512 MB server can build; larger maps: admin build-map
-DOC_NAMES = ("notice.json", "index.json", sealmap.FILE_DOC, sealmap.STAMP_DOC)
+DOC_NAMES = ("notice.json", "index.json", sealmap.FILE_DOC, sealmap.STAMP_DOC, sealmap.OPEN_DOC)
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
 
 
@@ -251,13 +252,18 @@ def _publisher_digest(stored: str | None) -> bytes | None:
 
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
-          salt: bytes | None = None) -> dict[str, Any]:
+          salt: bytes | None = None, log_origin: str | None = None,
+          open_cache: dict[tuple[int, int], dict[str, Any]] | None = None) -> dict[str, Any]:
     """Write one generation of the sealed map into out_dir/<generation>/ and return its notice
     (docs/design/0.7-sealed-map.md).
 
-    The output depends only on the database, the registry key, the generation, the salt and the time in the
-    notice (owners' domains and identities age), so building again with them gives the same bytes. A new build
-    takes a new salt.
+    The output depends only on the database, the registry key, the generation, the salt, the log's origin and
+    the time in the notice (owners' domains and identities age), so building again with them gives the same
+    bytes. A new build takes a new salt.
+
+    With log_origin, each file's opening data for this week goes to out_dir/open/<epoch>/, named so that a host
+    cannot tell whose it is, and the notice covers their index. They are the same in every generation of the
+    week, so open_cache keeps, for each upload and week, what was written, and a later build skips them.
     """
     now = int(time.time()) if now is None else now
     salt = os.urandom(16) if salt is None else salt
@@ -329,6 +335,67 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         seen[o[:TOKEN_BYTES]] = seen.get(o[:TOKEN_BYTES], 0) + 1
     unusable = {t for t, n in seen.items() if n > 1 or not any(t)}   # a token of zeros would hand out the key itself
 
+    # Where each file's leaves open (0.7): its upload's commitment entry, its place in that upload, and the key of
+    # its opening data for this week. Items carry the salt of the file's leaf for their feature, masked.
+    ups: dict[int, dict[str, Any]] = {}       # file id -> what its record names
+    seeds: dict[int, tuple[bytes, int]] = {}  # file id -> (its upload's seed, its place)
+    opening: dict[str, bytes] = {}            # this week's opening files: name -> sealed
+    if log_origin:
+        log = sealmap.log_id(log_origin)
+        parts: dict[int, dict[str, Any]] | None = None
+        for c in store.commitments_for(stamp_ids):
+            if c["entry"] is None:   # not yet in an entry of its own: the sweep logs it soon
+                continue
+            ids = c["files"]
+            here = [(place, f) for place, f in enumerate(ids) if f in row_of]
+            if not here:
+                continue
+            for place, f in here:
+                seeds[f] = (c["seed"], place)
+                ups[f] = {"log": log, "entry": c["entry"], "place": place,
+                          "key": sealmap.opening_key(c["seed"], epoch, place)}
+            cached = open_cache.get((c["seq"], epoch)) if open_cache is not None else None
+            if cached and all((out_dir / sealmap.OPEN_DIR / str(epoch) / n).is_file() for n in cached["names"]):
+                opening.update({n: b"" for n in cached["names"]})   # written already: only the index needs them
+                continue
+            if parts is None:   # every file of the map, read at once: an upload's files are all its stamp's
+                parts = store.parts_by_file(sorted(row_of))
+            if any(f not in parts for f in ids):
+                logger.warning("an upload's files are not all stored: its leaves cannot be opened")
+                for place, f in here:
+                    del ups[f], seeds[f]
+                continue
+            paged = commit.Paged(c["seed"], len(ids), lambda i, ids=ids: parts[ids[i]])
+            if paged.root().hex() != c["root"] or paged.parts != c["parts"]:
+                logger.warning("an upload's stored files do not make its logged root: its leaves cannot be opened")
+                for place, f in here:
+                    del ups[f], seeds[f]
+                continue
+            listed_names = []
+            for place, f in here:
+                head, pages = paged.file(place)
+                k = ups[f]["key"]
+                for what, data in [("head", canonical_json(head))] + [
+                        (f"page {layer} {j}", page) for layer, ps in pages.items() for j, page in enumerate(ps)]:
+                    name, sealed = sealmap.seal_opening(k, epoch, what, data)
+                    opening[name] = sealed
+                    listed_names.append(name)
+            if open_cache is not None:
+                open_cache[(c["seq"], epoch)] = {"names": listed_names}
+        odir = out_dir / sealmap.OPEN_DIR / str(epoch)
+        for name, data in opening.items():
+            if data and not (odir / name).is_file():
+                _write(odir / name, data)
+        if any(not data for data in opening.values()):   # the index needs every file's digest and length
+            opening = {n: (d or (odir / n).read_bytes()) for n, d in opening.items()}
+
+    def salt_of(f: int, layer: str, value: bytes, tok: bytes, record_key: int) -> bytes:
+        if f not in seeds:
+            return bytes(sealmap.SALT_BYTES)
+        seed, place = seeds[f]
+        leaf_salt = commit.salt(seed, place, commit.FILE if layer == "exact" else layer, value.hex())
+        return sealmap.mask(leaf_salt, record_key, layer, tok)
+
     file_order = sorted(file_rows, key=lambda r: sealer.order("file", int(r["id"])))
     handle = {int(r["id"]): h for h, r in enumerate(file_order)}
     stamp_order = sorted(stamp_rows, key=lambda r: sealer.order("stamp", r["id"]))
@@ -346,14 +413,16 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         elif value in ignored[layer]:
             items = []
         elif layer == "exact":
-            items = [(handle[f], sealmap.value_bytes(sealer.record_key(f))) for f in holders[layer][value]]
+            items = [(handle[f], sealmap.value_bytes(sealer.record_key(f)),
+                      salt_of(f, layer, value, tok, sealer.record_key(f))) for f in holders[layer][value]]
         else:
             x = sealmap.x_of(tok)
             items = []
             for f in holders[layer][value]:
                 if (f, layer) not in polys:   # t shares rebuild the key. A file with fewer features never opens here
                     polys[(f, layer)] = sealer.coefficients(f, layer, shares[layer])
-                items.append((handle[f], sealmap.value_bytes(sealmap.evaluate(polys[(f, layer)], x))))
+                items.append((handle[f], sealmap.value_bytes(sealmap.evaluate(polys[(f, layer)], x)),
+                              salt_of(f, layer, value, tok, sealer.record_key(f))))
         items.sort()
         leaves.append(tok + sealmap.seal(sealmap.entry_keys(o, generation),
                                          sealmap.context(key_id, generation, "entry", tok.hex()),
@@ -368,7 +437,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                      sealmap.context(key_id, generation, "file", str(h)),
                      sealmap.encode_file_record(stamp_handle[r["stamp_id"]], sealer.stamp_key(r["stamp_id"]),
                                                 {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
-                                                _publisher_digest(r["publisher"])))
+                                                _publisher_digest(r["publisher"]), ups.get(int(r["id"]))))
         for h, r in enumerate(file_order))
     # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
     domains = store.verified_domains_of(oids, at=now)   # as of the notice
@@ -392,7 +461,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"],
                "publishers": sorted({(level, d) for level, n in names_proven if (d := party_digest(n))},
                                     key=lambda x: (x[0] != "publisher", x)),   # as the registry orders them
-               "signed_by_owner": signed_by_owner(sorted(signers.get(r["id"], ())), names_proven)}
+               "signed_by_owner": signed_by_owner(sorted(signers.get(r["id"], ())), names_proven),
+               "subject": r["id"] if r["listed"] else private_subject(r["id"])}   # how the log names it
         if r["listed"]:
             doc.update(title=r["title"], version=r["version"])
         sealed_stamps.append(sealmap.seal(sealmap.stamp_keys(sealer.stamp_key(r["id"]), generation),
@@ -401,7 +471,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     index = [leaves[i][:TOKEN_BYTES].hex() for i in range(0, size, tlog.TILE_WIDTH)]
 
     gdir = out_dir / str(generation)
-    docs = {"index.json": _json(index), sealmap.FILE_DOC: files_bin, sealmap.STAMP_DOC: sealmap.encode_stamps(sealed_stamps)}
+    docs = {"index.json": _json(index), sealmap.FILE_DOC: files_bin, sealmap.STAMP_DOC: sealmap.encode_stamps(sealed_stamps),
+            sealmap.OPEN_DOC: sealmap.opening_index(opening)}
     for name, data in docs.items():
         _write(gdir / name, data)
     for level, idx, width in tlog.tile_paths(size):
@@ -438,8 +509,10 @@ class MapService:
     MIN_INTERVAL = 600   # seconds between generations at most
 
     def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT, key_generation: int = 1,
-                 common_owners: int = 3):
+                 common_owners: int = 3, origin: str | None = None):
         self.store = store
+        self._origin = origin
+        self._open_cache: dict[tuple[int, int], dict[str, Any]] = {}   # what each upload's openings wrote, by week
         self.common_owners = common_owners
         self.key = TokenKey(store, key_generation)
         self.out_dir = out_dir
@@ -452,6 +525,13 @@ class MapService:
         self._latest_lock = threading.Lock()
         self._too_large: tuple[int, int] | None = None   # (epoch, log size) at which the map was too large to build
         self._log_size_seen = 0
+
+    def origin(self) -> str | None:
+        """The log's origin, which file records name their uploads' log by. The registry notes it at its start,
+        so a map built elsewhere (grantstamp admin build-map) names the same log."""
+        if self._origin is None:
+            self._origin = self.store.meta_get("log_origin")
+        return self._origin
 
     def key_entry(self) -> dict[str, Any]:
         """The log entry that holds the current token key's statement. When the newest such entry names another
@@ -549,9 +629,15 @@ class MapService:
         shutil.rmtree(trial, ignore_errors=True)
         try:
             notice = build(self.store, self.key, trial, gen, int(was["epoch"]), now=int(was["made"]), limit=self.limit,
-                           common_owners=self.common_owners, salt=salt)
+                           common_owners=self.common_owners, salt=salt, log_origin=self.origin())
             if digest_json(notice) != row["digest"]:  # the data moved on without a log entry: a new generation is due
                 return None
+            week = trial / sealmap.OPEN_DIR / str(notice["epoch"])
+            for f in week.iterdir() if week.is_dir() else ():   # the week's opening data, the same in every generation
+                dest = self.out_dir / sealmap.OPEN_DIR / str(notice["epoch"]) / f.name
+                if not dest.is_file():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    f.rename(dest)
             shutil.rmtree(self.out_dir / str(gen), ignore_errors=True)
             (trial / str(gen)).rename(self.out_dir / str(gen))
         except RuntimeError:
@@ -612,7 +698,7 @@ class MapService:
             self._log_size_seen = int(size["n"]) if size else 0
             try:
                 notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
-                               common_owners=self.common_owners)
+                               common_owners=self.common_owners, log_origin=self.origin(), open_cache=self._open_cache)
             except RuntimeError:
                 self._too_large = (epoch_of(), self._log_size_seen)   # until the epoch or the log moves on
                 raise
@@ -623,10 +709,33 @@ class MapService:
             for old in self.out_dir.iterdir() if self.out_dir.is_dir() else ():   # keep this one and the last
                 if old.is_dir() and old.name.isdigit() and int(old.name) < gen - 1:
                     shutil.rmtree(old, ignore_errors=True)
+            self._prune_openings(gen)
             self.latest(fresh=True)   # the new one, kept in memory
             return notice
         finally:
             self._lock.release()
+
+    def _prune_openings(self, gen: int) -> None:
+        """Keep the weeks of opening data that the generations kept here still list."""
+        weeks = set()
+        for g in (gen - 1, gen):
+            try:
+                weeks.add(int(json.loads((self.out_dir / str(g) / "notice.json").read_bytes())["epoch"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        base = self.out_dir / sealmap.OPEN_DIR
+        for week in base.iterdir() if base.is_dir() and weeks else ():
+            if week.is_dir() and week.name.isdigit() and int(week.name) < min(weeks):
+                shutil.rmtree(week, ignore_errors=True)
+        for k in [k for k in self._open_cache if weeks and k[1] < min(weeks)]:
+            del self._open_cache[k]
+
+    def open_file(self, epoch: int, name: str) -> Path | None:
+        """A file of opening data, or None: map/open/<epoch>/<name>, a name of 32 hex digits."""
+        if epoch < 0 or not re.fullmatch(r"[0-9a-f]{32}", name):
+            return None
+        f = self.out_dir / sealmap.OPEN_DIR / str(epoch) / name
+        return f if f.is_file() else None
 
     def file(self, generation: int, path: str) -> Path | None:
         """A map file, or None. Only the file names a map has, and tile paths spelled exactly as the
