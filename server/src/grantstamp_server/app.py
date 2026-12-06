@@ -2247,7 +2247,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
             try:
                 payload = verify_license(t, resolve, stamp_id=stamp["id"], owner_id=stamp["owner_id"],
-                                         is_revoked=store.is_revoked)
+                                         is_revoked=lambda jti: store.is_revoked(jti, stamp["owner_id"]))
                 uses |= set(payload.get("uses", []))
                 report.append({"valid": True, "subject": payload.get("sub"), "uses": payload.get("uses"),
                                "exp": payload.get("exp")})
@@ -2517,18 +2517,43 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         token = data.get("token")
         if not isinstance(token, str):
             raise HTTPException(400, "token is required")
+        sid = data.get("stamp")
+        if sid is not None and not isinstance(sid, str):
+            raise HTTPException(400, "stamp must be a stamp id")
+        signer: dict[str, str] = {}
 
         def resolve(kid: str):
             info = store.key_info(kid)
-            return jwk_to_public_key(info["jwk"]) if info and info["ptype"] == "owner" else None
+            if info and info["ptype"] == "owner":
+                signer["owner"] = info["pid"]
+                return jwk_to_public_key(info["jwk"])
+            return None
 
+        unknown: list[str] = []
         try:
-            payload = verify_license(token, resolve, stamp_id=data.get("stamp"), is_revoked=store.is_revoked)
+            payload = verify_license(token, resolve, stamp_id=sid,
+                                     is_revoked=lambda jti: store.is_revoked(jti, signer.get("owner")))
+            # A token counts only as its signer's. Before 0.6.10, any owner's key passed for a token that named
+            # another owner as its issuer, so anyone with an owner account could forge a licence in someone
+            # else's name. A check with tokens was never fooled: it takes only the stamp's owner's keys.
+            if payload.get("iss") != signer.get("owner"):
+                raise SignatureError("token signed with a key that is not its issuer's")
+            named = [x for x in (payload.get("stamps") or []) if x != "*"] if sid is None else [sid]
+            for x in named[:100]:
+                st = store.stamp(x) if isinstance(x, str) else None
+                if st is None:
+                    if sid is not None:
+                        raise SignatureError("no stamp with this id")
+                    unknown.append(str(x))   # moved away, or never here: the answer says so
+                elif st["owner_id"] != payload["iss"]:
+                    raise SignatureError("token issued by someone who does not own this stamp" if sid is not None
+                                         else "token names a stamp that someone else owns here")
         except SignatureError as exc:
             return {"valid": False, "reason": str(exc)}
         owner = store.owner_public(payload["iss"])
         return {"valid": True, "payload": payload, "owner": {"id": owner["id"], "name": owner["name"],
-                                                             "verified": owner["verified"]} if owner else None}
+                                                             "verified": owner["verified"]} if owner else None,
+                **({"unknown_stamps": unknown} if unknown else {})}
 
     @app.post("/v1/tokens/revoke")
     async def revoke_token(request: Request):

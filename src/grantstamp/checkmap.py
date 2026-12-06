@@ -110,13 +110,16 @@ def latest_entry(opened: OpenedLog) -> dict[str, Any] | None:
     return None
 
 
-def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None) -> MapView:
+def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointer: Source | None = None) -> MapView:
+    """The current map generation, every byte checked against the log. pointer: where to read which generation is
+    newest, when hosts lists places that may hold an older copy first (0.6.10). A generation's files never change,
+    so they may come from any place."""
     entry = latest_entry(opened)
     if entry is None:
         raise MapError("the log has no check map yet")
     now = int(time.time()) if now is None else now
     try:
-        hint = json.loads(hosts.get("map/latest.json"))
+        hint = json.loads((pointer or hosts).get("map/latest.json"))
         gen = int(hint["generation"])
         notice = json.loads(hosts.get(f"map/{gen}/notice.json"))
         if digest_json(notice) != entry["digest"] and gen > 1:

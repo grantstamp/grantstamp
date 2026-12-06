@@ -1170,12 +1170,19 @@ class Store:
 
     # ------------------------------------------------------------ tokens and disputes
     def revoke(self, jti: str, owner_id: str) -> None:
+        """An owner revokes a token they issued. The row is kept under the owner and the token's id together, so
+        another owner's revocation of the same id neither counts nor stands in the way (0.6.10). Before, any
+        owner could revoke any token, and could keep its issuer from revoking it."""
         self.db.execute("INSERT INTO revocations (jti, owner_id, ts) VALUES (?, ?, ?) ON CONFLICT (jti) DO NOTHING",
-                        (jti, owner_id, now()))
+                        (f"{owner_id}:{jti}", owner_id, now()))
         self.log_append("token.revoked", owner_id, {"jti": jti})
 
-    def is_revoked(self, jti: str) -> bool:
-        return self.db.one("SELECT jti FROM revocations WHERE jti = ?", (jti,)) is not None
+    def is_revoked(self, jti: str, issuer: str | None) -> bool:
+        """Whether the token's own issuer revoked it. Rows from before 0.6.10 hold the id alone."""
+        if not issuer:
+            return False
+        return self.db.one("SELECT jti FROM revocations WHERE owner_id = ? AND (jti = ? OR jti = ?)",
+                           (issuer, jti, f"{issuer}:{jti}")) is not None
 
     def create_dispute(self, stamp_id: str, claimant: str, contact: str, reason: str,
                        evidence: list[str]) -> dict[str, Any]:

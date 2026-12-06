@@ -864,6 +864,8 @@ def cmd_token_verify(args):
         p = res["payload"]
         print(f"valid: {p['sub']} may {', '.join(p['uses'])} on {', '.join(p['stamps'])} until "
               f"{time.strftime('%Y-%m-%d', time.gmtime(p['exp']))} (owner {res['owner']['name']})")
+        if res.get("unknown_stamps"):
+            print(f"  not held at this registry: {', '.join(res['unknown_stamps'])}")
     else:
         print(f"invalid: {res['reason']}  (payload: {peek(args.token)})")
 

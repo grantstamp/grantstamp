@@ -8,6 +8,7 @@ import pytest
 from conftest import make_client
 from grantstamp import hook
 from grantstamp.client import RegistryError, private_bundle, token_covers
+from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 from grantstamp.policy import PolicyError, normalize_policy
 from grantstamp.tokens import issue_license
@@ -55,6 +56,72 @@ def test_licence_tokens_go_only_to_the_stamps_they_were_issued_for(registry, own
     sent.clear()
     assert c.check_with_tokens(b, use="port", tokens=[for_other, for_game])["verdict"]["decision"] == "allow"
     assert sent == [None, [for_game]]
+
+
+def test_a_licence_counts_only_as_its_signers_and_only_for_their_own_stamps(registry, owner, builds):
+    """0.6.10: before, the registry took any owner's key for a token that named another owner as its issuer."""
+    game = stamp(owner, builds["release"])["id"]
+    mallory_key = generate_key()
+    mallory = make_client(registry, mallory_key).create_owner("Mallory", "m@mallory.example",
+                                                               "https://mallory.example")["owner"]["id"]
+    anyone = make_client(registry)
+
+    forged = issue_license(mallory_key, owner_id=owner["id"], subject="Mallory", stamps=[game], uses=["*"])
+    for sid in (game, None):
+        res = anyone.verify_token(forged, sid)
+        assert res["valid"] is False and "issuer" in res["reason"]
+    hers = issue_license(mallory_key, owner_id=mallory, subject="Mallory", stamps=[game], uses=["*"])
+    res = anyone.verify_token(hers, game)
+    assert res["valid"] is False and "does not own this stamp" in res["reason"]
+    assert anyone.verify_token(hers, None)["valid"] is False          # it names a stamp she does not own here
+    assert anyone.verify_token(hers, "s_unknown")["valid"] is False
+
+    real = issue_license(owner["key"], owner_id=owner["id"], subject="PortCo", stamps=[game], uses=["port"])
+    res = anyone.verify_token(real, game)
+    assert res["valid"] is True and res["owner"]["id"] == owner["id"]
+    # and a check with the forged token was never fooled
+    b = fingerprint(builds["stripped"])
+    assert anyone.check(b, use="port", license_tokens=[forged])["verdict"]["decision"] == "deny"
+    with pytest.raises(RegistryError):
+        anyone._request("POST", "/v1/tokens/verify", {"token": real, "stamp": 5}, sign=False)
+
+
+def test_a_token_that_names_someone_elses_stamp_is_not_valid_even_when_no_stamp_is_asked_about(registry, owner, builds):
+    game = stamp(owner, builds["release"])["id"]
+    mallory_key = generate_key()
+    mallory = make_client(registry, mallory_key)
+    mid = mallory.create_owner("Mallory", "m@mallory.example", "https://mallory.example")["owner"]["id"]
+    anyone = make_client(registry)
+    hers = issue_license(mallory_key, owner_id=mid, subject="Mallory", stamps=[game], uses=["*"])
+    res = anyone.verify_token(hers, None)
+    assert res["valid"] is False and "someone else owns here" in res["reason"]
+    elsewhere = issue_license(owner["key"], owner_id=owner["id"], subject="PortCo", stamps=[game, "stamp_moved0away1"],
+                              uses=["port"])
+    res = anyone.verify_token(elsewhere, None)
+    assert res["valid"] is True and res["unknown_stamps"] == ["stamp_moved0away1"]
+    # a signed payload that is not an object is no token, and no error
+    from grantstamp.crypto import jws_sign
+    from grantstamp.tokens import TOKEN_TYP
+    odd = jws_sign(["not", "an", "object"], owner["key"], typ=TOKEN_TYP)
+    assert anyone.verify_token(odd, None)["valid"] is False
+
+
+def test_only_a_tokens_issuer_can_revoke_it_and_no_one_can_stand_in_the_way(registry, owner, builds):
+    """0.6.10: before, any owner could revoke any token by its id, and the first revocation of an id stood."""
+    game = stamp(owner, builds["release"])["id"]
+    token = issue_license(owner["key"], owner_id=owner["id"], subject="PortCo", stamps=[game], uses=["port"])
+    jti = __import__("grantstamp.tokens", fromlist=["peek"]).peek(token)["jti"]
+    mallory = make_client(registry, generate_key())
+    mallory.create_owner("Mallory", "m@mallory.example", "https://mallory.example")
+    anyone = make_client(registry)
+    mallory.revoke(jti)                                                   # someone else's revocation counts for nothing
+    assert anyone.verify_token(token, game)["valid"] is True
+    b = fingerprint(builds["stripped"])
+    assert anyone.check(b, use="port", license_tokens=[token])["verdict"]["decision"] == "allow"
+    owner["client"].revoke(jti)                                           # and does not keep the issuer from it
+    res = anyone.verify_token(token, game)
+    assert res["valid"] is False and "revoked" in res["reason"]
+    assert anyone.check(b, use="port", license_tokens=[token])["verdict"]["decision"] == "deny"
 
 
 # ---------------------------------------------------------------- owners' words are data

@@ -550,7 +550,15 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
 
         roots = [w[:-4] if w.endswith("/log") else w for w in source.where]
         try:
-            view = open_map(opened, Source(*roots, *also, str(dest), http=source.http))
+            # A generation's files never change. So they come from this folder and the published copies first, and
+            # from the registry only when new: before 0.6.10 every run fetched the whole map from the registry
+            # again, a megabyte each time, against the registry's monthly allowance of outbound traffic. Which
+            # generation is newest still comes from the registry. A copy that fails a check is read again from it.
+            try:
+                view = open_map(opened, Source(str(dest), *also, *roots, http=source.http),
+                                pointer=Source(*roots, *also, str(dest), http=source.http))
+            except (LogError, FileNotFoundError, httpx.HTTPError):
+                view = open_map(opened, Source(*roots, *also, str(dest), http=source.http))
             report["map_files_written"] = copy_generation(view, dest)
             report["map_generation"] = view.generation
         except (LogError, FileNotFoundError, httpx.HTTPError) as exc:

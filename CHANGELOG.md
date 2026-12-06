@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.10 (2026-12-06)
+
+- **Fixed: a forged licence passed the registry's token check.** `POST /v1/tokens/verify`, which `grantstamp token verify` and the MCP tool `verify_license_token` call, took any owner's key for a token that named another owner as its issuer. So anyone with an owner account could sign a licence in someone else's name, for their stamps, and the registry called it valid. Now a token counts only when the key that signed it belongs to the owner it names. When the call names a stamp, that owner must hold the stamp. A check that sends licence tokens was never fooled: it takes only the keys of the stamp's own owner.
+- **Fixed: anyone could revoke anyone's licence.** A revocation was kept by the token's id alone, so any owner who learned a token's id could revoke it, and the first revocation of an id stood. So a licensee with an owner account could also keep their own licence from being revoked, by revoking its id first. Now a revocation counts only from the token's own issuer, and no one else's stands in its way.
+- **Fixed: a token that names someone else's stamp.** Asked about no stamp in particular, the token check called a token valid even when it named a stamp that another owner holds. Now such a token is not valid. Stamps it names that this registry does not hold are listed, as they may have moved.
+- **Fixed: an error for a malformed token.** A signed token whose content was not an object gave an error from the registry. Now it is simply not valid.
+- **Fixed: every mirror run fetched the whole check map again.** A map generation's files never change, but a mirror read them from the registry first, on every run. With two mirrors every 30 minutes, that was about 3 GB a month of the registry's outbound traffic, and Render's free plan now includes 5 GB. Past that, Render stops the registry until the next month. Now a mirror reads a generation's files from its own folder and published copies first, and from the registry only when they are new, or when a copy fails a check. It still asks the registry which generation is newest.
+
 ## 0.6.9 (2026-12-03)
 
 - **Fixed: the checkpoint took 17 seconds to serve.** The registry read its database once for each cosignature it keeps, and it keeps 48 for each witness. With a hosted database, that took about 17 seconds. Mirror jobs that read the checkpoint on the half hour, when every job runs, timed out after 30 seconds. They kept their last good copy, so they stayed green but fell behind. Serving the checkpoint now reads the database twice.

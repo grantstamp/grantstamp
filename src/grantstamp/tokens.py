@@ -71,7 +71,7 @@ def verify_license(
     """Verify signature, time window, audience, scope. Returns the payload."""
     _h, payload = jws_verify(token, resolve_key, typ=TOKEN_TYP)
     t = at if at is not None else now()
-    if payload.get("aud") != "grantstamp" or payload.get("v") != 1:
+    if not isinstance(payload, dict) or payload.get("aud") != "grantstamp" or payload.get("v") != 1:
         raise SignatureError("not a Grantstamp v1 licence token")
     if not isinstance(payload.get("exp"), int) or payload["exp"] < t:
         raise SignatureError("token expired")
