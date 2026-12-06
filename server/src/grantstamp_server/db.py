@@ -436,7 +436,9 @@ class Database:
 
     # ------------------------------------------------------------ helpers
     def _sql(self, sql: str) -> str:
-        return sql.replace("?", "%s") if self.dialect == "postgres" else sql
+        """Placeholders are "?" in both dialects. psycopg reads "%" as the start of one, so a "%" written into the
+        SQL itself, as in a LIKE pattern, is doubled for Postgres (0.7: one was, and only Postgres refused it)."""
+        return sql.replace("%", "%%").replace("?", "%s") if self.dialect == "postgres" else sql
 
     def migrate(self) -> None:
         ddl = SCHEMA.replace("{AUTOID}", AUTOID[self.dialect])

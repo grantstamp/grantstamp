@@ -15,6 +15,8 @@ python bench/run_bench.py   # detection and false-positive benchmark
 
 Postgres tests run when `GRANTSTAMP_TEST_PG` points at a database: `GRANTSTAMP_TEST_PG=postgresql://user@localhost/grantstamp pytest tests/test_postgres.py`.
 
+The hosted registry runs on Postgres, and most tests run their registries on SQLite. To run every test's registries on Postgres too, each in a schema of its own, set `GRANTSTAMP_TEST_ALL_PG` as well: `GRANTSTAMP_TEST_ALL_PG=postgresql://user@localhost/grantstamp pytest`. CI does both. A bug that only Postgres shows was found this way in 0.7.
+
 ## Rules that keep the protocol stable
 
 - Feature-hash domains (`dm/str/v1`, `dm/chunk/v1`, `dm/win/v1`), the CDC table and multiplier, and the string normalisation rules are **protocol constants**. Changing them breaks every existing registration. Propose a new version instead (`v2` domains), with a migration plan.

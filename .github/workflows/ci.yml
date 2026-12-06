@@ -43,3 +43,9 @@ jobs:
       - run: pytest
         env:
           GRANTSTAMP_TEST_PG: postgresql://dm:dm@localhost:5432/grantstamp
+      - name: Every registry in the tests on Postgres, as the hosted registry runs
+        if: matrix.python == '3.13'
+        run: pytest
+        env:
+          GRANTSTAMP_TEST_PG: postgresql://dm:dm@localhost:5432/grantstamp
+          GRANTSTAMP_TEST_ALL_PG: postgresql://dm:dm@localhost:5432/grantstamp

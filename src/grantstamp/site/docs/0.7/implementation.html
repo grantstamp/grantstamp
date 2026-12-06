@@ -503,7 +503,8 @@ spec/               grantstamp-protocol-v0.2.md
 <p>It infers the use. Read means analyze. Edit or Write means modify. A Bash command with objdump, r2, ghidra and similar tools means decompile. With recompilers or wine it means port.</p>
 <p>It prints <code>permissionDecision: deny|ask</code> with the owner's guidance and stays silent otherwise. Results are cached per file hash for an hour. If the registry is unreachable the hook fails open, unless <code>GRANTSTAMP_HOOK_FAIL_CLOSED=1</code> is set.</p>
 <h2 id="tests-and-benchmark">Tests and benchmark<a class="anchor" href="#tests-and-benchmark" title="Link to this section">#</a></h2>
-<pre><code class="language-bash">pytest                                   # 75 tests (the Postgres tests run if GRANTSTAMP_TEST_PG is set)
+<pre><code class="language-bash">pytest                                   # the Postgres tests run if GRANTSTAMP_TEST_PG is set
+GRANTSTAMP_TEST_ALL_PG=postgresql://... pytest   # every test's registries on Postgres, as the hosted one runs
 python examples/demo.py                  # end-to-end story in ~10 s
 python bench/run_bench.py                # detection + cross-match + throughput -&gt; bench/RESULTS.md
 python bench/load_bench.py --db postgresql://...   # speed and storage with 3,000 files -&gt; bench/LOAD.md

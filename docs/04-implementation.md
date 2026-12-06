@@ -203,7 +203,8 @@ It prints `permissionDecision: deny|ask` with the owner's guidance and stays sil
 ## Tests and benchmark
 
 ```bash
-pytest                                   # 75 tests (the Postgres tests run if GRANTSTAMP_TEST_PG is set)
+pytest                                   # the Postgres tests run if GRANTSTAMP_TEST_PG is set
+GRANTSTAMP_TEST_ALL_PG=postgresql://... pytest   # every test's registries on Postgres, as the hosted one runs
 python examples/demo.py                  # end-to-end story in ~10 s
 python bench/run_bench.py                # detection + cross-match + throughput -> bench/RESULTS.md
 python bench/load_bench.py --db postgresql://...   # speed and storage with 3,000 files -> bench/LOAD.md

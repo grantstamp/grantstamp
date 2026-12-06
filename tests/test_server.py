@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from conftest import make_client
+from conftest import make_client, sqlite_only
 from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
@@ -318,6 +318,7 @@ def test_an_open_status_page_does_not_keep_the_database_awake(registry, monkeypa
     assert abs(cache["work"][0] - (work - 45 * 60)) < 1e-6     # and even the read that woke it is not work
 
 
+@sqlite_only
 def test_with_sqlite_status_and_stats_are_as_fresh_as_before(registry, monkeypatch):
     """A database file never sleeps: status is kept 10 seconds and stats 30, however long ago the last work was."""
     app, http = registry["app"], registry["http"]
@@ -429,6 +430,7 @@ def test_one_sweep_at_a_time_and_no_request_waits_for_it(registry, monkeypatch):
     assert swept == [1]
 
 
+@sqlite_only
 def test_with_sqlite_every_request_but_a_health_check_sweeps(registry, monkeypatch):
     """A database file never sleeps, so a self-hosted registry without jobs still sends alerts with page views."""
     app, http = registry["app"], registry["http"]

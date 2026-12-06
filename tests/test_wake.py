@@ -13,6 +13,7 @@ import math
 
 import pytest
 
+from conftest import sqlite_only
 from grantstamp_server.db import Resting
 from grantstamp_server.wake import DAY, Budget, WakeMeter, gate, share_today, ticks_left_today
 
@@ -361,6 +362,7 @@ def test_while_resting_the_jobs_window_is_open(registry, monkeypatch):
     assert registry["http"].get("/v1/status").json()["resting"] is None
 
 
+@sqlite_only
 def test_a_database_file_never_rests(registry, monkeypatch):
     app = registry["app"]
     assert app.state.database_sleeps is False and app.state.store.db.on_use is None
@@ -380,6 +382,7 @@ def _sleeping(registry, monkeypatch, at):
     now = [at]
     monkeypatch.setattr(app.state, "database_sleeps", True)
     monkeypatch.setattr(app.state, "clock", lambda: now[0])
+    monkeypatch.setattr(app.state, "wake", WakeMeter(app.state.budget.idle))   # a Postgres already counted its start
     monkeypatch.setattr(db, "on_use", app.state.count_use)
     monkeypatch.setattr(db, "may_use", app.state.may_use)
     app.state.cache.pop("work", None)
@@ -617,7 +620,8 @@ def test_a_failed_commit_still_counts_the_end_of_its_use(registry, monkeypatch):
 
     monkeypatch.setattr(db, "conn", Broken(db.conn))
     with pytest.raises(RuntimeError):
-        db.execute("UPDATE meta SET v = v WHERE k = 'none'")
+        with db.transaction():   # a single statement on Postgres commits as it runs, with nothing to fail after
+            db.execute("UPDATE meta SET v = v WHERE k = 'none'")
     assert app.state.wake.day_seconds == pytest.approx(900 + B.idle)
 
 

@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import sys
@@ -8,6 +9,42 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "server" / "src"))
+
+
+def _all_on_postgres(base: str) -> None:
+    """GRANTSTAMP_TEST_ALL_PG=postgresql://...: every registry a test makes keeps its rows on Postgres, as the hosted
+    registry does, each database path in a schema of its own. So a registry that restarts on the same path finds its
+    rows again, and two registries in one test stay apart. The schemas of an earlier run are dropped first."""
+    import hashlib
+
+    import psycopg
+
+    from grantstamp_server import db as dbmod
+
+    with psycopg.connect(base, autocommit=True) as c:
+        for (name,) in c.execute("SELECT nspname FROM pg_namespace WHERE nspname LIKE 't\\_%'").fetchall():
+            c.execute(f'DROP SCHEMA "{name}" CASCADE')
+    real = dbmod.Database.__init__
+    fresh = iter(range(1 << 62))
+
+    def init(self, url: str) -> None:
+        if not url.startswith(("postgres://", "postgresql://")):
+            path = url[len("sqlite:///"):] if url.startswith("sqlite:///") else url
+            where = f"memory-{next(fresh)}" if path == ":memory:" else str(Path(path).expanduser().resolve())
+            schema = "t_" + hashlib.sha256(where.encode()).hexdigest()[:24]
+            with psycopg.connect(base, autocommit=True) as c:
+                c.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+            url = f"{base}{'&' if '?' in base else '?'}options=-csearch_path%3D{schema}"
+        real(self, url)
+    dbmod.Database.__init__ = init
+
+
+if os.environ.get("GRANTSTAMP_TEST_ALL_PG"):
+    _all_on_postgres(os.environ["GRANTSTAMP_TEST_ALL_PG"])
+
+# A test of SQLite itself: with every registry on Postgres there is no SQLite to test.
+sqlite_only = pytest.mark.skipif(bool(os.environ.get("GRANTSTAMP_TEST_ALL_PG")),
+                                 reason="a test of SQLite itself, and GRANTSTAMP_TEST_ALL_PG keeps every registry on Postgres")
 
 from grantstamp.client import Client  # noqa: E402
 from grantstamp.crypto import generate_key  # noqa: E402
