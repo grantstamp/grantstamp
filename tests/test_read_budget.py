@@ -36,7 +36,7 @@ POLICY = {"preset": "standard", "contact": "legal@studio.example"}
 BUDGET = {
     "healthz": 0, "status": 4, "stats": 8, "log tail": 1, "log page": 1, "log head": 1, "log policy": 0,
     "checkpoint latest": 1, "checkpoint": 2, "tile": 1, "entries tile": 1, "proof": 2, "map latest": 0,
-    "map notice": 0, "owner": 5, "stamp": 10, "stamp proof": 16, "stamp page": 12, "badge": 3, "stamps": 3,
+    "map notice": 0, "owner": 5, "stamp": 10, "stamp proof": 15, "stamp page": 12, "badge": 3, "stamps": 3,
     "beacons": 1, "tokens key": 0, "recipes": 1, "pow": 0, "well-known": 0, "status page": 0, "stamps page": 0,
     "home": 0, "tokens": 0, "check": 21,
 }

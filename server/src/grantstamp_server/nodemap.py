@@ -37,6 +37,7 @@ What the map leaves out, on purpose:
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import hmac
 import json
@@ -256,8 +257,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None, log_origin: str | None = None,
           open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] | None = None,
-          open_dir: Path | None = None, evidence_for: set[int] | None = None,
-          evidence_out: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+          open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None) -> dict[str, Any]:
     """Write one generation of the sealed map into out_dir/<generation>/ and return its notice
     (docs/design/0.7-sealed-map.md).
 
@@ -270,8 +270,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     generation of the week, so open_cache keeps, for each upload and week, what was written, and a later build
     skips them. A file that no notice lists counts for nothing, so they are written in place, even by a restore.
 
-    evidence_for: uploads without first-map evidence. For each whose stamp is listed, active and exclusive, the
-    evidence for its files' exact hashes in this generation goes to evidence_out (docs/design/0.7-order-proofs.md).
+    evidence_out: filled with this generation's first-map evidence for the uploads that have none yet, whose
+    stamps are listed, active and exclusive, for their files' exact hashes (docs/design/0.7-order-proofs.md).
     """
     now = int(time.time()) if now is None else now
     salt = os.urandom(16) if salt is None else salt
@@ -481,10 +481,10 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                                           sealmap.context(key_id, generation, "stamp", str(h)),
                                           sealmap.encode_stamp_record(doc)))
     index = [leaves[i][:TOKEN_BYTES].hex() for i in range(0, size, tlog.TILE_WIDTH)]
-    if evidence_out is not None and evidence_for and log_origin:
-        _first_map_evidence(evidence_out, evidence_for, commits_list, stamp_rows, row_of, ups, holders, ignored,
-                            outputs, unusable, leaves, mem.at(size), sealed_files, sealed_stamps, handle, stamp_handle,
-                            generation)
+    if evidence_out is not None and log_origin:
+        evidence_out.update(_first_map_evidence(store, commits_list, stamp_rows, row_of, ups, holders, ignored, outputs,
+                                                unusable, leaves, mem.at(size), index, sealed_files, sealed_stamps,
+                                                handle, stamp_handle, generation))
 
     gdir = out_dir / str(generation)
     docs = {"index.json": _json(index), sealmap.FILE_DOC: files_bin, sealmap.STAMP_DOC: sealmap.encode_stamps(sealed_stamps),
@@ -514,51 +514,73 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     return notice
 
 
-def _first_map_evidence(out: list[dict[str, Any]], wanted: set[int], commits: list[dict[str, Any]],
-                        stamp_rows: list[dict[str, Any]], row_of: dict[int, dict[str, Any]], ups: dict[int, Any],
-                        holders: dict[str, dict[bytes, set[int]]], ignored: dict[str, set[bytes]],
-                        outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes], leaves: list[bytes], view: Any,
-                        sealed_files: list[bytes], sealed_stamps: list[bytes], handle: dict[int, int],
-                        stamp_handle: dict[str, int], generation: int) -> None:
-    """Each wanted upload's first-map evidence in this generation, for its files' exact hashes (0.7): the leaf
-    filed under each hash's token with its path, the records its entry names with their paths, and the stamp's
-    record with its path. Only for a stamp that is listed, active and exclusive now: an upload whose stamp is not
-    gets evidence at a later build. A hash that another stamp also held here is left out, as matching would not
-    show the claim as the upload's alone."""
-    pos = {leaf[:TOKEN_BYTES]: i for i, leaf in enumerate(leaves)}
+EVIDENCE_PER_UPLOAD = 256    # hashes an upload's first-map evidence covers at most: about 2.5 KB each
+EVIDENCE_PER_BUILD = 4_096   # and a build: uploads left over get theirs at a later build, and date from it
+
+
+def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows: list[dict[str, Any]],
+                        row_of: dict[int, dict[str, Any]], ups: dict[int, Any], holders: dict[str, dict[bytes, set[int]]],
+                        ignored: dict[str, set[bytes]], outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes],
+                        leaves: list[bytes], view: Any, index: list[str], sealed_files: list[bytes],
+                        sealed_stamps: list[bytes], handle: dict[int, int], stamp_handle: dict[str, int],
+                        generation: int) -> dict[str, Any]:
+    """This generation's first-map evidence (docs/design/0.7-order-proofs.md), for each upload that has none yet
+    and whose stamp is listed, active and exclusive now. For each of its files' exact hashes: the leaf filed under
+    the hash's token with its path, the records its entry names with their paths, and the stamp's record with its
+    path, sealed under keys from the hash's output, so only someone who holds the file and asks the token service
+    finds and opens it. A hash that another stamp also held here, or that the stamp's evidence already covers, is
+    left out. An upload whose stamp does not qualify now gets its evidence at a later build."""
+    stamps = {r["id"]: r for r in stamp_rows}
+    ok = {sid for sid, r in stamps.items() if r["listed"] and r["status"] == "active" and r["exclusive"]}
+    todo = [c for c in commits if c["stamp_id"] in ok and c["entry"] is not None and any(f in ups for f in c["files"])]
+    made: dict[str, Any] = {"index": index, "blobs": {}, "uploads": [], "commits": []}
+    if not todo:
+        return made
+    evidenced, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
+    todo = [c for c in todo if c["seq"] not in evidenced]
+    if not todo:
+        return made
     ftree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_files).at()
     stree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_stamps).at()
-    stamps = {r["id"]: r for r in stamp_rows}
-    for c in commits:
-        st = stamps.get(c["stamp_id"])
-        if c["seq"] not in wanted or c["entry"] is None or not st or not st["listed"] or st["status"] != "active" \
-                or not st["exclusive"] or not any(f in ups for f in c["files"]):
-            continue
-        files, seen = [], set()
+    for c in todo:
+        sid, places = c["stamp_id"], {}
         for place, f in enumerate(c["files"]):
             r = row_of.get(f)
-            if r is None or f not in ups or int(r["size"] or 0) < MIN_EXACT_BYTES:
-                continue
-            value = bytes.fromhex(r["sha256"])
+            if r is not None and f in ups and int(r["size"] or 0) >= MIN_EXACT_BYTES:
+                places.setdefault(r["sha256"], []).append(place)
+        if len(made["blobs"]) + min(len(places), EVIDENCE_PER_UPLOAD) > EVIDENCE_PER_BUILD:
+            break
+        sh = stamp_handle[sid]
+        stamp_part = {"handle": sh, "sealed": sealed_stamps[sh].hex(),
+                      "path": [p.hex() for p in stree.inclusion_proof(sh)]}
+        hashes, names = [], []
+        for sha, at in sorted(places.items()):
+            if len(hashes) >= EVIDENCE_PER_UPLOAD:
+                break
+            value = bytes.fromhex(sha)
             o = outputs.get(("exact", value))
             tok = o[:TOKEN_BYTES] if o else None
-            if value in seen or value not in holders["exact"] or value in ignored["exact"] or tok is None \
-                    or tok in unusable or tok not in pos:
+            if sha in done.get(sid, ()) or value not in holders["exact"] or value in ignored["exact"] or tok is None \
+                    or tok in unusable:
+                continue
+            i = bisect.bisect_left(leaves, tok)
+            if i == len(leaves) or leaves[i][:TOKEN_BYTES] != tok:
                 continue
             named = sorted(holders["exact"][value], key=lambda g: handle[g])
-            if any(row_of[g]["stamp_id"] != c["stamp_id"] for g in named):
+            if any(row_of[g]["stamp_id"] != sid for g in named):   # another stamp held it here
                 continue
-            seen.add(value)
-            i = pos[tok]
-            files.append({"place": place, "leaf": i, "data": leaves[i].hex(),
-                          "path": [p.hex() for p in view.inclusion_proof(i)],
-                          "records": [{"handle": handle[g], "sealed": sealed_files[handle[g]].hex(),
-                                       "path": [p.hex() for p in ftree.inclusion_proof(handle[g])]} for g in named]})
-        sh = stamp_handle[c["stamp_id"]]
-        out.append({"format": "grantstamp.first-map/1", "upload": c["seq"], "stamp_id": c["stamp_id"],
-                    "commit_entry": c["entry"], "generation": generation, "files": files,
-                    "stamp": {"handle": sh, "sealed": sealed_stamps[sh].hex(),
-                              "path": [p.hex() for p in stree.inclusion_proof(sh)]}})
+            body = {"upload": c["seq"], "commit_entry": c["entry"], "stamp_id": sid, "places": at, "leaf": i,
+                    "data": leaves[i].hex(), "path": [p.hex() for p in view.inclusion_proof(i)],
+                    "records": [{"handle": handle[g], "sealed": sealed_files[handle[g]].hex(),
+                                 "path": [p.hex() for p in ftree.inclusion_proof(handle[g])]} for g in named],
+                    "stamp": stamp_part}
+            name, sealed = sealmap.seal_first_map(o, generation, c["entry"], canonical_json(body))
+            made["blobs"][name] = sealed.hex()
+            hashes.append(sha)
+            names.append(name)
+        made["uploads"].append({"upload": c["seq"], "stamp_id": sid, "hashes": hashes, "names": names})
+        made["commits"].append(c["entry"])
+    return made
 
 
 def _write(path: Path, data: bytes) -> None:
@@ -757,11 +779,10 @@ class MapService:
             size = self.store.db.one("SELECT COUNT(*) AS n FROM log")
             self._log_size_seen = int(size["n"]) if size else 0
             try:
-                need = self.store.uploads_without_evidence() if self.origin() else set()
-                evidence: list[dict[str, Any]] = []
+                evidence: dict[str, Any] = {}
                 notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
                                common_owners=self.common_owners, log_origin=self.origin(), open_cache=self._open_cache,
-                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_for=need, evidence_out=evidence)
+                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_out=evidence)
             except RuntimeError:
                 self._too_large = (epoch_of(), self._log_size_seen)   # until the epoch or the log moves on
                 raise
@@ -769,8 +790,8 @@ class MapService:
                 self.store.meta_set("map_generation", str(gen))
                 self.store.meta_set("map_notice", _json(notice).decode())   # so a restart can write the same files again
                 logged = self.store.log_append("map.generation", "map", notice)
-                if evidence:   # with the entry that logs the generation, or not at all
-                    self.store.keep_first_maps(int(logged["seq"]), gen, notice, evidence)
+                if evidence.get("uploads"):   # with the entry that logs the generation, or not at all
+                    self.store.keep_first_maps(int(logged["seq"]), notice, evidence)
             for old in self.out_dir.iterdir() if self.out_dir.is_dir() else ():   # keep this one and the last
                 if old.is_dir() and old.name.isdigit() and int(old.name) < gen - 1:
                     shutil.rmtree(old, ignore_errors=True)

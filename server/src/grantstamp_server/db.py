@@ -181,14 +181,20 @@ CREATE TABLE IF NOT EXISTS upload_commits (
   PRIMARY KEY (seq, stamp_id)
 );
 
--- each upload's first-map evidence (0.7): what shows that a map let checks find the upload's files, written
--- with the map generation's log entry
+-- first-map evidence (0.7, docs/design/0.7-order-proofs.md): for each map generation's log entry, a document of
+-- sealed evidence that only someone holding a file can find and open, and for each upload that got its evidence,
+-- where, with the hashes it covers (private, so a later upload of the stamp skips them)
+CREATE TABLE IF NOT EXISTS first_map_docs (
+  map_entry BIGINT PRIMARY KEY,
+  doc TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS first_maps (
   seq BIGINT NOT NULL,
   stamp_id TEXT NOT NULL,
   map_entry BIGINT NOT NULL,
-  generation BIGINT NOT NULL,
-  evidence TEXT NOT NULL,
+  hashes TEXT NOT NULL,
+  names TEXT NOT NULL,
   PRIMARY KEY (seq, stamp_id)
 );
 

@@ -396,68 +396,125 @@ def _first_map_world(reg, builds, listed=True):
     row = store.db.one("SELECT seq, entry, files FROM upload_commits WHERE stamp_id = ?", (stamp["id"],))
     sha = fingerprint(builds["release"])["files"][0]["sha256"]
     fid = store.db.one("SELECT id FROM files WHERE stamp_id = ? AND sha256 = ?", (stamp["id"], sha))["id"]
-    place = json.loads(row["files"]).index(fid)
-    args = dict(stamp_id=stamp["id"], log_id=sealmap.log_id(opened.checkpoint.origin), commit_entry=int(row["entry"]),
-                place=place, token=checkmap.token_in("http://testserver", http))
+    args = dict(stamp_id=stamp["id"], commit_entry=int(row["entry"]), place=json.loads(row["files"]).index(fid),
+                token=checkmap.token_in("http://testserver", http))
     return stamp, notice, opened, sha, args
+
+
+def _docs(reg, opened, after):
+    return checkmap.first_map_docs(opened, mirror.Source("http://testserver", http=reg["http"]), after)
 
 
 def test_a_listed_upload_gets_first_map_evidence_and_it_checks_from_that_map_alone(reg, builds):
     """docs/design/0.7-order-proofs.md: at the first sealed build that holds a listed upload, the registry writes
-    evidence for its files' exact hashes, with the generation's log entry, and serves it with the stamp's proof."""
+    evidence for its files' exact hashes with the generation's log entry, sealed under each hash's output, so
+    only someone who holds the file finds and opens it."""
     stamp, notice, opened, sha, args = _first_map_world(reg, builds)
-    store = reg["app"].state.store
-    got = store.first_maps_for(stamp["id"])
-    assert len(got) == 1 and got[0]["files"] and got[0]["notice"] == notice
-    m = store.db.one("SELECT seq FROM log WHERE kind = 'map.generation' ORDER BY seq DESC LIMIT 1")["seq"]
-    assert got[0]["map_entry"] == m and m > args["commit_entry"]
-    assert reg["http"].get(f"/v1/stamps/{stamp['id']}/proof").json()["first_maps"] == got   # mirrors copy it
-    ev = got[0]
-    assert checkmap.check_first_map(ev, opened, sha, **args) == {"map_entry": m, "generation": notice["generation"]}
+    docs = _docs(reg, opened, args["commit_entry"])
+    with_it = [(m, d) for m, d in docs if args["commit_entry"] in d["uploads"]]
+    assert len(with_it) == 1
+    m, doc = with_it[0]
+    assert doc["notice"] == notice and doc["blobs"] and m > args["commit_entry"]
+    assert sha not in json.dumps(doc) and stamp["id"] not in json.dumps(doc)       # sealed: nothing to read
+    assert checkmap.check_first_map(doc, opened, sha, **args) == {"map_entry": m, "generation": notice["generation"]}
 
-    # each part must hold
-    f0 = ev["files"][0]
+    name = next(iter(doc["blobs"]))
     flip = lambda h: h[:-2] + format(int(h[-2:], 16) ^ 1, "02x")   # noqa: E731
-    bad = {
-        "a changed entry": {**ev, "files": [{**f0, "data": flip(f0["data"])}, *ev["files"][1:]]},
-        "a changed record": {**ev, "files": [{**f0, "records": [{**f0["records"][0], "sealed": flip(f0["records"][0]["sealed"])}]},
-                                             *ev["files"][1:]]},
-        "a changed stamp record": {**ev, "stamp": {**ev["stamp"], "sealed": flip(ev["stamp"]["sealed"])}},
-        "another notice": {**ev, "notice": {**notice, "made": notice["made"] + 1}},
-        "another map entry": {**ev, "map_entry": m - 1},
-        "a path cut short": {**ev, "files": [{**f0, "path": f0["path"][:-1]}, *ev["files"][1:]]},
-        "a record's path changed": {**ev, "files": [{**f0, "records": [{**f0["records"][0], "path": [
-            "00" * 32] + f0["records"][0]["path"][1:]}]}, *ev["files"][1:]]},
-        "the stamp's path changed": {**ev, "stamp": {**ev["stamp"], "path": ["00" * 32] + ev["stamp"]["path"][1:]}},
-    }
+    bad = {"a changed blob": {**doc, "blobs": {n: flip(b) for n, b in doc["blobs"].items()}},
+           "no blob": {**doc, "blobs": {}}, "another notice": {**doc, "notice": {**notice, "seal_salt": "00" * 16}},
+           "another index": {**doc, "index": doc["index"][1:] or ["00" * 16]}, "another map entry": {**doc, "map_entry": m - 1},
+           "not named": {**doc, "uploads": []}, "another format": {**doc, "format": "grantstamp.first-maps/0"}}
+    assert name
     for why, b in bad.items():
         with pytest.raises(checkmap.MapError):
             checkmap.check_first_map(b, opened, sha, **args)
-    for key, value in {"stamp_id": "stamp_0000000000000000", "commit_entry": args["commit_entry"] + 1,
-                       "place": args["place"] + 1, "log_id": sealmap.log_id("elsewhere.example/log")}.items():
+    for key, value in {"stamp_id": "stamp_0000000000000000", "commit_entry": args["commit_entry"] - 1,
+                       "place": args["place"] + 1}.items():
         with pytest.raises(checkmap.MapError):
-            checkmap.check_first_map(ev, opened, sha, **{**args, key: value})
-    with pytest.raises(checkmap.MapError):                             # another file's hash: another token
-        checkmap.check_first_map(ev, opened, "ab" * 32, **args)
+            checkmap.check_first_map(doc, opened, sha, **{**args, key: value})
+    with pytest.raises(checkmap.MapError):                             # another file's hash: another token and output
+        checkmap.check_first_map(doc, opened, "ab" * 32, **args)
 
     # a later build writes nothing new for it, nor works it out again: the first map stays the first
+    store = reg["app"].state.store
     register(reg, builds, "debug_O0", "Second")
     written = []
     real = store.keep_first_maps
-    store.keep_first_maps = lambda m_, g_, n_, ev_: written.extend(e["upload"] for e in ev_) or real(m_, g_, n_, ev_)
+    store.keep_first_maps = lambda m_, n_, made: written.extend(u["upload"] for u in made["uploads"]) or real(m_, n_, made)
     reg["maps"].refresh(force=True)
-    assert store.first_maps_for(stamp["id"]) == got and ev["upload"] not in written and len(written) == 1
+    assert len(written) == 1 and int(store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?",
+                                                  (stamp["id"],))["seq"]) not in written
+    assert [d for _m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]] == [doc]
+
+
+def test_a_forged_first_map_is_refused(reg, builds, monkeypatch):
+    """A registry that seals evidence of its own making: what it says must be what the map held, read as a check
+    of that map would read it."""
+    stamp, notice, opened, sha, args = _first_map_world(reg, builds)
+    (m, doc), = [(m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
+    tok, out = args["token"](notice, sha)
+    name = sealmap.first_map_name(out, notice["generation"], args["commit_entry"])
+    body = json.loads(sealmap.open_first_map(out, notice["generation"], name, bytes.fromhex(doc["blobs"][name])))
+
+    def resealed(**change):
+        _n, sealed = sealmap.seal_first_map(out, notice["generation"], args["commit_entry"],
+                                            json.dumps({**body, **change}).encode())
+        return {**doc, "blobs": {name: sealed.hex()}}
+    rec = body["records"][0]
+    cases = {
+        "another stamp's name": resealed(stamp_id="stamp_0000000000000000"),
+        "another place": resealed(places=[p + 1 for p in body["places"]]),
+        "a path cut short": resealed(path=body["path"][:-1]),
+        "another leaf": resealed(leaf=body["leaf"] + 1),
+        "a record twice": resealed(records=[rec, {**rec, "handle": rec["handle"] + notice["files"]}]),
+        "a record's path changed": resealed(records=[{**rec, "path": ["00" * 32] + rec["path"][1:]}]),
+        "the stamp's path changed": resealed(stamp={**body["stamp"], "path": ["00" * 32] + body["stamp"]["path"][1:]}),
+        "another stamp handle": resealed(stamp={**body["stamp"], "handle": body["stamp"]["handle"] + 1}),
+    }
+    assert checkmap.check_first_map(resealed(), opened, sha, **args)["map_entry"] == m   # resealing alone changes nothing
+    for why, d in cases.items():
+        with pytest.raises(checkmap.MapError):
+            checkmap.check_first_map(d, opened, sha, **args)
+
+
+def test_evidence_for_a_stamp_that_was_not_listed_in_that_map_is_refused(reg, builds, monkeypatch):
+    """A registry that writes evidence for an upload whose stamp the map held unlisted: the stamp's record in
+    that map, which the verifier opens itself, says so."""
+    real = nodemap._first_map_evidence
+
+    def lying(store, commits, stamp_rows, *a, **k):
+        return real(store, commits, [{**r, "listed": 1} for r in stamp_rows], *a, **k)
+    monkeypatch.setattr(nodemap, "_first_map_evidence", lying)
+    stamp, notice, opened, sha, args = _first_map_world(reg, builds, listed=False)
+    (m, doc), = [(m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
+    with pytest.raises(checkmap.MapError, match="listed"):
+        checkmap.check_first_map(doc, opened, sha, **args)
 
 
 def test_an_unlisted_upload_gets_its_evidence_at_the_first_build_after_it_is_listed(reg, builds):
     stamp, first, opened, sha, args = _first_map_world(reg, builds, listed=False)
     store = reg["app"].state.store
-    assert store.first_maps_for(stamp["id"]) == []                      # an alias cannot be the earlier side
+    assert not [d for _m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
     store.db.execute("UPDATE stamps SET listed = 1 WHERE id = ?", (stamp["id"],))
-    store.commit_old_uploads()                                          # nothing to do: it has its entry
     later = reg["maps"].refresh(force=True)
-    got = store.first_maps_for(stamp["id"])
-    assert len(got) == 1 and got[0]["generation"] == later["generation"] > first["generation"]
     policy = note.Policy.parse(reg["http"].get("/v1/log/policy").text)
     opened = mirror.open_log(mirror.Source("http://testserver/log", http=reg["http"]), policy)
-    assert checkmap.check_first_map(got[0], opened, sha, **args)["generation"] == later["generation"]
+    (m, doc), = [(m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
+    assert checkmap.check_first_map(doc, opened, sha, **args)["generation"] == later["generation"] > first["generation"]
+
+
+def test_mirrors_keep_first_map_evidence_and_a_withdrawn_stamp_loses_its_own(reg, builds, tmp_path):
+    stamp, notice, opened, sha, args = _first_map_world(reg, builds)
+    dest = tmp_path / "mirror"
+    rep = pull(reg, dest)
+    assert rep["problems"] == [] and rep["first_maps_written"] >= 1 and rep["first_maps_missing"] == 0
+    here = mirror.Source(str(dest))
+    (m, doc), = [(m, d) for m, d in checkmap.first_map_docs(opened, here, args["commit_entry"])
+                 if args["commit_entry"] in d["uploads"]]
+    assert checkmap.check_first_map(doc, opened, sha, **args)["map_entry"] == m       # from the mirror alone
+    again = pull(reg, dest)
+    assert again["first_maps_written"] == 0 and again["first_maps_missing"] == 0
+    store = reg["app"].state.store
+    store.purge_files(stamp["id"])                                     # withdrawn: no longer the earlier side
+    (_m, gone), = [(x, d) for x, d in _docs(reg, opened, args["commit_entry"]) if x == m]
+    assert gone["blobs"] == {} and not store.db.query("SELECT 1 FROM first_maps WHERE stamp_id = ?", (stamp["id"],))

@@ -280,9 +280,9 @@ spec/               grantstamp-protocol-v0.2.md
 <td>the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7)</td>
 </tr>
 <tr>
-<td><code>GET /v1/stamps/{id}/proof</code> (from 0.7)</td>
+<td><code>GET /v1/log/first-maps</code></td>
 <td>none</td>
-<td>also <code>first_maps</code>: each upload's first-map evidence for its files' exact hashes, which order proofs use</td>
+<td>each map generation's entry with its first-map evidence, sealed under the outputs of files' hashes. <code>?after=&amp;limit=</code> (0.7)</td>
 </tr>
 <tr>
 <td><code>GET /v1/log/commits</code></td>

@@ -1158,6 +1158,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {"commits": [{"seq": r["seq"], "kind": r["kind"], "subject": r["subject"], "digest": r["digest"],
                              "payload": json.loads(r["payload"])} for r in rows]}
 
+    @app.get("/v1/log/first-maps")
+    def log_first_maps(after: int = 0, limit: int = 50):
+        """Each map generation's entry, oldest first, with its first-map evidence (0.7): sealed so that only someone
+        who holds a file and asks the token service for its hash can find and open what concerns it. The commitment
+        entries it covers are named. Mirrors copy them, and an order proof reads them from mirrors."""
+        return {"first_maps": store.first_map_docs(max(0, after), max(1, min(limit, 50)))}
+
     # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
     immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}
 
@@ -2341,7 +2348,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "openings": store.openings_for([e["seq"] for e in log]),
             "owner_log": store.log_for(d["owner_id"]),
             "former_keys": store.former_keys(d["owner_id"]),
-            "first_maps": store.first_maps_for(sid),   # what shows each upload's first map (0.7)
         }
 
     @app.get("/v1/stamps/{sid}")

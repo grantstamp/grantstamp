@@ -438,3 +438,29 @@ def check_record(sealed: bytes, handle: int, count: int, path: Sequence[bytes], 
     """Whether a sealed record sits at its handle under a records root of count records."""
     from . import tlog
     return 0 <= handle < count and tlog.verify_inclusion(handle, count, tlog.leaf_hash(sealed), list(path), root)
+
+
+# ---------------------------------------------------------------- first-map evidence (0.7)
+def first_map_name(output: bytes, generation: int, commit_entry: int) -> str:
+    """Where one file's first-map evidence is filed in a generation's document: from the output of its hash's
+    token, so that only someone who holds the file finds it, and from the upload's commitment entry."""
+    if len(output) != OUTPUT_BYTES:
+        raise ValueError("not an output of the function")
+    return hmac.new(output[TOKEN_BYTES:], f"first map {generation} {commit_entry}".encode(),
+                    hashlib.sha256).digest()[:16].hex()
+
+
+def _first_map_keys(output: bytes, generation: int) -> bytes:
+    if len(output) != OUTPUT_BYTES:
+        raise ValueError("not an output of the function")
+    return _keys(output[TOKEN_BYTES:], b"grantstamp first map", f"generation {generation}")
+
+
+def seal_first_map(output: bytes, generation: int, commit_entry: int, plaintext: bytes) -> tuple[str, bytes]:
+    name = first_map_name(output, generation, commit_entry)
+    return name, seal(_first_map_keys(output, generation), f"grantstamp first map 1 {generation} {name}".encode(),
+                      plaintext)
+
+
+def open_first_map(output: bytes, generation: int, name: str, sealed: bytes) -> bytes:
+    return unseal(_first_map_keys(output, generation), f"grantstamp first map 1 {generation} {name}".encode(), sealed)

@@ -11,6 +11,7 @@ A mirror is a folder of static files that any web host can serve:
     records/index.json          a short summary of every record, for search pages
     payloads/<tile>.json        public payloads an order proof reads, exactly as the log holds them, for each
                                 tile of 256 entries: each beacon's Bitcoin headers and each upload's commitment (0.7)
+    first-maps/<tile>.json      each map generation's first-map evidence, sealed, for each tile of 256 entries (0.7)
     policy                      the log key and witness policy the mirror was checked against
 
 Nothing here trusts the place it reads from. The checkpoint must carry the pinned log key's
@@ -597,9 +598,13 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     # exactly as the log holds them, in one file for each tile of 256 entries. From this folder and the published
     # copies first, and from the registry only what they lack, so a run does not fetch them all again. While the
     # registry rests it cannot give them, so one not found now is tried again on the next run, and is no problem.
+    reg_url = registry or (source.where[0][:-4] if source.where[0].endswith("/log") else None)
     report["payloads_written"], report["payloads_missing"] = payloads_copy(
-        entries, dest, [str(dest), *also],
-        registry or (source.where[0][:-4] if source.where[0].endswith("/log") else None), source.http)
+        entries, dest, [str(dest), *also], reg_url, source.http)
+    # Each map generation's first-map evidence (0.7), sealed: kept here for good, as an order proof may need it
+    # years later.
+    report["first_maps_written"], report["first_maps_missing"] = first_maps_copy(
+        entries, dest, [str(dest), *also], reg_url, source.http)
     if any(e["kind"] == "map.generation" for e in entries):   # the check map: every mirror can serve checks
         from .checkmap import copy_generation, open_map
 
@@ -687,6 +692,71 @@ def payloads_copy(entries: list[dict[str, Any]], dest: Path, places: list[str], 
         missing += len(want) - len(have)
         if set(have) != held or (have and not (dest / f"payloads/{t}.json").is_file()):
             _write_atomic(dest / f"payloads/{t}.json", canonical_json({str(s): have[s] for s in sorted(have)}))
+    return written, missing
+
+
+def _first_map_ok(doc: Any, entry: dict[str, Any]) -> bool:
+    """A first-map document counts for its map entry when it names that entry and, if it holds evidence, the
+    notice that entry logs. What it seals, only a verifier with the file can check."""
+    return isinstance(doc, dict) and doc.get("format") == "grantstamp.first-maps/1" \
+        and doc.get("map_entry") == entry["seq"] and isinstance(doc.get("uploads"), list) \
+        and ("notice" not in doc or digest_json(doc["notice"]) == entry.get("digest"))
+
+
+def first_maps_copy(entries: list[dict[str, Any]], dest: Path, places: list[str], registry: str | None,
+                    http: httpx.Client | None) -> tuple[int, int]:
+    """Bring dest's first-map documents up to date: one file for each tile of 256 entries, for its map
+    generations. From this folder and the published copies first, and only what they lack from the registry."""
+    from .client import RegistryError
+
+    need: dict[int, dict[int, dict[str, Any]]] = {}
+    for e in entries:
+        if e.get("kind") == "map.generation" and isinstance(e.get("seq"), int):
+            need.setdefault((e["seq"] - 1) // tlog.TILE_WIDTH, {})[e["seq"]] = e
+    written = missing = 0
+    for t, want in sorted(need.items()):
+        have: dict[int, Any] = {}
+        held: set[int] = set()
+        for place in places:
+            try:
+                raw = Source(place, http=http).maybe(f"first-maps/{t}.json", limit=PAYLOADS_LIMIT)
+                got = json.loads(raw) if raw else None
+            except (ValueError, httpx.HTTPError, OSError, RegistryError):
+                continue
+            if not isinstance(got, dict):
+                continue
+            for s_, e in want.items():
+                if s_ not in have and _first_map_ok(got.get(str(s_)), e):
+                    have[s_] = got[str(s_)]
+            if place == str(dest):
+                held = set(have)
+            if len(have) == len(want):
+                break
+        lacking = {s_: e for s_, e in want.items() if s_ not in have}
+        if lacking and registry:
+            h = http or httpx.Client(timeout=30.0, follow_redirects=False)
+            after = min(lacking) - 1
+            while any(s_ not in have for s_ in lacking) and after < max(lacking):
+                try:
+                    r = h.get(f"{registry.rstrip('/')}/v1/log/first-maps", params={"after": after, "limit": 50})
+                    r.raise_for_status()
+                    if len(r.content) > PAYLOADS_LIMIT:
+                        break
+                    page = r.json().get("first_maps") or []
+                except (ValueError, AttributeError, httpx.HTTPError, OSError):
+                    break
+                seqs = [x.get("seq") for x in page if isinstance(x, dict) and isinstance(x.get("seq"), int)]
+                if not seqs or max(seqs) <= after:
+                    break
+                for x in page:
+                    s_ = x.get("seq") if isinstance(x, dict) else None
+                    if s_ in lacking and s_ not in have and _first_map_ok(x.get("doc"), lacking[s_]):
+                        have[s_] = x["doc"]
+                after = max(seqs)
+        written += len(set(have) - held)
+        missing += len(want) - len(have)
+        if set(have) != held or (have and not (dest / f"first-maps/{t}.json").is_file()):
+            _write_atomic(dest / f"first-maps/{t}.json", canonical_json({str(s_): have[s_] for s_ in sorted(have)}))
     return written, missing
 
 

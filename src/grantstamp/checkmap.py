@@ -682,66 +682,140 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
 
 
 # ---------------------------------------------------------------- first maps (0.7, docs/design/0.7-order-proofs.md)
-FIRST_MAP_FORMAT = "grantstamp.first-map/1"
+FIRST_MAPS_FORMAT = "grantstamp.first-maps/1"
+TOKEN_KEY_KIND = "token.key"
 
 
-def check_first_map(evidence: dict[str, Any], opened: OpenedLog, sha256: str, *, stamp_id: str, log_id: bytes,
-                    commit_entry: int, place: int, token: Callable[[dict[str, Any], str], tuple[bytes, bytes]]) -> dict[str, Any]:
-    """Check that map generation G of a log let checks find a listed stamp's claim on a file, by its exact hash,
-    from G alone, as a check at G would have read it (docs/design/0.7-order-proofs.md).
+def _doc_json(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
 
-    evidence: what the registry wrote at G for the upload. opened: the stamp's log, opened under its pinned policy.
-    sha256: the hash of the verifier's own file. stamp_id, log_id, commit_entry, place: the stamp, its log, the
-    upload's commitment entry, and the file's place in it, as the file's opening showed them. token(notice, sha256)
-    gives the hash's token and output in G's week and key, asked of the token service blinded. Returns the entry
-    that logs G, from which the upload dates, and G. Raises MapError when the evidence does not hold."""
+
+def check_notice(notice: Any) -> None:
+    """What a sealed map's notice must hold for a client to read it, whenever it was made: the format, the
+    shares and common owners, the files its digests cover and their lengths, and its roots over records."""
+    if not isinstance(notice, dict) or notice.get("format") != sealmap.FORMAT or notice.get("token_bytes") != TOKEN_BYTES:
+        raise MapError("a notice of a format this grantstamp does not read")
+    shares, common, sizes, digests = (notice.get(k) for k in ("shares", "common_owners", "sizes", "digests"))
+    if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.SIM_LAYERS) or \
+            not all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1000 for v in shares.values()) or \
+            not isinstance(common, int) or isinstance(common, bool) or common < 2:
+        raise MapError("the notice does not say how its records open")
+    if not isinstance(digests, dict) or sorted(digests) != sorted(NOTICE_DOCS) or not isinstance(sizes, dict) \
+            or sorted(sizes) != sorted(NOTICE_DOCS) \
+            or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in sizes.values()):
+        raise MapError("the notice does not describe the map's files")
+    roots = notice.get("records")
+    if not isinstance(roots, dict) or not all(isinstance(roots.get(k), str) and len(roots[k]) == 64
+                                               for k in ("files_root", "stamps_root")):
+        raise MapError("the notice holds no roots over its records")
+
+
+def first_map_docs(opened: OpenedLog, places: Source, after: int) -> list[tuple[int, dict[str, Any]]]:
+    """The first-map documents of the map generations logged after entry `after`, oldest first, read from mirrors'
+    files or the registry's route. A document whose notice is not the one its entry logs is passed over."""
+    out = []
+    for e in opened.entries(after):
+        if e.get("kind") != "map.generation":
+            continue
+        doc = None
+        tile = (e["seq"] - 1) // tlog.TILE_WIDTH
+        for base in places.where:
+            for path in (f"first-maps/{tile}.json", f"v1/log/first-maps?after={e['seq'] - 1}&limit=1"):
+                try:
+                    raw = places._one(base, path, limit=PAYLOADS_LIMIT)
+                    got = json.loads(raw) if raw else None
+                except (httpx.HTTPError, OSError, ValueError):
+                    continue
+                if isinstance(got, dict) and isinstance(got.get("first_maps"), list):
+                    got = {str(x.get("seq")): x.get("doc") for x in got["first_maps"] if isinstance(x, dict)}
+                d = got.get(str(e["seq"])) if isinstance(got, dict) else None
+                if isinstance(d, dict) and d.get("map_entry") == e["seq"] and \
+                        ("notice" not in d or digest_json(d["notice"]) == e.get("digest")):
+                    doc = d
+                    break
+            if doc is not None:
+                break
+        if doc is not None:
+            out.append((e["seq"], doc))
+    return out
+
+
+def check_first_map(doc: dict[str, Any], opened: OpenedLog, sha256: str, *, stamp_id: str, commit_entry: int,
+                    place: int, token: Callable[[dict[str, Any], str], tuple[bytes, bytes]]) -> dict[str, Any]:
+    """Check that the map generation a first-map document belongs to let checks find a listed stamp's claim on a
+    file, by its exact hash, from that map alone, as a check then would have read it (docs/design/0.7-order-proofs.md).
+
+    doc: the document of the generation's entry M. opened: the stamp's log, opened under its pinned policy.
+    sha256: the hash of the verifier's own file. stamp_id, commit_entry, place: the stamp, its upload's commitment
+    entry and the file's place in it, as the file's opening showed them. token(notice, sha256) gives the hash's
+    token and output in the map's week and key, asked of the token service blinded. Returns M, from which the
+    upload dates, and the generation. Raises MapError when the evidence does not hold."""
     try:
-        if evidence.get("format") != FIRST_MAP_FORMAT or evidence.get("commit_entry") != commit_entry:
-            raise MapError("evidence of another kind, or for another commitment")
-        m, notice = evidence["map_entry"], evidence["notice"]
+        if doc.get("format") != FIRST_MAPS_FORMAT or commit_entry not in doc.get("uploads", []):
+            raise MapError("no first-map evidence for this upload in that map")
+        m, notice = doc["map_entry"], doc["notice"]
         e = _entry_at(opened, m)
         if e.get("kind") != "map.generation" or digest_json(notice) != e.get("digest"):
             raise MapError("the evidence's notice is not the one the log holds at its entry")
-        if not m > commit_entry:
-            raise MapError("a map logged before the upload's commitment")
+        c = _entry_at(opened, commit_entry)
+        if c.get("kind") not in COMMIT_KINDS or same_stamp(c.get("subject"), stamp_id) is None or not m > commit_entry:
+            raise MapError("the commitment entry is not this stamp's, or comes after the map")
+        check_notice(notice)
         gen, kid = int(notice["generation"]), str(notice["key_id"])
-        if notice.get("format") != sealmap.FORMAT or evidence.get("generation") != gen:
-            raise MapError("evidence for a map from before 0.7, or for another generation")
+        if not int(notice["made"]) <= int(e["ts"]) < int(notice["expires"]):
+            raise MapError("a map logged outside the time its notice gives")
+        key_at = None   # the token key the log held when the map was logged: a check then used no other
+        for x in opened.entries():
+            if x["seq"] >= m:
+                break
+            if x.get("kind") == TOKEN_KEY_KIND:
+                key_at = x.get("subject")
+        if key_at != kid:
+            raise MapError("a map made with a token key the log did not hold then")
+        index = doc["index"]
+        if _sha(_doc_json(index)) != notice["digests"]["index.json"]:
+            raise MapError("the evidence's index is not the map's")
         size, root = int(notice["map"]["size"]), note._unb64(notice["map"]["root"])
         files_root = bytes.fromhex(notice["records"]["files_root"])
         stamps_root = bytes.fromhex(notice["records"]["stamps_root"])
-        f = next((x for x in evidence["files"] if x.get("place") == place), None)
-        if f is None:
-            raise MapError("the evidence does not cover this file")
         tok, out = token(notice, sha256)
-        leaf = bytes.fromhex(f["data"])
+        name = sealmap.first_map_name(out, gen, commit_entry)
+        body = json.loads(sealmap.open_first_map(out, gen, name, bytes.fromhex(doc["blobs"][name])))
+        if body.get("commit_entry") != commit_entry or body.get("stamp_id") != stamp_id or place not in body["places"]:
+            raise MapError("the evidence is for another upload, stamp or file")
+        i, leaf = int(body["leaf"]), bytes.fromhex(body["data"])
         if leaf[:TOKEN_BYTES] != tok:
             raise MapError("the evidence's entry is filed under another token than this file's hash")
-        if not tlog.verify_inclusion(int(f["leaf"]), size, tlog.leaf_hash(leaf), [bytes.fromhex(p) for p in f["path"]],
-                                     root):
+        if not tlog.verify_inclusion(i, size, tlog.leaf_hash(leaf), [bytes.fromhex(p) for p in body["path"]], root):
             raise MapError("the evidence's entry is not in the map")
+        if bisect.bisect_right(index, tok.hex()) - 1 != i // tlog.TILE_WIDTH:
+            raise MapError("the entry is not where a lookup in that map looks for it")
         items = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(out, gen),
                                                     sealmap.context(kid, gen, "entry", tok.hex()), leaf[TOKEN_BYTES:]))
-        records = {int(r["handle"]): r for r in f["records"]}
-        if not items or any(h & sealmap.STAMP_ITEM for h, _v, _s in items) or {h for h, _v, _s in items} != set(records):
-            raise MapError("the entry names other files than the evidence shows")
-        mine, sh = [], int(evidence["stamp"]["handle"])
+        records = {int(r["handle"]): r for r in body["records"]}
+        handles = [h for h, _v, _s in items]
+        if not items or any(h & sealmap.STAMP_ITEM for h in handles) or len(set(handles)) != len(handles) \
+                or set(handles) != set(records) or any(sealmap.value_int(v) >= oprf.ORDER for _h, v, _s in items):
+            raise MapError("an entry that a check would refuse, or that names other files than the evidence shows")
+        log_id = sealmap.log_id(opened.checkpoint.origin)
+        mine, sh, keys = [], int(body["stamp"]["handle"]), set()
         for h, v, _salt in items:
             sealed = bytes.fromhex(records[h]["sealed"])
             if not sealmap.check_record(sealed, h, int(notice["files"]), [bytes.fromhex(p) for p in records[h]["path"]],
                                         files_root):
                 raise MapError("a record that is not in the map")
-            rec = sealmap.decode_file_record(sealmap.unseal(sealmap.file_keys(sealmap.value_int(v) % oprf.ORDER, gen),
+            rec = sealmap.decode_file_record(sealmap.unseal(sealmap.file_keys(sealmap.value_int(v), gen),
                                                             sealmap.context(kid, gen, "file", str(h)), sealed))
             if rec["stamp"] != sh:
                 raise MapError("the hash was held by another stamp in that map")
+            keys.add(rec["stamp_key"])
             up = rec["upload"]
             if up and (up["log"], up["entry"], up["place"]) == (log_id, commit_entry, place):
                 mine.append(rec)
-        if len(mine) != 1:
-            raise MapError("no record in that map names this file's upload and place")
-        sealed = bytes.fromhex(evidence["stamp"]["sealed"])
-        if not sealmap.check_record(sealed, sh, int(notice["stamps"]), [bytes.fromhex(p) for p in evidence["stamp"]["path"]],
+        if len(mine) != 1 or len(keys) != 1:
+            raise MapError("no single record in that map names this file's upload and place, under one stamp key")
+        sealed = bytes.fromhex(body["stamp"]["sealed"])
+        if not sealmap.check_record(sealed, sh, int(notice["stamps"]), [bytes.fromhex(p) for p in body["stamp"]["path"]],
                                     stamps_root):
             raise MapError("the stamp's record is not in the map")
         st = sealmap.decode_stamp_record(sealmap.unseal(sealmap.stamp_keys(mine[0]["stamp_key"], gen),
@@ -750,7 +824,7 @@ def check_first_map(evidence: dict[str, Any], opened: OpenedLog, sha256: str, *,
             raise MapError("in that map the stamp was not this one, listed, active and exclusive")
     except MapError:
         raise
-    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sealmap.SealedError) as exc:
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, LogError, sealmap.SealedError) as exc:
         raise MapError(f"first-map evidence that does not hold: {exc}") from None
     return {"map_entry": m, "generation": gen}
 
