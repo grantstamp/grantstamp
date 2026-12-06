@@ -352,3 +352,35 @@ def test_an_unlisted_stamps_roots_from_before_0_7_stay_private(reg, builds):
     shown = {c["seq"] for c in reg["http"].get("/v1/log/commits").json()["commits"]}
     assert made[a["id"]]["seq"] in shown and not [e for s, e in made.items() if s != a["id"] and e["seq"] in shown]
     assert b["id"] not in made                                         # its entry names it by the hash of its id
+
+
+def test_a_notice_holds_roots_over_the_records_and_one_record_shows_by_a_path(reg, builds, tmp_path):
+    """0.7: a notice holds RFC 6962 roots over the sealed records, so one record can be shown with a path, as an
+    upload's first-map evidence will. A map whose notice gives other roots is refused."""
+    register(reg, builds)
+    register(reg, builds, "debug_O0", "Second", listed=False)
+    notice = reg["maps"].refresh(force=True)
+    gdir = reg["tmp"] / "maps" / str(notice["generation"])
+    files = sealmap.decode_files((gdir / sealmap.FILE_DOC).read_bytes())
+    stamps = sealmap.decode_stamps((gdir / sealmap.STAMP_DOC).read_bytes())
+    roots = {k: bytes.fromhex(v) for k, v in notice["records"].items()}
+    for records, root in ((files, roots["files_root"]), (stamps, roots["stamps_root"])):
+        for h, sealed in enumerate(records):
+            path = sealmap.record_path(records, h)
+            assert sealmap.check_record(sealed, h, len(records), path, root)
+            assert not sealmap.check_record(sealed[:-1] + bytes([sealed[-1] ^ 1]), h, len(records), path, root)
+            assert not sealmap.check_record(sealed, (h + 1) % len(records), len(records), path, root) or len(records) == 1
+
+    # a registry that logs a notice whose roots are not its records': a check refuses the map
+    host = tmp_path / "host"
+    shutil.copytree(gdir, host / "map" / str(notice["generation"] + 1))
+    bad = {**notice, "generation": notice["generation"] + 1,
+           "records": {**notice["records"], "files_root": "00" * 32}}
+    (host / "map" / str(bad["generation"]) / "notice.json").write_bytes(json.dumps(bad).encode())
+    (host / "map" / "latest.json").write_text(json.dumps({"generation": bad["generation"]}))
+    reg["app"].state.store.log_append("map.generation", "map", bad)
+    http = reg["http"]
+    with pytest.raises(checkmap.MapError, match="roots over the records"):
+        node_check(fingerprint(builds["release"]), "port", registry="http://testserver",
+                   log=mirror.Source("http://testserver/log", http=http), hosts=mirror.Source(str(host)),
+                   policy=note.Policy.parse(http.get("/v1/log/policy").text), http=http, use_last_seen=False)

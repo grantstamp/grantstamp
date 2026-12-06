@@ -494,6 +494,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         "token_bytes": TOKEN_BYTES, "layers": list(MAP_LAYERS),
         "shares": shares, "common_owners": common_owners, "seal_salt": salt.hex(),
         "map": {"size": size, "root": base64.b64encode(root).decode()},
+        "records": {"files_root": sealmap.records_root(sealmap.decode_files(files_bin)).hex(),
+                    "stamps_root": sealmap.records_root(sealed_stamps).hex()},   # one record shown by a path (0.7)
         "digests": {name: "sha256:" + hashlib.sha256(data).hexdigest() for name, data in sorted(docs.items())},
         "sizes": {name: len(data) for name, data in sorted(docs.items())},   # so a reader stops at the right length
         "stamps": len(stamp_rows), "files": len(file_rows),

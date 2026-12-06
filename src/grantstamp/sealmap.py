@@ -417,3 +417,24 @@ def read_opening_index(data: bytes) -> dict[str, tuple[str, int]]:
             raise SealedError("an index of opening files out of order")
         out[row[0]] = (row[1], row[2])
     return out
+
+
+# ---------------------------------------------------------------- roots over records (0.7)
+def records_root(sealed: Sequence[bytes]) -> bytes:
+    """The RFC 6962 root over sealed records in handle order, which a notice holds, so that one record can be
+    shown with a path, without the whole file."""
+    from . import commit   # the lean root, without keeping the inner nodes
+    from . import tlog
+    return commit._root([tlog.leaf_hash(x) for x in sealed])
+
+
+def record_path(sealed: Sequence[bytes], handle: int) -> list[bytes]:
+    """The path of one record to records_root."""
+    from . import tlog
+    return tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed).at().inclusion_proof(handle)
+
+
+def check_record(sealed: bytes, handle: int, count: int, path: Sequence[bytes], root: bytes) -> bool:
+    """Whether a sealed record sits at its handle under a records root of count records."""
+    from . import tlog
+    return 0 <= handle < count and tlog.verify_inclusion(handle, count, tlog.leaf_hash(sealed), list(path), root)

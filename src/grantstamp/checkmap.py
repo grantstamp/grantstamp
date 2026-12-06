@@ -219,6 +219,10 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointe
         raise MapError(f"the map's files cannot be read: {exc}") from None
     if len(files) != notice.get("files") or len(stamps) != notice.get("stamps"):
         raise MapError("the map's records do not add up to its notice")
+    roots = notice.get("records")   # so that one record can later be shown by a path alone (0.7)
+    if not isinstance(roots, dict) or roots.get("files_root") != sealmap.records_root(files).hex() \
+            or roots.get("stamps_root") != sealmap.records_root(stamps).hex():
+        raise MapError("the notice's roots over the records are not the map's")
     size, root = notice["map"]["size"], note._unb64(notice["map"]["root"])
     tiles = tlog.TileTree(size, lambda p: hosts.get(f"map/{gen}/{p}", limit=TILE_LIMIT), root)
     try:
