@@ -71,12 +71,27 @@ def feature_value(h: int) -> str:
     return format(h & 0xFFFF_FFFF_FFFF_FFFF, "016x")
 
 
+def _count(x: Any) -> int | None:
+    return x if isinstance(x, int) and not isinstance(x, bool) and x >= 0 else None
+
+
 def cap(layer: str, meta: Mapping[str, Any]) -> int:
-    """How many leaves a file and layer may have: one for the file's hashes, MAX_LEAVES for each recipe."""
+    """How many leaves a file and layer may have: one for the file's hashes, and never more than the count of
+    features that grading divides by, k, nor MAX_LEAVES for each recipe. A part with more leaves than its k
+    would let a registry grade a file "high" on a few shared features (0.7, found in review): the leaves are what
+    the upload held, and k is what grading counts it held. An honest upload never has more, since its leaves are
+    its features without repeats or background ones."""
     if layer in (FILE, IMAGE):
         return 1
     if layer == "recipe":
-        return MAX_LEAVES * max(1, len(meta.get("recipes") or {}))
+        recipes = meta.get("recipes") or {}
+        ks = [_count(v[1]) if isinstance(v, (list, tuple)) and len(v) == 2 else None for v in recipes.values()]
+        if not recipes or None in ks:
+            return 0
+        return min(MAX_LEAVES * len(recipes), sum(ks))
+    if "k" in meta:
+        k = _count(meta["k"])
+        return 0 if k is None else min(MAX_LEAVES, k)
     return MAX_LEAVES
 
 

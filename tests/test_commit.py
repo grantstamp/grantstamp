@@ -140,7 +140,8 @@ def test_one_file_and_layer_cannot_hide_a_second_part():
 
 def test_caps_are_held_across_openings():
     assert cap(FILE, {}) == cap(IMAGE, {}) == 1 and cap("chunks", {}) == MAX_LEAVES
-    assert cap("recipe", {"recipes": {"a": [1, 1], "b": [1, 1]}}) == 2 * MAX_LEAVES
+    assert cap("recipe", {"recipes": {"a": [1, 1], "b": [1, 1]}}) == 2              # what grading counts, at most
+    assert cap("recipe", {"recipes": {"a": [1, 10 ** 9], "b": [1, 1]}}) == 2 * MAX_LEAVES
     u = Upload(SEED, [{FILE: ([GAME, TOOL], {})}])                     # a file with two hashes breaks the cap
     with pytest.raises(OpeningError, match="over its cap"):
         check_openings([u.open(0, FILE, GAME)], u.logged())
@@ -158,3 +159,19 @@ def test_seeds_are_fresh_and_inputs_are_checked():
         Upload(SEED, [{FILE: (["not hex"], {})}])
     with pytest.raises(ValueError, match="holds only"):
         Upload(SEED, [{"chunks": (features(1), {"x": 1})}])
+
+
+def test_a_part_may_never_hold_more_leaves_than_grading_counts_it_has():
+    """0.7, found in review: a part of 20,000 leaves that claims k = 4 would grade a file "high" on 4 shared
+    features. Leaves are what the upload held, and k what grading divides by."""
+    catch_all = Upload(SEED, [{"chunks": (features(*range(1, 50)), {"s": 0, "k": 4})}])
+    with pytest.raises(OpeningError, match="over its cap"):
+        check_openings([catch_all.open(0, "chunks", feature_value(7))], catch_all.logged())
+    honest = Upload(SEED, [{"chunks": (features(*range(1, 50)), {"s": 0, "k": 60})}])   # repeats sent, kept once
+    assert check_openings([honest.open(0, "chunks", feature_value(7))], honest.logged())
+    many = Upload(SEED, [{"recipe": (features(*range(1, 9)), {"recipes": {"sha256:aa": [1, 3], "sha256:bb": [1, 4]}})}])
+    with pytest.raises(OpeningError, match="over its cap"):
+        check_openings([many.open(0, "recipe", feature_value(2))], many.logged())
+    for odd in ({"k": -1}, {"k": "9"}, {"k": True}, {"recipes": {"sha256:aa": [1]}}):
+        assert cap("recipe" if "recipes" in odd else "chunks", odd) == 0
+    assert cap("dhash", {}) == MAX_LEAVES
