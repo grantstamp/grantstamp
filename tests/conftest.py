@@ -60,12 +60,19 @@ def _all_on_postgres(base: str) -> None:
     atexit.register(drop)
 
     from grantstamp_server import app as appmod
+    from grantstamp_server.wake import WakeMeter
     real_app = appmod.create_app
 
-    def create_app(*args, **kwargs):   # a database that sleeps rests on the wall clock's budget: a test that plays
-        app = real_app(*args, **kwargs)   # one says so itself (tests/test_wake.py), as it does on SQLite
-        if getattr(app.state.store.db, "moved_for_tests", False):   # a test's own Postgres keeps its sleep
+    def create_app(*args, **kwargs):
+        """A registry moved here starts as on SQLite: awake, with nothing counted against its budget. A Postgres
+        that sleeps counts its waking on the wall clock, and a fresh one assumes an even share of the day spent
+        so far, so late in a UTC day it would rest at once. A test that plays a sleeping database says so itself
+        (tests/test_wake.py, tests/test_server.py). A test's own Postgres keeps all of it."""
+        app = real_app(*args, **kwargs)
+        if getattr(app.state.store.db, "moved_for_tests", False):
             app.state.database_sleeps = False
+            app.state.wake = WakeMeter(app.state.budget.idle)
+            app.state.store.db.on_use = None
         return app
     appmod.create_app = create_app
 
