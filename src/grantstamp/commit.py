@@ -355,6 +355,24 @@ def check_paged(head_layer: Mapping[str, Any], page_no: int, page: bytes, *, fil
             "meta": meta}
 
 
+def portable(head_layer: Mapping[str, Any], page_no: int, page: bytes, *, file: int, layer: str, value: str,
+             salt_: bytes) -> dict[str, Any]:
+    """One leaf, opened from a file's head and one page, as an opening that check_opening reads with the upload's
+    logged commitment alone. So a proof can carry it after the map's opening data for the week is gone (0.7).
+    Each page is a whole subtree of its part, so the leaf's path is its path in the page, then the page's path
+    among the pages. Check the leaf with check_paged first: this only rewrites what that checked."""
+    hashes = [page[x:x + HASH_BYTES] for x in range(0, len(page), HASH_BYTES)]
+    here = leaf(file, layer, value, salt_)
+    at = bisect.bisect_left(hashes, here)
+    if at == len(hashes) or hashes[at] != here:
+        raise OpeningError("the leaf is not in its page")
+    roots = [bytes.fromhex(r) for _f, r in head_layer["pages"]]
+    path = tlog.MemoryTree(hashes).at().inclusion_proof(at) + tlog.MemoryTree(roots).at().inclusion_proof(page_no)
+    return {"file": file, "layer": layer, "value": value, "salt": salt_.hex(), "leaf": page_no * PAGE + at,
+            "n": head_layer["n"], "path": [p.hex() for p in path], "part": head_layer["part"],
+            "part_root": _root(roots).hex(), "meta": dict(head_layer["meta"]), "part_path": list(head_layer["path"])}
+
+
 def check_opening(opening: Mapping[str, Any], logged: Mapping[str, Any]) -> dict[str, Any]:
     """Check one opened leaf against the commitment an upload's log entry holds. Returns what it shows: the file,
     layer and value, and the part it is in with its root, count and what grading uses from it."""

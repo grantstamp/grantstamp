@@ -9,7 +9,7 @@ import pytest
 from grantstamp import tlog
 from grantstamp.commit import (FILE, IMAGE, MAX_LEAVES, PAGE, OpeningError, Paged, Upload, _root, cap, check_opening,
                                check_openings, check_paged, feature_value, find_page, leaf, new_seed, part_leaf,
-                               root_and_parts, salt)
+                               portable, root_and_parts, salt)
 
 SEED = bytes(range(32))
 GAME = hashlib.sha256(b"the game").hexdigest()
@@ -206,6 +206,25 @@ def test_hosts_serve_pages_that_open_any_leaf_under_the_logged_root():
     hl, j, page = opened(paged, 1, FILE, TOOL)
     assert check_paged(hl, j, page, file=1, layer=FILE, value=TOOL, salt_=salt(SEED, 1, FILE, TOOL),
                        logged=paged.logged())["n"] == 1
+
+
+def test_a_leaf_opened_from_pages_becomes_an_opening_the_commitment_alone_checks():
+    """0.7: a proof carries what was opened from the map's weekly opening data in a form that the upload's logged
+    commitment alone checks, with a path through the page and then the pages."""
+    fs = big_files()
+    paged = Paged(SEED, len(fs), lambda i: fs[i])
+    for i, layer, value in [(0, "chunks", feature_value(x)) for x in (1, 777, 2047, 2048, 2049, 2500, 4096, 5000)] \
+            + [(1, FILE, TOOL)]:
+        hl, j, page = opened(paged, i, layer, value)
+        s_ = salt(SEED, i, layer, value)
+        check_paged(hl, j, page, file=i, layer=layer, value=value, salt_=s_, logged=paged.logged())
+        op = portable(hl, j, page, file=i, layer=layer, value=value, salt_=s_)
+        assert check_opening(op, paged.logged())["value"] == value
+        assert op == {**Upload(SEED, fs).open(i, layer, value), "meta": op["meta"]}   # as the whole upload opens it
+    hl, j, page = opened(paged, 0, "chunks", feature_value(1))
+    absent = feature_value(10 ** 9)                       # a value the file does not hold
+    with pytest.raises(OpeningError, match="not in its page"):
+        portable(hl, j, page, file=0, layer="chunks", value=absent, salt_=salt(SEED, 0, "chunks", absent))
 
 
 def test_a_page_or_head_that_was_changed_in_any_way_fails():
