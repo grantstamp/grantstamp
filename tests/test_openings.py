@@ -384,3 +384,80 @@ def test_a_notice_holds_roots_over_the_records_and_one_record_shows_by_a_path(re
         node_check(fingerprint(builds["release"]), "port", registry="http://testserver",
                    log=mirror.Source("http://testserver/log", http=http), hosts=mirror.Source(str(host)),
                    policy=note.Policy.parse(http.get("/v1/log/policy").text), http=http, use_last_seen=False)
+
+
+def _first_map_world(reg, builds, listed=True):
+    stamp = register(reg, builds, listed=listed)
+    notice = reg["maps"].refresh(force=True)
+    http = reg["http"]
+    policy = note.Policy.parse(http.get("/v1/log/policy").text)
+    opened = mirror.open_log(mirror.Source("http://testserver/log", http=http), policy)
+    store = reg["app"].state.store
+    row = store.db.one("SELECT seq, entry, files FROM upload_commits WHERE stamp_id = ?", (stamp["id"],))
+    sha = fingerprint(builds["release"])["files"][0]["sha256"]
+    fid = store.db.one("SELECT id FROM files WHERE stamp_id = ? AND sha256 = ?", (stamp["id"], sha))["id"]
+    place = json.loads(row["files"]).index(fid)
+    args = dict(stamp_id=stamp["id"], log_id=sealmap.log_id(opened.checkpoint.origin), commit_entry=int(row["entry"]),
+                place=place, token=checkmap.token_in("http://testserver", http))
+    return stamp, notice, opened, sha, args
+
+
+def test_a_listed_upload_gets_first_map_evidence_and_it_checks_from_that_map_alone(reg, builds):
+    """docs/design/0.7-order-proofs.md: at the first sealed build that holds a listed upload, the registry writes
+    evidence for its files' exact hashes, with the generation's log entry, and serves it with the stamp's proof."""
+    stamp, notice, opened, sha, args = _first_map_world(reg, builds)
+    store = reg["app"].state.store
+    got = store.first_maps_for(stamp["id"])
+    assert len(got) == 1 and got[0]["files"] and got[0]["notice"] == notice
+    m = store.db.one("SELECT seq FROM log WHERE kind = 'map.generation' ORDER BY seq DESC LIMIT 1")["seq"]
+    assert got[0]["map_entry"] == m and m > args["commit_entry"]
+    assert reg["http"].get(f"/v1/stamps/{stamp['id']}/proof").json()["first_maps"] == got   # mirrors copy it
+    ev = got[0]
+    assert checkmap.check_first_map(ev, opened, sha, **args) == {"map_entry": m, "generation": notice["generation"]}
+
+    # each part must hold
+    f0 = ev["files"][0]
+    flip = lambda h: h[:-2] + format(int(h[-2:], 16) ^ 1, "02x")   # noqa: E731
+    bad = {
+        "a changed entry": {**ev, "files": [{**f0, "data": flip(f0["data"])}, *ev["files"][1:]]},
+        "a changed record": {**ev, "files": [{**f0, "records": [{**f0["records"][0], "sealed": flip(f0["records"][0]["sealed"])}]},
+                                             *ev["files"][1:]]},
+        "a changed stamp record": {**ev, "stamp": {**ev["stamp"], "sealed": flip(ev["stamp"]["sealed"])}},
+        "another notice": {**ev, "notice": {**notice, "made": notice["made"] + 1}},
+        "another map entry": {**ev, "map_entry": m - 1},
+        "a path cut short": {**ev, "files": [{**f0, "path": f0["path"][:-1]}, *ev["files"][1:]]},
+        "a record's path changed": {**ev, "files": [{**f0, "records": [{**f0["records"][0], "path": [
+            "00" * 32] + f0["records"][0]["path"][1:]}]}, *ev["files"][1:]]},
+        "the stamp's path changed": {**ev, "stamp": {**ev["stamp"], "path": ["00" * 32] + ev["stamp"]["path"][1:]}},
+    }
+    for why, b in bad.items():
+        with pytest.raises(checkmap.MapError):
+            checkmap.check_first_map(b, opened, sha, **args)
+    for key, value in {"stamp_id": "stamp_0000000000000000", "commit_entry": args["commit_entry"] + 1,
+                       "place": args["place"] + 1, "log_id": sealmap.log_id("elsewhere.example/log")}.items():
+        with pytest.raises(checkmap.MapError):
+            checkmap.check_first_map(ev, opened, sha, **{**args, key: value})
+    with pytest.raises(checkmap.MapError):                             # another file's hash: another token
+        checkmap.check_first_map(ev, opened, "ab" * 32, **args)
+
+    # a later build writes nothing new for it, nor works it out again: the first map stays the first
+    register(reg, builds, "debug_O0", "Second")
+    written = []
+    real = store.keep_first_maps
+    store.keep_first_maps = lambda m_, g_, n_, ev_: written.extend(e["upload"] for e in ev_) or real(m_, g_, n_, ev_)
+    reg["maps"].refresh(force=True)
+    assert store.first_maps_for(stamp["id"]) == got and ev["upload"] not in written and len(written) == 1
+
+
+def test_an_unlisted_upload_gets_its_evidence_at_the_first_build_after_it_is_listed(reg, builds):
+    stamp, first, opened, sha, args = _first_map_world(reg, builds, listed=False)
+    store = reg["app"].state.store
+    assert store.first_maps_for(stamp["id"]) == []                      # an alias cannot be the earlier side
+    store.db.execute("UPDATE stamps SET listed = 1 WHERE id = ?", (stamp["id"],))
+    store.commit_old_uploads()                                          # nothing to do: it has its entry
+    later = reg["maps"].refresh(force=True)
+    got = store.first_maps_for(stamp["id"])
+    assert len(got) == 1 and got[0]["generation"] == later["generation"] > first["generation"]
+    policy = note.Policy.parse(reg["http"].get("/v1/log/policy").text)
+    opened = mirror.open_log(mirror.Source("http://testserver/log", http=reg["http"]), policy)
+    assert checkmap.check_first_map(got[0], opened, sha, **args)["generation"] == later["generation"]

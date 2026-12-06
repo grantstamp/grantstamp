@@ -120,6 +120,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/tokens/verify`, `POST /v1/tokens/revoke` | none * owner | licence tokens |
 | `POST /v1/tokens` | none | map tokens for features, sent as they are `{epoch, exact, chunks, ...}`, or blinded `{epoch, blinded: {layer: [elements]}}` (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. For an earlier week, or an earlier key by `key_generation`: blinded only, at most 1,024 a call, at four times the price (0.7). One call at a time: 503 with Retry-After when busy |
 | `GET /v1/tokens/key` | none | the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7) |
+| `GET /v1/stamps/{id}/proof` (from 0.7) | none | also `first_maps`: each upload's first-map evidence for its files' exact hashes, which order proofs use |
 | `GET /v1/log/commits` | none | entries that hold uploads' commitments, oldest first, with their public payloads: root, count of parts and the upload's entry. `?after=&limit=` (0.7) |
 | `GET /map/open/{week}/{name}` | none | a file of opening data, sealed: a head or a page of leaf hashes. The generation's `openings.json` lists them (0.7) |
 | `POST /v1/agents` | signed by the new key | register an agent key |

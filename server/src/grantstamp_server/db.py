@@ -181,6 +181,17 @@ CREATE TABLE IF NOT EXISTS upload_commits (
   PRIMARY KEY (seq, stamp_id)
 );
 
+-- each upload's first-map evidence (0.7): what shows that a map let checks find the upload's files, written
+-- with the map generation's log entry
+CREATE TABLE IF NOT EXISTS first_maps (
+  seq BIGINT NOT NULL,
+  stamp_id TEXT NOT NULL,
+  map_entry BIGINT NOT NULL,
+  generation BIGINT NOT NULL,
+  evidence TEXT NOT NULL,
+  PRIMARY KEY (seq, stamp_id)
+);
+
 -- Bitcoin block headers the registry checked itself, from the block it started at (beacons, 0.7)
 CREATE TABLE IF NOT EXISTS btc_headers (
   hash TEXT PRIMARY KEY,
@@ -431,6 +442,7 @@ class Database:
             self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
 
     def _columns(self, table: str) -> set[str]:

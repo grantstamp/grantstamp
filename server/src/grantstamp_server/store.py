@@ -1170,6 +1170,26 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
+    def uploads_without_evidence(self) -> set[int]:
+        """Uploads whose commitment has an entry of its own and that have no first-map evidence yet (0.7)."""
+        return {int(r["seq"]) for r in self.db.query(
+            "SELECT u.seq FROM upload_commits u LEFT JOIN first_maps f ON f.seq = u.seq AND f.stamp_id = u.stamp_id "
+            "WHERE u.entry IS NOT NULL AND f.seq IS NULL")}
+
+    def keep_first_maps(self, map_entry: int, generation: int, notice: dict[str, Any],
+                        evidence: list[dict[str, Any]]) -> None:
+        """First-map evidence, written in the transaction that logs the map generation, all in one statement."""
+        self.db.executemany(
+            "INSERT INTO first_maps (seq, stamp_id, map_entry, generation, evidence) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (seq, stamp_id) DO NOTHING",
+            [(e["upload"], e["stamp_id"], map_entry, generation,
+              json.dumps({**{k: v for k, v in e.items() if k != "stamp_id"}, "map_entry": map_entry, "notice": notice},
+                         sort_keys=True, separators=(",", ":"))) for e in evidence])
+
+    def first_maps_for(self, sid: str) -> list[dict[str, Any]]:
+        return [json.loads(r["evidence"]) for r in self.db.query(
+            "SELECT evidence FROM first_maps WHERE stamp_id = ? ORDER BY seq", (sid,))]
+
     def parts_by_file(self, file_ids: list[int]) -> dict[int, dict[str, commit.Part]]:
         """What stored files commit to, by their ids, read back the way file_parts reads a request. A few reads
         for any number of files."""

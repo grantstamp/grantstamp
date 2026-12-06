@@ -679,3 +679,88 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
                     "dates_from": logged["dates_from"], "subject": logged["subject"], "place": place,
                     "stamp": st["name"] if listed else None, "leaves": leaves}
     return {"files": files, "errors": errors}
+
+
+# ---------------------------------------------------------------- first maps (0.7, docs/design/0.7-order-proofs.md)
+FIRST_MAP_FORMAT = "grantstamp.first-map/1"
+
+
+def check_first_map(evidence: dict[str, Any], opened: OpenedLog, sha256: str, *, stamp_id: str, log_id: bytes,
+                    commit_entry: int, place: int, token: Callable[[dict[str, Any], str], tuple[bytes, bytes]]) -> dict[str, Any]:
+    """Check that map generation G of a log let checks find a listed stamp's claim on a file, by its exact hash,
+    from G alone, as a check at G would have read it (docs/design/0.7-order-proofs.md).
+
+    evidence: what the registry wrote at G for the upload. opened: the stamp's log, opened under its pinned policy.
+    sha256: the hash of the verifier's own file. stamp_id, log_id, commit_entry, place: the stamp, its log, the
+    upload's commitment entry, and the file's place in it, as the file's opening showed them. token(notice, sha256)
+    gives the hash's token and output in G's week and key, asked of the token service blinded. Returns the entry
+    that logs G, from which the upload dates, and G. Raises MapError when the evidence does not hold."""
+    try:
+        if evidence.get("format") != FIRST_MAP_FORMAT or evidence.get("commit_entry") != commit_entry:
+            raise MapError("evidence of another kind, or for another commitment")
+        m, notice = evidence["map_entry"], evidence["notice"]
+        e = _entry_at(opened, m)
+        if e.get("kind") != "map.generation" or digest_json(notice) != e.get("digest"):
+            raise MapError("the evidence's notice is not the one the log holds at its entry")
+        if not m > commit_entry:
+            raise MapError("a map logged before the upload's commitment")
+        gen, kid = int(notice["generation"]), str(notice["key_id"])
+        if notice.get("format") != sealmap.FORMAT or evidence.get("generation") != gen:
+            raise MapError("evidence for a map from before 0.7, or for another generation")
+        size, root = int(notice["map"]["size"]), note._unb64(notice["map"]["root"])
+        files_root = bytes.fromhex(notice["records"]["files_root"])
+        stamps_root = bytes.fromhex(notice["records"]["stamps_root"])
+        f = next((x for x in evidence["files"] if x.get("place") == place), None)
+        if f is None:
+            raise MapError("the evidence does not cover this file")
+        tok, out = token(notice, sha256)
+        leaf = bytes.fromhex(f["data"])
+        if leaf[:TOKEN_BYTES] != tok:
+            raise MapError("the evidence's entry is filed under another token than this file's hash")
+        if not tlog.verify_inclusion(int(f["leaf"]), size, tlog.leaf_hash(leaf), [bytes.fromhex(p) for p in f["path"]],
+                                     root):
+            raise MapError("the evidence's entry is not in the map")
+        items = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(out, gen),
+                                                    sealmap.context(kid, gen, "entry", tok.hex()), leaf[TOKEN_BYTES:]))
+        records = {int(r["handle"]): r for r in f["records"]}
+        if not items or any(h & sealmap.STAMP_ITEM for h, _v, _s in items) or {h for h, _v, _s in items} != set(records):
+            raise MapError("the entry names other files than the evidence shows")
+        mine, sh = [], int(evidence["stamp"]["handle"])
+        for h, v, _salt in items:
+            sealed = bytes.fromhex(records[h]["sealed"])
+            if not sealmap.check_record(sealed, h, int(notice["files"]), [bytes.fromhex(p) for p in records[h]["path"]],
+                                        files_root):
+                raise MapError("a record that is not in the map")
+            rec = sealmap.decode_file_record(sealmap.unseal(sealmap.file_keys(sealmap.value_int(v) % oprf.ORDER, gen),
+                                                            sealmap.context(kid, gen, "file", str(h)), sealed))
+            if rec["stamp"] != sh:
+                raise MapError("the hash was held by another stamp in that map")
+            up = rec["upload"]
+            if up and (up["log"], up["entry"], up["place"]) == (log_id, commit_entry, place):
+                mine.append(rec)
+        if len(mine) != 1:
+            raise MapError("no record in that map names this file's upload and place")
+        sealed = bytes.fromhex(evidence["stamp"]["sealed"])
+        if not sealmap.check_record(sealed, sh, int(notice["stamps"]), [bytes.fromhex(p) for p in evidence["stamp"]["path"]],
+                                    stamps_root):
+            raise MapError("the stamp's record is not in the map")
+        st = sealmap.decode_stamp_record(sealmap.unseal(sealmap.stamp_keys(mine[0]["stamp_key"], gen),
+                                                        sealmap.context(kid, gen, "stamp", str(sh)), sealed))
+        if not (st["listed"] and st["status"] == "active" and st["exclusive"] and st["name"] == stamp_id):
+            raise MapError("in that map the stamp was not this one, listed, active and exclusive")
+    except MapError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sealmap.SealedError) as exc:
+        raise MapError(f"first-map evidence that does not hold: {exc}") from None
+    return {"map_entry": m, "generation": gen}
+
+
+def token_in(registry: str, http: httpx.Client) -> Callable[[dict[str, Any], str], tuple[bytes, bytes]]:
+    """A token callback for check_first_map: the hash's token and output in a notice's week and key, asked of the
+    registry's token service blinded, with its proof checked against the key the notice names."""
+    def ask(notice: dict[str, Any], sha256: str) -> tuple[bytes, bytes]:
+        t = notice.get("tokens") or {}
+        got = ask_tokens(registry, int(notice["epoch"]), {"exact": [sha256]}, http, token_key=bytes.fromhex(t["key"]),
+                         key_generation=int(t["key_generation"]))
+        return bytes.fromhex(got["tokens"]["exact"][0]), bytes.fromhex(got["outputs"]["exact"][0])
+    return ask

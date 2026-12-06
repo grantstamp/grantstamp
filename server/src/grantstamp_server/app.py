@@ -2341,6 +2341,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "openings": store.openings_for([e["seq"] for e in log]),
             "owner_log": store.log_for(d["owner_id"]),
             "former_keys": store.former_keys(d["owner_id"]),
+            "first_maps": store.first_maps_for(sid),   # what shows each upload's first map (0.7)
         }
 
     @app.get("/v1/stamps/{sid}")
