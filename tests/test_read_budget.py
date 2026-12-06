@@ -52,8 +52,9 @@ class World:
         settings = Settings(db_url=db_url, public_url="http://testserver", dev=True,
                             require_identity=False, registry_key_pem=private_key_to_pem(generate_key()).decode(),
                             witness_policy=f"witness W2 {w_vkey}; quorum W2", log_origin="testserver/log",
-                            map_enabled=True, map_dir=str(tmp_path / "maps"))
-        self.app = create_app(settings, verifier=FakeVerifier())
+                            map_enabled=True, map_dir=str(tmp_path / "maps"),
+                            db_budget_cu_hours=100_000.0)   # counted as on Neon, but never spent: a fresh registry
+        self.app = create_app(settings, verifier=FakeVerifier())   # late in a day would otherwise rest at once
         self.app.state.log_tree.push_client = None
         self.http = TestClient(self.app)
         self.store, self.tree, self.maps = self.app.state.store, self.app.state.log_tree, self.app.state.maps
