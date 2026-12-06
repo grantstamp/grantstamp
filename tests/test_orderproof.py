@@ -1232,11 +1232,8 @@ def test_a_place_that_served_a_wrong_bundle_is_read_no_more_for_that_map(pair, t
     assert len(asked) == 1, asked
 
 
-DEEP = 2_000   # the parser reads it, and a digest's walk of it would not
-
-
-def _deep():
-    return json.loads('{"x":' * DEEP + "1" + "}" * DEEP)
+DEEP = '{"x":' * 2_000 + "1" + "}" * 2_000   # as text: newer parsers read it, older ones give up, and either way
+# a digest's walk could not
 
 
 @pytest.mark.parametrize("where", ["a first-map notice", "a payload", "a map notice"])
@@ -1250,24 +1247,25 @@ def test_json_nested_deep_at_the_first_place_is_passed_over(pair, tmp_path, wher
         tiles = {}
         for e in w.a.view().entries():
             if e["kind"] == "map.generation":
-                tiles.setdefault((e["seq"] - 1) // 256, {})[str(e["seq"])] = {
-                    "format": checkmap.FIRST_MAPS_FORMAT, "map_entry": e["seq"], "uploads": [], "notice": _deep()}
+                tiles.setdefault((e["seq"] - 1) // 256, []).append(
+                    f'"{e["seq"]}": {{"format": "{checkmap.FIRST_MAPS_FORMAT}", "map_entry": {e["seq"]}, '
+                    f'"uploads": [], "notice": {DEEP}}}')
         (dest / "first-maps").mkdir(parents=True)
         for t, docs in tiles.items():
-            (dest / "first-maps" / f"{t}.json").write_text(json.dumps(docs))
+            (dest / "first-maps" / f"{t}.json").write_text("{" + ", ".join(docs) + "}")
         a_places = mirror.Source(str(dest), w.a.url, http=w.a.http)
     elif where == "a payload":
         (dest / "payloads").mkdir(parents=True)
         size = w.b.view().checkpoint.size
         for t in range((size + 255) // 256):
-            (dest / "payloads" / f"{t}.json").write_text(json.dumps(
-                {str(n): _deep() for n in range(t * 256 + 1, min(size, t * 256 + 256) + 1)}))
+            (dest / "payloads" / f"{t}.json").write_text(
+                "{" + ", ".join(f'"{n}": {DEEP}' for n in range(t * 256 + 1, min(size, t * 256 + 256) + 1)) + "}")
         b_places = mirror.Source(str(dest), w.b.url, http=w.b.http)
     else:
         gen = json.loads(w.b.http.get("/map/latest.json").text)["generation"]
         (dest / "map" / str(gen)).mkdir(parents=True)
         (dest / "map" / "latest.json").write_text(json.dumps({"generation": gen}))
-        (dest / "map" / str(gen) / "notice.json").write_text(json.dumps(_deep()))
+        (dest / "map" / str(gen) / "notice.json").write_text(DEEP)
         b_places = mirror.Source(str(dest), w.b.url, http=w.b.http)
     got = orderproof.order_exact(side(w.a, w.files, "Studio A", places=a_places),
                                  side(w.b, {}, "Studio B", places=b_places), sha_of(w.path), w.stamp)
