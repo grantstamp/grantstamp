@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier, make_client
-from grantstamp import checkmap, mirror, note, tlog
+from grantstamp import checkmap, mirror, note, sealmap, tlog
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
 
@@ -91,7 +91,7 @@ def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
     assert sorted(p.name for p in gdir.iterdir() if p.is_file()) == ["files.bin", "index.json", "notice.json",
                                                                      "stamps.bin"]
     assert notice["format"] == "sealed1" and notice["stamps"] == 2 and notice["files"] >= 2
-    assert len((gdir / "files.bin").read_bytes()) == notice["files"] * 92            # every file record one length
+    assert len((gdir / "files.bin").read_bytes()) == notice["files"] * sealmap.FILE_SEALED_BYTES   # each one length
     # the unlisted stamp still matches, under its alias, once the file's own features open it
     got = via_hosts(reg, fingerprint(builds["debug_O0"]))
     assert any(m["stamp"]["id"].startswith("unlisted_") and m["band"] == "exact" for m in got["matches"])

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from typing import Any, Sequence
 
 from cryptography.exceptions import InvalidTag
@@ -37,7 +38,7 @@ MAX_ITEMS = 1024                     # files behind one entry at most: one leaf 
 NONCE_BYTES = 12
 TAG_BYTES = 16
 SEALED_EXTRA = NONCE_BYTES + TAG_BYTES
-FILE_RECORD_BYTES = 64
+FILE_RECORD_BYTES = 96
 FILE_SEALED_BYTES = FILE_RECORD_BYTES + SEALED_EXTRA
 STAMP_RECORD_MIN = 256
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
@@ -198,17 +199,20 @@ def decode_entry(plaintext: bytes) -> list[tuple[int, bytes]]:
 
 
 def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tuple[int, int]],
-                       signed: bool) -> bytes:
-    """The stamp's handle and key, each layer's sampling rate and feature count, and a flags byte."""
+                       publisher: bytes | None) -> bytes:
+    """The stamp's handle and key, each layer's sampling rate and feature count, a flags byte, and the digest of
+    the publisher that signed the file (grantstamp.publisher.party_digest), or zeros (0.7)."""
     out = bytearray(stamp_handle.to_bytes(HANDLE_BYTES, "big") + stamp_key)
     for layer in SIM_LAYERS:
         s, k = layers.get(layer, (0, 0))
         if not 0 <= s < 64 or not 0 <= k < 2 ** 32:
             raise ValueError(f"bad {layer} rate or count")
         out += bytes([s]) + k.to_bytes(4, "big")
-    out += bytes([1 if signed else 0])
+    if publisher is not None and (len(publisher) != VALUE_BYTES or not any(publisher)):
+        raise ValueError("a publisher's digest is 32 bytes, not all zero")
+    out += bytes([1 if publisher is not None else 0]) + (publisher or bytes(VALUE_BYTES))
     if len(stamp_key) != VALUE_BYTES or len(out) > FILE_RECORD_BYTES:
-        raise ValueError("a file record is a stamp handle, a 32-byte key, rates and counts")
+        raise ValueError("a file record is a stamp handle, a 32-byte key, rates and counts, and a publisher")
     return bytes(out.ljust(FILE_RECORD_BYTES, b"\0"))
 
 
@@ -222,8 +226,12 @@ def decode_file_record(plaintext: bytes) -> dict[str, Any]:
         if plaintext[p] > 63:
             raise SealedError(f"a file record with a {layer} rate above 63")
         layers[layer] = (plaintext[p], int.from_bytes(plaintext[p + 1:p + 5], "big"))
+    flags = at + 5 * len(SIM_LAYERS)
+    signed, digest = plaintext[flags], plaintext[flags + 1:flags + 1 + VALUE_BYTES]
+    if signed not in (0, 1) or bool(signed) != any(digest) or any(plaintext[flags + 1 + VALUE_BYTES:]):
+        raise SealedError("a file record whose publisher does not read one way")
     return {"stamp": int.from_bytes(plaintext[:HANDLE_BYTES], "big"), "stamp_key": plaintext[HANDLE_BYTES:at],
-            "layers": layers, "signed": bool(plaintext[at + 5 * len(SIM_LAYERS)] & 1)}
+            "layers": layers, "signed": bool(signed), "publisher": digest.hex() if signed else None}
 
 
 def encode_stamp_record(doc: dict[str, Any]) -> bytes:
@@ -233,7 +241,11 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
 
 
 STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
-                "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str}
+                "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str,
+                "publishers": list, "signed_by_owner": bool}
+PROOF_LEVELS = ("publisher", "operator")
+MAX_PUBLISHERS = 256
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 def decode_stamp_record(plaintext: bytes) -> dict[str, Any]:
@@ -249,6 +261,13 @@ def decode_stamp_record(plaintext: bytes) -> dict[str, Any]:
     for field in ("title", "version"):
         if not isinstance(doc.get(field), (str, type(None))):
             raise SealedError(f"a stamp record whose {field} is of the wrong kind")
+    # the owner's proven names, as (level, digest of the name): what the publisher rule needs (0.7)
+    pubs = doc["publishers"]
+    if len(pubs) > MAX_PUBLISHERS or not all(
+            isinstance(p, list) and len(p) == 2 and p[0] in PROOF_LEVELS and isinstance(p[1], str)
+            and _DIGEST.fullmatch(p[1]) for p in pubs):
+        raise SealedError("a stamp record whose publishers are not (level, digest) pairs")
+    doc["publishers"] = [(p[0], p[1]) for p in pubs]
     return doc
 
 

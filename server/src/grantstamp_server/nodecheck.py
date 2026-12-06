@@ -15,35 +15,64 @@
 
 A host can refuse or be slow (try another). It cannot invent, change, hide or replay a match.
 
-Not covered by the map, by design: image hashes, owners' own fingerprint procedures, publisher
-signatures and licence tokens. A check that needs them should go to the registry.
+Publisher signatures are covered: each stamp's record holds the names its owner proved, as digests, and the
+check applies the registry's publisher rule to the signatures it reads on its own files (0.7).
+
+Not covered by the map, by design: image hashes, owners' own fingerprint procedures and licence tokens. Those go
+to the user's own registry, and only those (check_registries).
 """
 
 from __future__ import annotations
 
 import json
+import secrets
 import time
-from typing import Any
+from typing import Any, Callable, Sequence
 
 import httpx
 
 from grantstamp import note, sealmap
 from grantstamp.checkmap import MapError, Opened, ask_tokens, features, open_entries, open_map
 from grantstamp.mirror import LogError, Source, last_seen, open_log, remember
-from grantstamp.policy import evaluate
+from grantstamp.publisher import proof_level_by_digest
 from grantstamp.util import hex_to_u64, u64_to_i64
 
+from . import rules
 from .db import Database
-from .matching import MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, match, parse_query
+from .matching import MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, match, parse_query
 from .store import LAYER_IDS, Store
 
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
 __all__ = ["MapError", "check"]
 
+class _MapStore(Store):
+    """The in-memory registry of one check through a map. Publisher names are digests here (party_digest): each
+    file record names its signer so, and each stamp record its owner's proven names. Two names are the same party
+    exactly when their digests are equal, so matching weighs them as the registry weighs the names (0.7)."""
+
+    def __init__(self, db: Database, proven: dict[str, list[tuple[str, str]]]):
+        super().__init__(db)
+        self._proven = proven
+
+    def proven_names_of(self, oids: Any) -> dict[str, list[tuple[str, str]]]:
+        return {oid: list(self._proven.get(oid, ())) for oid in oids}
+
+    def proven_names(self, oid: str) -> list[tuple[str, str]]:
+        return list(self._proven.get(oid, ()))
+
+    def publisher_proof(self, oid: str, publisher: str, names: list[tuple[str, str]] | None = None) -> str | None:
+        names = self.proven_names(oid) if names is None else names
+        return next((level for level, d in names if publisher and d == publisher), None)
+
+
 def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, list[str]]) -> Store:
     """An in-memory registry holding only what this check opened: the records of the files it holds enough of,
     their stamps, and the hits it found in those files. A file that did not open had too few hits to grade."""
-    store = Store(Database("sqlite:///:memory:"))
+    proven: dict[str, list[tuple[str, str]]] = {}
+    for st in opened.stamps.values():
+        proven.setdefault(st["owner"], [])
+        proven[st["owner"]] = sorted(set(proven[st["owner"]]) | set(st["publishers"]))
+    store = _MapStore(Database("sqlite:///:memory:"), proven)
     db = store.db
     exact_by_handle: dict[int, str] = {}
     for sha, t in zip(feats["exact"], toks["exact"]):
@@ -66,9 +95,11 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
         st = opened.stamps[f["stamp"]]
         # a size the exact rule lets through: the map has an exact entry only for a file of at least that size
         db.execute("INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, chunks_s, chunks_k, strings_s, strings_k, "
-                   f"winnow_s, winnow_k, symbols_s, symbols_k) VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   "winnow_s, winnow_k, symbols_s, symbols_k, publisher) "
+                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (h + 1, st["name"], st["owner"], exact_by_handle.get(h, f"not-matched-{h}"),
-                    *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)]))
+                    *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)],
+                    json.dumps({"publisher": f["publisher"]}) if f.get("publisher") else None))
     if feat_rows:
         db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", feat_rows)
     return store
@@ -87,8 +118,8 @@ def _markers_found(e: Any, found: set[str]) -> Any:
 
 def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts: Source, policy: note.Policy,
           purpose: str | None = None, max_age: int | None = 7200, http: httpx.Client | None = None,
-          now: int | None = None, use_last_seen: bool = True, tokens: dict[Any, dict[str, Any]] | None = None
-          ) -> dict[str, Any]:
+          now: int | None = None, use_last_seen: bool = True, tokens: dict[Any, dict[str, Any]] | None = None,
+          licences: Callable[[str, str, bool], set[str]] | None = None) -> dict[str, Any]:
     """Answer a check from one host's copy of the log and the check map, trusting nothing it serves.
 
     Rollback: the host's log must extend the newest checkpoint this computer accepted before.
@@ -96,7 +127,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     made within max_age seconds. With witnesses in the policy, the checkpoint must also have been
     cosigned within max_age seconds. tokens caches token answers by epoch and key, across hosts. When the
     map's notice names its token key (0.7), the features go to the token service blinded, and every answer must
-    prove that this key made it.
+    prove that this key made it. licences(stamp, owner, listed) gives the uses that the caller's licences unlock
+    for a strong match, checked at the registry that holds the stamp: only the user's own registry has one (0.7).
     """
     http = http or log.http
     now = int(time.time()) if now is None else now
@@ -111,6 +143,7 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
         qfiles = parse_query(bundle)   # the markers matching itself would read, read the same way
     except QueryError as exc:
         raise MapError(f"the bundle cannot be checked: {exc}") from None
+    qlist = bundle.get("files") or []
     named_stamps = {m for q in qfiles for m in q.markers} | {q.manifest_stamp for q in qfiles if q.manifest_stamp}
     marks = {sealmap.marker_value(m).hex(): m for m in sorted(named_stamps)}
     feats = features(bundle)
@@ -150,32 +183,45 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     graded = {**bundle, "files": [_markers_found(e, found_by_marker) for e in bundle.get("files", [])]}
     results = match(store, graded, common_owners=int(view.notice["common_owners"]))
     by_name = {st["name"]: st for st in sealed.stamps.values()}
+    # the publisher that signs each of the caller's files, as the caller's own reading of the signature found it
+    signer = {i: str(e["signed_by"].get("publisher"))[:200] for i, e in enumerate(qlist[:MAX_QUERY_FILES])
+              if isinstance(e, dict) and isinstance(e.get("signed_by"), dict) and e["signed_by"].get("publisher")}
     matches = []
+    proven_signers: set[str] = set()   # publishers that a matching stamp's owner has proven to be
     for r in results:
         if RANK[r["band"]] < RANK["medium"]:   # as the registry answers anyone who does not sign: no weak matches
             continue
         s = by_name[r["stamp_id"]]
-        if RANK[r["band"]] >= RANK["medium"]:
-            decision = evaluate(s["policy"], use, purpose=purpose)
-            if s.get("case") == "under_review" and decision["action"] == "deny":
-                decision = {**decision, "action": "ask", "via": "case", "owner_action": "deny"}
-            elif r["band"] == "medium" and decision["action"] == "deny":
-                decision = {**decision, "action": "ask", "via": "evidence", "owner_action": "deny"}
-        else:
-            decision = {"action": "none", "via": "evidence", "use": use}
-        matches.append({"band": r["band"], "decision": decision,
-                        "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),
-                                  "listed": s.get("listed", False), "status": s.get("status"), "case": s.get("case")},
-                        "owner": {"id": s["owner"], "verified": bool(s.get("owner_verified")),
-                                  "identity": s.get("owner_identity")},
-                        "evidence": {"files_matched": r["evidence"]["files_matched"],
-                                     "query_files": r["evidence"]["query_files"],
-                                     "query_idx": r["evidence"].get("query_idx", []),
-                                     "exact_idx": r["evidence"].get("exact_idx", [])}})
+        # the publisher rule, from the facts the stamp's record holds (0.7), as the registry applies it
+        matched_pubs = {signer[i] for i in r["evidence"].get("query_idx", []) if i in signer}
+        proof = {fp: proof_level_by_digest(fp, s["publishers"]) for fp in matched_pubs}
+        proven_any = any(proof.values())
+        unproven = sorted(fp for fp, how in proof.items() if not how) if not proven_any else []
+        lic = licences(r["stamp_id"], s["owner"], bool(s.get("listed"))) if licences is not None else set()
+        decision = rules.decide(r["band"], s["policy"], use, purpose=purpose, licensed_uses=lic, unproven=unproven,
+                                signed_by_owner=s["signed_by_owner"], under_review=s.get("case") == "under_review")
+        item: dict[str, Any] = {
+            "band": r["band"], "decision": decision, "policy": s["policy"],
+            "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),
+                      "listed": s.get("listed", False), "status": s.get("status"), "case": s.get("case")},
+            "owner": {"id": s["owner"], "verified": bool(s.get("owner_verified")), "identity": s.get("owner_identity")},
+            "evidence": {"files_matched": r["evidence"]["files_matched"], "query_files": r["evidence"]["query_files"],
+                         "query_idx": r["evidence"].get("query_idx", []),
+                         "exact_idx": r["evidence"].get("exact_idx", [])}}
+        if proven_any:
+            item["publisher_match"] = True
+            item["publisher_proven_by"] = "publisher" if "publisher" in proof.values() else "operator"
+            proven_signers.update(fp for fp, how in proof.items() if how)
+        elif unproven:
+            item["publisher_mismatch"] = {"file_signed_by": unproven, "stamp_files_signed_by_owner": s["signed_by_owner"]}
+        matches.append(item)
+    for m in matches:   # a stamp held by the proven publisher outranks one softened only for its signatures
+        if rules.outranked(m, proven_signers):
+            m["outranked"] = True
     order = {r["stamp_id"]: (r["score"], r["created"]) for r in results}   # the registry's own order
     matches.sort(key=lambda m: (-RANK[m["band"]], not m["owner"]["verified"], -order[m["stamp"]["id"]][0],
                                 order[m["stamp"]["id"]][1]))
-    strong = [(i, m) for i, m in enumerate(matches) if RANK[m["band"]] >= RANK["medium"]]
+    strong = [(i, m) for i, m in enumerate(matches) if RANK[m["band"]] >= RANK["medium"] and not m.get("outranked")]
     top = max(strong, key=lambda x: (STRICT[x[1]["decision"]["action"]], RANK[x[1]["band"]], -x[0]))[1] if strong \
         else (matches[0] if matches else None)
     return {
@@ -186,7 +232,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                     "band": top["band"] if top else "none",
                     "stamp": top["stamp"]["id"] if top else None},
         "matches": matches,
-        "not_covered": ["image hashes", "owners' own fingerprint procedures", "publisher signatures", "licence tokens"],
+        "not_covered": ["image hashes", "owners' own fingerprint procedures", "licence tokens"]
+        if licences is None else ["image hashes", "owners' own fingerprint procedures"],
     }
 
 
@@ -221,8 +268,106 @@ def check_any(bundle: dict[str, Any], use: str, *, registry: str, candidates: li
     raise MapError("no host gave an answer that passes every check: " + " | ".join(skipped))
 
 
-def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpose: str | None = None,
-                     allow_partial: bool = False, max_age: int | None = 7200, skipped: list[str] = (),
+IMAGES = "image hashes"
+RECIPES = "owners' own fingerprint procedures"
+LICENCES = "licence tokens"
+MAX_LICENCES = 8   # licence tokens sent for one check, as the registry reads at most that many
+
+
+def residual(bundle: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
+    """What only the user's own registry can check, and nothing else (0.7, Section 2): each file's image hash and
+    the features of owners' own procedures. No file's hash, size, name, path, markers, signature or other layer
+    leaves. A check must carry a hash for each file, so a random one stands in, which matches nothing, and the size
+    0 keeps it from being taken for an exact copy. Returns the bundle to send, and the index in the full bundle of
+    each file it holds."""
+    files, idx = [], []
+    for i, e in enumerate((bundle.get("files") or [])[:MAX_QUERY_FILES]):
+        if not isinstance(e, dict):
+            continue
+        part: dict[str, Any] = {}
+        if isinstance(e.get("dhash"), str):
+            part["dhash"] = e["dhash"]
+        if isinstance(e.get("recipes"), dict) and e["recipes"]:
+            part["recipes"] = e["recipes"]
+        if part:
+            files.append({"sha256": secrets.token_hex(32), "size": 0, **part})
+            idx.append(i)
+    return {"files": files}, idx
+
+
+def _licence_check(own: Any, tokens: Sequence[str], report: dict[str, Any]) -> Callable[[str, str, bool], set[str]]:
+    """licences(stamp, owner, listed) for a check through the own registry's map: the uses that the caller's licence
+    tokens unlock for that stamp. Each token goes to the own registry only for a stamp it names, or for any stamp of
+    its owner when it covers them all. An unlisted stamp is named by an alias in the map, so only such a token can
+    reach it. The registry checks the signature, the time and revocation, and that the token's issuer holds the
+    stamp (0.6.10)."""
+    from grantstamp.client import token_covers
+
+    seen: dict[tuple[str, str], set[str]] = {}
+
+    def licences(sid: str, oid: str, listed: bool) -> set[str]:
+        if (sid, oid) in seen:
+            return seen[(sid, oid)]
+        uses: set[str] = set()
+        for t in [t for t in tokens if token_covers(t, sid, oid)]:
+            if report["sent"] >= MAX_LICENCES:
+                report["kept_back"] += 1
+                continue
+            report["sent"] += 1
+            try:
+                res = own.verify_token(t, sid if listed else None)
+            except Exception as exc:  # noqa: BLE001  (a licence that cannot be checked unlocks nothing)
+                report["errors"].append(f"{type(exc).__name__}: {exc}"[:200])
+                continue
+            pl = res.get("payload") if isinstance(res, dict) and res.get("valid") is True else None
+            stamps = pl.get("stamps") if isinstance(pl, dict) else None
+            if isinstance(stamps, list) and pl.get("iss") == oid and (sid in stamps or "*" in stamps):
+                uses |= {u for u in pl.get("uses") or [] if isinstance(u, str)}
+        seen[(sid, oid)] = uses
+        return uses
+
+    return licences
+
+
+def _own_check(own: Any, bundle: dict[str, Any], use: str, purpose: str | None,
+               tokens: Sequence[str]) -> dict[str, Any]:
+    """The check of what no map holds, at the user's own registry (residual()). Its answer is that registry's word,
+    as in a check of it alone. When the answer does not say which files a match holds, the match is taken to hold
+    every file sent, so the rule for matches at two registries errs toward asking."""
+    sent, idx = residual(bundle)
+    out: dict[str, Any] = {"registry": own.base, "sent": {"files": len(idx),
+                           "images": sum(1 for f in sent["files"] if "dhash" in f),
+                           "recipe_files": sum(1 for f in sent["files"] if "recipes" in f)}, "matches": []}
+    if not idx:
+        return out
+    try:
+        res = own.check_with_tokens(sent, use=use, purpose=purpose, tokens=list(tokens))
+    except Exception as exc:  # noqa: BLE001  (however it fails, those layers stay unchecked)
+        return {**out, "error": f"{type(exc).__name__}: {exc}"[:400], "matches": None}
+    items = res.get("matches") if isinstance(res, dict) else None
+    for it in items if isinstance(items, list) else []:
+        try:
+            band, action = it["band"], it["decision"]["action"]
+            sid, oid = str(it["stamp"]["id"]), str(it["owner"]["id"])
+        except (KeyError, TypeError):
+            continue
+        if band not in RANK or action not in STRICT:
+            continue
+        q = (it.get("evidence") or {}).get("query_idx") if isinstance(it.get("evidence"), dict) else None
+        held = sorted({idx[i] for i in q if isinstance(i, int) and 0 <= i < len(idx)}) if isinstance(q, list) \
+            else list(idx)
+        out["matches"].append({"band": band, "decision": it["decision"], "via": "own registry",
+                               "stamp": {"id": sid, "title": (it["stamp"] or {}).get("title")},
+                               "owner": {"id": oid, "name": (it["owner"] or {}).get("name")},
+                               "evidence": {"query_idx": held, "exact_idx": []}})
+    lt = res.get("license_tokens") if isinstance(res, dict) else None
+    out["licences"] = lt if isinstance(lt, dict) else None
+    return out
+
+
+def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: Any = None,
+                     tokens: Sequence[str] = (), purpose: str | None = None, allow_partial: bool = False,
+                     max_age: int | None = 7200, skipped: list[str] = (),
                      http: httpx.Client | dict[str, httpx.Client] | None = None) -> dict[str, Any]:
     """A check against every registry on the list, each read through its map from hosts (0.7, Section 2).
 
@@ -230,38 +375,61 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpo
     skipped: registries the list retired, or that closed and are past their last day: never read, and named in
     every answer. A match at a registry that closed leads to "ask", never "deny" or "allow". A registry that does
     not answer, however it fails, counts as not answering, never as clear: the check cannot allow, unless
-    allow_partial. Within one registry its own rules apply, as in a check of that registry alone. Across
-    registries the most restrictive decision applies. When strong matches at two or more registries hold the
-    same checked files, which upload came first cannot be shown yet (order proofs come later in 0.7), so a match
-    there that would deny asks instead, and the answer names every owner. A check that reaches no registry at
-    all cannot allow either.
+    allow_partial. Within one registry its own rules apply, as in a check of that registry alone, the publisher
+    rule included. Across registries the most restrictive decision applies. When strong matches at two or more
+    registries hold the same checked files, which upload came first cannot be shown yet (order proofs come later
+    in 0.7), so a match there that would deny asks instead, and the answer names every owner. A check that
+    reaches no registry at all cannot allow either.
+
+    own: a grantstamp.client.Client for the user's own registry, which must be on the list. It alone is sent
+    anything: the image hashes and procedure features that no map holds, and the licence tokens that cover its
+    stamps. Without it, the check keeps to maps. tokens: the caller's licence tokens.
+
+    Every answer names the layers it could not check, and where. A map holds no image hashes. So an image that no
+    registry matched byte for byte, such as a photo saved again, asks unless every registry that answered was
+    checked for images, which only the own registry can be.
 
     http: one client for all, or one for each registry's address (tests)."""
+    own_url = own.base.rstrip("/") if own is not None else None
+    if own_url is not None and own_url not in {r.url.rstrip("/") for r in regs}:
+        raise ValueError(f"your own registry {own_url} is not on the list of registries")
+    lic_report: dict[str, Any] = {"sent": 0, "kept_back": 0, "errors": []}
     per: list[dict[str, Any]] = []
     for r in regs:
         client = http.get(r.url) if isinstance(http, dict) else http
+        is_own = own_url == r.url.rstrip("/")
         candidates = [(Source(h, http=client), Source(h, http=client)) for h in r.mirrors]
         candidates.append((Source(r.url + "/log", http=client), Source(r.url, http=client)))
-        entry: dict[str, Any] = {"registry": r.url, "operator": r.operator, "closed": r.retired == "closed"}
+        entry: dict[str, Any] = {"registry": r.url, "operator": r.operator, "closed": r.retired == "closed",
+                                 "own": is_own}
+        lic = _licence_check(own, tokens, lic_report) if is_own and tokens else None
         try:
             entry["answer"] = check_any(bundle, use, registry=r.url, candidates=candidates, policy=r.policy(),
-                                        purpose=purpose, max_age=max_age, http=client)
+                                        purpose=purpose, max_age=max_age, http=client, licences=lic)
         except Exception as exc:  # noqa: BLE001  (however one registry fails, the others still count)
             entry["error"] = f"{type(exc).__name__}: {exc}"[:400]
+        if is_own:
+            entry["own_check"] = _own_check(own, bundle, use, purpose, tokens)
         per.append(entry)
-    answered = [p for p in per if "answer" in p]
     missing = [p["registry"] for p in per if "error" in p]
+    own_entry = next((p for p in per if p["own"]), None)
+    own_ok = own_entry is not None and "error" not in own_entry["own_check"]
+
+    def found(p: dict[str, Any]) -> list[dict[str, Any]]:
+        ms = list(p["answer"]["matches"]) if "answer" in p else []
+        ms += (p.get("own_check") or {}).get("matches") or []
+        return [m for m in ms if not m.get("outranked")]
 
     def strong(p: dict[str, Any]) -> list[dict[str, Any]]:
-        return [m for m in p["answer"]["matches"] if RANK[m["band"]] >= RANK["medium"]]
+        return [m for m in found(p) if RANK[m["band"]] >= RANK["medium"]]
 
     def files(m: dict[str, Any]) -> set[int]:
         return set(m["evidence"].get("query_idx") or [])
 
     unordered: set[str] = set()   # registries holding a strong match on files a strong match elsewhere holds too
     decided: list[tuple[str, dict[str, Any]]] = []
-    for p in answered:
-        others = set().union(*(files(m) for q in answered if q is not p for m in strong(q)))
+    for p in per:
+        others = set().union(*(files(m) for q in per if q is not p for m in strong(q)))
         best = None
         for m in strong(p):
             d = m["decision"]["action"]
@@ -281,25 +449,42 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, purpo
                        + ", and which came first cannot be shown yet")
     if any(p["closed"] for _, p in decided):
         reasons.append("a match at a registry that closed")
+    reached = any("answer" in p for p in per) or own_ok
     if not regs and STRICT.get(decision, 0) < STRICT["ask"]:
         decision = "ask"
         reasons.append("no registry to check: the list names none, or all were dropped")
-    if missing and not allow_partial and STRICT.get(decision, 0) < STRICT["ask"]:
-        decision = "ask"
+    elif missing and (not allow_partial or not reached) and STRICT.get(decision, 0) < STRICT["ask"]:
+        decision = "ask"   # --allow-partial accepts some registries not answering, never all of them
         reasons.append("no answer from " + ", ".join(missing))
-    # A map holds no image hashes. So an image that no registry matched byte for byte, such as a photo saved again,
-    # could still be someone's, and only the user's own registry could check it: it asks.
+    # The layers no map holds were checked at the own registry alone, if at all.
+    not_checked = [{"registry": p["registry"], "layers": [IMAGES, RECIPES]} for p in per
+                   if "error" not in p and not (p["own"] and own_ok)]
     qfiles = bundle.get("files") or []
     images = {i for i, e in enumerate(qfiles) if isinstance(e, dict) and e.get("dhash")}
-    exact = {i for p in answered for m in p["answer"]["matches"] for i in m["evidence"].get("exact_idx", [])}
-    unchecked = sorted(images - exact)
+    exact = {i for p in per for m in found(p) for i in m["evidence"].get("exact_idx", [])}
+    unchecked = sorted(images - exact) if not_checked else []
     if unchecked and STRICT.get(decision, 0) < STRICT["ask"]:
         decision = "ask"
-        reasons.append(f"{len(unchecked)} image files that no map can check: only your own registry checks images")
+        where = ", ".join(x["registry"] for x in not_checked)
+        reasons.append(f"{len(unchecked)} image files that no map can check, at {where}: "
+                       "only your own registry checks images")
+    licences_unchecked = []   # licences the caller holds for a strong match where no licence can be checked
+    if tokens:
+        from grantstamp.client import token_covers
+
+        licences_unchecked = sorted({(p["registry"], m["stamp"]["id"]) for p in per if not p["own"]
+                                     for m in strong(p) if any(token_covers(t, m["stamp"]["id"], m["owner"]["id"])
+                                                               for t in tokens)})
     owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in strong(p)})
-    covered = {tuple(p["answer"].get("not_covered") or ()) for p in answered}
     return {"via": "check maps of every registry", "decision": decision, "reasons": reasons,
             "owners": [{"registry": reg, "owner": oid} for reg, oid in owners],
             "missing": missing, "partial": bool(missing) and allow_partial, "skipped": list(skipped),
+            "own": None if own_entry is None else {
+                "registry": own_entry["registry"], "answered": own_ok,
+                "error": own_entry["own_check"].get("error"), "sent": own_entry["own_check"]["sent"],
+                "licences": {**lic_report, **({"direct": own_entry["own_check"].get("licences")}
+                                              if own_entry["own_check"].get("licences") else {})}},
             "images_unchecked": [qfiles[i].get("path") or i for i in unchecked],
-            "not_covered": sorted({x for c in covered for x in c}), "registries": per}
+            "not_checked": not_checked,
+            "licences_unchecked": [{"registry": reg, "stamp": sid} for reg, sid in licences_unchecked],
+            "registries": per}

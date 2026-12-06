@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""0.7, Section 2: the user's own registry. It alone is sent what no map holds: image hashes, the features of
+owners' own procedures, and licences. Publisher signatures are checked through maps, at every registry, by the
+same rule the registry applies."""
+
+import json
+
+import pytest
+
+import pubtools as P
+from conftest import make_client
+from grantstamp import publisher, recipes
+from grantstamp.crypto import generate_key
+from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+from grantstamp.tokens import issue_license
+from test_registries_check import Reg, _picture, _work
+
+try:
+    from grantstamp_server import admin
+    from grantstamp_server.nodecheck import IMAGES, RECIPES, check_registries, residual
+except ImportError:  # pragma: no cover
+    pytest.skip("grantstamp-server not installed", allow_module_level=True)
+
+NOT_IN_MAPS = [IMAGES, RECIPES]
+
+
+def own_of(r, key=None):
+    c = make_client({"http": r.http}, key)
+    c.base = r.url
+    return c
+
+
+def owner_at(r, name, identity=None):
+    c = own_of(r, generate_key())
+    oid = c.create_owner(name, f"legal@{r.url[8:]}", None)["owner"]["id"]
+    if identity is not False:
+        admin.verify_identity(r.app.state.store, oid, identity or name)
+    return c, oid
+
+
+def _resave(src, dst):
+    """The same picture saved again: other bytes, other hash, the same pixels."""
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+
+    info = PngInfo()
+    info.add_text("Comment", "saved again")
+    Image.open(src).save(dst, pnginfo=info, compress_level=1)
+
+
+@pytest.fixture()
+def one(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    a = Reg(tmp_path, "a.test")
+    a.publish()
+    return a
+
+
+@pytest.fixture()
+def two(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    a, b = Reg(tmp_path, "a.test"), Reg(tmp_path, "b.test")
+    for r in (a, b):
+        r.publish()
+    return a, b
+
+
+def _art(tmp_path, name, seed):
+    d = tmp_path / name
+    d.mkdir()
+    _picture(d, "cover.png", seed)
+    return d
+
+
+def test_with_one_registry_the_own_registry_checks_images_so_they_no_longer_all_ask(one, tmp_path):
+    pytest.importorskip("PIL")
+    a = one
+    a.register(_art(tmp_path, "art", 3), "Starfall Cover")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    _resave(tmp_path / "art" / "cover.png", copy / "cover.png")
+    b = fingerprint(copy)
+    maps = check_registries(b, "train", [a.entry], http={a.url: a.http})
+    assert maps["decision"] == "ask" and maps["images_unchecked"] and maps["own"] is None
+    assert maps["not_checked"] == [{"registry": a.url, "layers": NOT_IN_MAPS}]
+
+    res = check_registries(b, "train", [a.entry], own=own_of(a), http={a.url: a.http})
+    assert res["decision"] == "deny" and res["images_unchecked"] == [] and res["not_checked"] == []
+    assert res["own"]["answered"] is True and res["own"]["sent"] == {"files": 1, "images": 1, "recipe_files": 0}
+    assert res["owners"] == [{"registry": a.url, "owner": a.oid}]
+    assert res["registries"][0]["own_check"]["matches"][0]["via"] == "own registry"
+
+    clear = check_registries(fingerprint(_art(tmp_path, "other", 9)), "train", [a.entry], own=own_of(a),
+                             http={a.url: a.http})
+    assert clear["decision"] == "no-claim" and clear["reasons"] == []          # checked, and nobody's
+
+
+def test_with_two_registries_an_image_asks_unless_matched_byte_for_byte(two, tmp_path):
+    pytest.importorskip("PIL")
+    a, b = two
+    res = check_registries(fingerprint(_art(tmp_path, "art", 4)), "train", [a.entry, b.entry], own=own_of(a),
+                           http={a.url: a.http, b.url: b.http})
+    assert res["decision"] == "ask" and res["not_checked"] == [{"registry": b.url, "layers": NOT_IN_MAPS}]
+    assert b.url in res["reasons"][-1] and "only your own registry checks images" in res["reasons"][-1]
+
+
+def test_only_what_no_map_holds_goes_to_the_own_registry_and_nothing_to_any_other(two, tmp_path, monkeypatch):
+    pytest.importorskip("PIL")
+    a, b = two
+    work = _work(tmp_path, "courier")
+    _picture(work, "cover.png", 5)
+    bundle = fingerprint(work)
+    own = own_of(a)
+    sent = []
+    real = own._request
+    monkeypatch.setattr(own, "_request", lambda method, path, body=None, **kw: sent.append((method, path, body))
+                        or real(method, path, body, **kw))
+    elsewhere = []
+    real_b = b.http.request
+    monkeypatch.setattr(b.http, "request", lambda method, url, *x, **kw: elsewhere.append((method, str(url)))
+                        or real_b(method, url, *x, **kw))
+    check_registries(bundle, "train", [a.entry, b.entry], own=own, http={a.url: a.http, b.url: b.http})
+
+    checks = [body for method, path, body in sent if path == "/v1/check"]
+    assert len(checks) == 1 and len(checks[0]["bundle"]["files"]) == 1
+    f = checks[0]["bundle"]["files"][0]
+    assert set(f) == {"sha256", "size", "dhash", "path"} and f["size"] == 0 and f["path"] == "#0"
+    assert f["sha256"] not in {e["sha256"] for e in bundle["files"]}            # a stand-in that matches nothing
+    assert not any(x in json.dumps(checks[0]) for x in ("courier", "cover.png", "chunks", "strings", "winnow"))
+    assert {path for _m, path, _b in sent} == {"/v1/check"}
+    assert not any(u.endswith(("/v1/check", "/v1/tokens/verify")) for _m, u in elsewhere)
+    assert any(u.endswith("/v1/tokens") for _m, u in elsewhere)                 # b was read, through its map
+
+    part, idx = residual(bundle)
+    assert idx == [i for i, e in enumerate(bundle["files"]) if e.get("dhash")] and len(part["files"]) == 1
+
+
+def test_an_own_registry_that_does_not_answer_leaves_images_unchecked(one, tmp_path):
+    pytest.importorskip("PIL")
+    import httpx
+
+    a = one
+    own = own_of(a)
+    own.http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503, json={"detail": "resting"})))
+    res = check_registries(fingerprint(_art(tmp_path, "art", 6)), "train", [a.entry], own=own, http={a.url: a.http})
+    assert res["decision"] == "ask" and res["own"]["answered"] is False and res["own"]["error"]
+    assert res["not_checked"] == [{"registry": a.url, "layers": NOT_IN_MAPS}] and res["missing"] == []
+    with pytest.raises(ValueError, match="not on the list"):
+        check_registries(fingerprint(_art(tmp_path, "more", 7)), "train", [], own=own)
+
+
+def test_owners_own_procedures_reach_the_own_registry_alone(one, tmp_path):
+    from test_recipes import OWN, SCRIPT
+
+    a = one
+    src = tmp_path / "courier.srt"
+    src.write_text(SCRIPT)
+    a.owner.register(fingerprint(src, Options(cap=REF_CAP, recipes=(recipes.validate(OWN),))),
+                     title="Starfall Courier: script", policy={"preset": "standard", "contact": "legal@a.test"})
+    a.publish()
+    lines = [x[3:-4] for x in SCRIPT.split("\n") if x.startswith("<i>")]
+    copy = tmp_path / "transcript"
+    copy.mkdir()
+    (copy / "transcript.txt").write_text("\n".join(f"[{i:03d}]  {x.upper()} ..." for i, x in enumerate(reversed(lines))))
+    own = own_of(a)
+    bundle = fingerprint(copy, Options(recipes=own.recipes(max_age=0)))
+    maps = check_registries(bundle, "redistribute", [a.entry], http={a.url: a.http})
+    assert maps["decision"] == "no-claim"                     # the layers every map holds barely see it
+    res = check_registries(bundle, "redistribute", [a.entry], own=own, http={a.url: a.http})
+    assert res["decision"] == "deny" and res["own"]["sent"]["recipe_files"] == 1
+
+
+def test_licences_are_checked_at_the_own_registry_and_named_where_they_cannot_be(two, tmp_path):
+    a, b = two
+    work = _work(tmp_path, "courier")
+    sid = a.register(work, "Starfall Courier")["id"]
+    token = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=[sid], uses=["port"])
+    bundle = fingerprint(work)
+    regs, http = [a.entry, b.entry], {a.url: a.http, b.url: b.http}
+    assert check_registries(bundle, "port", regs, own=own_of(a), http=http)["decision"] == "deny"
+    res = check_registries(bundle, "port", regs, own=own_of(a), tokens=[token], http=http)
+    assert res["decision"] == "allow" and res["own"]["licences"]["sent"] == 1
+    m = res["registries"][0]["answer"]["matches"][0]
+    assert m["decision"]["via"] == "license" and m["stamp"]["id"] == sid
+
+    # a licence signed by someone else in the owner's name unlocks nothing (the registry checks the issuer: 0.6.10)
+    c, _mid = owner_at(a, "Mallory", identity=False)
+    forged = issue_license(c.key, owner_id=a.oid, subject="Mallory", stamps=[sid], uses=["*"])
+    assert check_registries(bundle, "port", regs, own=own_of(a), tokens=[forged], http=http)["decision"] == "deny"
+
+    # the stamp at b, the own registry a: the licence cannot be checked, and the answer says so
+    bsid = b.register(_work(tmp_path, "engine"), "Starfall Engine")["id"]
+    btoken = issue_license(b.owner.key, owner_id=b.oid, subject="PortCo", stamps=[bsid], uses=["port"])
+    res = check_registries(fingerprint(tmp_path / "engine"), "port", regs, own=own_of(a), tokens=[btoken], http=http)
+    assert res["decision"] == "deny" and res["licences_unchecked"] == [{"registry": b.url, "stamp": bsid}]
+
+
+def test_the_publisher_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeypatch):
+    """The four cases of tests/test_publisher.py, each answered by the registry and through its map alike."""
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    ca = P.Authority()
+    key, cert = studio = ca.issue("Starfall Studio, Inc.")
+    monkeypatch.setattr(publisher, "_roots", ca.roots())
+    p = Reg(tmp_path, "p.test", codesign_roots=ca.pem(tmp_path / "roots.pem"))
+    policy = {"preset": "standard", "contact": "legal@p.test"}
+
+    def build(folder, seed, signer=studio):
+        d = tmp_path / folder
+        d.mkdir()
+        (d / "game.exe").write_bytes(P.sign_pe(P.minimal_pe((seed * 4000).encode()), *signer, [ca.mid]))
+        return d
+
+    def both(path, use="decompile"):
+        p.publish()
+        direct = make_client({"http": p.http})
+        direct.base = p.url
+        reg = direct.check(fingerprint(path), use=use)
+        via = check_registries(fingerprint(path), use, [p.entry], http={p.url: p.http})["registries"][0]["answer"]
+        assert via["verdict"]["decision"] == reg["verdict"]["decision"]
+        assert via["verdict"]["stamp"] == reg["verdict"]["stamp"]
+        decided = {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"]) for m in reg["matches"]}
+        assert {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"]) for m in via["matches"]} == decided
+        return reg, via
+
+    # someone stamps the studio's signed build, without its signatures: asked about, not denied
+    squatter, _ = owner_at(p, "Totally Real Games", identity="Jo Squatter")
+    first = build("first", "courier-engine-")
+    sq = squatter.register(fingerprint(first, Options(cap=REF_CAP)), title="My Game", policy=policy)["stamp"]
+    reg, via = both(first / "game.exe")
+    assert reg["verdict"]["decision"] == "ask" and via["matches"][0]["publisher_mismatch"]["file_signed_by"] == [
+        "Starfall Studio, Inc."]
+
+    # the studio, checked by the operator, stamps its own build: proven, so it denies
+    real, _ = owner_at(p, "Starfall Studio")
+    second = build("second", "sequel-engine-")
+    real.register(fingerprint(second, Options(cap=REF_CAP, signatures=True)), title="Sequel", policy=policy)
+    reg, via = both(second / "game.exe")
+    assert reg["verdict"]["decision"] == "deny" and via["matches"][0]["publisher_proven_by"] == "operator"
+
+    # the studio stamps the build the squatter holds too: its proven stamp outranks the squatter's softened one
+    late = real.register(fingerprint(first, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=policy)
+    assert [x["stamp"] for x in late["outranked"]] == [sq["id"]]
+    reg, via = both(first / "game.exe")
+    assert reg["verdict"]["stamp"] == late["stamp"]["id"] and reg["verdict"]["decision"] == "deny"
+    assert any(m.get("outranked") for m in via["matches"])
+
+    # a proven publisher's build, signed again by a repacker: the stamp's own files were signed by its owner
+    pub, poid = owner_at(p, "Starfall Studio")
+    pub.publisher_verify(poid, P.sign_text(pub.publisher_challenge(poid)["challenge"], key, cert, [ca.mid]))
+    body = P.minimal_pe(b"".join(f"courier routine {i} moves parcel {i * 7}\x00".encode() for i in range(600)))
+    (tmp_path / "third").mkdir()
+    (tmp_path / "third" / "game.exe").write_bytes(P.sign_pe(body, key, cert, [ca.mid]))
+    pub.register(fingerprint(tmp_path / "third", Options(cap=REF_CAP, signatures=True)), title="Courier 3",
+                 policy=policy)
+    repack = tmp_path / "repack.exe"
+    repack.write_bytes(P.sign_pe(body, *ca.issue("Repack Distributors LLC"), [ca.mid]))
+    reg, via = both(repack)
+    assert reg["verdict"]["decision"] == "deny"
+    assert via["matches"][0]["publisher_mismatch"]["stamp_files_signed_by_owner"] is True
+
+
+def test_the_command_line_picks_the_own_registry_from_the_list(tmp_path, monkeypatch):
+    from grantstamp import cli
+    from grantstamp import registries as reg_mod
+    from grantstamp_server import nodecheck
+
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    entries = [type("E", (), {"url": u})() for u in ("https://a.test", "https://b.test")]
+    monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
+    monkeypatch.setattr(reg_mod, "load_local", lambda: {})
+    monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: entries)
+    monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
+    monkeypatch.setattr(reg_mod, "skipped", lambda lst: [])
+    monkeypatch.setattr(reg_mod, "stale", lambda state: False)
+    seen = {}
+
+    def fake(bundle, use, regs, *, own=None, tokens=(), **kw):
+        seen.update(own=own.base if own else None, tokens=list(tokens))
+        return {"decision": "no-claim", "reasons": [], "owners": [], "registries": [], "own": None, "not_checked": [],
+                "licences_unchecked": [], "images_unchecked": [], "skipped": [], "partial": False}
+
+    monkeypatch.setattr(nodecheck, "check_registries", fake)
+    monkeypatch.setattr("grantstamp.client.Client.recipes", lambda self, max_age=3600: ())
+    work = _work(tmp_path, "courier")
+
+    def run(*argv):
+        cli.main(["--registry", "https://b.test", "check", str(work), "--registries", "--json", *argv])
+
+    run()
+    assert seen["own"] == "https://b.test"                    # the registry the user works with, as it is on the list
+    run("--own", "https://a.test", "--token", "t1")
+    assert seen == {"own": "https://a.test", "tokens": ["t1"]}
+    run("--maps-only")
+    assert seen == {"own": None, "tokens": []}
+    for bad in (["--own", "https://c.test"], ["--maps-only", "--token", "t1"], ["--maps-only", "--own", "https://a.test"]):
+        with pytest.raises(SystemExit):
+            run(*bad)
+    cli.main(["--registry", "https://c.test", "check", str(work), "--registries", "--json"])
+    assert seen["own"] is None                                # not on the list: nothing goes to any registry

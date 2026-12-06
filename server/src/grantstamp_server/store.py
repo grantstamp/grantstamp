@@ -532,10 +532,14 @@ class Store:
 
     def proven_names_of(self, oids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
         """proven_names() for many owners, in one read for every 500."""
+        return {oid: self.proven_from(rows) for oid, rows in self.identities_of(oids).items()}
+
+    @staticmethod
+    def proven_from(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        """proven_names() from an owner's identity rows, as identities_of() reads them."""
         # an identity another registry attested is shown, never counted as proof: it was not checked here
-        return {oid: [(r["level"], r["name"]) for r in rows
-                      if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
-                for oid, rows in self.identities_of(oids).items()}
+        return [(r["level"], r["name"]) for r in rows
+                if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
 
     def erase_identity(self, oid: str, provider: str | None = None) -> int:
         """Delete identity records (all, or one provider's), for example on a deletion request. Expired ones
@@ -778,25 +782,26 @@ class Store:
         """How the registry knows this owner is the named publisher: "publisher" (they signed a challenge with
         that certificate), "operator" (the operator checked that name), or None (not proven). names: the owner's
         proven names, when already read."""
-        from grantstamp.publisher import same_party
+        from grantstamp.publisher import proof_level
 
-        names = self.proven_names(oid) if names is None else names
-        return next((level for level, name in names if same_party(publisher, name)), None)
+        return proof_level(publisher, self.proven_names(oid) if names is None else names)
 
     def stamp_publishers(self, sid: str, oid: str) -> dict[str, Any]:
         """Who signed the stamp's executables (verified by the registry), and whether the owner has proven
         to be that publisher."""
         rows = self.db.query("SELECT publisher, COUNT(*) AS n FROM files WHERE stamp_id = ? AND publisher IS NOT NULL "
-                             "GROUP BY publisher ORDER BY n DESC LIMIT 20", (sid,))
+                             "GROUP BY publisher", (sid,))
         if not rows:
             return {}
-        signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows]
+        rows.sort(key=lambda r: (-int(r["n"]), r["publisher"]))
         names = self.proven_names(oid)   # read once, however many publishers signed (0.7)
+        signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows[:20]]
         for s_ in signed:
             s_["proven_by"] = self.publisher_proof(oid, s_["publisher"], names)
             s_["is_owner"] = s_["proven_by"] is not None
+        # every publisher counts here, not only the 20 shown, as in the check map's records (0.7)
         return {"signed_by": signed, "publisher_mismatch": any(not s_["is_owner"] for s_ in signed),
-                "signed_by_owner": any(s_["proven_by"] == "publisher" for s_ in signed)}
+                "signed_by_owner": signed_by_owner([r["publisher"] for r in rows], names)}
 
     def case_for_stamp(self, sid: str) -> dict[str, Any] | None:
         """The case that currently affects a stamp: one under review after a notice, or the one that ended
@@ -1399,3 +1404,18 @@ def rate_filter(hashes: list[int], s: int) -> list[int]:
 
 def u64(v: int) -> int:
     return i64_to_u64(v)
+
+
+def signed_by_owner(publishers: Iterable[str], names: list[tuple[str, str]]) -> bool:
+    """Whether a stamp's own files were signed by a publisher its owner proved to be, with that publisher's
+    certificate. publishers: the files' publisher records, as stored. One that does not read counts for nothing."""
+    from grantstamp.publisher import proof_level
+
+    for p in publishers:
+        try:
+            who = json.loads(p).get("publisher")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if isinstance(who, str) and proof_level(who, names) == "publisher":
+            return True
+    return False

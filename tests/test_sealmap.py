@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier, make_client
-from grantstamp import checkmap, mirror, note, sealmap
+from grantstamp import checkmap, mirror, note, publisher, sealmap
 from grantstamp.crypto import generate_key
 from grantstamp.oprf import ORDER
 
@@ -250,7 +250,8 @@ def test_a_check_needs_the_whole_output_to_open_anything(reg, monkeypatch):
 
 def _stamp_doc(**kw):
     return {"name": "stp_1", "owner": "own_1", "status": "active", "exclusive": True, "created": 1, "policy": {},
-            "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record", **kw}
+            "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record",
+            "publishers": [], "signed_by_owner": False, **kw}
 
 
 def _fake_view(files, stamps, generation=3, need=None):
@@ -263,7 +264,7 @@ def test_a_record_that_should_open_and_does_not_is_a_bad_map():
     gen, record_key, stamp_key = 3, 12345, secrets.token_bytes(32)
     stamp = sealmap.seal(sealmap.stamp_keys(stamp_key, gen), sealmap.context("k", gen, "stamp", "0"),
                          sealmap.encode_stamp_record(_stamp_doc()))
-    rec = sealmap.encode_file_record(0, stamp_key, {}, False)
+    rec = sealmap.encode_file_record(0, stamp_key, {}, None)
     good = sealmap.seal(sealmap.file_keys(record_key, gen), sealmap.context("k", gen, "file", "0"), rec)
     out = secrets.token_bytes(64)
     tok = out[:16].hex()
@@ -328,16 +329,32 @@ def test_the_records_and_entries_keep_their_shape():
     plain = sealmap.encode_entry(items)
     assert len(plain) == 2 + 36 * 4 and sealmap.decode_entry(plain) == items
     assert len(sealmap.encode_entry(items[:1])) == 38
-    rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, True)
-    assert len(rec) == 64 and sealmap.decode_file_record(rec) == {
-        "stamp": 3, "stamp_key": b"\7" * 32, "signed": True,
+    signer = bytes.fromhex(publisher.party_digest("Starfall Studio, Inc."))
+    rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, signer)
+    assert len(rec) == 96 and sealmap.decode_file_record(rec) == {
+        "stamp": 3, "stamp_key": b"\7" * 32, "signed": True, "publisher": signer.hex(),
         "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
+    assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, None))["publisher"] is None
+    assert signer.hex() == publisher.party_digest("starfall studio")              # the same party, the same digest
+    for flags, digest in ((1, bytes(32)), (0, signer), (2, signer)):             # a record that reads two ways
+        bad = bytearray(rec)
+        bad[56:89] = bytes([flags]) + digest
+        with pytest.raises(sealmap.SealedError, match="publisher"):
+            sealmap.decode_file_record(bytes(bad))
+    with pytest.raises(ValueError):
+        sealmap.encode_file_record(3, b"\7" * 32, {}, bytes(32))
     doc = _stamp_doc(policy={"preset": "standard"})
     assert len(sealmap.encode_stamp_record(doc)) == 256 and sealmap.decode_stamp_record(sealmap.encode_stamp_record(doc)) == doc
-    assert len(sealmap.encode_stamp_record({**doc, "title": "x" * 300})) == 512
-    for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}):
+    assert len(sealmap.encode_stamp_record({**doc, "title": "x" * 250})) == 512
+    for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}, {"signed_by_owner": 1},
+                {"publishers": [["account", "a" * 64]]}, {"publishers": [["publisher", "Starfall"]]},
+                {"publishers": [["publisher", "a" * 64, 1]]}, {"publishers": {"publisher": "a" * 64}},
+                {"publishers": [["operator", "a" * 64]] * 257}):
         with pytest.raises(sealmap.SealedError):
             sealmap.decode_stamp_record(sealmap.encode_stamp_record({**doc, **bad}))
+    proven = {**doc, "publishers": [["operator", "b" * 64], ["publisher", "a" * 64]]}   # digests of names, never names
+    assert sealmap.decode_stamp_record(sealmap.encode_stamp_record(proven))["publishers"] == [
+        ("operator", "b" * 64), ("publisher", "a" * 64)]
     assert sealmap.marker_value("stp_1") != hashlib.sha256(b"grantstamp marker stp_1").digest()
     assert len(sealmap.encode_entry([])) == len(sealmap.encode_entry(items[:1])) and sealmap.decode_entry(
         sealmap.encode_entry([])) == []
@@ -425,7 +442,7 @@ def test_weak_matches_are_left_out_as_the_registry_leaves_them_out(reg):
 
 
 def test_what_a_bad_map_holds_stops_the_check_with_a_map_error():
-    bad = bytearray(sealmap.encode_file_record(0, b"\1" * 32, {}, False))
+    bad = bytearray(sealmap.encode_file_record(0, b"\1" * 32, {}, None))
     bad[36] = 99                                                                   # the chunks rate byte
     with pytest.raises(sealmap.SealedError, match="above 63"):
         sealmap.decode_file_record(bytes(bad))

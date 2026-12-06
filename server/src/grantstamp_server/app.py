@@ -40,7 +40,7 @@ from grantstamp.crypto import (SignatureError, jwk_to_public_key, jws_decode_unv
                                private_key_from_pem, public_jwk, thumbprint)
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
-from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
+from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
 from .atrest import SealError
@@ -57,6 +57,7 @@ from grantstamp import portable
 
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
+from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
 from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
@@ -2506,21 +2507,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             proven_any = any(proof.values())
             unproven = sorted(fp for fp, how in proof.items() if not how) if not proven_any else []
             provenance = store.stamp_publishers(stamp["id"], stamp["owner_id"]) if unproven else {}
-            if RANK[r["band"]] >= RANK["medium"]:
-                decision = evaluate(stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses)
-                if is_owner_self:
-                    decision = {k: v for k, v in decision.items() if k != "purpose_covers_use"}
-                    decision = {**decision, "action": "allow", "via": "owner"}
-                elif unproven and not provenance.get("signed_by_owner") and decision["action"] != "none":
-                    # someone else's signed file: the stamp's owner may not be entitled to allow or forbid anything
-                    decision = {**decision, "action": "ask", "via": "publisher", "owner_action": decision["action"]}
-                elif case and case["status"] == "under_review" and decision["action"] == "deny":
-                    decision = {**decision, "action": "ask", "via": "case", "owner_action": "deny"}
-                elif r["band"] == "medium" and decision["action"] == "deny":
-                    # evidence-proportional: only high/exact matches can produce a hard deny
-                    decision = {**decision, "action": "ask", "via": "evidence", "owner_action": "deny"}
-            else:
-                decision = {"action": "none", "via": "evidence", "use": use}
+            decision = rules.decide(r["band"], stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses,
+                                    owner_self=is_owner_self, unproven=unproven,
+                                    signed_by_owner=bool(provenance.get("signed_by_owner")),
+                                    under_review=bool(case and case["status"] == "under_review"))
             ident = owner.get("identity")
             item: dict[str, Any] = {
                 "band": r["band"],
@@ -2562,11 +2552,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      ri[0]["created"]))
         # the verdict is the strictest decision among the real matches, so one allowed file cannot hide a denied one
         strong = [(i, it) for i, (_r, it) in enumerate(matches) if RANK[it["band"]] >= RANK["medium"]]
-        # a stamp held by the proven publisher outranks a stamp whose owner has not proven those same signatures;
-        # a softened match about some other publisher's files still counts
-        strong = [(i, it) for i, it in strong if not (
-            it["decision"].get("via") == "publisher"
-            and set((it.get("publisher_mismatch") or {}).get("file_signed_by") or ["?"]) <= proven_signers)]
+        # a stamp held by the proven publisher outranks a stamp whose owner has not proven those same signatures
+        strong = [(i, it) for i, it in strong if not rules.outranked(it, proven_signers)]
         if strong:
             top_i = max(strong, key=lambda x: (STRICT.get(x[1]["decision"]["action"], 0), RANK[x[1]["band"]], -x[0]))[0]
         else:

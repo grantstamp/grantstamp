@@ -49,11 +49,12 @@ from pathlib import Path
 from typing import Any
 
 from grantstamp import maptokens, oprf, sealmap, tlog
+from grantstamp.publisher import party_digest
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .beacons import KIND as BEACON
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS
-from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
+from .store import LAYER_IDS, SIM_LAYER_NAMES, Store, signed_by_owner
 
 logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -235,6 +236,19 @@ def _rate_and_count(row: dict[str, Any], layer: str) -> tuple[int, int]:
     return min(max(s, 0), 63), min(max(k, 0), 2 ** 32 - 1)
 
 
+def _publisher_digest(stored: str | None) -> bytes | None:
+    """The digest of the publisher that signed a file, as its record holds it, from the file's stored publisher
+    record. One that does not read counts as no publisher, so one row never stops a build."""
+    if not stored:
+        return None
+    try:
+        name = json.loads(stored).get("publisher")
+    except (TypeError, ValueError, AttributeError):
+        return None
+    d = party_digest(name) if isinstance(name, str) else None
+    return bytes.fromhex(d) if d else None
+
+
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None) -> dict[str, Any]:
@@ -339,7 +353,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                      sealmap.context(key_id, generation, "file", str(h)),
                      sealmap.encode_file_record(stamp_handle[r["stamp_id"]], sealer.stamp_key(r["stamp_id"]),
                                                 {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
-                                                bool(r["publisher"])))
+                                                _publisher_digest(r["publisher"])))
         for h, r in enumerate(file_order))
     # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
     oids = [r["owner_id"] for r in stamp_order]
@@ -348,13 +362,23 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                     "identity": (store.identity_from(idents[oid]) or {}).get("label") or "Not on record"}
               for oid in domains}
     cases = store.cases_for(r["id"] for r in stamp_order)
+    # What the publisher rule needs, so that a client applies it as the registry does (0.7): the names each owner
+    # has proven, as digests that show no name, and whether the stamp's own files were signed by one of them.
+    proven = {oid: Store.proven_from(rows) for oid, rows in idents.items()}
+    signers: dict[str, set[str]] = {}
+    for r in file_rows:
+        if r["publisher"]:
+            signers.setdefault(r["stamp_id"], set()).add(r["publisher"])
     sealed_stamps = []
     for h, r in enumerate(stamp_order):
         case = cases[r["id"]]
+        names_proven = proven[r["owner_id"]]
         doc = {"name": names[r["id"]], "owner": r["owner_id"], "status": r["status"], "exclusive": bool(r["exclusive"]),
                "created": r["created"], "policy": json.loads(r["policy"]), "listed": bool(r["listed"]),
                "case": "under_review" if case and case.get("status") == "under_review" else None,
-               "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"]}
+               "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"],
+               "publishers": sorted({(level, d) for level, n in names_proven if (d := party_digest(n))}),
+               "signed_by_owner": signed_by_owner(sorted(signers.get(r["id"], ())), names_proven)}
         if r["listed"]:
             doc.update(title=r["title"], version=r["version"])
         sealed_stamps.append(sealmap.seal(sealmap.stamp_keys(sealer.stamp_key(r["id"]), generation),

@@ -26,14 +26,14 @@ POLICY = {"preset": "standard", "contact": "legal@studio.example"}
 class Reg:
     """One registry with its own witness, its map, and its entry as the list would name it."""
 
-    def __init__(self, tmp_path, host):
+    def __init__(self, tmp_path, host, **more):
         self.url = f"https://{host}"
         w_text, w_vkey = witness.new_key(f"w.{host}/witness")
         settings = Settings(db_url=f"sqlite:///{tmp_path}/{host}.db", public_url=self.url, dev=True,
                             limits={"anonymous": 600, "registered": 600, "trusted": 600, "owner": 600},
                             require_identity=False, registry_key_pem=private_key_to_pem(generate_key()).decode(),
                             witness_policy=f"witness W {w_vkey}; quorum W", map_enabled=True,
-                            map_dir=str(tmp_path / f"maps-{host}"))
+                            map_dir=str(tmp_path / f"maps-{host}"), **more)
         self.app = create_app(settings, verifier=FakeVerifier())
         self.app.state.log_tree.push_client = None
         self.http = TestClient(self.app, base_url=self.url)
@@ -48,8 +48,9 @@ class Reg:
         self.oid = self.owner.create_owner(f"Studio at {host}", f"legal@{host}", None)["owner"]["id"]
 
     def register(self, folder, title):
-        self.owner.register(fingerprint(folder, Options(cap=REF_CAP)), title=title, policy=POLICY)
+        stamp = self.owner.register(fingerprint(folder, Options(cap=REF_CAP)), title=title, policy=POLICY)["stamp"]
         self.publish()
+        return stamp
 
     def publish(self):
         self.app.state.maps.refresh(force=True)

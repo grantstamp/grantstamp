@@ -391,3 +391,24 @@ def same_party(a: str, b: str) -> bool:
     of a name never is ("Games" is not "Rockstar Games"). Case, punctuation and legal suffixes are ignored."""
     x, y = normalize_party(a), normalize_party(b)
     return bool(x) and x == y
+
+
+def proof_level(publisher: str, names: Any) -> str | None:
+    """How an owner is known to be this publisher: "publisher" (they signed a challenge with its certificate),
+    "operator" (the registry's operator checked the name), or None. names: the owner's proven names, as
+    (level, name) pairs."""
+    return next((level for level, name in names if same_party(publisher, name)), None)
+
+
+def party_digest(name: str) -> str | None:
+    """A name's digest, to compare it with others without showing it: the SHA-256 of its reduced form. None for a
+    name that reduces to nothing, which is the same party as no one."""
+    x = normalize_party(name)
+    return hashlib.sha256(x.encode()).hexdigest() if x else None
+
+
+def proof_level_by_digest(publisher: str, digests: Any) -> str | None:
+    """proof_level() against an owner's proven names given as (level, party_digest) pairs, as the check map's
+    sealed stamp records hold them (0.7). Two names are the same party exactly when their digests are equal."""
+    d = party_digest(publisher)
+    return next((level for level, x in digests if d is not None and x == d), None)

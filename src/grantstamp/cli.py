@@ -287,25 +287,61 @@ def cmd_check_nodes(args):
         sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
 
 
+def _licence_tokens(args) -> list[str]:
+    """The licence tokens a check may use: those given, and those saved in ~/.grantstamp/licenses."""
+    tokens = list(args.token or [])
+    tdir = home_dir() / "licenses"
+    if tdir.exists():
+        tokens += [p.read_text().strip() for p in sorted(tdir.glob("*.jws"))]
+    return tokens
+
+
 def cmd_check_registries(args):
-    """Experimental (0.7): check against every registry on the signed list, each through its map."""
+    """Experimental (0.7): check against every registry on the signed list, each through its map. The user's own
+    registry alone is sent what no map holds: image hashes, the features of owners' own procedures, and licences."""
     try:
         from grantstamp_server.nodecheck import check_registries
     except ImportError:
         sys.exit("checking through maps runs the registry's matching code: pip install grantstamp-server")
     from . import registries as reg
+    from .client import Client
     from .fingerprint import Options, fingerprint
 
-    if args.token:
-        sys.exit("licence tokens are checked by the registry only: drop --registries to use them")
     state, local = reg.load_state(), reg.load_local()
     if not state.get("list"):
         sys.exit("no list of registries yet: run grantstamp registries update")
     lst = reg.RegistryList.parse(state["list"])
     regs = reg.effective(lst, local) + reg.closed(lst, local)
-    res = check_registries(fingerprint(args.path, Options()), args.use, regs, purpose=args.purpose,
+    on_list = {r.url.rstrip("/") for r in regs}
+    own_url, note = None, None
+    if args.own and args.maps_only:
+        sys.exit("--own and --maps-only do not go together")
+    if args.own:
+        own_url = args.own.rstrip("/")
+        if own_url not in on_list:
+            sys.exit(f"{own_url} is not on the list of registries: add it with grantstamp registries add, "
+                     "or name one that is")
+    elif not args.maps_only:
+        mine = registry_url(args)
+        if mine in on_list:
+            own_url = mine
+        else:
+            note = (f"your registry {mine} is not on the list, so nothing went to any registry: "
+                    "image hashes, owners' own procedures and licences were not checked. --own names one on the list")
+    own = None
+    if own_url is not None:
+        role = "agent" if key_path("agent").exists() and not args.anonymous else None
+        key = load_key(role, False) if role else None
+        own = Client(own_url, key, signature_agent=load_config().get("agent_url") if role else None)
+    if args.token and own is None:
+        sys.exit("licence tokens are checked by your own registry only: drop --maps-only, or name it with --own")
+    recipes = () if own is None or args.no_recipes else own.recipes()
+    res = check_registries(fingerprint(args.path, Options(recipes=recipes)), args.use, regs, own=own,
+                           tokens=_licence_tokens(args) if own is not None else [], purpose=args.purpose,
                            allow_partial=args.allow_partial, max_age=args.max_age, skipped=reg.skipped(lst))
     res["list"], res["stale"] = lst.version, reg.stale(state)
+    if note:
+        res["note"] = note
     if args.json:
         out(res, True)
     else:
@@ -321,13 +357,29 @@ def cmd_check_registries(args):
                 v = p["answer"]["verdict"]
                 print(f"  {p['registry']}: {v['decision']}" + (f", {v['band']} match with {v['stamp']}" if v["stamp"] else "")
                       + (" (closed)" if p["closed"] else ""))
+        own_res = res["own"]
+        if own_res is not None:
+            sent = own_res["sent"]
+            if own_res["answered"]:
+                print(f"  your own registry {own_res['registry']} checked {sent['images']} image hashes and "
+                      f"{sent['recipe_files']} files by owners' own procedures"
+                      + (f", and {own_res['licences']['sent']} licences" if own_res["licences"]["sent"] else ""))
+            else:
+                print(f"  your own registry {own_res['registry']} did not answer for images and owners' own procedures "
+                      f"({(own_res['error'] or '')[:120]})")
+        for x in res["not_checked"]:
+            print(f"  not checked at {x['registry']}: " + ", ".join(x["layers"]))
+        for x in res["licences_unchecked"]:
+            print(f"  a licence you hold for {x['stamp']} at {x['registry']} was not checked: "
+                  "only your own registry checks licences")
         for path in res["images_unchecked"][:20]:
             print(f"  image not checked: {path}")
         for url in res["skipped"]:
             print(f"  {url}: not read, it left the list")
         if res["partial"]:
             print("partial: some registries did not answer, and --allow-partial was given")
-        print("not covered this way: " + ", ".join(res["not_covered"]))
+        if note:
+            print(note)
         if res["stale"]:
             print("the project's log has not been seen cosigned in the last 30 days: this list may be out of date")
     if args.exit_code:
@@ -346,10 +398,7 @@ def cmd_check(args):
     # run the procedures owners defined, so the registry can compare like with like
     own = () if args.no_recipes else client(args, None, required=False).recipes()
     b = fingerprint(args.path, Options(recipes=own))
-    tokens = list(args.token or [])
-    tdir = home_dir() / "licenses"
-    if tdir.exists():
-        tokens += [p.read_text().strip() for p in sorted(tdir.glob("*.jws"))]
+    tokens = _licence_tokens(args)
     role = "agent" if key_path("agent").exists() and not args.anonymous else None
     res = client(args, role, required=False).check_with_tokens(b, use=args.use, purpose=args.purpose, tokens=tokens)
     if args.json:
@@ -1530,6 +1579,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "Run grantstamp registries update first")
     c.add_argument("--allow-partial", dest="allow_partial", action="store_true",
                    help="with --registries: a registry that does not answer does not keep the check from allowing")
+    c.add_argument("--own", metavar="URL",
+                   help="with --registries: your own registry, which must be on the list. It alone is sent what no "
+                        "map holds: image hashes, the features of owners' own procedures, and licences. "
+                        "Default: the registry you use, when the list names it")
+    c.add_argument("--maps-only", dest="maps_only", action="store_true",
+                   help="with --registries: send nothing to any registry. Images then ask unless matched byte for byte")
     c.set_defaults(func=cmd_check)
 
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)

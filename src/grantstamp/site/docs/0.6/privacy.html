@@ -46,6 +46,7 @@
 <li>if your client signs its requests, the key that signed them.</li>
 </ul>
 <p>The client does not send the name of the folder you check or the names and paths of its files.</p>
+<p><strong>When you check through maps</strong>, from version 0.7, the registry's token service gets your features blinded, so it cannot read them. It sees how many of each kind you sent. A check against every registry (<code>grantstamp check --registries</code>) also sends your own registry, and no other, each image's hash, the features of owners' own procedures, and the licence tokens that cover its stamps. It sends nothing else about your files. That registry could register what it is sent before you do. <code>--maps-only</code> sends it nothing.</p>
 <p>We store:</p>
 <ul>
 <li>a digest of the query, not the query itself</li>
@@ -85,7 +86,7 @@
 <p><strong>Mirrors:</strong> anyone may copy the public log and the public records of listed stamps, and the website and a second mirror do so every few minutes. A copy cannot change a record without failing the checks every client runs.</p>
 <p>A mirror that keeps an old copy after you change or withdraw a stamp shows an old view, and checks that ask for a recent one refuse it. We cannot make third parties delete copies they made.</p>
 <p>Unlisted stamps are not copied, and from version 0.4 the log names them only by a hash of their id.</p>
-<p>If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us. From version 0.7 everything else in it is sealed: each stamp's owner id, status and policy open only for someone who holds enough of a registered file to match it. It holds no names or contacts, and no titles of unlisted stamps.</p>
+<p>If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us. From version 0.7 everything else in it is sealed: each stamp's owner id, status and policy open only for someone who holds enough of a registered file to match it. It holds no names or contacts, and no titles of unlisted stamps. The names an owner has proven, such as a software publisher's, appear in it only as digests, so someone who opens a record can test a guess at one.</p>
 <p><strong>Who can see what:</strong></p>
 <ul>
 <li>owners see events and alerts about their own stamps, with callers shown only as caller ids</li>
