@@ -26,7 +26,7 @@ import httpx
 
 from . import commit, maptokens, note, oprf, sealmap, tlog
 from .mirror import LogError, OpenedLog, Source, _write_atomic
-from .util import canonical_json, digest_json
+from .util import canonical_json, digest_json, loads
 
 TOKEN_BYTES = 16
 BLINDED_PER_CALL = 65_536   # elements in one call to a token service, as the service allows
@@ -55,6 +55,7 @@ class MapView:
     tiles: tlog.TileTree
     raw: dict[str, bytes] = field(default_factory=dict)   # the exact bytes checked, by file name
     _index: dict[str, tuple[str, int]] | None = None
+    bad: set[str] = field(default_factory=set)   # places that served a wrong bundle: not read again for this map
 
     def openings(self) -> dict[str, tuple[str, int]]:
         """The index of this week's opening files, checked against the notice: {name: (sha256, length)}. Read only
@@ -101,7 +102,7 @@ class MapView:
         """Read the rest of this generation from these places: each bundle, tile and opening file from the first
         place whose copy checks, so that a place that serves a wrong one is passed over for the next (0.7)."""
         self.source = source
-        self.tiles.each = lambda p: copies(source, f"map/{self.generation}/{p}", TILE_LIMIT)
+        self.tiles.each = lambda p: (data for _base, data in copies(source, f"map/{self.generation}/{p}", TILE_LIMIT))
 
     def _bundle(self, i: int) -> list[tuple[str, bytes]]:
         return self._checked_bundle(i)[1]
@@ -111,14 +112,14 @@ class MapView:
         in turn: the first that passes every check."""
         path = f"map/{self.generation}/" + tlog.tile_path("entries", i, tlog.tile_width(0, i, self.notice["map"]["size"]))
         why: MapError | None = None
-        for data in copies(self.source, path, BUNDLE_LIMIT):
+        for base, data in copies(self.source, path, BUNDLE_LIMIT, skip=self.bad):
             try:
                 return self._check_bundle(i, data)
             except MapError as exc:
                 why = exc
+                self.bad.add(base)   # one wrong copy is enough: a place cannot make a check read junk for each bundle
         if why is not None:
             raise why
-        self.source.get(path, limit=BUNDLE_LIMIT)   # no place served it: fail as a fetch fails (resting, not found)
         raise MapError(f"no place serves map bundle {i}")
 
     def _check_bundle(self, i: int, data: bytes) -> tuple[bytes, list[tuple[str, bytes]]]:
@@ -174,7 +175,7 @@ def latest_entry(opened: OpenedLog) -> dict[str, Any] | None:
     size = opened.checkpoint.size
     for i in range((size - 1) // tlog.TILE_WIDTH, -1, -1):
         for raw in reversed(opened.bundle(i)):
-            e = json.loads(raw)
+            e = loads(raw)
             if e["kind"] == "map.generation":
                 return e
     return None
@@ -189,14 +190,14 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointe
         raise MapError("the log has no check map yet")
     now = int(time.time()) if now is None else now
     try:
-        hint = json.loads((pointer or hosts).get("map/latest.json", limit=NOTICE_LIMIT))
+        hint = loads((pointer or hosts).get("map/latest.json", limit=NOTICE_LIMIT))
         gen = int(hint["generation"])
-        notice = json.loads(hosts.get(f"map/{gen}/notice.json", limit=NOTICE_LIMIT))
+        notice = loads(hosts.get(f"map/{gen}/notice.json", limit=NOTICE_LIMIT))
         if digest_json(notice) != entry["digest"] and gen > 1:
             # A host can be one generation ahead of the log a check trusts: the registry logs a new map, and the
             # witnesses cosign it some minutes later. Hosts keep the generation before, so use that one.
             try:
-                before = json.loads(hosts.get(f"map/{gen - 1}/notice.json", limit=NOTICE_LIMIT))
+                before = loads(hosts.get(f"map/{gen - 1}/notice.json", limit=NOTICE_LIMIT))
             except FileNotFoundError:
                 before = None
             if isinstance(before, dict) and digest_json(before) == entry["digest"]:
@@ -230,7 +231,7 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointe
             raise MapError(f"map file {name} does not match the logged notice")
         raw[name] = data
     try:
-        index = json.loads(raw["index.json"])
+        index = loads(raw["index.json"])
         files, stamps = sealmap.decode_files(raw[sealmap.FILE_DOC]), sealmap.decode_stamps(raw[sealmap.STAMP_DOC])
         if not isinstance(index, list) or not all(isinstance(t, str) and len(t) == 2 * TOKEN_BYTES for t in index):
             raise ValueError("an index of tokens")
@@ -518,15 +519,18 @@ def copy_generation(view: MapView, dest: str | Path) -> int:
     return n
 
 
-def copies(hosts: Source, path: str, limit: int) -> Iterator[bytes]:
-    """Each place's copy of a file in turn, for a caller that checks each: a place that fails is passed over."""
+def copies(hosts: Source, path: str, limit: int, skip: set[str] = frozenset()) -> Iterator[tuple[str, bytes]]:
+    """Each place's copy of a file in turn, with the place, for a caller that checks each: a place that fails, or
+    that the caller skips, is passed over."""
     for base in hosts.where:
+        if base in skip:
+            continue
         try:
             data = hosts._one(base, path, limit=limit)
         except (httpx.HTTPError, OSError):
             continue
         if data is not None:
-            yield data
+            yield base, data
 
 
 def fetch_checked(hosts: Source, path: str, digest: str, length: int) -> bytes | None:
@@ -553,7 +557,7 @@ def _entry_at(opened: OpenedLog, seq: int) -> dict[str, Any]:
     if not 0 < seq <= opened.checkpoint.size:
         raise MapError(f"entry {seq} is not in the log as signed")
     try:
-        e = json.loads(opened.bundle((seq - 1) // tlog.TILE_WIDTH)[(seq - 1) % tlog.TILE_WIDTH])
+        e = loads(opened.bundle((seq - 1) // tlog.TILE_WIDTH)[(seq - 1) % tlog.TILE_WIDTH])
     except (LogError, ValueError, IndexError, FileNotFoundError) as exc:
         raise MapError(f"entry {seq} cannot be read: {exc}") from None
     if not isinstance(e, dict) or e.get("seq") != seq:
@@ -569,7 +573,7 @@ def _payload(places: Source, seq: int, digest: str) -> Any:
         for path in (f"payloads/{tile}.json", f"v1/log/commits?after={seq - 1}&limit=1"):
             try:
                 raw = places._one(base, path, limit=PAYLOADS_LIMIT)
-                got = json.loads(raw) if raw else None
+                got = loads(raw) if raw else None
             except (httpx.HTTPError, OSError, ValueError):
                 continue
             if isinstance(got, dict) and isinstance(got.get("commits"), list):   # the registry's answer
@@ -687,7 +691,7 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
             if listed and same_stamp(st.get("name"), logged.get("subject")) is None:
                 raise MapError("its commitment entry names another stamp")
             key, place = up["key"], up["place"]
-            head = json.loads(view.open_opening(key, "head"))
+            head = loads(view.open_opening(key, "head"))
             if not isinstance(head, dict) or head.get("file") != place or not isinstance(head.get("layers"), dict):
                 raise MapError("its opening data is for another file")
             pages: dict[tuple[str, int], bytes] = {}
@@ -777,7 +781,7 @@ def first_map_copies(opened: OpenedLog, places: Source, after: int) -> Iterator[
         if (base, tile) not in tiles:
             try:
                 raw = places._one(base, f"first-maps/{tile}.json", limit=PAYLOADS_LIMIT)
-                got = json.loads(raw) if raw else None
+                got = loads(raw) if raw else None
             except (httpx.HTTPError, OSError, ValueError):
                 got = None
             tiles[(base, tile)] = got if isinstance(got, dict) else None
@@ -791,7 +795,7 @@ def first_map_copies(opened: OpenedLog, places: Source, after: int) -> Iterator[
             try:
                 raw = places._one(base, f"v1/log/first-maps?after={seq - 1}&limit={FIRST_MAPS_PAGE}",
                                   limit=PAYLOADS_LIMIT)
-                got = json.loads(raw) if raw else None
+                got = loads(raw) if raw else None
             except (httpx.HTTPError, OSError, ValueError):
                 got = None
             held[seq] = None   # asked: not asked again whatever came back
@@ -1043,10 +1047,13 @@ def check_first_map(doc: dict[str, Any], opened: OpenedLog, sha256: str, *, stam
         why = MapError("no first-map evidence for this file in that map")
         for blob in _copies((doc.get("blobs") or {}).get(name)):
             try:
-                body = json.loads(sealmap.open_first_map(out, gen, name, bytes.fromhex(blob)))
+                body = loads(sealmap.open_first_map(out, gen, name, bytes.fromhex(blob)))
                 bundle = _first_map_body(body, doc, notice, opened, stamp_id, commit_entry, place, tok, out)
             except MapError as exc:
                 why = exc
+                continue
+            except (ValueError, TypeError, KeyError) as exc:   # a copy that does not read: the next may
+                why = MapError(f"first-map evidence that does not read: {exc}")
                 continue
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sealmap.SealedError) as exc:
                 why = MapError(f"first-map evidence that does not hold: {exc}")

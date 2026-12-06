@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
-from conftest import FakeVerifier, make_client
+from conftest import FakeVerifier, make_client, sqlite_only
 from grantstamp import mirror, note, tlog, witness
 from grantstamp.crypto import generate_key, private_key_to_pem
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
@@ -464,6 +464,7 @@ def test_a_seed_copy_cannot_write_outside_the_folder_or_plant_stale_records(regi
 
 
 # ---------------------------------------------------------------- witnesses and the view a computer saw
+@sqlite_only
 def test_the_scheduled_witness_saves_its_state_before_any_cosignature_leaves(tmp_path):
     """cosign.yml cosigns without handing in, saves the state, then hands in. If the hand-in fails after
     the registry kept the cosignature, the saved state already covers it: no other history gets one."""

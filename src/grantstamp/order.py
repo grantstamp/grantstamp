@@ -130,7 +130,7 @@ class Anchor:
 
 
 def anchor_roots(view: Any, seq: int, fetch: Callable[[str, int], bytes], outside: frozenset[str],
-                 below: int | None = None) -> list[Anchor]:
+                 below: int | None = None, *, view_outside: bool = True) -> list[Anchor]:
     """Every anchor that counts for entry seq of this log, with the Merkle roots its OpenTimestamps proof reaches.
     view: the log, opened under its pinned policy (grantstamp.mirror.open_log). fetch(name, limit) reads a file of
     the log's anchor folder, from any host. outside: the names, in the log's policy, of witnesses its operator does
@@ -139,8 +139,10 @@ def anchor_roots(view: Any, seq: int, fetch: Callable[[str, int], bytes], outsid
     An anchor counts when its checkpoint holds the entry, carries the log's signature and an outside witness's
     cosignature, and the log the view opened still holds it. A signed checkpoint that the log no longer holds is
     evidence that the log showed two histories. below: only anchors of fewer entries count, and the others are not
-    read."""
-    _outside(view, outside)
+    read. view_outside: the view itself must be a checkpoint an outside witness cosigned. An audit of a proof checks
+    that of the proof's own checkpoint instead, and reads the log now only to hold it."""
+    if view_outside:
+        _outside(view, outside)
     try:
         index = json.loads(fetch("index.json", INDEX_LIMIT))
         anchors = index["anchors"]
@@ -180,10 +182,10 @@ def blocks_of(anchors: list[Anchor], headers: Headers) -> list[Anchored]:
 
 
 def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], headers: Headers,
-                   outside: frozenset[str], below: int | None = None) -> list[Anchored]:
+                   outside: frozenset[str], below: int | None = None, *, view_outside: bool = True) -> list[Anchored]:
     """Every block before which entry seq of this log existed, by its anchors (anchor_roots), whose timestamp
     reaches a block among the headers."""
-    return blocks_of(anchor_roots(view, seq, fetch, outside, below), headers)
+    return blocks_of(anchor_roots(view, seq, fetch, outside, below, view_outside=view_outside), headers)
 
 
 def beacons_before(view: Any, seq: int, payload_of: Callable[[dict[str, Any]], Any],

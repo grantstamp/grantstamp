@@ -457,7 +457,7 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
                                                  record=record)
                 except Exception as exc:  # noqa: BLE001  (a side that cannot be read leaves the pair unordered)
                     got = {"first": None, "why": f"{type(exc).__name__}: {exc}"[:300]}
-                proofs.append({"registry": q, **{k: got[k] for k in ("first", "why", "map_entry", "b", "proof")
+                proofs.append({"registry": q, **{k: got[k] for k in ("first", "why", "map_entry", "b", "sizes", "proof")
                                                  if k in got}})
                 if got["first"] != "a":
                     why = got["why"]
@@ -552,16 +552,23 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             if opened is None:
                 raise MapError("its log was not read through its map")
             client = (http.get(url) if isinstance(http, dict) else http) or opened.source.http
-            # read where an outside witness cosigned it: the place this answer read may be ahead of that witness
-            opened = orderproof.log_for(by_url[url], client, opened=opened) or opened
+            # the log as this answer read it, and no other: the proof must be about the map the answer matched in
             sides[url] = orderproof.side_for(by_url[url], orderproof.OnceLog.of(opened), client)
         return sides[url]
 
     contested = {i: here for i, here in held.items() if len({p["registry"] for p, _m in here}) >= 2}
     order = _ordered(bundle, contested, side_of, proofs) if contested else []
     later: dict[tuple[str, str], set[int]] = {}   # (registry, stamp) -> files on which a proof shows it later
+    read_at = {p["registry"]: p["answer"].get("log_size") for p in per if "answer" in p}
     for o in order:
-        for pr in o.get("proofs", []) if "by" in o else []:
+        if "by" not in o:
+            continue
+        # every match at a registry on the file is later only if each proof read both logs as the answers did:
+        # then its holders are the stamps the answer matched there, unlisted ones included
+        if any((pr.get("sizes") or {}) != {"a": read_at.get(o["by"]["registry"]), "b": read_at.get(pr["registry"])}
+               for pr in o["proofs"]):
+            continue
+        for pr in o["proofs"]:
             for p, m in contested[o["file"]]:
                 if p["registry"] == pr["registry"] and o["file"] in (m["evidence"].get("exact_idx") or []):
                     later.setdefault((p["registry"], m["stamp"]["id"]), set()).add(o["file"])
@@ -673,7 +680,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             "not_checked": not_checked,
             "licences_unchecked": [{"registry": reg, "stamp": sid, "why": why} for reg, sid, why in licences_unchecked],
             "preceded": preceded,
-            "order": [{"file": o["file"], **({"by": o["by"], "proofs": [{k: v for k, v in pr.items() if k != "b"}
-                                                                         for pr in o["proofs"]]}
-                                             if "by" in o else {"why": o["why"]})} for o in order],   # documents too
+            "order": [{"file": o["file"], **({"by": o["by"]} if "by" in o else {"why": o["why"]}),
+                       **({"proofs": [{k: v for k, v in pr.items() if k != "b"} for pr in o["proofs"]]}
+                          if o.get("proofs") else {})} for o in order],   # documents too
             "registries": per}

@@ -56,6 +56,15 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def loads(raw: str | bytes) -> Any:
+    """JSON that a place which may be hostile served: one nested too deeply to read is a ValueError, as any other
+    JSON that does not read, so that the place is passed over like one that served a wrong copy."""
+    try:
+        return json.loads(raw)
+    except RecursionError:
+        raise ValueError("JSON nested too deeply to read") from None
+
+
 def digest_json(obj: Any) -> str:
     """sha256 hex of canonical JSON."""
     return sha256_hex(canonical_json(obj))

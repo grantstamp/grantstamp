@@ -1179,3 +1179,54 @@ def test_a_bad_tile_at_the_first_place_is_passed_over_for_the_next(pair, tmp_pat
     assert orderproof.order_exact(side(w.a, w.files, "Studio A"), b2, sha, w.stamp)["first"] == "a"
     alone = side(w.b, {}, "Studio B", places=mirror.Source(str(dest), http=w.b.http))
     assert orderproof.order_exact(side(w.a, w.files, "Studio A"), alone, sha, w.stamp)["first"] is None
+
+
+@pytest.mark.parametrize("kind", ["uploads not a list", "nested too deep"])
+def test_a_first_map_document_that_does_not_read_is_passed_over(pair, tmp_path, kind):
+    """A place listed first serves first-map documents whose uploads are not a list, or a file nested too deeply
+    to read. Each is a wrong copy, passed over for the registry's."""
+    w = world_of(pair, tmp_path)
+    dest = tmp_path / "hostile"
+    tiles = {}
+    for e in w.a.view().entries():
+        if e["kind"] == "map.generation":
+            tiles.setdefault((e["seq"] - 1) // 256, {})[str(e["seq"])] = {
+                "format": checkmap.FIRST_MAPS_FORMAT, "map_entry": e["seq"], "uploads": None}
+    (dest / "first-maps").mkdir(parents=True)
+    for t, docs in tiles.items():
+        (dest / "first-maps" / f"{t}.json").write_text(json.dumps(docs) if kind == "uploads not a list" else "[" * 100_000)
+    places = mirror.Source(str(dest), w.a.url, http=w.a.http)
+    got = orderproof.order_exact(side(w.a, w.files, "Studio A", places=places), side(w.b, {}, "Studio B"),
+                                 sha_of(w.path), w.stamp)
+    assert got["first"] == "a", got
+
+
+def test_a_place_that_served_a_wrong_bundle_is_read_no_more_for_that_map(pair, tmp_path, monkeypatch):
+    """A mirror listed first serves every bundle of B's map with a bit changed. After the first, it is not asked
+    for the others, so it cannot make the proof read junk for each bundle."""
+    w = world_of(pair, tmp_path)
+    big = tmp_path / "big.txt"
+    big.write_text("\n".join(f"courier_symbol_{i:05d}_{(i * 7919) % 100003:06d} = route({i})" for i in range(3000)))
+    w.b.beacons.refresh()
+    w.b.owner.register(fingerprint(big), title="Routes", policy=POLICY)
+    w.b.app.state.maps.refresh(force=True)
+    w.b.cosign()
+    view = checkmap.open_map(w.b.view(), mirror.Source(w.b.url, http=w.b.http))
+    dest = tmp_path / "mirror-b"
+    checkmap.copy_generation(view, dest)
+    bundles = [p for p in (dest / "map" / str(view.generation) / "tile" / "entries").rglob("*") if p.is_file()]
+    assert len(bundles) > 2
+    for p in bundles:
+        raw = bytearray(p.read_bytes())
+        raw[-1] ^= 1
+        p.write_bytes(bytes(raw))
+    asked, real = [], mirror.Source._one
+
+    def one(self, base, path, limit=None):
+        if base == str(dest) and "/tile/entries/" in path:
+            asked.append(path)
+        return real(self, base, path, limit)
+    monkeypatch.setattr(mirror.Source, "_one", one)
+    b2 = side(w.b, {}, "Studio B", places=mirror.Source(str(dest), w.b.url, http=w.b.http))
+    assert orderproof.order_exact(side(w.a, w.files, "Studio A"), b2, sha_of(w.path), w.stamp)["first"] == "a"
+    assert len(asked) == 1, asked

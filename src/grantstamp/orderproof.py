@@ -39,7 +39,7 @@ from .checkmap import (FIRST_MAPS_FORMAT, UPLOAD_KINDS, MapError, MapView, _entr
                        check_first_map, check_held, entry_evidence, first_map_copies, latest_entry, logged_commitment,
                        open_entries, open_leaves, open_map, same_stamp, token_in, with_records)
 from .mirror import LogError, OpenedLog, Source, open_log
-from .util import digest_json
+from .util import digest_json, loads
 
 PAYLOADS_LIMIT = 64 << 20
 PROOF_LIMIT = 4 << 20   # a proof is about 25 KB: an audit reads no larger file
@@ -72,7 +72,7 @@ class OnceLog(OpenedLog):
     def entries_of(self, index: int) -> list[dict[str, Any]]:
         """One bundle's entries, parsed once."""
         if index not in self.parsed:
-            got = [json.loads(raw) for raw in self.bundle(index)]
+            got = [loads(raw) for raw in self.bundle(index)]
             for j, e in enumerate(got):
                 if e.get("seq") != index * tlog.TILE_WIDTH + j + 1:
                     raise LogError(f"entry at position {index * tlog.TILE_WIDTH + j + 1} says it is entry {e.get('seq')}")
@@ -129,7 +129,7 @@ class Side:
             for base in [w for w in self.places.where if w != self.registry.rstrip("/")]:   # a registry serves none
                 try:
                     raw = self.places._one(base, f"payloads/{tile}.json", limit=PAYLOADS_LIMIT)
-                    held = json.loads(raw) if raw else None
+                    held = loads(raw) if raw else None
                 except (httpx.HTTPError, OSError, ValueError):
                     continue
                 if isinstance(held, dict):   # every place's copy: one that is not what the log holds is passed over
@@ -155,7 +155,7 @@ class Side:
                     r = self.http.get(f"{self.registry.rstrip('/')}/v1/bitcoin/beacons",
                                       params={"after": start - 1, "limit": BEACON_PAGE})
                     r.raise_for_status()
-                    for b in r.json().get("beacons") or []:
+                    for b in loads(r.content).get("beacons") or []:
                         if isinstance(b, dict) and isinstance(b.get("seq"), int) and isinstance(b.get("payload"), dict):
                             self._fallback[b["seq"]] = b["payload"]
                 except (httpx.HTTPError, ValueError, AttributeError):
@@ -196,30 +196,30 @@ def side_for(r: Any, opened: OpenedLog, http: httpx.Client) -> Side:
                 vetted=bool(r.vetted))
 
 
-def cosigned_outside(opened: OpenedLog, outside: frozenset[str]) -> bool:
-    """Whether a witness outside the registry cosigned the checkpoint the log is read at."""
-    return bool(set(opened.verified.cosigned) & set(outside))
-
-
-def log_for(r: Any, http: httpx.Client, *, opened: OpenedLog | None = None) -> OpenedLog | None:
-    """A registry's log as order proofs read it, from its entry on the list: the newest checkpoint that a witness
-    outside the registry cosigned, at any place the list names. Its own witness may cosign newer ones, but order
-    counts only what an outside witness saw, and a registry could keep its newest checkpoint from ever being one.
-    opened: a log already read, kept when an outside witness cosigned it. With no such checkpoint anywhere, the
-    largest that verifies, so that a proof says why it fails. None when no place serves the log."""
-    outside = frozenset(r.outside)
-    if opened is not None and cosigned_outside(opened, outside):
-        return opened
-    best = opened
+def logs_at(r: Any, http: httpx.Client) -> list[OpenedLog]:
+    """A registry's log as each place the list names serves it, opened under the policy the list pins: the
+    places that fail are left out. An audit reads the largest, and checks the proof against every one, so that a
+    place that shows another history is reported, whichever it is."""
+    out = []
     for where in (*r.mirrors, r.url.rstrip("/") + "/log"):
         try:
-            got = open_log(Source(where, http=http), r.policy())
+            out.append(open_log(Source(where, http=http), r.policy()))
         except Exception:  # noqa: BLE001  (a place can fail in any way: the next one may not)
             continue
-        if best is None or (cosigned_outside(got, outside), got.checkpoint.size) > \
-                (cosigned_outside(best, outside), best.checkpoint.size):
-            best = got
-    return best
+    return out
+
+
+def same_history(logs: list[OpenedLog], text: str, registry: str) -> None:
+    """That every log read holds a checkpoint a proof names, wherever it reaches that far. A log signed by the
+    registry that does not is a second history: raises TwoHistories."""
+    for opened in logs:
+        try:
+            cp = note.verify_checkpoint(str(text), opened.policy).checkpoint
+        except ValueError:
+            return   # check_proof says why the proof's checkpoint does not verify
+        if cp.origin == opened.checkpoint.origin and cp.size <= opened.checkpoint.size \
+                and tlog.Tree(cp.size, opened.tree.subtree).root() != cp.root:
+            raise TwoHistories(registry, cp.size)
 
 
 def grading_shares() -> dict[str, int]:
@@ -346,7 +346,8 @@ def earlier(a: Side, a_upload: dict[str, Any], sha256: str,
     tried_at: dict[str, int] = {}
     held: set[int] = set()
     for m, base, doc in first_map_copies(a.opened, a.places, a_upload["entry"]):
-        if a_upload["entry"] not in doc.get("uploads", []) or m in held:
+        uploads = doc.get("uploads")
+        if not isinstance(uploads, list) or a_upload["entry"] not in uploads or m in held:
             continue
         tried_at[base] = tried_at.get(base, 0) + 1
         if tried_at[base] > FIRST_MAPS_TRIED:
@@ -503,6 +504,7 @@ def order_exact(a: Side, b: Side, sha256: str, stamp_id: str, *, record: bool = 
             "why": f"a stamp at B that holds the file is not shown later: {failed[0]}" if failed
             else "A's first map was anchored before every upload of the file at B",
             "map_entry": fm["map_entry"], "generation": fm["generation"], "b": results,
+            "sizes": {"a": a.opened.checkpoint.size, "b": b.opened.checkpoint.size},
             **({"proof": proof} if proof is not None else {})}
 
 
@@ -557,11 +559,16 @@ class TwoHistories(order.OrderError):
 
 def _held_checkpoint(side: Side, text: str) -> int:
     """That the side's log, as read now under its pinned policy, holds a checkpoint a proof was made at: signed by
-    the log, and the same root at that size. Returns its size."""
+    the log, cosigned by a witness outside the registry, and the same root at that size. Returns its size. The log
+    read now need not be one an outside witness cosigned: what the proof rests on is in this checkpoint, and a
+    registry whose own witness is ahead of the outside one still holds it."""
     try:
-        cp = note.verify_checkpoint(str(text), side.opened.policy).checkpoint
+        verified = note.verify_checkpoint(str(text), side.opened.policy)
     except ValueError as exc:
         raise ProofError(f"the proof's checkpoint of {side.registry} does not verify: {exc}") from None
+    if not set(verified.cosigned) & side.outside:
+        raise ProofError(f"the proof's checkpoint of {side.registry} is cosigned by no witness outside it")
+    cp = verified.checkpoint
     if cp.origin != side.opened.checkpoint.origin:
         raise ProofError(f"the proof's checkpoint is of another log than {side.registry}'s")
     if cp.size > side.opened.checkpoint.size:
@@ -657,7 +664,7 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
         headers.add(Header.from_hex(h) for h in doc["headers"])
         m = fm["map_entry"]
         anchored = [x for x in order.anchors_before(a.opened, m, _carried_anchors(pa["anchors"]), headers, a.outside,
-                                                    below=_next_change(a.opened, m))
+                                                    below=_next_change(a.opened, m), view_outside=False)
                     if fm["made"] <= x.when < fm["expires"]]
 
         held = _held_then(b, pb.get("held"), b_size, sha256)     # who held it at B then
@@ -675,7 +682,6 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
         if carried != set(named) or len(carried) != len(uploads) \
                 or len({st["subject"] for st in pb["stamps"]}) != len(pb["stamps"]):
             raise ProofError("the proof does not account for every file B held, each once")
-        order._outside(b.opened, b.outside)
         results: dict[str, dict[str, Any]] = {}
         for st in pb["stamps"]:
             earliest = None
@@ -713,4 +719,4 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001  (a host, a mirror or a token service can fail in any way)
         return {"ok": False, "why": f"could not be read: {type(exc).__name__}: {exc}"[:300]}
     return {"ok": True, "why": "A's first map was anchored before every upload of the file at B that the proof names",
-            "map_entry": m, "b": results, "checkpoints": {"a": a_size, "b": b_size}, "made": doc.get("made")}
+            "map_entry": m, "b": results, "checkpoints": {"a": a_size, "b": b_size}}

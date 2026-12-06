@@ -14,16 +14,18 @@ sys.path.insert(0, str(ROOT / "server" / "src"))
 def _all_on_postgres(base: str) -> None:
     """GRANTSTAMP_TEST_ALL_PG=postgresql://...: every registry a test makes keeps its rows on Postgres, as the hosted
     registry does, each database path in a schema of its own. So a registry that restarts on the same path finds its
-    rows again, and two registries in one test stay apart. The schemas of an earlier run are dropped first."""
+    rows again, and two registries in one test stay apart. The schemas are this run's own, named for it, and they
+    are dropped when it ends: another run's, or anything else in the database, is never touched."""
+    import atexit
     import hashlib
+    import secrets
 
     import psycopg
 
     from grantstamp_server import db as dbmod
 
-    with psycopg.connect(base, autocommit=True) as c:
-        for (name,) in c.execute("SELECT nspname FROM pg_namespace WHERE nspname LIKE 't\\_%'").fetchall():
-            c.execute(f'DROP SCHEMA "{name}" CASCADE')
+    run = "gsrun_" + secrets.token_hex(6) + "_"
+    made: list[str] = []
     real = dbmod.Database.__init__
     fresh = iter(range(1 << 62))
 
@@ -31,12 +33,30 @@ def _all_on_postgres(base: str) -> None:
         if not url.startswith(("postgres://", "postgresql://")):
             path = url[len("sqlite:///"):] if url.startswith("sqlite:///") else url
             where = f"memory-{next(fresh)}" if path == ":memory:" else str(Path(path).expanduser().resolve())
-            schema = "t_" + hashlib.sha256(where.encode()).hexdigest()[:24]
-            with psycopg.connect(base, autocommit=True) as c:
-                c.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-            url = f"{base}{'&' if '?' in base else '?'}options=-csearch_path%3D{schema}"
+            schema = run + hashlib.sha256(where.encode()).hexdigest()[:24]
+            if schema not in made:
+                with psycopg.connect(base, autocommit=True) as c:
+                    c.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+                made.append(schema)
+            url = f"{base}{'&' if '?' in base else '?'}options=-csearch_path%3D{schema}&application_name={run}"
         real(self, url)
+
+    def drop() -> None:
+        """This run's connections first, since a test may leave one in a transaction, then its schemas."""
+        try:
+            with psycopg.connect(base, autocommit=True) as c:
+                c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = %s "
+                          "AND pid <> pg_backend_pid()", (run,))
+                c.execute("SET lock_timeout = '10s'")
+                for schema in made:
+                    try:
+                        c.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+                    except psycopg.Error:
+                        pass
+        except psycopg.Error:
+            pass
     dbmod.Database.__init__ = init
+    atexit.register(drop)
 
 
 if os.environ.get("GRANTSTAMP_TEST_ALL_PG"):

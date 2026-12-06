@@ -9,6 +9,7 @@ import dataclasses
 
 import pytest
 
+from conftest import sqlite_only
 from grantstamp.fingerprint import fingerprint
 from grantstamp.registries import Registry
 from test_orderproof import anchor, pair, stamp_of  # noqa: F401  (fixture)
@@ -263,13 +264,13 @@ def test_a_later_match_that_holds_a_file_no_proof_covers_is_not_set_aside(pair, 
     assert sorted(o["registry"] for o in got["owners"]) == sorted([a.url, b.url])
 
 
-def test_audit_and_a_check_read_a_log_where_an_outside_witness_cosigned_it(pair, tmp_path, monkeypatch, capsys):
-    """B's own witness cosigns a newer checkpoint than the outside one, as it may at any time, so B's newest is
-    cosigned by no outside witness. A mirror still holds the outside-cosigned one. The audit, and a check's order
-    proof, read B's log there: a registry cannot keep its uploads from being shown later that way."""
+def test_an_audit_holds_while_the_registry_is_ahead_of_its_outside_witness(pair, tmp_path, monkeypatch, capsys):
+    """B's own witness cosigns a newer checkpoint than the outside one, as it may for a while. The proof's own
+    checkpoint of B was cosigned outside, so an audit holds, reading B now only to see that it still holds it. A
+    check, which reads B as B serves it, makes no proof from an inside-only checkpoint, and sets nothing aside."""
     import json
 
-    from grantstamp import cli, mirror, orderproof, witness
+    from grantstamp import cli, witness
     from grantstamp import registries as reg_mod
     world, _a, _b = pair
     a, b, files, a_stamp, b_stamp = setup(pair, tmp_path)
@@ -280,35 +281,188 @@ def test_audit_and_a_check_read_a_log_where_an_outside_witness_cosigned_it(pair,
     (pr,) = got["order"][0]["proofs"]
     proof = tmp_path / "proof.json"
     proof.write_text(json.dumps(pr["proof"]))
-    mb = tmp_path / "mirror-b"                            # a mirror, while B's newest is cosigned outside
-    mirror.pull(mirror.Source(b.url + "/log", http=b.http), mb, eb.policy())
-    outside_size = mirror.open_log(mirror.Source(str(mb), http=b.http), eb.policy()).checkpoint.size
     world.grow(1)
-    b.upload(tmp_path, "unrelated")                       # B grows, and only its own witness cosigns that
-    witness.cosign_once(b.url, b.policy.logs, witness.State(tmp_path / "b-inside.json"), b.isigner, http=b.http)
+    for reg in (a, b):                                    # each grows, and only its own witness cosigns that
+        reg.upload(tmp_path, "unrelated")
+        witness.cosign_once(reg.url, reg.policy.logs, witness.State(tmp_path / f"{reg.url[8]}-inside.json"),
+                            reg.isigner, http=reg.http)
     assert "i.b.test" in b.http.get("/log/checkpoint").text and "w.b.test" not in b.http.get("/log/checkpoint").text
-    eb_m = dataclasses.replace(eb, mirrors=(str(mb),))
-    newest = orderproof.log_for(eb_m, b.http)
-    assert newest.checkpoint.size == outside_size and orderproof.cosigned_outside(newest, frozenset(eb.outside))
+    assert "i.a.test" in a.http.get("/log/checkpoint").text and "w.a.test" not in a.http.get("/log/checkpoint").text
 
     monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
     monkeypatch.setattr(reg_mod, "load_local", lambda: {})
     monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
-    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea, eb_m])
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea, eb])
     monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
     monkeypatch.setattr(cli, "_order_http", lambda: _Hosts([a, b]).client)
     with pytest.raises(SystemExit) as done:
         cli.main(["audit", "--order", str(proof), "--json"])
     res = json.loads(capsys.readouterr().out)
     assert done.value.code == 0 and res["ok"] is True, res
+    assert res["checkpoints"]["b"] < b.view().checkpoint.size
 
-    # a check reads B through its registry, whose newest checkpoint no outside witness cosigned: the proof still
-    # holds, from the mirror's log
-    (mb / "map").rename(tmp_path / "no-map")              # the mirror holds the log only
-    again = nodecheck.check_registries(fingerprint(path), "train", [ea, eb_m], http={a.url: a.http, b.url: b.http})
-    assert any(o.get("by") for o in again["order"]), again["order"]
-    assert [x["stamp"] for x in again["preceded"]] == [b_stamp], again["reasons"]
+    again = nodecheck.check_registries(fingerprint(path), "train", [ea, eb], http={a.url: a.http, b.url: b.http})
+    assert again["preceded"] == [] and again["decision"] == "ask", (again["order"], again["reasons"])
+    assert "no witness outside" in again["order"][0]["why"], again["order"]
+
+    inside = dict(pr["proof"])   # a proof whose own checkpoint of B no outside witness cosigned is no proof
+    inside["b"] = {**inside["b"], "checkpoint": b.view().note}
+    proof.write_text(json.dumps(inside))
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    res = json.loads(capsys.readouterr().out)
+    assert done.value.code == 1 and "cosigned by no witness outside" in res["why"], res
+
+
+def test_a_check_sets_aside_only_stamps_its_proofs_read_as_its_answer_did(pair, tmp_path):
+    """X, a stamp at B registered before A's claim, later adds the file. Y, a later copy at B, holds it too. B's
+    newest checkpoint is cosigned only by its own witness, while a mirror still has an older, outside-cosigned one
+    from before X added the file. A proof read at the mirror's checkpoint would cover Y alone. The check's proof
+    reads B as its answer did, so nothing at B is set aside on a proof that did not cover what the answer matched."""
+    from grantstamp import mirror, witness
+    from test_orderproof import add_files
+    world, a, b = pair
+    path = tmp_path / "courier.bin"
+    x_seq = b.upload(tmp_path, "early")
+    a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    y_seq = b.upload(tmp_path, "courier")
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    ea, eb = entry(a, "Studio A", folder(tmp_path, "a-anchors", files)), entry(b, "Studio B", tmp_path / "none")
+    mb = tmp_path / "mirror-b"
+    mirror.pull(mirror.Source(b.url + "/log", http=b.http), mb, eb.policy())
+    (mb / "map").rename(tmp_path / "no-map")
+    add_files(b, stamp_of(b, x_seq), path)
+    b.app.state.maps.refresh(force=True)
+    witness.cosign_once(b.url, b.policy.logs, witness.State(tmp_path / "b-inside.json"), b.isigner, http=b.http)
+    eb_m = dataclasses.replace(eb, mirrors=(str(mb),))
+    got = nodecheck.check_registries(fingerprint(path), "train", [ea, eb_m], http={a.url: a.http, b.url: b.http})
+    x, y = stamp_of(b, x_seq), stamp_of(b, y_seq)
+    at_b = [m["stamp"]["id"] for p in got["registries"] if p["registry"] == b.url for m in p["answer"]["matches"]]
+    assert sorted(at_b) == sorted([x, y]), at_b
+    assert got["preceded"] == [] and got["decision"] == "ask", (got["order"], got["reasons"])
+
+
+def test_a_check_sets_nothing_aside_on_a_proof_that_read_other_logs_than_its_answers(monkeypatch):
+    """Each proof says at what sizes it read the two logs. A file is set aside only when they are the sizes the
+    check's answers read: then the stamps the proof covered at B are those the answer matched there."""
+    import types
+
+    from grantstamp_server import nodecheck as nc
+    urls = ["https://a.test", "https://b.test"]
+    regs = [types.SimpleNamespace(url=u, operator=u, mirrors=(), retired=None, policy=lambda: None) for u in urls]
+
+    def check_any(bundle, use, *, registry, keep=None, **kw):
+        keep["opened"] = registry
+        m = {"band": "exact", "decision": {"action": "deny"}, "owner": {"id": "owner_" + registry[8]},
+             "stamp": {"id": "stamp_" + registry[8], "listed": True, "status": "active"},
+             "evidence": {"query_idx": [0], "exact_idx": [0]}}
+        return {"matches": [m], "log_size": 10 if registry == urls[0] else 20,
+                "verdict": {"decision": "deny", "band": "exact", "stamp": m["stamp"]["id"]}}
+    monkeypatch.setattr(nc, "check_any", check_any)
+    monkeypatch.setattr(nc.orderproof, "side_for", lambda r, opened, http: r.url)
+    monkeypatch.setattr(nc.orderproof, "OnceLog", types.SimpleNamespace(of=lambda o: o))
+    for b_size, aside in ((20, ["stamp_b"]), (19, [])):
+        monkeypatch.setattr(nc.orderproof, "order_exact", lambda a, b, sha, stamp, record=False, _n=b_size: (
+            {"first": "a", "why": "first", "sizes": {"a": 10, "b": _n}} if (a, b) == tuple(urls)
+            else {"first": None, "why": "no anchor"}))
+        got = nc.check_registries({"files": [{"sha256": "ab" * 32}]}, "train", regs, http=object())
+        assert [x["stamp"] for x in got["preceded"]] == aside, (b_size, got["preceded"])
+
+
+def test_a_proof_that_held_reaches_the_answer_when_its_file_stays_unordered(monkeypatch):
+    import types
+
+    from grantstamp_server import nodecheck as nc
+    urls = ["https://a.test", "https://b.test", "https://c.test"]
+    regs = [types.SimpleNamespace(url=u, operator=u, mirrors=(), retired=None, policy=lambda: None) for u in urls]
+
+    def check_any(bundle, use, *, registry, keep=None, **kw):
+        keep["opened"] = registry
+        m = {"band": "exact", "decision": {"action": "deny"}, "owner": {"id": "owner_" + registry[8]},
+             "stamp": {"id": "stamp_" + registry[8], "listed": True, "status": "active"},
+             "evidence": {"query_idx": [0], "exact_idx": [0]}}
+        return {"matches": [m], "log_size": 5, "verdict": {"decision": "deny", "band": "exact", "stamp": m["stamp"]["id"]}}
+
+    def order_exact(a, b, sha, stamp, record=False):
+        if (a, b) == (urls[0], urls[1]):
+            return {"first": "a", "why": "first", "sizes": {"a": 5, "b": 5}, "proof": {"format": "grantstamp.order/1"}}
+        return {"first": None, "why": "no anchor"}
+    monkeypatch.setattr(nc, "check_any", check_any)
+    monkeypatch.setattr(nc.orderproof, "side_for", lambda r, opened, http: r.url)
+    monkeypatch.setattr(nc.orderproof, "OnceLog", types.SimpleNamespace(of=lambda o: o))
+    monkeypatch.setattr(nc.orderproof, "order_exact", order_exact)
+    got = nc.check_registries({"files": [{"sha256": "ab" * 32}]}, "train", regs, http=object(), proofs=True)
+    (o,) = got["order"]
+    assert "by" not in o and [p["registry"] for p in o["proofs"]] == [urls[1]] and o["proofs"][0]["proof"], o
+    assert got["preceded"] == []
+
+
+@sqlite_only
+def test_an_audit_reports_a_place_that_shows_another_history(pair, tmp_path, monkeypatch, capsys):
+    """B's operator keeps a copy of its database from before B's upload, and serves a second history from it,
+    signed with the same log key and cosigned by its own witness, at a place the list names. The audit reads every
+    place, and reports the second history, whichever place shows it."""
+    import json
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier
+    from grantstamp import cli, mirror, witness
+    from grantstamp import registries as reg_mod
+    from grantstamp_server.app import create_app
+    world, a, b = pair
+    path = tmp_path / "courier.bin"
+    a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    fork_db = tmp_path / "b-fork.db"
+    src, dst = sqlite3.connect(tmp_path / "b.test.db"), sqlite3.connect(fork_db)
+    src.backup(dst)
+    src.close(), dst.close()
+    b.upload(tmp_path, "courier")
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    ea, eb = entry(a, "Studio A", folder(tmp_path, "a-anchors", files)), entry(b, "Studio B", tmp_path / "none")
+    got = nodecheck.check_registries(fingerprint(path), "train", [ea, eb], http={a.url: a.http, b.url: b.http},
+                                     proofs=True)
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(got["order"][0]["proofs"][0]["proof"]))
+    for i in range(30):                                   # B's honest log grows past the second history
+        b.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+    b.cosign()
+    s = b.app.state.settings
+    fork = TestClient(create_app(dataclasses.replace(s, db_url=f"sqlite:///{fork_db}", map_enabled=False),
+                                 verifier=FakeVerifier()), base_url=b.url)
+    for i in range(12):
+        fork.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+    witness.cosign_once(b.url, b.policy.logs, witness.State(tmp_path / "fork-inside.json"), b.isigner, http=fork)
+    mf = tmp_path / "mirror-fork"
+    mirror.pull(mirror.Source(b.url + "/log", http=fork), mf, eb.policy())
+    doc_size = int(json.loads(proof.read_text())["b"]["checkpoint"].split("\n")[1])
+    fork_size = mirror.open_log(mirror.Source(str(mf)), eb.policy()).checkpoint.size
+    assert doc_size <= fork_size < b.view().checkpoint.size   # the largest place shows the true history
+    for places in ((str(mf),), ()):   # the second history at a mirror, or nowhere
+        monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
+        monkeypatch.setattr(reg_mod, "load_local", lambda: {})
+        monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
+        monkeypatch.setattr(reg_mod, "effective", lambda lst, local, _p=places: [ea, dataclasses.replace(eb, mirrors=_p)])
+        monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
+        monkeypatch.setattr(cli, "_order_http", lambda: _Hosts([a, b]).client)
+        with pytest.raises(SystemExit):
+            cli.main(["audit", "--order", str(proof), "--json"])
+        res = json.loads(capsys.readouterr().out)
+        if places:
+            assert res["ok"] is False and res.get("two_histories") == b.url, res
+        else:
+            assert res["ok"] is True, res
 
 
 def test_audit_refuses_a_file_too_large_or_too_deep_to_be_a_proof(tmp_path, monkeypatch):
@@ -323,6 +477,15 @@ def test_audit_refuses_a_file_too_large_or_too_deep_to_be_a_proof(tmp_path, monk
     p.write_text('{"a": {}, "b": {}}')
     with pytest.raises(SystemExit, match="too large"):
         cli.main(["audit", "--order", str(p)])
+
+    import os
+    import threading
+    fifo = tmp_path / "proof.fifo"   # a pipe has no size to look at first: the read itself stops at the limit
+    os.mkfifo(fifo)
+    threading.Thread(target=lambda: fifo.write_bytes(b'{"a": {}, "b": {}, "pad": "' + b"x" * 1000 + b'"}'),
+                     daemon=True).start()
+    with pytest.raises(SystemExit, match="too large"):
+        cli.main(["audit", "--order", str(fifo)])
 
 
 def test_a_check_writes_each_proof_that_holds_one_file_for_each_registry(tmp_path, monkeypatch, capsys):

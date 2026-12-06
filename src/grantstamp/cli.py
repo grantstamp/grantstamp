@@ -1159,15 +1159,16 @@ def cmd_audit_order(args):
     signed list pins, through their mirrors first (0.7, docs/design/0.7-order-proofs.md)."""
     from . import orderproof
     from . import registries as reg
-    from .util import iso
 
     import importlib.util
     if importlib.util.find_spec("grantstamp_server") is None:   # a proof is checked with the grading code checks run
         sys.exit("checking an order proof runs the registry's grading code: pip install grantstamp-server")
     try:
-        if Path(args.order).stat().st_size > orderproof.PROOF_LIMIT:
+        with open(args.order, "rb") as f:   # read no further than a proof can be: a pipe or a device has no size
+            raw = f.read(orderproof.PROOF_LIMIT + 1)
+        if len(raw) > orderproof.PROOF_LIMIT:
             sys.exit("too large to be a proof of order")
-        doc = json.loads(Path(args.order).read_text())
+        doc = json.loads(raw)
     except (OSError, ValueError, RecursionError) as exc:
         sys.exit(f"cannot read the proof: {type(exc).__name__}: {str(exc)[:200]}")
     if not isinstance(doc, dict) or not all(isinstance(doc.get(part), dict) for part in ("a", "b")):
@@ -1178,27 +1179,32 @@ def cmd_audit_order(args):
     lst = reg.RegistryList.parse(state["list"])
     by_url = {r.url.rstrip("/"): r for r in reg.effective(lst, local) + reg.closed(lst, local)}
     http = _order_http()
-    sides = []
+    sides, read = [], []
     for part in ("a", "b"):
         url = str((doc.get(part) or {}).get("registry") or "").rstrip("/")
         r = by_url.get(url)
         if r is None:
             sys.exit(f"{url or 'a registry the proof names'} is not on the list of registries")
-        best = orderproof.log_for(r, http)   # the newest checkpoint an outside witness cosigned, at any place
-        if best is None:
+        logs = orderproof.logs_at(r, http)   # every place: the largest is read, and each must hold the proof
+        if not logs:
             sys.exit(f"{url}: no place served its log")
-        sides.append(orderproof.side_for(r, best, http))
-    res = orderproof.check_proof(doc, *sides)
+        read.append((r.url, logs, str(doc[part].get("checkpoint") or "")))
+        sides.append(orderproof.side_for(r, max(logs, key=lambda o: o.checkpoint.size), http))
+    try:
+        for url, logs, text in read:
+            orderproof.same_history(logs, text, url)
+        res = orderproof.check_proof(doc, *sides)
+    except orderproof.TwoHistories as exc:
+        res = {"ok": False, "why": str(exc), "two_histories": exc.registry}
     if args.json:
         out(res, True)
     elif res["ok"]:
         print(f"order: OK, {res['why']}")
         for subject, b in res["b"].items():
             print(f"  {subject} at {sides[1].registry}: from entry {b['upload']}, after the beacon at entry {b['beacon']}")
-        made = f", made {iso(res['made'])}" if isinstance(res.get("made"), int) else ""
-        print(f"  as the logs stood when the proof was made: {res['checkpoints']['a']} entries at "
-              f"{sides[0].registry} and {res['checkpoints']['b']} at {sides[1].registry}{made}. What happened to "
-              "either stamp since is not part of it")
+        print(f"  as the logs stood at the proof's checkpoints: {res['checkpoints']['a']} entries at "
+              f"{sides[0].registry} and {res['checkpoints']['b']} at {sides[1].registry}. What happened to either "
+              "stamp since is not part of it")
     else:
         print(f"order: NOT SHOWN, {res['why']}")
         if res.get("two_histories"):

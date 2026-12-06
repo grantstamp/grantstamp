@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from conftest import make_client
+from conftest import make_client, sqlite_only
 from grantstamp.client import local_path, registration_bundle
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
@@ -188,6 +188,7 @@ def test_rows_an_older_registry_writes_during_a_deploy_are_sealed_by_the_sweep(r
     assert store.keep_less() == {"paths": 0, "owners": 0, "identities": 0, "cases": 0, "agents": 0}   # nothing left
 
 
+@sqlite_only
 def test_the_first_sealing_leaves_no_plain_copy_in_the_database_file(tmp_path):
     db_url = f"sqlite:///{tmp_path}/old.db"
     settings = Settings(db_url=db_url, public_url="http://testserver", dev=True, require_identity=False)
