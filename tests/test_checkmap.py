@@ -652,3 +652,44 @@ def test_a_restore_after_a_domain_came_of_age_gives_the_same_map(reg, builds, mo
     assert store.owner_public(reg["owner"]["id"])["verified"] is True
     shutil.rmtree(reg["tmp"] / "maps")
     assert reg["maps"].restore() is not None and reg["maps"].latest()["notice"]["generation"] == first["generation"]
+
+
+def test_a_mirror_fetches_a_map_from_the_registry_once_and_then_from_its_own_copy(reg, builds, tmp_path):
+    """0.6.10: every run fetched the whole map from the registry again, against its allowance of outbound traffic."""
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    asked = []
+    real = http.send
+
+    def counting(request, *a, **kw):   # every request goes through here, streamed or not
+        asked.append(str(request.url))
+        return real(request, *a, **kw)
+
+    http.send = counting
+    first = tmp_path / "first"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), first, policy_of(reg),
+                      registry="http://testserver", audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and rep["map_files_written"] > 0
+    map_files = [u for u in asked if "/map/" in u and not u.endswith("/map/latest.json")]
+    assert map_files                                               # the first run takes the new map from the registry
+    asked.clear()
+    second = tmp_path / "second"                                   # the next run starts empty, as a kit's run does
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), second, policy_of(reg), also=[str(first)],
+                      registry="http://testserver", audit_record=mirror.record_problems)
+    files = lambda d: {p.relative_to(d): p.read_bytes() for p in (d / "map").rglob("*") if p.is_file()}   # noqa: E731
+    assert rep["problems"] == [] and rep["map_files_written"] > 0 and files(second) == files(first)
+    assert [u for u in asked if "/map/" in u] == ["http://testserver/map/latest.json"]   # only which one is newest
+    got = via_hosts(reg, fingerprint(builds["release"]), hosts=mirror.Source(str(second)))
+    assert got["verdict"]["decision"] == "deny"
+    # a published copy that fails a check is read again from the registry
+    gen = json.loads(http.get("/map/latest.json").text)["generation"]
+    broken = tmp_path / "broken"
+    shutil.copytree(first, broken)
+    victim = next(p for p in (broken / "map" / str(gen)).iterdir() if p.name == "index.json")
+    victim.write_text("[]")
+    third = tmp_path / "third"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), third, policy_of(reg), also=[str(broken)],
+                      registry="http://testserver", audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and json.loads((third / "map" / str(gen) / "index.json").read_text()) != []
+    http.send = real

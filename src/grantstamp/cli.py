@@ -370,8 +370,7 @@ def cmd_check_registries(args):
         for x in res["not_checked"]:
             print(f"  not checked at {x['registry']}: " + ", ".join(x["layers"]))
         for x in res["licences_unchecked"]:
-            print(f"  a licence you hold for {x['stamp']} at {x['registry']} was not checked: "
-                  "only your own registry checks licences")
+            print(f"  a licence you hold for {x['stamp']} at {x['registry']} was not checked: {x['why']}")
         for path in res["images_unchecked"][:20]:
             print(f"  image not checked: {path}")
         for url in res["skipped"]:
@@ -1052,6 +1051,8 @@ def cmd_token_verify(args):
         p = res["payload"]
         print(f"valid: {p['sub']} may {', '.join(p['uses'])} on {', '.join(p['stamps'])} until "
               f"{time.strftime('%Y-%m-%d', time.gmtime(p['exp']))} (owner {res['owner']['name']})")
+        if res.get("unknown_stamps"):
+            print(f"  not held at this registry: {', '.join(res['unknown_stamps'])}")
     else:
         print(f"invalid: {res['reason']}  (payload: {peek(args.token)})")
 

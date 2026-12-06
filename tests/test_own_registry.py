@@ -165,8 +165,10 @@ def test_owners_own_procedures_reach_the_own_registry_alone(one, tmp_path):
     (copy / "transcript.txt").write_text("\n".join(f"[{i:03d}]  {x.upper()} ..." for i, x in enumerate(reversed(lines))))
     own = own_of(a)
     bundle = fingerprint(copy, Options(recipes=own.recipes(max_age=0)))
+    plain = check_registries(fingerprint(copy), "redistribute", [a.entry], http={a.url: a.http})
+    assert plain["decision"] == "no-claim"                    # the layers every map holds barely see it
     maps = check_registries(bundle, "redistribute", [a.entry], http={a.url: a.http})
-    assert maps["decision"] == "no-claim"                     # the layers every map holds barely see it
+    assert maps["decision"] == "ask" and "owners' own procedures" in maps["reasons"][-1]   # sent nowhere: it asks
     res = check_registries(bundle, "redistribute", [a.entry], own=own, http={a.url: a.http})
     assert res["decision"] == "deny" and res["own"]["sent"]["recipe_files"] == 1
 
@@ -193,7 +195,8 @@ def test_licences_are_checked_at_the_own_registry_and_named_where_they_cannot_be
     bsid = b.register(_work(tmp_path, "engine"), "Starfall Engine")["id"]
     btoken = issue_license(b.owner.key, owner_id=b.oid, subject="PortCo", stamps=[bsid], uses=["port"])
     res = check_registries(fingerprint(tmp_path / "engine"), "port", regs, own=own_of(a), tokens=[btoken], http=http)
-    assert res["decision"] == "deny" and res["licences_unchecked"] == [{"registry": b.url, "stamp": bsid}]
+    assert res["decision"] == "deny" and res["licences_unchecked"] == [
+        {"registry": b.url, "stamp": bsid, "why": "only your own registry checks licences"}]
 
 
 def test_the_publisher_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeypatch):
@@ -299,3 +302,154 @@ def test_the_command_line_picks_the_own_registry_from_the_list(tmp_path, monkeyp
             run(*bad)
     cli.main(["--registry", "https://c.test", "check", str(work), "--registries", "--json"])
     assert seen["own"] is None                                # not on the list: nothing goes to any registry
+
+
+# ---------------------------------------------------------------- what the review of 6 December found
+def _signed_build(tmp_path, ca, signer, name, body=None):
+    import os
+
+    d = tmp_path / name
+    d.mkdir()
+    (d / "game.exe").write_bytes(P.sign_pe(body or P.minimal_pe(os.urandom(1500)), *signer, [ca.mid]))
+    return d
+
+
+def _publisher_registry(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    ca = P.Authority()
+    monkeypatch.setattr(publisher, "_roots", ca.roots())
+    return ca, Reg(tmp_path, "p.test", codesign_roots=ca.pem(tmp_path / "roots.pem"))
+
+
+def _both(p, path, use="decompile"):
+    p.publish()
+    direct = make_client({"http": p.http})
+    direct.base = p.url
+    reg = direct.check(fingerprint(path), use=use)["verdict"]["decision"]
+    via = check_registries(fingerprint(path), use, [p.entry], http={p.url: p.http})["decision"]
+    return reg, via
+
+
+def test_a_proven_publishers_file_that_three_owners_hold_is_still_the_publishers_through_the_map(tmp_path, monkeypatch):
+    ca, p = _publisher_registry(tmp_path, monkeypatch)
+    studio = ca.issue("Starfall Studio, Inc.")
+    body = P.minimal_pe(b"".join(f"courier routine {i} moves parcel {i * 7}\x00".encode() for i in range(600)))
+    game = _signed_build(tmp_path, ca, studio, "game", body)
+    policy = {"preset": "standard", "contact": "legal@p.test"}
+    real, _ = owner_at(p, "Starfall Studio")
+    real.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=policy)
+    assert _both(p, game / "game.exe") == ("deny", "deny")
+    for n in ("One", "Two"):                       # two more accounts stamp the same signed file
+        c, _ = owner_at(p, f"Copycat {n}", identity=False)
+        c.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title=f"Copy {n}", policy=policy)
+    assert _both(p, game / "game.exe") == ("deny", "deny")       # the map emptied that entry before
+
+
+def test_which_publisher_signs_a_shared_file_never_hangs_on_the_order_of_rows(tmp_path, monkeypatch):
+    import base64
+    import os
+
+    ca, p = _publisher_registry(tmp_path, monkeypatch)
+    studio, repack = ca.issue("Starfall Studio, Inc."), ca.issue("Repack Distributors LLC")
+    body = P.minimal_pe(os.urandom(1500))
+    game = _signed_build(tmp_path, ca, studio, "game", body)
+    other_blob = publisher.pe_signature(P.sign_pe(body, *repack, [ca.mid]))
+    policy = {"preset": "standard", "contact": "legal@p.test"}
+    squatter, _ = owner_at(p, "Totally Real Games", identity="Jo Squatter")
+    b = fingerprint(game, Options(cap=REF_CAP, signatures=True))
+    b["files"][0]["signature"] = base64.b64encode(other_blob).decode()   # another publisher's blob, attached
+    squatter.register(b, title="My Game", policy=policy)
+    real, _ = owner_at(p, "Starfall Studio")
+    real.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title="Game", policy=policy)
+    seen = {_both(p, game / "game.exe") for _ in range(8)}           # eight builds, each with its own order
+    assert seen == {("deny", "deny")}
+
+
+def test_an_owner_proven_both_ways_is_named_as_the_registry_names_them(tmp_path, monkeypatch):
+    ca, p = _publisher_registry(tmp_path, monkeypatch)
+    key, cert = ca.issue("Starfall Studio, Inc.")
+    pub, poid = owner_at(p, "Starfall Studio")                       # by the operator, and by the certificate
+    pub.publisher_verify(poid, P.sign_text(pub.publisher_challenge(poid)["challenge"], key, cert, [ca.mid]))
+    body = P.minimal_pe(b"".join(f"courier routine {i} moves parcel {i * 7}\x00".encode() for i in range(600)))
+    game = _signed_build(tmp_path, ca, (key, cert), "g", body)
+    pub.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title="Courier",
+                 policy={"preset": "standard", "contact": "legal@p.test"})
+    p.publish()
+    direct = make_client({"http": p.http})
+    direct.base = p.url
+    reg = direct.check(fingerprint(game / "game.exe"), use="decompile")["matches"][0]
+    via = check_registries(fingerprint(game / "game.exe"), "decompile", [p.entry],
+                           http={p.url: p.http})["registries"][0]["answer"]["matches"][0]
+    assert reg["publisher_proven_by"] == via["publisher_proven_by"] == "publisher"
+
+
+def test_allow_partial_never_allows_when_no_map_answered(one, tmp_path):
+    import httpx
+
+    a = one
+    work = _work(tmp_path, "courier")             # code only: the own registry is sent nothing
+    a.register(work, "Starfall Courier")
+    down = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    got = check_registries(fingerprint(work), "train", [a.entry], own=own_of(a), http={a.url: down}, allow_partial=True)
+    assert got["decision"] == "ask" and got["missing"] == [a.url] and "no answer from" in got["reasons"][-1]
+
+
+def test_an_answer_from_the_own_registry_that_does_not_read_is_no_answer(one, tmp_path):
+    pytest.importorskip("PIL")
+    import httpx
+
+    a = one
+    for bad in ({"matches": [{"band": ["exact"], "decision": {"action": "allow"}, "stamp": {"id": "x"},
+                              "owner": {"id": "y"}}]},
+                {"matches": [{"band": "exact", "decision": {"action": "deny"}, "stamp": "x", "owner": {"id": "y"}}]},
+                {"matches": "none"}, ["not", "an", "object"]):
+        own = own_of(a)
+        own.http = httpx.Client(transport=httpx.MockTransport(lambda r, bad=bad: httpx.Response(200, json=bad)))
+        got = check_registries(fingerprint(_art(tmp_path, f"art{len(str(bad))}", 6)), "train", [a.entry], own=own,
+                               http={a.url: a.http})
+        assert got["own"]["answered"] is False and got["decision"] == "ask"     # images unchecked: it asks
+
+
+def test_one_licence_for_all_of_an_owners_stamps_unlocks_each_of_them(one, tmp_path):
+    a = one
+    parent = tmp_path / "suite"
+    parent.mkdir()
+    policy = {"preset": "standard", "contact": "legal@a.test"}
+    for i in range(9):
+        a.owner.register(fingerprint(_work(parent, f"part{i}"), Options(cap=REF_CAP)), title=f"Part {i}", policy=policy)
+    a.publish()
+    token = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=["*"], uses=["port"])
+    got = check_registries(fingerprint(parent), "port", [a.entry], own=own_of(a), tokens=[token], http={a.url: a.http})
+    assert got["decision"] == "allow" and got["own"]["licences"]["sent"] == 1 and got["own"]["licences"]["kept_back"] == 0
+
+
+def test_a_licence_that_names_an_unlisted_stamp_is_named_as_not_checked(one, tmp_path):
+    a = one
+    work = _work(tmp_path, "courier")
+    sid = a.owner.register(fingerprint(work, Options(cap=REF_CAP)), title="Secret",
+                           policy={"preset": "standard", "contact": "legal@a.test"}, listed=False)["stamp"]["id"]
+    a.publish()
+    token = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=[sid], uses=["port"])
+    got = check_registries(fingerprint(work), "port", [a.entry], own=own_of(a), tokens=[token], http={a.url: a.http})
+    assert got["decision"] == "deny" and len(got["licences_unchecked"]) == 1
+    assert "alias" in got["licences_unchecked"][0]["why"]
+    every = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=["*"], uses=["port"])
+    got = check_registries(fingerprint(work), "port", [a.entry], own=own_of(a), tokens=[every], http={a.url: a.http})
+    assert got["decision"] == "allow" and got["licences_unchecked"] == []
+
+
+def test_a_licences_uses_come_from_the_token_never_from_the_registrys_answer(one, tmp_path):
+    a = one
+    work = _work(tmp_path, "courier")
+    sid = a.register(work, "Starfall Courier")["id"]
+    token = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=[sid], uses=["analyze"])
+    from grantstamp.tokens import peek
+
+    for payload in ({**peek(token), "uses": ["port"]}, {**peek(token), "iss": "own_someoneelse"}):
+        own = own_of(a)
+        own.verify_token = lambda t, s, payload=payload: {"valid": True, "payload": payload}
+        assert check_registries(fingerprint(work), "port", [a.entry], own=own, tokens=[token],
+                                http={a.url: a.http})["decision"] == "deny"
+    port = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=[sid], uses=["port"])
+    assert check_registries(fingerprint(work), "port", [a.entry], own=own_of(a), tokens=[port],
+                            http={a.url: a.http})["decision"] == "allow"

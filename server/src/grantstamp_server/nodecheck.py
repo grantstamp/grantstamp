@@ -297,32 +297,40 @@ def residual(bundle: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
 
 def _licence_check(own: Any, tokens: Sequence[str], report: dict[str, Any]) -> Callable[[str, str, bool], set[str]]:
     """licences(stamp, owner, listed) for a check through the own registry's map: the uses that the caller's licence
-    tokens unlock for that stamp. Each token goes to the own registry only for a stamp it names, or for any stamp of
-    its owner when it covers them all. An unlisted stamp is named by an alias in the map, so only such a token can
-    reach it. The registry checks the signature, the time and revocation, and that the token's issuer holds the
-    stamp (0.6.10)."""
+    tokens unlock for that stamp. A token goes to the own registry, with the stamp's id, only for a stamp it names
+    that matched, or for any matched stamp of its owner when it covers them all. So that registry learns which of
+    its stamps matched, for the licences the caller holds. An unlisted stamp is named by an alias in the map, so
+    only a token for all of its owner's stamps can reach it. At most MAX_LICENCES tokens go, as the registry reads
+    at most that many with a check. The registry checks the signature, the time and revocation, and that the
+    token's issuer holds the stamp (0.6.10). The uses come from the token itself, which must be what was checked."""
     from grantstamp.client import token_covers
+    from grantstamp.tokens import peek
 
     seen: dict[tuple[str, str], set[str]] = {}
+    sent: list[str] = []
 
     def licences(sid: str, oid: str, listed: bool) -> set[str]:
         if (sid, oid) in seen:
             return seen[(sid, oid)]
         uses: set[str] = set()
         for t in [t for t in tokens if token_covers(t, sid, oid)]:
-            if report["sent"] >= MAX_LICENCES:
-                report["kept_back"] += 1
-                continue
-            report["sent"] += 1
+            if t not in sent:
+                if len(sent) >= MAX_LICENCES:
+                    report["kept_back"] += 1
+                    continue
+                sent.append(t)
+                report["sent"] = len(sent)
             try:
+                mine = peek(t)
                 res = own.verify_token(t, sid if listed else None)
             except Exception as exc:  # noqa: BLE001  (a licence that cannot be checked unlocks nothing)
                 report["errors"].append(f"{type(exc).__name__}: {exc}"[:200])
                 continue
-            pl = res.get("payload") if isinstance(res, dict) and res.get("valid") is True else None
-            stamps = pl.get("stamps") if isinstance(pl, dict) else None
-            if isinstance(stamps, list) and pl.get("iss") == oid and (sid in stamps or "*" in stamps):
-                uses |= {u for u in pl.get("uses") or [] if isinstance(u, str)}
+            if not isinstance(res, dict) or res.get("valid") is not True or res.get("payload") != mine:
+                continue
+            stamps = mine.get("stamps") if isinstance(mine, dict) else None
+            if isinstance(stamps, list) and mine.get("iss") == oid and (sid in stamps or "*" in stamps):
+                uses |= {u for u in mine.get("uses") or [] if isinstance(u, str)}
         seen[(sid, oid)] = uses
         return uses
 
@@ -345,22 +353,31 @@ def _own_check(own: Any, bundle: dict[str, Any], use: str, purpose: str | None,
     except Exception as exc:  # noqa: BLE001  (however it fails, those layers stay unchecked)
         return {**out, "error": f"{type(exc).__name__}: {exc}"[:400], "matches": None}
     items = res.get("matches") if isinstance(res, dict) else None
-    for it in items if isinstance(items, list) else []:
+    if not isinstance(items, list):
+        return {**out, "error": "its answer holds no list of matches", "matches": None}
+    for it in items:
+        # An answer that does not read in full is no answer: dropping one item could hide a deny.
         try:
-            band, action = it["band"], it["decision"]["action"]
-            sid, oid = str(it["stamp"]["id"]), str(it["owner"]["id"])
-        except (KeyError, TypeError):
-            continue
-        if band not in RANK or action not in STRICT:
-            continue
-        q = (it.get("evidence") or {}).get("query_idx") if isinstance(it.get("evidence"), dict) else None
-        held = sorted({idx[i] for i in q if isinstance(i, int) and 0 <= i < len(idx)}) if isinstance(q, list) \
-            else list(idx)
-        out["matches"].append({"band": band, "decision": it["decision"], "via": "own registry",
-                               "stamp": {"id": sid, "title": (it["stamp"] or {}).get("title")},
-                               "owner": {"id": oid, "name": (it["owner"] or {}).get("name")},
-                               "evidence": {"query_idx": held, "exact_idx": []}})
-    lt = res.get("license_tokens") if isinstance(res, dict) else None
+            band, decision = it["band"], it["decision"]
+            action, sid, oid = decision["action"], it["stamp"]["id"], it["owner"]["id"]
+            if not (isinstance(band, str) and band in RANK and isinstance(action, str) and action in STRICT
+                    and isinstance(sid, str) and isinstance(oid, str)):
+                raise TypeError("a match that does not read")
+            ev = it.get("evidence")
+            q = ev.get("query_idx") if isinstance(ev, dict) else None
+            held = sorted({idx[i] for i in q if isinstance(i, int) and 0 <= i < len(idx)}) if isinstance(q, list) \
+                else list(idx)
+            title, name = it["stamp"].get("title"), it["owner"].get("name")
+            out["matches"].append({
+                "band": band, "via": "own registry",
+                "decision": {"action": action, **{k: decision[k] for k in ("via", "owner_action", "use")
+                                                  if isinstance(decision.get(k), str)}},
+                "stamp": {"id": sid, "title": title if isinstance(title, str) else None},
+                "owner": {"id": oid, "name": name if isinstance(name, str) else None},
+                "evidence": {"query_idx": held, "exact_idx": []}})
+        except Exception:  # noqa: BLE001
+            return {**out, "error": "its answer does not read", "matches": None}
+    lt = res.get("license_tokens")
     out["licences"] = lt if isinstance(lt, dict) else None
     return out
 
@@ -449,7 +466,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
                        + ", and which came first cannot be shown yet")
     if any(p["closed"] for _, p in decided):
         reasons.append("a match at a registry that closed")
-    reached = any("answer" in p for p in per) or own_ok
+    reached = any("answer" in p for p in per)   # through a map: the own registry alone checks only a few layers
     if not regs and STRICT.get(decision, 0) < STRICT["ask"]:
         decision = "ask"
         reasons.append("no registry to check: the list names none, or all were dropped")
@@ -468,13 +485,38 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
         where = ", ".join(x["registry"] for x in not_checked)
         reasons.append(f"{len(unchecked)} image files that no map can check, at {where}: "
                        "only your own registry checks images")
-    licences_unchecked = []   # licences the caller holds for a strong match where no licence can be checked
+    # Features of owners' own procedures go to the own registry alone. A file that has some, when that registry
+    # did not answer for them, could match there by them alone: it asks.
+    recipe_files = [i for i, e in enumerate(qfiles) if isinstance(e, dict) and e.get("recipes")]
+    if recipe_files and not own_ok and STRICT.get(decision, 0) < STRICT["ask"]:
+        decision = "ask"
+        reasons.append(f"{len(recipe_files)} files that only owners' own procedures could match, and your own "
+                       "registry did not check them")
+    licences_unchecked = []   # licences the caller holds for a strong match where no licence could be checked
     if tokens:
         from grantstamp.client import token_covers
+        from grantstamp.tokens import peek
 
-        licences_unchecked = sorted({(p["registry"], m["stamp"]["id"]) for p in per if not p["own"]
-                                     for m in strong(p) if any(token_covers(t, m["stamp"]["id"], m["owner"]["id"])
-                                                               for t in tokens)})
+        def issued_by(oid: str) -> bool:   # a licence its owner issued, naming stamps by their ids
+            for t_ in tokens:
+                try:
+                    pl = peek(t_)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(pl, dict) and pl.get("iss") == oid and "*" not in (pl.get("stamps") or []):
+                    return True
+            return False
+
+        for p in per:
+            for m in strong(p):
+                sid, oid = m["stamp"]["id"], m["owner"]["id"]
+                if not p["own"] and any(token_covers(t_, sid, oid) for t_ in tokens):
+                    licences_unchecked.append((p["registry"], sid, "only your own registry checks licences"))
+                elif p["own"] and m["stamp"].get("listed") is False and m["decision"].get("via") != "license" \
+                        and issued_by(oid):
+                    licences_unchecked.append((p["registry"], sid, "the map names this unlisted stamp by an alias, "
+                                               "so only a licence for all of its owner's stamps can reach it"))
+        licences_unchecked = sorted(set(licences_unchecked))
     owners = sorted({(p["registry"], m["owner"]["id"]) for _, p in decided for m in strong(p)})
     return {"via": "check maps of every registry", "decision": decision, "reasons": reasons,
             "owners": [{"registry": reg, "owner": oid} for reg, oid in owners],
@@ -486,5 +528,5 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
                                               if own_entry["own_check"].get("licences") else {})}},
             "images_unchecked": [qfiles[i].get("path") or i for i in unchecked],
             "not_checked": not_checked,
-            "licences_unchecked": [{"registry": reg, "stamp": sid} for reg, sid in licences_unchecked],
+            "licences_unchecked": [{"registry": reg, "stamp": sid, "why": why} for reg, sid, why in licences_unchecked],
             "registries": per}

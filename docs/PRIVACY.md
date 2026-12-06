@@ -15,7 +15,7 @@
 
 The client does not send the name of the folder you check or the names and paths of its files.
 
-**When you check through maps**, from version 0.7, the registry's token service gets your features blinded, so it cannot read them. It sees how many of each kind you sent. A check against every registry (`grantstamp check --registries`) also sends your own registry, and no other, each image's hash, the features of owners' own procedures, and the licence tokens that cover its stamps. It sends nothing else about your files. That registry could register what it is sent before you do. `--maps-only` sends it nothing.
+**When you check through maps**, from version 0.7, the registry's token service gets your features blinded, so it cannot read them. It sees how many of each kind you sent. A check against every registry (`grantstamp check --registries`) also sends your own registry, and no other, each image's hash and the features of owners' own procedures. When a check through its map matches one of its stamps, and you hold a licence for that stamp, it sends that licence with the stamp's id, so that registry learns which of its stamps matched. It sends nothing else about your files. That registry could register what it is sent before you do. `--maps-only` sends it nothing.
 
 We store:
 

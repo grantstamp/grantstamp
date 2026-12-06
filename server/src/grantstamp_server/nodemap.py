@@ -49,11 +49,11 @@ from pathlib import Path
 from typing import Any
 
 from grantstamp import maptokens, oprf, sealmap, tlog
-from grantstamp.publisher import party_digest
+from grantstamp.publisher import party_digest, proof_level
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .beacons import KIND as BEACON
-from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS
+from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, signers_of
 from .store import LAYER_IDS, SIM_LAYER_NAMES, Store, signed_by_owner
 
 logger = logging.getLogger("grantstamp")
@@ -296,8 +296,23 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     # Features and hashes that the files of common_owners owners or more hold, or more files than one entry can
     # name: matching ignores them, so their entries name no files. They stay in the map, so that a check can
     # tell they are common here, and still opens nothing with them.
+    # An exact hash that the owners of several stamps hold counts toward common by owners, as in matching: when a
+    # publisher signs a copy and one of the holders proved to be that publisher, only such holders count (0.7).
+    oids = sorted({r["owner_id"] for r in stamp_rows})
+    idents = store.identities_of(oids, at=now)   # as of the notice
+    proven = {oid: Store.proven_from(rows) for oid, rows in idents.items()}
+    row_of = {int(r["id"]): r for r in file_rows}
+
+    def counted(layer: str, fids: set[int]) -> set[str]:
+        owners = {owner_of[f] for f in fids}
+        signers = signers_of([row_of[f] for f in fids]) if layer == "exact" and len(owners) >= 2 else []
+        if signers:
+            narrowed = {owner_of[f] for f in fids if any(proof_level(s, proven[owner_of[f]]) for s in signers)}
+            return narrowed or owners
+        return owners
+
     ignored = {layer: {v for v, fids in held.items() if len(fids) > sealmap.MAX_ITEMS or
-                       len({owner_of[f] for f in fids}) >= common_owners}
+                       len(counted(layer, fids)) >= common_owners}
                for layer, held in holders.items()}
     markers = {sealmap.marker_value(r["id"]): r["id"] for r in stamp_rows if r["listed"]}
     for value in set(markers) & set(holders["exact"]):   # no file has such a hash: one claimed it, and loses it
@@ -356,15 +371,13 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                                                 _publisher_digest(r["publisher"])))
         for h, r in enumerate(file_order))
     # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
-    oids = [r["owner_id"] for r in stamp_order]
-    domains, idents = store.verified_domains_of(oids, at=now), store.identities_of(oids, at=now)   # as of the notice
+    domains = store.verified_domains_of(oids, at=now)   # as of the notice
     owners = {oid: {"verified": any(not d["new"] for d in domains[oid]),
                     "identity": (store.identity_from(idents[oid]) or {}).get("label") or "Not on record"}
               for oid in domains}
     cases = store.cases_for(r["id"] for r in stamp_order)
     # What the publisher rule needs, so that a client applies it as the registry does (0.7): the names each owner
     # has proven, as digests that show no name, and whether the stamp's own files were signed by one of them.
-    proven = {oid: Store.proven_from(rows) for oid, rows in idents.items()}
     signers: dict[str, set[str]] = {}
     for r in file_rows:
         if r["publisher"]:
@@ -377,7 +390,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                "created": r["created"], "policy": json.loads(r["policy"]), "listed": bool(r["listed"]),
                "case": "under_review" if case and case.get("status") == "under_review" else None,
                "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"],
-               "publishers": sorted({(level, d) for level, n in names_proven if (d := party_digest(n))}),
+               "publishers": sorted({(level, d) for level, n in names_proven if (d := party_digest(n))},
+                                    key=lambda x: (x[0] != "publisher", x)),   # as the registry orders them
                "signed_by_owner": signed_by_owner(sorted(signers.get(r["id"], ())), names_proven)}
         if r["listed"]:
             doc.update(title=r["title"], version=r["version"])

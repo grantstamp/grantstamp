@@ -411,4 +411,5 @@ def proof_level_by_digest(publisher: str, digests: Any) -> str | None:
     """proof_level() against an owner's proven names given as (level, party_digest) pairs, as the check map's
     sealed stamp records hold them (0.7). Two names are the same party exactly when their digests are equal."""
     d = party_digest(publisher)
-    return next((level for level, x in digests if d is not None and x == d), None)
+    levels = {level for level, x in digests if d is not None and x == d}
+    return "publisher" if "publisher" in levels else next(iter(sorted(levels)), None)   # the strongest, as the registry
