@@ -27,12 +27,12 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/roadmap.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/roadmap.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/roadmap.html">0.7 (latest)</a></li><li><a href="../0.6/roadmap.html" aria-current="page">0.6</a></li><li><a href="../0.5/roadmap.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
     <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap" aria-current="page">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="roadmap" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="roadmap" --><div class="old-version"><p>This is the documentation for version 0.6. <a href="../0.7/roadmap.html">Read this page for version 0.7</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="roadmap">Roadmap<a class="anchor" href="#roadmap" title="Link to this section">#</a></h1>
 <p>Where Grantstamp is going, version by version. No dates are promised.</p>
 <p>Each version is proven by tests before it ships, including tests on real infrastructure. A version says what the software can do. The <a href="https://grantstamp.io/status.html">status page</a> says who actually runs it. The words "independent" and "decentralized" wait until people outside the project run part of the network.</p>
@@ -56,16 +56,11 @@
 </ul>
 <h2 id="07-more-than-one-registry-to-read">0.7: more than one registry, to read<a class="anchor" href="#07-more-than-one-registry-to-read" title="Link to this section">#</a></h2>
 <ul>
-<li>Tools check against every registry on a list that the project signs and publishes, reading each one through its map. Maps hold the fingerprint layers for code and text, and what the rules about publishers need. Images, recipes and licences are checked only at the user's own registry, which sees what it is sent, and every answer says which layers it could not check. A check that cannot reach a registry does not allow.</li>
+<li>Tools check against every registry on a list that the project signs and publishes, reading each one through its map. Maps hold the fingerprint layers for code and text. Images, recipes, publisher signatures and licences are checked only at the user's own registry, which sees what it is sent, and every answer says which layers it could not check. A check that cannot reach a registry does not allow.</li>
 <li>When two uploads at two registries are about ten hours apart, and both logs kept their beacons and anchors, anyone can check from Bitcoin which came first, once the earlier registry's log has a witness its operator does not run. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files, and the proof opens them from hosts. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs. An anchor counts only for a log that a witness outside its registry cosigns.</li>
 <li>When the order cannot be shown, a check that would deny asks instead, and names both owners. Registries never open cases by themselves.</li>
 <li>Blinded tokens: a token service learns nothing about the features it is sent, and cannot make one match a map entry it does not match.</li>
-<li>A sealed map: every entry is filed under a token and sealed with that token's key. A host, a mirror or a crawler without the content sees only tokens and sealed entries. A file's owner and policy open only for someone who holds enough of the file to match it.</li>
-<li>The registry keeps less: no file paths, and private contacts, webhook addresses and identity records encrypted at rest. A check fetches the whole map while it is small, so a host cannot tell which parts it needed.</li>
-<li>The pinned witness policy requires a witness the project does not run.</li>
 <li>Token, map and tile reads, and order proofs, leave the registry's database asleep.</li>
-<li>Every public request reads the database a fixed number of times, however much the registry holds. A test holds each one to a budget.</li>
-<li>A mirror that falls behind says so, and fails once its copy is six hours old. The status page shows how far each mirror is behind.</li>
 <li>A registry that cannot be reached is named in every check, and the check cannot allow. One that closed in good standing stays readable while its token service answers, and a match there leads to "ask". One retired for misbehaviour is skipped, and named.</li>
 </ul>
 <h2 id="08-more-than-one-registry-to-register">0.8: more than one registry, to register<a class="anchor" href="#08-more-than-one-registry-to-register" title="Link to this section">#</a></h2>
@@ -74,12 +69,6 @@
 <li>Every upload is checked, and checked again for a day.</li>
 <li>The rules within one registry, such as publishers and exclusive stamps, hold across registries.</li>
 <li>A stamp signed with a key its owner has since replaced may move to a registry that never knew that key, with proof the destination checks itself.</li>
-<li>Registering without being read: an owner registers through the blinded function too, so a registry never holds readable fingerprints, paths or the titles of unlisted stamps. A record opens only with its stamp id or with the content. Listed stamps stay public, by their owners' choice.</li>
-</ul>
-<h2 id="09-no-single-holder-of-the-keys">0.9: no single holder of the keys<a class="anchor" href="#09-no-single-holder-of-the-keys" title="Link to this section">#</a></h2>
-<ul>
-<li>The token key is split among independent registries, so no single operator can evaluate it alone or test guesses offline, and a registry's stamps stay checkable while it is down.</li>
-<li>Every registry on the list has witnesses its operator does not run, and clients require them.</li>
 </ul>
 <h2 id="10-stable-and-tested">1.0: stable and tested<a class="anchor" href="#10-stable-and-tested" title="Link to this section">#</a></h2>
 <ul>

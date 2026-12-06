@@ -64,12 +64,33 @@ Run it again to update. It fetches only what is new, and checks everything befor
 
 *Rules out:* the registry swapping in a key of its own for an owner with a verified domain. The record lives in the owner's DNS, which the registry does not control.
 
+## Check an order proof
+
+From 0.7, a check against every registry can show that one stamp's claim on a file came before another registry's upload of the same bytes. It can save each proof it rests on:
+
+```bash
+grantstamp registries update
+grantstamp check ./build --registries --proofs ./proofs
+```
+
+Anyone can check a proof again later, from the two logs:
+
+```bash
+pip install grantstamp-server         # an audit grades maps with the code checks run
+grantstamp audit --order ./proofs/order-<hash>-<host>-<tag>.json
+```
+
+A proof is a JSON document of about 25 KB. It carries what hosts may drop: the evidence that a check could find the first claim in its registry's map, the Bitcoin anchor of a checkpoint in which that map was current, each registry's map entry for the file at the proof's checkpoint, each file opened under its upload's commitment, each later stamp's first upload and the beacon before it, and the Bitcoin headers in between. The audit reads both logs again through their mirrors, under the policies the signed list pins, and checks every rule again. It asks each token service again, blinded. A log that no longer holds the proof's checkpoint showed two histories, and the audit says so.
+
+*Rules out:* a registry dating its own upload earlier, or hiding an earlier upload of its own. Order rests on Bitcoin blocks and on hash links that anyone can check, not on a registry's clock. The full rules are in [Order proofs](design/0.7-order-proofs.md).
+
 ## What the audit cannot tell you
 
 - **That the owner really owns the content.** A stamp is the owner's claim. The identity on record, the domain and any publisher signature show who is making it. The registry refuses conflicting stamps, and a case decides between competing claimants. See [Who can stamp, and conflicts](accountability.md).
 - **That fingerprints were not removed.** The registry never publishes fingerprints, so nobody outside can count them. An owner can check their own stamp at any time with `grantstamp check` on their own build.
 - **Anything about stamps registered before 0.2**, until their owner adds a signature with `grantstamp attest <stamp>`. The audit says so for each one.
 - **That the registry answered a check honestly.** Each answer carries a receipt signed by the registry, so a wrong answer is evidence you can keep and show.
+- **That hosts served the map an order proof dates from.** The proof shows that a check could find the claim in that map, not that hosts served the rest of it.
 
 ## Doing it by hand
 

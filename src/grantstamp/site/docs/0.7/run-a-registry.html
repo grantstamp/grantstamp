@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run a registry | Grantstamp 0.7 docs</title>
+<meta name="description" content="Run a registry: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/run-a-registry.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/run-a-registry.html">0.6</a></li><li><a href="../0.5/run-a-registry.html">0.5</a></li><li><a href="../0.4/run-a-registry.html">0.4</a></li><li><a href="../0.3/run-a-registry.html">0.3</a></li><li><a href="../0.2/run-a-registry.html">0.2</a></li><li><a href="../0.1/run-a-registry.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry" aria-current="page">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="run-a-registry" --><!-- /chrome:banner -->
+<h1 id="integrations-you-need-with-instructions">Integrations you need, with instructions<a class="anchor" href="#integrations-you-need-with-instructions" title="Link to this section">#</a></h1>
+<p>Everything needed to go live is free, except a domain. Paid services are listed separately and are not needed until you charge money or file for a trademark.</p>
+<h2 id="what-you-need">What you need<a class="anchor" href="#what-you-need" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Service</th>
+<th>Why</th>
+<th>Cost</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>GitHub</strong> (organisation + public repo)</td>
+<td>code, issues, CI, website (Pages), Docker images (GHCR), log witness</td>
+<td>free</td>
+<td>today</td>
+</tr>
+<tr>
+<td><strong>Domain</strong>, e.g. <code>grantstamp.io</code></td>
+<td>brand ownership, website, registry URL, email, owner verification</td>
+<td>about $10 to $20 a year</td>
+<td>today</td>
+</tr>
+<tr>
+<td><strong>Neon</strong> (Postgres)</td>
+<td>registry database that survives restarts</td>
+<td>free plan: 1 GB per project, no card</td>
+<td>today</td>
+</tr>
+<tr>
+<td><strong>Render</strong> (web service)</td>
+<td>runs the registry API from the Dockerfile</td>
+<td>free plan (sleeps after 15 min idle)</td>
+<td>today</td>
+</tr>
+<tr>
+<td><strong>PyPI</strong></td>
+<td><code>pip install grantstamp</code> and <code>pip install grantstamp-server</code></td>
+<td>free</td>
+<td>today</td>
+</tr>
+<tr>
+<td><strong>MCP Registry</strong></td>
+<td>makes the MCP server discoverable by AI clients</td>
+<td>free</td>
+<td>today</td>
+</tr>
+<tr>
+<td>Cloudflare (DNS, email routing, web analytics)</td>
+<td>DNS, <code>contact@</code> forwarding, privacy-friendly stats</td>
+<td>free</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>UptimeRobot</td>
+<td>uptime alerts for <code>/healthz</code></td>
+<td>free plan</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>Slack or Discord webhook</td>
+<td>your own alerts</td>
+<td>free</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>Zenodo + Software Heritage</td>
+<td>DOI and public archive per release (dated priority evidence)</td>
+<td>free</td>
+<td>recommended</td>
+</tr>
+<tr>
+<td>Bluesky, Mastodon, LinkedIn, dev.to</td>
+<td>promotion, partly automated</td>
+<td>free</td>
+<td>launch day</td>
+</tr>
+<tr>
+<td><em>Later:</em> USPTO trademark, attorney, company formation</td>
+<td>legal protection</td>
+<td>paid</td>
+<td>when revenue or risk justifies it</td>
+</tr>
+</tbody>
+</table>
+<p>Sources for the free plans: <a href="https://render.com/docs/free">Render free web services</a> (15-minute idle spin-down, ephemeral disk) and <a href="https://neon.com/pricing">Neon free plan</a> (no card, permanent free plan).</p>
+<h2 id="github-15-minutes">GitHub (15 minutes)<a class="anchor" href="#github-15-minutes" title="Link to this section">#</a></h2>
+<ol>
+<li>Create an organisation named after the brand (<code>grantstamp</code>), or use your personal account. The MCP name in <code>server.json</code> and the README is <code>io.github.&lt;org&gt;/grantstamp</code>. Run <code>python scripts/rebrand.py Grantstamp --github-org &lt;yours&gt;</code> if your org name differs.</li>
+<li>
+<p>Create a <strong>public</strong> repository <code>grantstamp</code> with no template. Then push:</p>
+<pre><code>unzip grantstamp.zip &amp;&amp; cd grantstamp
+git init -b main &amp;&amp; git add -A &amp;&amp; git commit -m "Grantstamp 0.1.0"
+git remote add origin https://github.com/&lt;org&gt;/grantstamp.git &amp;&amp; git push -u origin main
+</code></pre>
+</li>
+<li>
+<p>Settings &gt; Pages &gt; Source: <strong>GitHub Actions</strong>. Settings &gt; Secrets and variables &gt; Actions &gt; Variables: add <code>SITE_DOMAIN</code> = <code>grantstamp.io</code> and <code>REGISTRY_URL</code> = <code>https://registry.grantstamp.io</code>.</p>
+</li>
+<li>Settings &gt; Code security &gt; enable <strong>Private vulnerability reporting</strong>. Settings &gt; General &gt; enable <strong>Discussions</strong> for community questions.</li>
+<li>Settings &gt; Environments &gt; create <code>pypi</code> (used by the release workflow).</li>
+</ol>
+<h2 id="domain-and-dns-20-minutes-plus-propagation">Domain and DNS (20 minutes plus propagation)<a class="anchor" href="#domain-and-dns-20-minutes-plus-propagation" title="Link to this section">#</a></h2>
+<p>Buy <code>grantstamp.io</code> from any registrar (Cloudflare Registrar sells at cost, and Porkbun and Namecheap also work). <code>.dev</code> sites must use HTTPS. GitHub Pages and Render handle certificates for you. Then add these records:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Record</th>
+<th>Name</th>
+<th>Value</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A, four records</td>
+<td><code>@</code></td>
+<td><code>185.199.108.153</code>, <code>185.199.109.153</code>, <code>185.199.110.153</code>, <code>185.199.111.153</code></td>
+<td>website on GitHub Pages</td>
+</tr>
+<tr>
+<td>AAAA, four records (optional)</td>
+<td><code>@</code></td>
+<td><code>2606:50c0:8000::153</code> ... <code>2606:50c0:8003::153</code></td>
+<td>IPv6 for Pages</td>
+</tr>
+<tr>
+<td>CNAME</td>
+<td><code>www</code></td>
+<td><code>&lt;org&gt;.github.io</code></td>
+<td>www redirect</td>
+</tr>
+<tr>
+<td>CNAME</td>
+<td><code>registry</code></td>
+<td><code>&lt;your-service&gt;.onrender.com</code> (from Render)</td>
+<td>the API</td>
+</tr>
+<tr>
+<td>TXT</td>
+<td><code>_grantstamp</code></td>
+<td><code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code> (from <code>grantstamp owner domain grantstamp.io</code>)</td>
+<td>verify yourself as owner (dogfooding)</td>
+</tr>
+</tbody>
+</table>
+<p>In GitHub, add the custom domain under Settings &gt; Pages <em>before</em> you create the DNS records, as <a href="https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site">GitHub's documentation</a> recommends. Then tick "Enforce HTTPS" once the certificate is issued.</p>
+<p><strong>Email:</strong> turn on your registrar's free forwarding (Cloudflare Email Routing, Porkbun or Namecheap) for <code>contact@</code>, <code>security@</code>, <code>legal@</code> and <code>privacy@</code>, pointing at your inbox. The Terms, the privacy notice and the case policy name these addresses.</p>
+<h2 id="neon-postgres-5-minutes">Neon Postgres (5 minutes)<a class="anchor" href="#neon-postgres-5-minutes" title="Link to this section">#</a></h2>
+<ol>
+<li>Sign up at neon.com with GitHub and create a project named <code>grantstamp</code>. Pick the region closest to your Render region (both have US-East options).</li>
+<li>Copy the connection string. It looks like <code>postgresql://user:password@ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require</code>.</li>
+<li>Keep it secret. It goes into Render as <code>GRANTSTAMP_DB</code>.</li>
+</ol>
+<p>The registry creates its tables on first start, and adds new columns itself when you upgrade.</p>
+<p>Storage is what fills first. It was measured at about 76 KB of database per registered executable, and about 16 MB per GB of art or data files (<a href="https://github.com/grantstamp/grantstamp/blob/main/bench/LOAD.md">bench/LOAD.md</a>). Neon's free plan gives 1 GB per project, which holds about 12,000 executables or about 60 GB of game assets.</p>
+<p><code>GET /v1/status</code> reports the database size, and the fair-use ceilings in 5.12 stop one owner from filling it.</p>
+<h2 id="render-web-service-10-minutes">Render web service (10 minutes)<a class="anchor" href="#render-web-service-10-minutes" title="Link to this section">#</a></h2>
+<ol>
+<li>Sign up at render.com with GitHub, then choose <strong>New &gt; Blueprint</strong> and pick the repository. <code>render.yaml</code> defines a free Docker web service.</li>
+<li>
+<p>Set the environment variables:</p>
+<ul>
+<li><code>GRANTSTAMP_DB</code>: the Neon connection string.</li>
+<li><code>GRANTSTAMP_PUBLIC_URL</code>: <code>https://registry.grantstamp.io</code>.</li>
+<li><code>GRANTSTAMP_REGISTRY_KEY</code>: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with <code>python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"</code>.</li>
+<li><code>GRANTSTAMP_LINKEDIN_CLIENT_ID</code> and <code>GRANTSTAMP_LINKEDIN_CLIENT_SECRET</code>: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and <code>https://registry.grantstamp.io/v1/identity/linkedin/callback</code> listed under Auth &gt; Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.</li>
+</ul>
+<p>Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.</p>
+</li>
+<li>
+<p>Deploy, then open <code>https://&lt;service&gt;.onrender.com/healthz</code> and check that it shows <code>"ok": true</code> and the version you expect. <code>GET /v1/whoami</code> shows how the registry sees you. The <code>caller</code> value must stay the same when you add a made-up <code>X-Forwarded-For</code> header. On Render the registry reads <code>CF-Connecting-IP</code> for this without any setting.</p>
+</li>
+<li>Settings &gt; Custom Domains &gt; add <code>registry.grantstamp.io</code>, then create the CNAME from 5.3.</li>
+</ol>
+<p><strong>Free-plan behaviour:</strong> the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours. Neon's free plan counts the database's compute by the hour, and suspends a project that uses up its monthly allowance. So the registry lets the database sleep when there is no real work. Real work is an API, log or stamp page request. Health checks and the website's pages and files do not touch the database, except a search on the Stamps page. Status and stats read the database only within a minute of real work. Otherwise they answer from the last snapshot, up to 45 minutes old. If there is no healthy snapshot, they read it, and run the sweep. The registry also keeps to a budget. It counts how long its database has been awake, from the start and the end of each use, and spends the month's allowance evenly over the days left. When today's share is spent, it rests. Then requests are let in only in the 3 minutes after each half hour, when the project's jobs run. A request turned away is turned away before its body is read. One let in must send all of its body first, and is asked again once it has. A request let in may begin to use the database for 30 seconds more, and one that has begun may finish. Every other use is refused at the database itself: a request that waits before its first use, the sweep, and work left running in the background. Calls to servers that callers name, such as an agent's key directory, must answer in full within 10 seconds. Other requests are told when it opens again. While it rests, status and stats answer from the last snapshot, however old. A backup run of the project's jobs waits for the next opening, and a job step that finds the registry closed leaves its work to the next one. So a flood of requests like the one in the tests cannot stop the database for the rest of the month. It can still use up a day's share within a few hours of midnight UTC, and then the registry is open only those few minutes each half hour until the next day. The count is only as good as what the registry can see. Set the Neon compute's autoscaling maximum to <code>GRANTSTAMP_DB_CU</code>, because a bigger compute uses CU-hours faster than the registry counts. Neon also wakes the database now and then for its own work, so the budget stays well below the allowance. When the registry first starts with a budget, it cannot know what the month has used, so it assumes an even share so far. If the allowance runs out anyway, upgrading the Neon organization to Launch brings the database back at once. Launch bills by use, with no monthly minimum, and Neon does not collect invoices under $0.50.</p>
+<p>For always-on with no cold starts, move to a paid instance (about $7 a month).</p>
+<p><strong>Alternatives:</strong></p>
+<ul>
+<li>
+<p><em>Free, persistent, your own machine:</em> <code>grantstamp serve --host 127.0.0.1 --port 8000</code> behind a Cloudflare Tunnel. Install <code>cloudflared</code>, then:</p>
+<pre><code>cloudflared tunnel login
+cloudflared tunnel create grantstamp
+cloudflared tunnel route dns grantstamp registry.grantstamp.io
+cloudflared tunnel run --url http://localhost:8000 grantstamp
+</code></pre>
+<p>This needs the domain's DNS on Cloudflare. It is up only while your computer is on.</p>
+</li>
+<li>
+<p><em>Cheap and always on:</em> a small VPS (about $4-6 a month). Run <code>git clone ...</code>, edit <code>Caddyfile</code>, then <code>docker compose up -d</code>. Caddy gets HTTPS certificates automatically, and SQLite lives on a Docker volume.</p>
+</li>
+</ul>
+<h2 id="pypi-10-minutes">PyPI (10 minutes)<a class="anchor" href="#pypi-10-minutes" title="Link to this section">#</a></h2>
+<ol>
+<li>Create an account at pypi.org and turn on two-factor authentication.</li>
+<li>Account &gt; Publishing &gt; <strong>Add a pending publisher</strong>, twice: once for project <code>grantstamp</code> (the Apache-2.0 client) and once for <code>grantstamp-server</code> (the AGPL-3.0 registry). Both use your GitHub owner and repository, workflow <code>release.yml</code> and environment <code>pypi</code>. This is trusted publishing, so no token needs to be stored.</li>
+<li>
+<p>Release:</p>
+<pre><code>git tag v0.1.0 &amp;&amp; git push origin v0.1.0
+</code></pre>
+<p>The release workflow builds both packages, publishes them to PyPI, creates a GitHub release, pushes <code>ghcr.io/&lt;org&gt;/grantstamp</code> and publishes to the MCP Registry.</p>
+</li>
+<li>
+<p>On GitHub &gt; Packages &gt; grantstamp &gt; Package settings, set the visibility to <strong>Public</strong>.</p>
+</li>
+</ol>
+<p>Publishing to PyPI early also claims both package names.</p>
+<h2 id="mcp-registry-and-directories-10-minutes">MCP Registry and directories (10 minutes)<a class="anchor" href="#mcp-registry-and-directories-10-minutes" title="Link to this section">#</a></h2>
+<p>The release workflow runs <code>mcp-publisher login github-oidc</code> and <code>mcp-publisher publish</code> using <code>server.json</code>. Two things must be true:</p>
+<ul>
+<li>the README must contain <code>mcp-name: io.github.&lt;org&gt;/grantstamp</code> (it does, in an HTML comment)</li>
+<li>the PyPI version must exist before publishing (the workflow waits 60 seconds).</li>
+</ul>
+<p>To validate locally, <a href="https://modelcontextprotocol.io/registry/quickstart">install <code>mcp-publisher</code></a> and run <code>mcp-publisher validate</code>. Then submit the GitHub URL to community directories: Smithery, Glama, PulseMCP and mcp.so (free forms).</p>
+<h2 id="zenodo-and-software-heritage-5-minutes-recommended-for-priority-evidence">Zenodo and Software Heritage (5 minutes; recommended for priority evidence)<a class="anchor" href="#zenodo-and-software-heritage-5-minutes-recommended-for-priority-evidence" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Zenodo:</strong> log in with GitHub, open the GitHub tab, and switch on the <code>grantstamp</code> repository. Every GitHub release is then archived with a DOI and a date stamp. Add the DOI badge to the README.</li>
+<li><strong>Software Heritage:</strong> submit the repository URL at softwareheritage.org &gt; "Save code now". It archives the history with permanent identifiers (SWHIDs).</li>
+</ul>
+<h2 id="alerts-uptime-and-witness">Alerts, uptime and witness<a class="anchor" href="#alerts-uptime-and-witness" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Your alerts:</strong> create a Slack incoming webhook or a Discord channel webhook, then run <code>grantstamp owner webhook &lt;url&gt; --format slack</code> (or <code>--format discord</code>).</li>
+<li><strong>Uptime:</strong> create a free UptimeRobot HTTP monitor on <code>https://registry.grantstamp.io/healthz</code> every 5 minutes, with email alerts.</li>
+<li><strong>Log witness:</strong> <code>.github/workflows/witness.yml</code> commits the signed log head daily to <code>witness/heads.jsonl</code>, saves a copy under <code>witness/ots/</code> and timestamps that copy with OpenTimestamps. It needs the <code>REGISTRY_URL</code> variable from 5.2, and you can run it manually once to test. Check it with <code>grantstamp audit</code>.</li>
+<li><strong>Status page:</strong> <code>status.html</code> on the website asks the registry, the witness file and PyPI from the visitor's browser. It needs no setup.</li>
+</ul>
+<p><a id="witnesses-and-mirrors"></a>
+<strong>Witnesses and mirrors (0.4).</strong> The registry serves its log as tiles at <code>/log/</code> and signs checkpoints with its own key. Its origin is the public URL's host and path plus <code>/log</code>, unless <code>GRANTSTAMP_LOG_ORIGIN</code> says otherwise.</p>
+<ol>
+<li><strong>Pin the log key.</strong> After deploying, run <code>curl -s https://registry.grantstamp.io/v1/log/policy &gt; src/grantstamp/logs/registry.grantstamp.io_log.policy</code>. In the Render shell, run <code>grantstamp admin log-key</code> and check that it prints the same key as the <code>log</code> line. Then commit the file. Every client then trusts that key, and the Pages mirror below switches on.</li>
+<li><strong>The GitHub witness.</strong> Follow the setup at the top of <code>.github/workflows/cosign.yml</code>. It cosigns from a key the registry's host never sees. Start it with a timer: see <a href="join.html#pick-a-timer">Pick a timer</a>. It saves its state to the <code>witness-state</code> branch before it hands a cosignature in, with <code>grantstamp witness cosign --no-submit</code>, then <code>grantstamp witness submit</code>. Then set <code>GRANTSTAMP_WITNESS_POLICY</code> on Render to <code>witness github &lt;its key&gt;; quorum github</code>. From then on <code>/log/checkpoint</code> serves only checkpoints the witness has cosigned.</li>
+<li><strong>Independent witnesses.</strong> Ask operators of <a href="https://c2sp.org/tlog-witness">C2SP witnesses</a> to witness the log, or ask someone you trust to run <code>grantstamp witness serve</code>. Add each one as <code>witness NAME KEY URL</code>. The registry pushes new checkpoints to every witness with a URL. Raise the quorum as they join, for example <code>group two 2 github w1 w2; quorum two</code>. A witness must never also run a host.</li>
+<li>
+<p><strong>Checks through hosts (experimental).</strong> Set <code>GRANTSTAMP_MAP=1</code> to publish the check map and run the token service.</p>
+<ul>
+<li>A new generation is built when stamps change, at most every 10 minutes, and logged. A Bitcoin beacon is no change (0.6.8).</li>
+<li>The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).</li>
+<li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).</li>
+<li>The token key comes from the registry key and <code>GRANTSTAMP_TOKEN_KEY_GENERATION</code> (1 by default). To make every older copy useless, raise that number and restart. A new generation is then built and logged under the new key.</li>
+<li>The web server builds maps of up to 400,000 features. For a bigger one, run <code>grantstamp admin build-map</code> on a machine with more memory.</li>
+<li>A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (<code>--max-age</code>).</li>
+</ul>
+<p>See <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a>.</p>
+</li>
+<li>
+<p><strong>The Pages mirror.</strong> <code>.github/workflows/pages.yml</code> copies the log and the listed stamps to <code>https://grantstamp.io/registry/</code> each time it runs, checking everything against the pinned key. From 0.7 it copies the Bitcoin headers each beacon logged and each upload's commitment too, to <code>payloads/&lt;tile&gt;.json</code>, one file for each tile of 256 entries, each exactly as the log holds it, so an order proof can read them from mirrors. It copies each week's opening data of the check map as well. While the registry rests, they are copied on a later run. List it in <code>GRANTSTAMP_LOG_MIRRORS</code> so clients know where else to fetch. When the registry is asleep, the website reads the mirror instead.</p>
+</li>
+<li><strong>Bitcoin anchors (0.6).</strong> The <code>anchor</code> job in <code>.github/workflows/cosign.yml</code> runs after each cosignature and, once an hour while the log grows, timestamps the newest cosigned checkpoint with OpenTimestamps. It keeps the anchors on the <code>anchors</code> branch, which it creates on its first run, and the Pages mirror publishes them at <code>https://grantstamp.io/registry/anchors</code>. Set <code>GRANTSTAMP_ANCHORS_URL</code> to that address, so the registry's descriptor names it. The job refuses to anchor a checkpoint that does not extend the last anchor, and fails where you can see it. Like the witness and website jobs, it installs only the tools pinned in <code>.github/tools-requirements.txt</code>, and runs grantstamp from the checkout. When you change a tool's version, write its new hashes there too.</li>
+</ol>
+<h2 id="social-automation-optional">Social automation (optional)<a class="anchor" href="#social-automation-optional" title="Link to this section">#</a></h2>
+<p>Add these repository secrets (Settings &gt; Secrets &gt; Actions), and <code>.github/workflows/announce.yml</code> posts each release automatically:</p>
+<ul>
+<li><code>BLUESKY_HANDLE</code> and <code>BLUESKY_APP_PASSWORD</code> (Bluesky &gt; Settings &gt; Privacy and security &gt; App passwords). Tip: use your domain as your handle (<code>@grantstamp.io</code>). Bluesky verifies it with a DNS TXT record.</li>
+<li><code>MASTODON_INSTANCE</code> (e.g. <code>https://mastodon.social</code>) and <code>MASTODON_TOKEN</code> (Preferences &gt; Development &gt; New application, scope <code>write:statuses</code>).</li>
+</ul>
+<p>X/Twitter posting through the API is paid, so post there by hand. The same goes for LinkedIn, Hacker News and Reddit, which work best posted by a person anyway.</p>
+<h2 id="agent-integrations">Agent integrations<a class="anchor" href="#agent-integrations" title="Link to this section">#</a></h2>
+<p>See <a href="https://github.com/grantstamp/grantstamp/blob/main/integrations/README.md">../integrations/README.md</a>: Claude Code (MCP and enforced hook), Claude Desktop, Cursor, VS Code, plain HTTP, the Python client, and instructions for AI providers.</p>
+<h2 id="operating-the-registry">Operating the registry<a class="anchor" href="#operating-the-registry" title="Link to this section">#</a></h2>
+<p>Operator commands need the same <code>GRANTSTAMP_REGISTRY_KEY</code> as the registry, since they open what it sealed. The Render shell already has it. Without it, or with another key, they stop before they change anything. They also stop until the registry has started once with 0.6.7.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Task</th>
+<th>Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>verify an owner's domain by hand (e.g. after an email check)</td>
+<td><code>grantstamp admin --db "$GRANTSTAMP_DB" verify-domain own_... example.com --note "emailed legal@"</code></td>
+</tr>
+<tr>
+<td>trust an AI provider's agent (full evidence)</td>
+<td><code>grantstamp admin --db ... trust-agent agt_...</code></td>
+</tr>
+<tr>
+<td>give a provider's agent its own rate limit</td>
+<td><code>grantstamp admin --db ... agent-limit agt_... 20000</code> (requests a minute, and <code>0</code> returns it to its class's)</td>
+</tr>
+<tr>
+<td>let a new key take over an owner account, after checking who asks</td>
+<td><code>grantstamp admin --db ... approve-recovery rcv_... --note "what you checked"</code> (takes effect after <code>GRANTSTAMP_RECOVERY_DAYS</code>, 7 by default. Owners can also prove it themselves through a domain or LinkedIn)</td>
+</tr>
+<tr>
+<td>what is waiting for you</td>
+<td><code>grantstamp admin --db ... queue</code> (new cases, notices and their dates, answers to read, recent lapses)</td>
+</tr>
+<tr>
+<td>list and decide cases</td>
+<td><code>grantstamp admin --db ... disputes</code>, <code>grantstamp admin --db ... resolve dsp_... upheld --note "..."</code></td>
+</tr>
+<tr>
+<td>answer an access or deletion request</td>
+<td><code>grantstamp admin --db ... export-owner own_...</code>, <code>grantstamp admin --db ... erase-identity own_... [--provider linkedin]</code></td>
+</tr>
+<tr>
+<td>suspend an abusive owner or stamp</td>
+<td><code>grantstamp admin --db ... owner-status own_... suspended</code> stops the owner registering or changing stamps and takes their stamps out of search. Their stamps keep matching until you also run <code>stamp-status stamp_... suspended</code> for each.</td>
+</tr>
+<tr>
+<td>remove the copy of the registry key that a database kept from its first start, once <code>GRANTSTAMP_REGISTRY_KEY</code> gives it (the registry's log says when there is one)</td>
+<td><code>grantstamp admin --db ... drop-stored-key</code></td>
+</tr>
+<tr>
+<td>correct an owner's name, website or private contact</td>
+<td><code>grantstamp admin --db ... owner-edit own_... --name "..." --url https://... --contact ...</code> (logged, without the private contact)</td>
+</tr>
+<tr>
+<td>free the space a junk stamp took</td>
+<td><code>grantstamp admin --db ... purge-stamp stamp_... --note "..."</code> (suspends it and deletes its fingerprints)</td>
+</tr>
+<tr>
+<td>stats</td>
+<td><code>grantstamp admin --db ... stats</code> or <code>GET /v1/stats</code></td>
+</tr>
+</tbody>
+</table>
+<p>Run these from your own machine with the Neon connection string. Each one is written to the transparency log.</p>
+<p><strong>Settings that protect the registry</strong> (environment variables on the server):</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GRANTSTAMP_IP_HEADER</code></td>
+<td><code>cf-connecting-ip</code> on Render, otherwise empty</td>
+<td>The header your edge sets with the caller's address. Use it behind Cloudflare.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_PROXY_HOPS</code></td>
+<td><code>1</code></td>
+<td>Without the header above: which entry of <code>X-Forwarded-For</code> to trust, counted from the right. Set it to the number of your own proxies. Entries further left come from the caller and are ignored.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_REQUIRE_IDENTITY</code></td>
+<td><code>1</code></td>
+<td>Owners need an identity on record and a public contact before they can stamp. <code>0</code> turns this off, for a private registry.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_LINKEDIN_CLIENT_ID</code> / <code>_CLIENT_SECRET</code></td>
+<td>empty</td>
+<td>Credentials of your LinkedIn developer app, for the one-time sign-in. Add <code>&lt;public URL&gt;/v1/identity/linkedin/callback</code> as a redirect URL in the app. Without them, owners are told to write to you.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_LINKEDIN_PRODUCT</code></td>
+<td><code>signin</code></td>
+<td><code>signin</code> uses Sign In with LinkedIn using OpenID Connect, which ties the owner account to a LinkedIn account. LinkedIn does not verify identities with it. <code>verified</code> uses Verified on LinkedIn (an identity check), if your app has that product.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_DOMAIN_MIN_AGE_DAYS</code></td>
+<td>90</td>
+<td>A proven domain younger than this is shown as new and does not count as verified.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_CODESIGN_ROOTS</code></td>
+<td>empty</td>
+<td>A PEM or DER file of code-signing roots to trust in place of the roots Microsoft trusts. For testing and private registries.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_QUOTA_STAMPS_UNVERIFIED</code> / <code>_VERIFIED</code></td>
+<td>25 / 5,000</td>
+<td>Stamps one owner may hold. 0 means no ceiling.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED</code> / <code>_VERIFIED</code></td>
+<td>250,000 / 2,000,000</td>
+<td>Fingerprint features one owner may store (about 92 bytes each).</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL</code></td>
+<td>1,000,000</td>
+<td>Features all unverified owners may store between them, so throwaway accounts cannot fill the registry.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_QUOTA_FEATURES_TOTAL</code></td>
+<td>4,000,000</td>
+<td>Features the whole registry may store. The default stays well inside a 1 GB database. Raise it when you have more room. <code>GET /v1/status</code> shows how much is used.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_DB_BUDGET_CU_HOURS</code></td>
+<td>75</td>
+<td>CU-hours a month the registry lets its Postgres use, well below Neon's free 100. It spends them evenly by day, and rests between the project's jobs when today's share is spent. Set <code>0</code> for a database that is not counted by the hour. SQLite never rests. For these four settings, a value that is not a number is reported, and the default is used.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_DB_CU</code></td>
+<td>0.25</td>
+<td>The database's compute size, to turn awake time into CU-hours. On Neon, set the compute's autoscaling maximum to the same size.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_TICK_MINUTES</code> / <code>_OPEN_MINUTES</code></td>
+<td>30 / 3</td>
+<td>The project's jobs run at every tick, counted from midnight UTC, so a tick must divide a day. While resting, the registry lets requests in only for the first few minutes after each tick.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_LIMIT_ANONYMOUS</code> and the other <code>LIMIT_*</code></td>
+<td>30, 600, 6,000 a minute</td>
+<td>Rate limits per caller class.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_OPEN_REGISTRATION</code></td>
+<td><code>1</code></td>
+<td>Set to <code>0</code> to stop new owner accounts.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_TERMS_VERSION</code></td>
+<td><code>2026-11-27</code></td>
+<td>The version of the Terms owners must accept before stamping. Change it when you change the Terms. Owners are then asked to accept again. <code>none</code> turns acceptance off.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_TERMS_URL</code> / <code>GRANTSTAMP_PRIVACY_URL</code> / <code>GRANTSTAMP_CASE_POLICY_URL</code></td>
+<td>the site's own pages</td>
+<td>Where your Terms, privacy notice and case policy are. The pages that ship with the package are the hosted registry's: on a registry of your own, publish yours and point these at them. Set <code>GRANTSTAMP_CASE_POLICY_URL</code> where you run <code>admin notice</code> too, so the notice email links it.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_RETENTION_DAYS</code></td>
+<td>365</td>
+<td>Events and alerts older than this are deleted, hourly.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_RECOVERY_DAYS</code></td>
+<td>7</td>
+<td>Days between proving a lost-key recovery and the new key taking over. The current key can cancel in that time.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_MAX_SIGNATURES</code></td>
+<td>500</td>
+<td>Publisher signatures verified per upload. Files beyond this are stored without a verified publisher.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_REVOCATION_BUDGET</code></td>
+<td>10</td>
+<td>Seconds one upload may spend fetching revocation lists. After that, revocation is recorded as not checked. A list that could not be fetched is not tried again for 15 minutes.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_ARBITER_KEYS</code></td>
+<td>empty</td>
+<td>The public keys of the arbiters, as a JSON list of JWKs. Each arbiter makes a key with <code>grantstamp keygen --role arbiter</code> and sends you the line <code>grantstamp arbiter key</code> prints. From then on the registry refuses a notice or decision no arbiter signed, and so do <code>admin notice</code> and <code>admin resolve</code>. The list is logged whenever it changes.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_APPEAL_DAYS</code></td>
+<td>30</td>
+<td>Days the side that lost has to appeal a decision.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_PEERS</code></td>
+<td>empty</td>
+<td>Registries this one takes moved stamps and identity attestations from: a JSON list of <code>{"url", "policy", "jwks"}</code>, with the text each peer serves at <code>/v1/log/policy</code> and the <code>jwks</code> from its <code>/.well-known/grantstamp</code>. Check both against a copy you trust before you list a peer.</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_ANCHORS_URL</code></td>
+<td>empty</td>
+<td>Where this log's Bitcoin anchors are published (see 5.9).</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_BITCOIN_SOURCES</code></td>
+<td>mempool.space and blockstream.info</td>
+<td>Where the registry reads Bitcoin's blocks for its beacons: Esplora servers, separated by commas. It checks every header itself, from a block pinned in each release. <code>off</code> turns beacons off.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Before you announce the registry</strong>, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:</p>
+<ol>
+<li>In Cloudflare, set SSL/TLS &gt; Overview to <strong>Full</strong> (Render's guide for Cloudflare asks for this mode).</li>
+<li>Switch the <code>registry</code> DNS record from "DNS only" to "Proxied".</li>
+<li>Add one rate-limiting rule for paths starting with <code>/v1/</code> (the free plan includes one).</li>
+<li>Open <code>https://registry.grantstamp.io/v1/whoami</code> from two different networks, for example a laptop and a phone on mobile data. The two <code>caller</code> values must differ. If they are the same, every visitor is sharing one rate-limit bucket: switch the record back to "DNS only" and check <code>GRANTSTAMP_IP_HEADER</code>.</li>
+</ol>
+<h3 id="owners-and-cases">Owners and cases<a class="anchor" href="#owners-and-cases" title="Link to this section">#</a></h3>
+<pre><code class="language-bash">grantstamp admin queue                         # what is waiting for you
+grantstamp admin verify-identity &lt;owner&gt; --name &quot;Name as published&quot; --profile https://... --note &quot;what you checked&quot;
+grantstamp admin disputes                      # open cases; --status noticed, answered, lapsed
+grantstamp admin notice &lt;case&gt; --days 14 --sent-to legal@owner.example   # only after you judged that it has merit
+grantstamp admin resolve &lt;case&gt; upheld --note &quot;only the claimant showed proof&quot;     # suspends the stamp
+grantstamp admin resolve &lt;case&gt; rejected --note &quot;the owner showed a dated source history&quot;
+</code></pre>
+<ul>
+<li><code>verify-identity</code> is the route for owners who cannot or will not use LinkedIn. The name you record is published on their stamps.</li>
+<li><code>notice</code> gives the owner 14 days unless you pass <code>--days</code>, or set <code>GRANTSTAMP_NOTICE_DAYS</code> where you run it.</li>
+<li><code>notice</code> prints the owner's contacts and an email ready to send. Send it to the address you gave as <code>--sent-to</code>.</li>
+<li>Once arbiters are listed, an arbiter acts instead, with their own key: <code>grantstamp --registry URL arbiter notice &lt;case&gt; --days 14 --sent-to ADDRESS</code>, then <code>arbiter decide</code>, <code>arbiter appeal</code> and <code>arbiter decide-appeal</code>. The notice names only a salted digest of the address. Keep the salt it prints, to show later where the notice went.</li>
+<li>Only a notice with a recorded address can lapse. One that passes its date unanswered suspends the stamp on its own and tells the owner.</li>
+<li>Alerts made by these commands (a notice, a decision) reach the owner's webhook with the registry's next API, log or stamp page request. Health checks and the website's pages do not count, so it can take until the next witness or mirror job, usually within half an hour.</li>
+<li><code>resolve ... upheld</code> needs an answered or lapsed notice first (<code>--without-notice</code> when the owner agrees). A decided case changes only with <code>--reopen</code>.</li>
+</ul>
+<p>The rules are in <a href="accountability.html">Who can stamp, and conflicts</a> and the <a href="case-policy.html">case policy</a>.</p>
+<h3 id="backups-and-rolling-back">Backups and rolling back<a class="anchor" href="#backups-and-rolling-back" title="Link to this section">#</a></h3>
+<ul>
+<li><strong>Before an upgrade,</strong> take a Neon snapshot or branch of the database (Neon console &gt; Branches &gt; Create branch). New versions add columns and never remove them, so an older version can still run on the upgraded database. 0.6.7 is the exception. At its first start it seals private data and clears file paths, and an older version cannot read what is sealed. So make the branch before you upgrade to 0.6.7, and to roll back past it, restore that branch. The branch holds the plain values that 0.6.7 seals, so delete it once you no longer need to roll back. Neon also keeps the database's history for its restore window.</li>
+<li><strong>To roll back,</strong> redeploy the previous image or commit on Render. If the new version wrote data the old one cannot read, restore the branch you made.</li>
+<li><strong>Keep <code>GRANTSTAMP_REGISTRY_KEY</code> somewhere safe</strong> off Render. Without it, receipts and log heads issued so far cannot be verified against a new key, and what the registry sealed cannot be opened.</li>
+</ul>
+<h3 id="releasing-a-new-version">Releasing a new version<a class="anchor" href="#releasing-a-new-version" title="Link to this section">#</a></h3>
+<ol>
+<li>Merge the release branch into <code>main</code>. Render redeploys the registry. The image installs only the files pinned in <code>server/image-requirements.txt</code>, by hash, and then the two packages from the checkout. After a change to either package's dependencies, run <code>python scripts/pin_image.py</code> with CPython 3.13 on x86_64 Linux. A test fails until you do.</li>
+<li>Wait until <code>GET https://registry.grantstamp.io/v1/status</code> reports the new version, and check the stamp page and a check.</li>
+<li>Then tag it: <code>git tag v0.3.1 &amp;&amp; git push origin v0.3.1</code>. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it. It builds both packages with the tools pinned in <code>.github/build-requirements.txt</code>, in a job that holds no credential, then publishes them from another job.</li>
+<li>Once the new version is on PyPI, run <code>python scripts/pin_kit.py 0.3.1</code> with CPython 3.13 on x86_64 Linux. Copy <code>integrations/join/requirements.txt</code> to the repositories <code>grantstamp-witness</code> and <code>grantstamp-mirror</code> as <code>requirements.txt</code>. Forks keep the version they have until their owners take the new one.</li>
+</ol>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="join.html"><span>Previous</span>Run a mirror or a witness</a><a class="next" href="architecture.html"><span>Next</span>Architecture</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/05-integrations.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

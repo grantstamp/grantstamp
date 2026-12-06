@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The sealed map | Grantstamp 0.7 docs</title>
+<meta name="description" content="The sealed map: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/sealed-map.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/index.html">0.6</a></li><li><a href="../0.5/index.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map" aria-current="page">The sealed map</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="sealed-map" --><!-- /chrome:banner -->
+<h1 id="the-sealed-map-07">The sealed map (0.7)<a class="anchor" href="#the-sealed-map-07" title="Link to this section">#</a></h1>
+<p>Status: design for 0.7, revised after its first review, and built on staging. Records hold what the publisher rule needs since 6 December 2026, and openings are built since the same day. Section 5 of the <a href="more-than-one-registry.html">0.7 design</a> says what a sealed map is for. This says how it is built and read.</p>
+<h2 id="what-it-is-for">What it is for<a class="anchor" href="#what-it-is-for" title="Link to this section">#</a></h2>
+<p>Anyone can copy a check map. Before 0.7 a copy showed every registered file's stamp and owner, every stamp's policy, status and date, and which files share each feature. A sealed map shows tokens, sealed entries and sealed records, and how many there are. A file's stamp, owner and policy open only for someone who holds enough of the file to match it, or the whole file.</p>
+<h2 id="what-the-review-changed">What the review changed<a class="anchor" href="#what-the-review-changed" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Small and common files.</strong> An exact hash opened every record that held it, so anyone with an empty file or a stock licence text could open the stamps that held one. Matching had the same fault, and worse: such a file matched as an exact copy. Now a checked file under 1 KiB is never an exact copy, a hash that three or more owners hold counts for nothing, and the map leaves small files out of its exact layer. A fingerprint of a folder also leaves out licence texts and other files that many projects carry word for word. 0.6.6 fixes matching for the registry that runs today.</li>
+<li><strong>Crowded features.</strong> The map left out features behind more than 1,024 files, but matching still counted them, so a check through hosts could miss a match the registry found. Now matching ignores them too.</li>
+<li><strong>Markers.</strong> A marker's value was the SHA-256 of a short text, so anyone could register that text as a file and take the marker's place. Now it is no SHA-256 at all.</li>
+<li><strong>Common features stay in the map</strong>, with entries that name no files. Leaving them out would have hidden from other registries that a feature is common here.</li>
+<li><strong>Who counts toward common.</strong> Only owners of live stamps, in matching as in the map.</li>
+<li><strong>Sealed values are tied to their keys</strong>, so one record cannot open under two keys to two different readings.</li>
+<li><strong>A record that should open and does not is a bad map</strong>, and so are shares that do not agree. Before, the file went ungraded without a word.</li>
+<li><strong>Every build takes a salt</strong>, which its notice names. Two builds never share a polynomial, even under one generation number, and a restore builds apart before it replaces anything.</li>
+<li><strong>Dummy shares are gone.</strong> A file with fewer features in a layer than its threshold can never be opened from that layer anyway.</li>
+<li><strong>What it does not hide</strong> now says what two generations show when compared, and what a known hash opens.</li>
+</ul>
+<p>The second review, of the code:</p>
+<ul>
+<li><strong>One row could stop every build.</strong> A registered hash equal to a marker's value, or a rate out of range, made the build fail, and the map went stale. Uploads are now checked, and a build leaves such a row's exact entry out, or keeps the rate within range, and goes on.</li>
+<li><strong>A feature listed many times counted many times</strong>, in matching, while the map gives one share for each feature. A late claim could use that to outrank someone else's content. Now an upload keeps each feature once, and matching counts each feature once for each file. 0.6.6 fixes this for the registry that runs today.</li>
+<li><strong>A file registered as small</strong> still matched exactly at the registry, by the checked file's size, while the map left it out. Now matching needs both sizes to reach 1 KiB.</li>
+<li><strong>The client took the notice's thresholds on trust.</strong> Now they must be its own.</li>
+<li><strong>Markers</strong> were read differently from matching, an unlisted stamp's alias could pass for one, and a hash equal to a marker's value stopped the check. Now markers are read with matching's own reader, only markers that opened as markers count, and an item that names a stamp says so.</li>
+<li><strong>Errors a bad host or registry could cause</strong> now stop the check with a map error, so the next host is tried. Reads stop at the length the notice gives.</li>
+<li><strong>Weak matches</strong> are left out through hosts, as the registry leaves them out for anyone who does not sign, and matches come in the registry's own order.</li>
+</ul>
+<h2 id="what-each-party-sees">What each party sees<a class="anchor" href="#what-each-party-sees" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>A host, a mirror or a crawler</strong> sees the notice, the tokens in order, sealed entries in a few fixed lengths, sealed file records of one length, sealed stamp records in a few lengths, and how many of each there are.</li>
+<li><strong>A client that holds a feature</strong> gets its token from the token service, blinded (Section 5 of the 0.7 design), and with it the rest of the function's output. That opens the entry filed under the token. The entry names each file that has the feature by a handle, and gives a share of that file's record key. For a file's exact hash it gives the whole key. For a feature the registry ignores, it names no files.</li>
+<li><strong>A client that holds enough of a file</strong> rebuilds the file's record key, and opens the file's record: its sampling rates and feature counts, its signer as a digest, and the key of its stamp's record. The stamp's record holds what an answer needs: the stamp's name, owner, status, policy, case, date, title if listed, the owner's verified domain and identity label, the names the owner has proven as digests, and whether the stamp's own files were signed by one of them. A digest shows no name, but anyone who opens the record can test a guess at one, as they could by signing a file with that name and checking it.</li>
+<li><strong>The registry</strong> sees everything. It builds the map.</li>
+</ul>
+<h2 id="keys">Keys<a class="anchor" href="#keys" title="Link to this section">#</a></h2>
+<p>Every key of one build comes from a map secret, which comes from the registry key, as the token key does, and from the build's salt:</p>
+<pre><code>map secret   = HKDF-SHA256(registry key, salt "grantstamp map seal", info "generation G")
+build secret = HMAC-SHA256(map secret, "build N &lt;salt in hex&gt;")
+</code></pre>
+<p>G is the token key's generation, N the map's generation, and the salt 16 random bytes that the notice names. With L the order of the ristretto255 group:</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>What</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>record key of file f</td>
+<td>HMAC-SHA512(build secret, "record N f") mod L</td>
+</tr>
+<tr>
+<td>key of stamp s</td>
+<td>HMAC-SHA256(build secret, "stamp N s")</td>
+</tr>
+<tr>
+<td>a share polynomial's coefficient j, for t shares</td>
+<td>HMAC-SHA512(build secret, "coefficient N f layer t j") mod L</td>
+</tr>
+<tr>
+<td>the order of files and stamps</td>
+<td>HMAC-SHA256(build secret, "order N file f"), and "order N stamp s"</td>
+</tr>
+</tbody>
+</table>
+<p>Here f is the file's id in the database, and s the stamp's id.</p>
+<p>An entry's keys come from the function's output o for its feature, of which the token is the first 16 bytes:</p>
+<pre><code>entry keys = HKDF-SHA256(o[16:64], salt "grantstamp map entry", info "generation N"), 64 bytes
+</code></pre>
+<p>A file record's keys come from its record key, written as 32 bytes, little-endian, and a stamp record's from its stamp key:</p>
+<pre><code>file record keys  = HKDF-SHA256(record key, salt "grantstamp map record", info "file N"), 64 bytes
+stamp record keys = HKDF-SHA256(stamp key,  salt "grantstamp map record", info "stamp N"), 64 bytes
+</code></pre>
+<p>In each case the first 32 bytes are an AES-256-GCM key, and the last 32 a nonce key. A sealed value is the nonce, then the ciphertext and its tag. The nonce is the first 12 bytes of HMAC-SHA256(nonce key, the associated data's length in 4 bytes, the associated data, then the plaintext). So the same plaintext always seals the same way, and two different plaintexts never share a nonce under one key. A reader checks the nonce too, after it opens a value. AES-GCM alone lets one ciphertext open under two keys to two plaintexts. The nonce ties it to the keys that sealed it. The associated data names the format, the token key's id, the generation, and what is sealed: <code>grantstamp map 1 &lt;key id&gt; &lt;N&gt; entry &lt;token&gt;</code>, <code>... file &lt;handle&gt;</code> or <code>... stamp &lt;handle&gt;</code>. So nothing sealed can be moved to another place, generation or key.</p>
+<h2 id="entries">Entries<a class="anchor" href="#entries" title="Link to this section">#</a></h2>
+<p>The map holds one entry for each token. A leaf of the map's tree is the token's 16 bytes, then the sealed entry. Leaves go in the order of their tokens, so a host still cannot hide a token: the sorted tree proves absence.</p>
+<p>An entry's plaintext is a count of 2 bytes, then items of 36 bytes, one for each file that has the feature, in the order of their handles:</p>
+<ul>
+<li>a file's exact hash: the file's handle (4 bytes, big-endian), then its record key</li>
+<li>chunks, strings, winnow and symbols: the file's handle, then its share of the record key</li>
+<li>a marker (below): the stamp's handle with its top bit set, then the stamp's key</li>
+</ul>
+<p>The count says how many items are real. Zeros pad the items to the next power of two, up to 1,024, and a client ignores them. An entry with no items is as long as one with one item. Everything is sealed, so an entry's length says only roughly how many files have its feature.</p>
+<p>What matching ignores, the map names no one for:</p>
+<ul>
+<li><strong>Common features and files.</strong> A feature, or an exact hash, that the files of <code>GRANTSTAMP_COMMON_OWNERS</code> owners or more hold (3 by default). Only owners of live stamps count. The entry stays, with no items, so a check can tell the feature is common here, and opens nothing with it.</li>
+<li><strong>Crowded features and files.</strong> A feature or hash that more than 1,024 files hold. Matching ignores it, and its entry has no items too.</li>
+<li><strong>Small files.</strong> A checked file under 1 KiB is never an exact copy, so a registered file under 1 KiB has no exact entry at all. Its other features stay.</li>
+<li><strong>Image hashes.</strong> They stay with the registry, as before.</li>
+</ul>
+<h2 id="shares">Shares<a class="anchor" href="#shares" title="Link to this section">#</a></h2>
+<p>For each layer, t is the fewest hits that any band of that layer needs: 4 for chunks, 6 for strings, 6 for winnow, 20 for symbols. The notice gives them. A file's items in a layer carry shares of its record key: the values at x of a polynomial of degree t-1 over the integers mod L, whose value at 0 is the record key. x is the item's token, read as a big-endian number. Two features of one file never share it. A token of all zeros would give x = 0 and so the key itself: the map leaves such a feature out, though it would take about 2^128 features to meet one.</p>
+<p>Why this is enough to grade, and no more:</p>
+<ul>
+<li>A band of a layer needs at least t hits. A hit is a feature of the file that is in the map and not ignored, and each one's entry gives a share. So whenever a check could grade a file in a layer, it holds t shares, and opens the file's record.</li>
+<li>With fewer than t shares, the record key stays hidden: t-1 values of a random polynomial of degree t-1 say nothing of its value at 0. So a file with fewer than t features in a layer can never be opened from that layer, and could never be graded in it either.</li>
+<li>Each layer has its own polynomial, so shares of two layers do not add up. Polynomials change with every build, so shares from two builds do not add up either.</li>
+</ul>
+<h2 id="records">Records<a class="anchor" href="#records" title="Link to this section">#</a></h2>
+<p><strong>A file record</strong> is 96 bytes before sealing, 124 after:</p>
+<ul>
+<li>its stamp's handle (4 bytes) and the stamp's key (32 bytes)</li>
+<li>for chunks, strings, winnow and symbols: the sampling rate (1 byte) and the feature count (4 bytes)</li>
+<li>a flags byte: whether a publisher signed the file</li>
+<li>the digest of that publisher's name (32 bytes), or zeros when none did</li>
+<li>zeros to 96 bytes</li>
+</ul>
+<p>A name's digest is SHA-256 of the name as the registry compares names: lower case, without punctuation or legal suffixes such as "Inc.". Two names are the same party exactly when their digests are equal, so a check weighs them as the registry weighs the names.</p>
+<p>The map's <code>files.bin</code> holds every file record, one after another, in the order of their handles. A file's handle is its place in that order, which the build secret sets afresh in each build. So a handle says nothing about when a file was registered, and handles from two builds cannot be linked.</p>
+<p><strong>A stamp record</strong> is canonical JSON: the stamp's name (its id if listed, else its alias), owner, status, whether it is exclusive, when it was made, its policy, whether it is listed, whether a case is under review, its title and version if listed, its owner's verified domain and identity label, the names its owner has proven (each a level, "publisher" or "operator", and a digest), and whether the stamp's own files were signed by a publisher its owner proved with a certificate. It is padded with spaces to the next power of two, at least 256 bytes, then sealed. The map's <code>stamps.bin</code> holds every stamp record, each after its length in 4 bytes, in the order of their handles.</p>
+<h2 id="markers">Markers<a class="anchor" href="#markers" title="Link to this section">#</a></h2>
+<p>A listed stamp's id is public, and a file can carry it as a marker, or a signed manifest can name it. So the map files each listed stamp in the exact layer, under the token of the first 32 bytes of SHA-512 of "grantstamp marker " and the stamp's id. That is no SHA-256 of anything, so no file can have it as its hash, and the build stops if one ever did. A client asks for it with the file hashes it checks, so the token service cannot tell a marker from a hash, and the map needs no layer of its own for them. The client knows which of its tokens it asked for a marker, and reads that entry's item as a stamp's. An unlisted stamp is not found by its marker, as before 0.7. Finding a record by its stamp id is for 0.8.</p>
+<h2 id="openings">Openings<a class="anchor" href="#openings" title="Link to this section">#</a></h2>
+<p>Designed on 6 December 2026, revised the same day after its review, and built on staging the same day, except opening data for moved stamps. Sections 3 and 4 of the 0.7 design say what an order proof needs. One part of it is the opening of each leaf the verifier picks: the features its own files matched, and a file's hash for an exact match. An opening shows that a value is under an upload's logged root, with the count of leaves and what grading uses from that file and layer. It needs no registry's database: hosts serve the opening data, and both registries' token services, which run without their databases, give the tokens.</p>
+<p><strong>What the review changed.</strong></p>
+<ul>
+<li><strong>A part may not hold more leaves than grading counts.</strong> Matching divides by k, the count of features the owner sent, while the leaves are what the upload kept. Nothing compared the two, so a registry could commit a part of 20,000 leaves with k = 4, and a file sharing 4 features would grade "high". Now a part's leaves may never number more than its k, or the sum of its recipes' counts. An honest upload never has more, since its leaves are its features without repeats or background ones. This is fixed in <code>grantstamp.commit</code> already.</li>
+<li><strong>No neighbouring parts.</strong> Showing the parts beside one did not prove that a file and layer has no second part: two openings could each pass alone. And a listed leaf hash could be an inner node. Neither gains anything now: an upload may hold any number of files anyway, a part holds at most k leaves, and grading counts only what is opened. So openings show no neighbours, and no longer leak other files' counts.</li>
+<li><strong>Each opening is tied to its stamp and its upload.</strong> A record named its upload only by an entry's number, and nothing checked that the entry was an upload of that stamp. Now a stamp's record holds its subject in the log, its id or the hash of its id, and the verifier checks the upload entry's kind and subject.</li>
+<li><strong>A commitment can be read without the stamp's title.</strong> The log holds only a digest of an entry's payload, and an unlisted stamp's registration payload holds its title. From 0.7, each upload's commitment is logged in an entry of its own, whose payload holds only the root, the count of parts and the upload's entry, and is public. Uploads of unlisted stamps from before 0.7 can be opened only with their owner's help, who can publish the payload.</li>
+<li><strong>Salts change with every build.</strong> They come from the upload's seed, so they never changed: anyone holding one feature could follow each file that has it, from build to build. Now each salt in an entry is masked with a key from the file's record key, which changes with every build, and the verifier unmasks it once it holds enough of the file to open the record. Places are dropped: leaves are in order of their hashes, so the verifier finds its leaf by searching.</li>
+<li><strong>Names change every epoch.</strong> An opening file's name and key now come from the seed and the epoch, so the names a host sees cannot be followed from one week to the next, and a mirror copies the opening data again each week. A verifier fetches a few files it does not need beside the ones it does.</li>
+<li><strong>Only the layers a map holds.</strong> Image hashes and recipes cannot be opened from a map, so their parts are left out of opening files, and grading for a proof ignores markers, manifests, images and recipes.</li>
+<li><strong>Pages of hashes.</strong> An opening file held every leaf hash of a file, up to 16 MiB once padded. Now the leaf hashes come in pages of 2,048, each a whole subtree, with a head that lists their roots. A verifier fetches only the pages it needs, and padding no longer doubles sizes.</li>
+<li><strong>The notice covers them.</strong> The notice holds the digest of an index of opening files, with each one's digest and length. So a mirror can check what it copies, and keep every file that a generation it holds still lists.</li>
+<li><strong>Moved stamps.</strong> An export carries each origin upload's seed and the places of its files, so the destination can serve openings for the origin's commitment. A file record says which log its upload is in.</li>
+<li><strong>Old epochs.</strong> The first-map rule needs tokens for old epochs and old token keys. The token service answers for them, for blinded features only, at most 1,024 in a call with padding, each at four times the price. A withdrawn file's record then stays openable in an old generation that a host kept, and this design says so.</li>
+</ul>
+<p><strong>In each entry.</strong> Each item that names a file also holds the salt of that file's leaf for this feature, masked: 16 bytes, XOR the first 16 bytes of HMAC-SHA256 of the file's record key and "salt", the layer and the token. A marker's item holds none. An item is then 52 bytes.</p>
+<p><strong>In each record.</strong> A file record also holds which log its upload is in (the first 16 bytes of SHA-256 of the log's origin), the number of the entry that holds its upload's commitment, the file's place in that upload, and the key of its opening data for this epoch: 160 bytes before sealing.</p>
+<p><strong>Opening data.</strong> For each registered file, in each epoch: a head, and pages. The head holds, for each layer a map holds, the part's place among the upload's parts, its count of leaves, what grading uses from it, each page's first leaf hash and root, and the part's path up to the upload's root. A page holds 2,048 leaf hashes, the last one fewer. Since 2,048 is a power of two, each page is a whole subtree, so the pages' roots make the part's root. Each is sealed under the file's opening key for the epoch, padded to a power of two (at least 512 bytes for a head and 1,024 for a page), and named by the first 16 bytes of an HMAC of that key, in hex. They live at <code>map/open/&lt;epoch&gt;/&lt;name&gt;</code>, the same in every generation of the epoch. Each generation's <code>openings.json</code> lists every name with its digest and length, and the notice covers it. The opening key is HMAC-SHA256 of the upload's seed and "grantstamp opening", the epoch and the file's place.</p>
+<p><strong>A verifier</strong> opens a file's record as a check does, unmasks the salts of the features it matched, and fetches the head and the pages it needs, each checked against the index. It computes each leaf's hash from the file's place, the layer, its own value and the salt, picks the page by the first hashes, finds the leaf in it, and computes up to the part's root, the part's leaf with its count and what grading uses, and the upload's root. That root must be the one the upload's commitment entry holds, read from mirrors under a cosigned checkpoint. The entry and the upload it names must name the same stamp, either way the log names it, and the upload must be an upload. What grading uses must be in the shape its layer has, with no more leaves than its count, and must be what the file's record says. Two records that name one place in one upload open nothing. <code>grantstamp.checkmap.open_leaves</code> does this, and a check through hosts does it when given places to read commitments from. A check needs no index: only the registry can seal a head or a page under its key, so the first copy that opens is the one.</p>
+<p><strong>Which stamp, and from when.</strong> For a listed stamp, the record's name must be the stamp the commitment entry names. An unlisted stamp is known in a map only by an alias, which cannot be tied to the log, so an opening names it only as the log does, by the hash of its id, and an order proof sets a later stamp aside only for an earlier stamp that is listed. An upload logs its commitment in the very next entry, so it dates from the upload. A commitment logged later dates from its own entry. The second review (6 December 2026) found these, and that a record's own word for its stamp's subject could not be checked and let anyone who opened it follow an unlisted stamp's entries, so records no longer hold it.</p>
+<p><strong>What each party learns.</strong> A host sees names that change every week, padded lengths and how many there are. Someone who holds enough of a file to open its record learns the salted hashes of its leaves, which say nothing without their salts, its counts, which the record shows already, and where it sits in its upload. Anyone who reads the log sees each upload's root, and its count of parts padded to a power of two, at least 8, in its commitment entry, so only roughly how many files it has. An unlisted stamp's upload from before 0.7 gets no such entry, as its count was never public and not padded, so its leaves cannot be opened.</p>
+<p><strong>What it costs.</strong> About 32 bytes for each feature of the layers a map holds, and a few hundred bytes for each file, written again each week. For the registry that runs today, with 15,720 features in 64 files, about 0.6 MB a week. A mirror reads files that never change from its own copies first (0.6.10), so the registry sends each new week's opening data to each mirror once. A build computes the openings file by file, never a whole upload in memory, and a restore builds them again.</p>
+<h2 id="the-notice">The notice<a class="anchor" href="#the-notice" title="Link to this section">#</a></h2>
+<p>The notice adds <code>"format": "sealed1"</code>, the shares' thresholds (<code>"shares"</code>), <code>"common_owners"</code>, <code>"seal_salt"</code>, and the length of each file it covers (<code>"sizes"</code>), so a reader stops there. It also holds <code>"records"</code>: RFC 6962 roots over the sealed file records and the sealed stamp records, in handle order, so that one record can be shown with a path, without the whole file. A client checks them against the files it read. An upload's first-map evidence uses them (<a href="order-proofs.html">order proofs</a>). Its digests cover <code>index.json</code>, <code>files.bin</code> and <code>stamps.bin</code>. A client refuses a format it does not know, and thresholds that are not the ones it grades with.</p>
+<h2 id="a-check-through-hosts">A check through hosts<a class="anchor" href="#a-check-through-hosts" title="Link to this section">#</a></h2>
+<ol>
+<li>The client asks for tokens, blinded, and keeps each feature's whole output.</li>
+<li>It looks the tokens up, and opens each entry it finds with that entry's keys. An entry that does not open is an error in the map, which the log holds, so the check stops and says so.</li>
+<li>For each handle, it gathers the record keys of exact hashes, and the shares of each layer. With t shares or more in a layer, it rebuilds the key from t of them. With more, it rebuilds it again from others, and the two must agree.</li>
+<li>It opens each file record with the key it rebuilt. A record that does not open, or a file with two keys, is an error in the map. Then it opens the stamp records that the opened file records and markers name.</li>
+<li>It grades with the registry's own matching code, on the files it opened, the hits it found in them, and the notice's number of common owners.</li>
+</ol>
+<p>A file with hits whose record does not open had fewer hits in every layer than any band needs. Grading it would have given nothing.</p>
+<h2 id="building-again">Building again<a class="anchor" href="#building-again" title="Link to this section">#</a></h2>
+<p>Every value above comes from the map secret, the salt and the database, and every nonce from what it seals. Owners' verified domains and identities also depend on the time: a domain comes to count once it is old enough, and an identity lapses. So building a generation again with its salt gives the same bytes unless one of those changed in between, and a registry that lost its files in a restart writes them again. It builds them apart first, and moves them into place only if their digests are the ones the log holds. If they are not, it builds and logs a new generation instead. A new build takes a new salt.</p>
+<h2 id="what-it-costs">What it costs<a class="anchor" href="#what-it-costs" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th></th>
+<th>Before 0.7</th>
+<th>Sealed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>an entry for one file</td>
+<td>about 45 bytes</td>
+<td>82 bytes</td>
+</tr>
+<tr>
+<td>a file</td>
+<td>about 200 bytes in files.json</td>
+<td>124 bytes</td>
+</tr>
+<tr>
+<td>a stamp</td>
+<td>its JSON in stamps.json</td>
+<td>its JSON, padded, plus 32 bytes</td>
+</tr>
+</tbody>
+</table>
+<p>Building adds, for each entry, one key derivation, one HMAC and one encryption, and for each share up to 19 multiplications mod L. For 400,000 features that is about 5 seconds, next to about 40 seconds for the function itself. A check adds one key derivation and one decryption for each entry it finds, and one or two interpolations and one decryption for each file it opens.</p>
+<h2 id="what-it-does-not-hide">What it does not hide<a class="anchor" href="#what-it-does-not-hide" title="Link to this section">#</a></h2>
+<ul>
+<li>How many entries, files and stamps a map has, and roughly how many files share each entry.</li>
+<li>What changed between two generations of one epoch. Tokens stay the same within an epoch, so comparing two generations shows which tokens and how many records an upload added, or a withdrawal took away, and when. An entry's length also changes when another file comes to share it, so the comparison shows which earlier entries an upload joined, and so how far it overlaps earlier uploads.</li>
+<li>Old generations. A host may keep one, and while the token service still answers its epoch, someone who holds a withdrawn file can still open its record there.</li>
+<li>Which tokens a check fetches, from a host, once a map is too large to fetch whole. The records are fetched whole for now.</li>
+<li>Anything, from the registry, which builds the map. 0.9 splits the token key so that no single registry can test guesses alone.</li>
+<li>A file's owner, from someone who holds enough of the file. That is the point. One whole file of 1 KiB or more, held by fewer than three owners, opens its record and its stamp's record. So does its hash alone, where the hash is published.</li>
+<li>That a file exists, by its handle within one build, from someone who holds one of its features.</li>
+<li>Guesses are not free. Each token costs a call to the token service, which prices and counts every feature. Common features open nothing.</li>
+</ul>
+<h2 id="not-covered-by-maps">Not covered by maps<a class="anchor" href="#not-covered-by-maps" title="Link to this section">#</a></h2>
+<p>A check through hosts says what it could not check: image hashes, owners' own fingerprint procedures and licence tokens. Those go to the user's own registry, and only to it (Section 2 of the 0.7 design). Publisher signatures are covered since 6 December 2026. Records name each file's signer and each owner's proven names, so a check applies the registry's publisher rule, and settles who holds a shared signed file as the registry does. Before, where several owners held a file, one of them its proven publisher, the map counted every holder, while the registry graded it exact for the publisher.</p>
+<h2 id="older-clients-and-mirrors">Older clients and mirrors<a class="anchor" href="#older-clients-and-mirrors" title="Link to this section">#</a></h2>
+<p>Clients before 0.7 check against the registry, unless asked to use hosts. With <code>--via-hosts</code>, they cannot read a sealed map, and say that its notice does not describe its files. A mirror before 0.7 copies the log and leaves the map out, and its report says why, on every run, so its job fails until it moves to 0.7. So mirror kits move to 0.7 with the registry. The registry builds sealed maps only, from 0.7.</p>
+<h2 id="left-for-later">Left for later<a class="anchor" href="#left-for-later" title="Link to this section">#</a></h2>
+<ul>
+<li>Opening data for moved stamps, with moves.</li>
+<li>Fetching records by parts, for large maps.</li>
+<li>Finding an unlisted stamp's record by its id, in 0.8.</li>
+<li>Thresholds above the fewest hits a band needs would let a record open only for a stronger match. They would have to rise in matching too, or a check could grade a file it cannot open.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="more-than-one-registry.html"><span>Previous</span>More than one registry</a><a class="next" href="order-proofs.html"><span>Next</span>Order proofs</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.7-sealed-map.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

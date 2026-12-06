@@ -27,12 +27,12 @@
 <div class="docs">
   <nav class="docs-nav" aria-label="Documentation">
     <details open><summary>Documentation menu</summary>
-    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.6/implementation.html" aria-current="page">0.6 (latest)</a></li><li><a href="../0.5/implementation.html">0.5</a></li><li><a href="../0.4/implementation.html">0.4</a></li><li><a href="../0.3/implementation.html">0.3</a></li><li><a href="../0.2/implementation.html">0.2</a></li><li><a href="../0.1/implementation.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <!-- chrome:versions current="0.6" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/implementation.html">0.7 (latest)</a></li><li><a href="../0.6/implementation.html" aria-current="page">0.6</a></li><li><a href="../0.5/implementation.html">0.5</a></li><li><a href="../0.4/implementation.html">0.4</a></li><li><a href="../0.3/implementation.html">0.3</a></li><li><a href="../0.2/implementation.html">0.2</a></li><li><a href="../0.1/implementation.html">0.1</a></li></ul></div><!-- /chrome:versions -->
     <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation" aria-current="page">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
     </details>
   </nav>
   <main id="main" class="prose">
-<!-- chrome:banner slug="implementation" --><!-- /chrome:banner -->
+<!-- chrome:banner slug="implementation" --><div class="old-version"><p>This is the documentation for version 0.6. <a href="../0.7/implementation.html">Read this page for version 0.7</a>, the latest.</p></div><!-- /chrome:banner -->
 <h1 id="implementation">Implementation<a class="anchor" href="#implementation" title="Link to this section">#</a></h1>
 <h2 id="repository-map">Repository map<a class="anchor" href="#repository-map" title="Link to this section">#</a></h2>
 <pre><code>src/grantstamp/     client package `grantstamp` (Apache-2.0)
@@ -123,7 +123,7 @@ spec/               grantstamp-protocol-v0.2.md
 </tr>
 <tr>
 <td>exact</td>
-<td>same SHA-256 gives <strong>exact</strong>, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7). A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing.</td>
+<td>same SHA-256 gives <strong>exact</strong>, for a checked file of at least 1 KiB. A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing (0.6.6).</td>
 <td></td>
 <td></td>
 </tr>
@@ -268,31 +268,6 @@ spec/               grantstamp-protocol-v0.2.md
 <td><code>POST /v1/tokens/verify</code>, <code>POST /v1/tokens/revoke</code></td>
 <td>none * owner</td>
 <td>licence tokens</td>
-</tr>
-<tr>
-<td><code>POST /v1/tokens</code></td>
-<td>none</td>
-<td>map tokens for features, sent as they are <code>{epoch, exact, chunks, ...}</code>, or blinded <code>{epoch, blinded: {layer: [elements]}}</code> (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. For an earlier week, or an earlier key by <code>key_generation</code>: blinded only, at most 1,024 a call, at four times the price (0.7). One call at a time: 503 with Retry-After when busy</td>
-</tr>
-<tr>
-<td><code>GET /v1/tokens/key</code></td>
-<td>none</td>
-<td>the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7)</td>
-</tr>
-<tr>
-<td><code>GET /v1/log/first-maps</code></td>
-<td>none</td>
-<td>each map generation's entry with its first-map evidence, sealed under the outputs of files' hashes. <code>?after=&amp;limit=</code> (0.7)</td>
-</tr>
-<tr>
-<td><code>GET /v1/log/commits</code></td>
-<td>none</td>
-<td>entries that hold uploads' commitments, oldest first, with their public payloads: root, count of parts and the upload's entry. <code>?after=&amp;limit=</code> (0.7)</td>
-</tr>
-<tr>
-<td><code>GET /map/open/{week}/{name}</code></td>
-<td>none</td>
-<td>a file of opening data, sealed: a head or a page of leaf hashes. The generation's <code>openings.json</code> lists them (0.7)</td>
 </tr>
 <tr>
 <td><code>POST /v1/agents</code></td>

@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture | Grantstamp 0.7 docs</title>
+<meta name="description" content="Architecture: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/architecture.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/architecture.html">0.6</a></li><li><a href="../0.5/architecture.html">0.5</a></li><li><a href="../0.4/architecture.html">0.4</a></li><li><a href="../0.3/architecture.html">0.3</a></li><li><a href="../0.2/architecture.html">0.2</a></li><li><a href="../0.1/architecture.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture" aria-current="page">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="architecture" --><!-- /chrome:banner -->
+<h1 id="architecture">Architecture<a class="anchor" href="#architecture" title="Link to this section">#</a></h1>
+<p>Grantstamp is built so that nobody has to trust a server.</p>
+<p>Owners sign their own stamps. The registry puts them in order in a public log and signs it. Witnesses cosign that log. Mirrors copy it. An agent can read from any of them and check every byte.</p>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="Who holds what: owners sign stamps, the registry orders them in a signed log, witnesses cosign it, mirrors copy it, and an agent verifies everything. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 372" role="img" aria-label="Who holds what. Owners sign stamps and send them to the registry. The registry puts them in order in a public log and signs it. Witnesses cosign the log only when it extends what they saw before. Mirrors copy the log, the public records and the check map. An agent, or anyone, reads from any mirror and verifies everything against the registry&#x27;s signature and the witnesses&#x27; cosignatures.">
+<rect class="bg" width="720" height="372" rx="10"/>
+<text class="tx" x="14" y="26">Who holds what</text>
+<rect class="fl-wash ln-stamp" x="14" y="132" width="132" height="96" rx="4"/>
+<text class="tx" x="26" y="153">Owner</text>
+<text class="tx-2" x="26" y="170">signs every stamp</text>
+<text class="tx-2" x="26" y="184">with a key only</text>
+<text class="tx-2" x="26" y="198">the owner holds</text>
+<path class="ln-ink" d="M148 180L196 180M189.0 176.2L196 180L189.0 183.8"/>
+<text class="tx-2" x="172" y="170" text-anchor="middle">stamp</text>
+<rect class="fl-sheet ln-ink" x="200" y="112" width="150" height="136" rx="4"/>
+<text class="tx" x="212" y="133">Registry</text>
+<text class="tx-2" x="212" y="150">puts writes in order</text>
+<text class="tx-2" x="212" y="164">in one public log,</text>
+<text class="tx-2" x="212" y="178">and signs it</text>
+<g class="ln-ink"><rect x="212" y="212" width="20" height="16"/><rect x="240" y="212" width="20" height="16"/><rect x="268" y="212" width="20" height="16"/><path d="M232 220H240M260 220H268M288 220H296"/></g><rect class="fl-ink" x="296" y="212" width="20" height="16"/>
+<rect class="fl-sheet ln-witness" x="422" y="40" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="416" y="46" width="136" height="88" rx="4"/>
+<rect class="fl-sheet ln-witness" x="410" y="52" width="136" height="88" rx="4"/>
+<text class="tx" x="422" y="73">Witnesses</text>
+<text class="tx-2" x="422" y="90">cosign the log only</text>
+<text class="tx-2" x="422" y="104">when it extends what</text>
+<text class="tx-2" x="422" y="118">they saw before</text>
+<path class="ln-ink" d="M352 150L406 112M398.1 112.9L406 112L402.5 119.2M359.9 149.1L352 150L355.5 142.8"/>
+<text class="tx-2" x="402" y="84" text-anchor="end">log head out,</text>
+<text class="tx-2" x="402" y="96" text-anchor="end">cosignature back</text>
+<rect class="fl-sheet ln-mirror" x="422" y="214" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="416" y="220" width="136" height="100" rx="4"/>
+<rect class="fl-sheet ln-mirror" x="410" y="226" width="136" height="100" rx="4"/>
+<text class="tx" x="422" y="247">Mirrors</text>
+<text class="tx-2" x="422" y="264">copy the log, the public</text>
+<text class="tx-2" x="422" y="278">records and the check</text>
+<text class="tx-2" x="422" y="292">map. Any plain web</text>
+<text class="tx-2" x="422" y="306">host will do.</text>
+<path class="ln-ink" d="M352 214L406 252M402.5 244.8L406 252L398.1 251.1"/>
+<text class="tx-2" x="372" y="250" text-anchor="middle">copy</text>
+<rect class="fl-agentwash ln-agent" x="590" y="132" width="118" height="96" rx="4"/>
+<text class="tx" x="602" y="153">Agent, or you</text>
+<text class="tx-2" x="602" y="170">reads from any</text>
+<text class="tx-2" x="602" y="184">mirror and checks</text>
+<text class="tx-2" x="602" y="198">every byte</text>
+<path class="ln-ink" d="M560 262L628 232M620.0 231.3L628 232L623.1 238.3"/>
+<text class="tx-2" x="604" y="262">data</text>
+<path class="ln-dash" d="M560 96L628 128"/>
+<text class="tx-2" x="604" y="100">proof</text>
+<path class="ln-ink" d="M200 268V276H350V268"/>
+<text class="tx" x="275.0" y="293" text-anchor="middle">one, run by the project</text>
+<path class="ln-mirror" d="M410 340V348H558V340"/>
+<text class="tx-mi" x="484.0" y="365" text-anchor="middle">many, run by anyone</text>
+<text class="tx-2" x="14" y="300">A mirror can go silent. It cannot change,</text>
+<text class="tx-2" x="14" y="314">hide or add anything without being caught.</text>
+<text class="tx-2" x="14" y="336">The registry cannot show two histories.</text>
+<text class="tx-2" x="14" y="350">The witnesses would refuse to cosign.</text>
+</svg>
+</figure>
+<h2 id="who-does-what">Who does what<a class="anchor" href="#who-does-what" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Role</th>
+<th>Run by</th>
+<th>Holds</th>
+<th>Trusted for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Owner</td>
+<td>Each owner</td>
+<td>Their own signing key</td>
+<td>Their own claims</td>
+</tr>
+<tr>
+<td>Registry</td>
+<td>The project</td>
+<td>All records, private data, the log key</td>
+<td>Putting writes in order. A lie is caught by the witnesses.</td>
+</tr>
+<tr>
+<td>Witnesses</td>
+<td>The project today (two GitHub jobs), then others</td>
+<td>The last log head they cosigned</td>
+<td>Not helping the registry show two histories</td>
+</tr>
+<tr>
+<td>Mirrors</td>
+<td>Anyone</td>
+<td>Copies of the log, the public records and the check map</td>
+<td>Nothing, except being reachable</td>
+</tr>
+<tr>
+<td>Agent, or any reader</td>
+<td>Everyone</td>
+<td>The log's public key and the list of witnesses</td>
+<td>Itself</td>
+</tr>
+</tbody>
+</table>
+<p>Three things follow from this.</p>
+<ul>
+<li><strong>The registry cannot forge a stamp.</strong> It does not hold the owner's key.</li>
+<li><strong>The registry cannot rewrite history.</strong> Witnesses cosign a log only when it extends the one they saw before.</li>
+<li><strong>A mirror cannot change, hide or add anything.</strong> Every file it serves must hash up to the signed log. A mirror has one power left: silence.</li>
+</ul>
+<p>The full design, with what each party could try and what catches it, is in <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a>.</p>
+<h2 id="what-runs-today">What runs today<a class="anchor" href="#what-runs-today" title="Link to this section">#</a></h2>
+<p>The design lets anyone run a witness or a mirror. Who runs each part today, and what is not done yet, is kept in one place: the <a href="https://grantstamp.io/status.html">status page</a>.</p>
+<h2 id="the-software">The software<a class="anchor" href="#the-software" title="Link to this section">#</a></h2>
+<p>One Python package holds the client. A second holds the registry server. The website is static.</p>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="The software and where it runs: the command line tool on the owner's machine, the MCP server, hook and check page on the agent's machine, the registry's parts, and the witnesses, mirrors and owner's channel outside it. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 404" role="img" aria-label="The software. On the owner&#x27;s machine, the command line tool and the fingerprint engine. On the agent&#x27;s machine, the MCP server, the Claude Code hook, the command line tool and the website&#x27;s check page, each with a fingerprint engine. They send only digests to the registry. The registry holds the API, matching, policies, the log and alerts over one database. Outside the registry, witnesses cosign the log, mirrors copy it, and alerts go to the owner&#x27;s channel.">
+<rect class="bg" width="720" height="404" rx="10"/>
+<text class="tx" x="14" y="26">The software, and where it runs</text>
+<rect class="fl-paper2 ln-rule" x="14" y="44" width="190" height="118" rx="8"/>
+<text class="tx-s" x="26" y="64">Owner&#x27;s machine</text>
+<rect class="fl-sheet ln-ink" x="26" y="74" width="166" height="40" rx="4"/>
+<text class="tx" x="36" y="92">grantstamp</text>
+<text class="tx-2" x="36" y="106">command line tool</text>
+<rect class="fl-sheet ln-ink" x="26" y="120" width="166" height="28" rx="4"/>
+<text class="tx" x="36" y="138">Fingerprint engine</text>
+<rect class="fl-paper2 ln-rule" x="14" y="176" width="190" height="214" rx="8"/>
+<text class="tx-ag" x="26" y="196">Agent&#x27;s machine</text>
+<rect class="fl-sheet ln-ink" x="26" y="206" width="166" height="40" rx="4"/>
+<text class="tx" x="36" y="224">MCP server</text>
+<text class="tx-2" x="36" y="238">for AI clients</text>
+<rect class="fl-sheet ln-ink" x="26" y="252" width="166" height="28" rx="4"/>
+<text class="tx" x="36" y="270">Claude Code hook</text>
+<rect class="fl-sheet ln-ink" x="26" y="286" width="166" height="40" rx="4"/>
+<text class="tx" x="36" y="304">Check page</text>
+<text class="tx-2" x="36" y="318">in the browser</text>
+<rect class="fl-sheet ln-ink" x="26" y="332" width="166" height="40" rx="4"/>
+<text class="tx" x="36" y="350">Fingerprint engine</text>
+<text class="tx-2" x="36" y="364">content never leaves</text>
+<rect class="fl-paper2 ln-rule" x="264" y="44" width="210" height="346" rx="8"/>
+<text class="tx" x="276" y="64">Registry</text>
+<rect class="fl-sheet ln-ink" x="276" y="74" width="186" height="40" rx="4"/>
+<text class="tx" x="286" y="92">API</text>
+<text class="tx-2" x="286" y="106">signatures, rate limits</text>
+<rect class="fl-sheet ln-ink" x="276" y="122" width="186" height="40" rx="4"/>
+<text class="tx" x="286" y="140">Matching</text>
+<text class="tx-2" x="286" y="154">bands: exact to none</text>
+<rect class="fl-sheet ln-ink" x="276" y="170" width="186" height="28" rx="4"/>
+<text class="tx" x="286" y="188">Policies and licence tokens</text>
+<rect class="fl-sheet ln-ink" x="276" y="206" width="186" height="40" rx="4"/>
+<text class="tx" x="286" y="224">Transparency log</text>
+<text class="tx-2" x="286" y="238">tiles, checkpoints, receipts</text>
+<rect class="fl-sheet ln-ink" x="276" y="254" width="186" height="40" rx="4"/>
+<text class="tx" x="286" y="272">Check map</text>
+<text class="tx-2" x="286" y="286">blinded tokens for mirrors</text>
+<rect class="fl-sheet ln-ink" x="276" y="302" width="186" height="28" rx="4"/>
+<text class="tx" x="286" y="320">Alerts</text>
+<rect class="fl-sheet ln-ink" x="276" y="338" width="186" height="28" rx="4"/>
+<text class="tx" x="286" y="356">SQLite or PostgreSQL</text>
+<rect class="fl-paper2 ln-mirror" x="534" y="44" width="172" height="346" rx="8"/>
+<text class="tx-mi" x="546" y="64">Outside the registry</text>
+<rect class="fl-sheet ln-ink" x="546" y="150" width="148" height="40" rx="4"/>
+<text class="tx" x="556" y="168">Witnesses</text>
+<text class="tx-2" x="556" y="182">cosign the log</text>
+<rect class="fl-sheet ln-ink" x="546" y="206" width="148" height="40" rx="4"/>
+<text class="tx" x="556" y="224">Daily witness</text>
+<text class="tx-2" x="556" y="238">Bitcoin timestamps</text>
+<rect class="fl-sheet ln-ink" x="546" y="254" width="148" height="40" rx="4"/>
+<text class="tx" x="556" y="272">Mirrors</text>
+<text class="tx-2" x="556" y="286">any static web host</text>
+<rect class="fl-sheet ln-ink" x="546" y="302" width="148" height="40" rx="4"/>
+<text class="tx" x="556" y="320">Owner&#x27;s channel</text>
+<text class="tx-2" x="556" y="334">Slack, Discord, webhook</text>
+<path class="ln-ink" d="M206 103L260 103M253.0 99.2L260 103L253.0 106.8"/>
+<text class="tx-2" x="233" y="93" text-anchor="middle">signed</text>
+<text class="tx-2" x="233" y="118" text-anchor="middle">stamp</text>
+<path class="ln-ink" d="M206 226L260 124M253.3 128.4L260 124L260.1 132.0"/>
+<text class="tx-2" x="222" y="162" text-anchor="middle">digests</text>
+<path class="ln-ink" d="M476 214L530 176M522.1 176.9L530 176L526.5 183.2M483.9 213.1L476 214L479.5 206.8"/>
+<path class="ln-ink" d="M476 232L530 232M523.0 228.2L530 232L523.0 235.8"/>
+<path class="ln-ink" d="M476 274L530 274M523.0 270.2L530 274L523.0 277.8"/>
+<text class="tx-2" x="503" y="264" text-anchor="middle">copy</text>
+<path class="ln-ink" d="M476 320L530 320M523.0 316.2L530 320L523.0 323.8"/>
+</svg>
+</figure>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Component</th>
+<th>Code</th>
+<th>Runs where</th>
+<th>Talks to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fingerprint engine</td>
+<td><code>src/grantstamp/fingerprint/</code></td>
+<td>wherever the content is</td>
+<td>nothing (offline)</td>
+</tr>
+<tr>
+<td>CLI</td>
+<td><code>src/grantstamp/cli.py</code></td>
+<td>owner and agent machines</td>
+<td>registry, mirrors</td>
+</tr>
+<tr>
+<td>MCP server</td>
+<td><code>src/grantstamp/mcp_server.py</code></td>
+<td>agent's machine, started by the AI client</td>
+<td>registry</td>
+</tr>
+<tr>
+<td>Claude Code hook</td>
+<td><code>src/grantstamp/hook.py</code></td>
+<td>agent's machine, started by Claude Code</td>
+<td>registry</td>
+</tr>
+<tr>
+<td>Log and proofs</td>
+<td><code>src/grantstamp/tlog.py</code>, <code>note.py</code></td>
+<td>every machine that verifies</td>
+<td>nothing (offline)</td>
+</tr>
+<tr>
+<td>Mirror</td>
+<td><code>src/grantstamp/mirror.py</code></td>
+<td>any machine, then any static web host</td>
+<td>registry, or another mirror</td>
+</tr>
+<tr>
+<td>Witness</td>
+<td><code>src/grantstamp/witness.py</code></td>
+<td>a scheduled job or a small server</td>
+<td>registry</td>
+</tr>
+<tr>
+<td>Registry API</td>
+<td><code>server/src/grantstamp_server/app.py</code> (AGPL-3.0)</td>
+<td>your server (Render, VPS, Docker)</td>
+<td>database, webhooks, DNS over HTTPS</td>
+</tr>
+<tr>
+<td>Matching</td>
+<td><code>grantstamp_server/matching.py</code></td>
+<td>registry</td>
+<td>database</td>
+</tr>
+<tr>
+<td>Log tree</td>
+<td><code>grantstamp_server/logtree.py</code></td>
+<td>registry</td>
+<td>database, witnesses</td>
+</tr>
+<tr>
+<td>Check map</td>
+<td><code>grantstamp_server/nodemap.py</code>, <code>nodecheck.py</code></td>
+<td>registry builds it, clients read it</td>
+<td>mirrors</td>
+</tr>
+<tr>
+<td>Storage</td>
+<td><code>grantstamp_server/db.py</code>, <code>store.py</code></td>
+<td>registry</td>
+<td>SQLite (default) or PostgreSQL</td>
+</tr>
+<tr>
+<td>Website</td>
+<td><code>src/grantstamp/site/</code></td>
+<td>GitHub Pages, and the registry itself</td>
+<td>registry API</td>
+</tr>
+</tbody>
+</table>
+<h2 id="a-check-at-the-registry">A check at the registry<a class="anchor" href="#a-check-at-the-registry" title="Link to this section">#</a></h2>
+<p>This is the usual path. <code>POST /v1/check</code> does these steps in order.</p>
+<ol>
+<li><strong>Authenticate.</strong> The caller is anonymous, or signs as an agent or an owner. Unknown keys can be found through <code>Signature-Agent</code>.</li>
+<li><strong>Rate-limit</strong> by caller class. Anonymous callers can add quota with a proof-of-work header.</li>
+<li><strong>Parse</strong> the bundle and drop background features: common runtime strings and chunks.</li>
+<li><strong>Look up</strong> exact SHA-256 hashes, and each similarity layer's hashes in the inverted index.</li>
+<li><strong>Suppress</strong> features shared by three or more different owners.</li>
+<li><strong>Grade</strong> each pair of query file and registered file. Aggregate per stamp. Apply marker and manifest claims.</li>
+<li><strong>Apply the policy.</strong> For medium and above, evaluate the owner's policy for the use, purpose and licence tokens. Medium turns deny into ask.</li>
+<li><strong>Record</strong> events and raise alerts for matches and probing. Webhooks go out in the background.</li>
+<li><strong>Answer</strong> with the bands, decisions, guidance text and a receipt signed by the registry.</li>
+</ol>
+<h2 id="a-check-through-a-mirror">A check through a mirror<a class="anchor" href="#a-check-through-a-mirror" title="Link to this section">#</a></h2>
+<p>This path is experimental and off by default. It lets a mirror answer a check without being trusted, and without learning the file's fingerprints. While a map is small, a check fetches all of it, so the mirror cannot tell which parts the check needed. From a larger map it fetches only those parts, and the mirror sees which.</p>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="A check through a mirror in five steps: get the log checkpoint, get the check map's notice, ask the token service for tokens, get the map pieces, then grade the evidence locally. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 418" role="img" aria-label="A check through a mirror, in five steps. One: the agent gets the log checkpoint from the mirror and checks the registry&#x27;s signature and the witnesses&#x27; cosignatures. Two: it gets the check map&#x27;s notice and checks it against the log. Three: it asks the token service for the tokens of its file, which is counted against a rate limit. Four: it gets the parts of the map where those tokens would be, which proves each token present or absent. Five: it grades the evidence and applies the owner&#x27;s policy on its own machine.">
+<rect class="bg" width="720" height="418" rx="10"/>
+<text class="tx" x="14" y="26">A check through a mirror</text>
+<rect class="fl-agentwash ln-agent" x="40" y="44" width="140" height="42" rx="4"/>
+<text class="tx" x="110" y="62" text-anchor="middle">Agent</text>
+<text class="tx-2" x="110" y="77" text-anchor="middle">your machine</text>
+<path class="ln-dash" d="M110 86V392"/>
+<rect class="fl-sheet ln-mirror" x="320" y="44" width="140" height="42" rx="4"/>
+<text class="tx" x="390" y="62" text-anchor="middle">Mirror</text>
+<text class="tx-2" x="390" y="77" text-anchor="middle">trusted for nothing</text>
+<path class="ln-dash" d="M390 86V322"/>
+<rect class="fl-sheet ln-ink" x="560" y="44" width="140" height="42" rx="4"/>
+<text class="tx" x="630" y="62" text-anchor="middle">Token service</text>
+<text class="tx-2" x="630" y="77" text-anchor="middle">at the registry</text>
+<path class="ln-dash" d="M630 86V322"/>
+<path class="ln-ink" d="M110 122L390 122M383.0 118.2L390 122L383.0 125.8"/>
+<circle class="fl-ink" cx="110" cy="122" r="8.5"/>
+<text class="tx-n" x="110" y="125.6" text-anchor="middle">1</text>
+<text class="tx" x="250.0" y="114" text-anchor="middle">the log checkpoint</text>
+<text class="tx-2" x="250.0" y="138" text-anchor="middle">signed by the registry, cosigned by witnesses</text>
+<path class="ln-ink" d="M110 184L390 184M383.0 180.2L390 184L383.0 187.8"/>
+<circle class="fl-ink" cx="110" cy="184" r="8.5"/>
+<text class="tx-n" x="110" y="187.6" text-anchor="middle">2</text>
+<text class="tx" x="250.0" y="176" text-anchor="middle">the check map&#x27;s notice and lists</text>
+<text class="tx-2" x="250.0" y="200" text-anchor="middle">must match what the log committed to</text>
+<path class="ln-ink" d="M110 246L630 246M623.0 242.2L630 246L623.0 249.8"/>
+<circle class="fl-ink" cx="110" cy="246" r="8.5"/>
+<text class="tx-n" x="110" y="249.6" text-anchor="middle">3</text>
+<text class="tx" x="250" y="238" text-anchor="middle">tokens for this file&#x27;s features</text>
+<text class="tx-2" x="250" y="262" text-anchor="middle">counted against a rate limit, names the current map</text>
+<path class="ln-ink" d="M110 308L390 308M383.0 304.2L390 308L383.0 311.8"/>
+<circle class="fl-ink" cx="110" cy="308" r="8.5"/>
+<text class="tx-n" x="110" y="311.6" text-anchor="middle">4</text>
+<text class="tx" x="250.0" y="300" text-anchor="middle">the map pieces where the tokens would be</text>
+<text class="tx-2" x="250.0" y="324" text-anchor="middle">each token is proven present, or proven absent</text>
+<circle class="fl-ink" cx="110" cy="370" r="8.5"/>
+<text class="tx-n" x="110" y="373.6" text-anchor="middle">5</text>
+<rect class="fl-agentwash ln-agent" x="132" y="348" width="330" height="44" rx="4"/>
+<text class="tx" x="146" y="366">Grade the evidence and apply the owner&#x27;s policy</text>
+<text class="tx-2" x="146" y="381">with the registry&#x27;s own matching code: allow, ask or deny</text>
+<text class="tx-2" x="486" y="366">A mirror that fails any check, or</text>
+<text class="tx-2" x="486" y="380">does not answer, is skipped.</text>
+</svg>
+</figure>
+<ul>
+<li>The mirror holds a <strong>check map</strong>: keyed tokens of every registered feature, sorted in a Merkle tree that the log commits to. From 0.7 each token's entry is sealed, and so are the records of files and stamps. They open only for a check that holds enough of a file to match it (<a href="sealed-map.html">the sealed map</a>).</li>
+<li>Only the registry's <strong>token service</strong> can turn a file's features into tokens. It counts every one against a rate limit. From 0.7 a client can send its features blinded, so the service never sees them, and each answer carries a proof that the key the registry signed and logged made it.</li>
+<li>A token that is in the map is a match. A token that falls inside a piece of the map without being in it is <strong>proven absent</strong>. So a mirror cannot hide a match.</li>
+<li>The agent grades the evidence with the registry's own matching code.</li>
+</ul>
+<p>A mirror that fails any check, lacks a file or does not answer is skipped. The registry is the last resort.</p>
+<p>One limit remains. The token service runs at the registry, so a check through mirrors still needs the registry awake. Auditing a mirror does not: <code>grantstamp audit --from &lt;mirror&gt;</code> works with the registry switched off.</p>
+<h2 id="data-model">Data model<a class="anchor" href="#data-model" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>owners</strong>: name, contact, URL, status, webhook.</li>
+<li><strong>keys</strong>: Ed25519 JWKs by RFC 7638 thumbprint (<code>kid</code>), each belonging to an owner or an agent.</li>
+<li><strong>domains</strong>: challenge, method (dns or https), verification time and the date the domain was registered.</li>
+<li><strong>identities</strong>: who stands behind an owner, the level at which it was checked, and when.</li>
+<li><strong>agents</strong>: name, URL, trust (registered, trusted or blocked).</li>
+<li><strong>stamps</strong>: title, version, kind, policy (JSON), status, whether the stamp is exclusive or shared, file count and bundle digest. Status is active, suspended or withdrawn. Stamps from before 0.3 may be in conflict.</li>
+<li><strong>files</strong>: path, size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the verified publisher of a signed executable.</li>
+<li><strong>recipes</strong>: fingerprint procedures that owners published.</li>
+<li><strong>feats</strong>: an inverted index <code>(layer, h, file_id)</code>, with hashes stored as signed 64-bit integers.</li>
+<li><strong>events</strong>: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.</li>
+<li><strong>alerts</strong>: match, probing, co-owner, policy-proposed, outranked, dispute, notice and lapsed alerts. Deleted after 12 months.</li>
+<li><strong>log</strong>: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).</li>
+<li><strong>log_cosigs</strong>: the witnesses' cosignatures on log heads.</li>
+<li><strong>revocations</strong>: revoked licence-token ids.</li>
+<li><strong>disputes</strong>: cases, notices and answers.</li>
+</ul>
+<h2 id="security-boundaries">Security boundaries<a class="anchor" href="#security-boundaries" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Content never crosses the network.</strong> Only digests do.</li>
+<li><strong>No LLM in the registry path.</strong> Matching, policy decisions, signing and storage are deterministic. LLMs may help with support and documentation. They never read or decide cases, and never get access to the fingerprint store or keys.</li>
+<li><strong>Fingerprints are write-only from outside.</strong> No endpoint returns them. Exact hashes can be range-queried by prefix, which reveals only that some registered file has that hash.</li>
+<li><strong>Every write is signed.</strong> Owners sign with their key. The registry verifies the signature, the timestamp window, the nonce (replay protection) and the body digest.</li>
+<li><strong>Every stamp carries its owner's claim.</strong> The client signs a claim over the title, version, policy and file hashes. The registry stores and publishes it. So the registry cannot create or change a stamp on its own, and anyone can check that with <code>grantstamp audit</code>.</li>
+<li><strong>Mirrors hold no names, contacts or fingerprints.</strong> They hold the log, the public records of listed stamps, and keyed tokens.</li>
+<li><strong>Outbound requests are SSRF-guarded.</strong> Webhooks, domain checks and agent key directories must be https and resolve to public addresses. Dev mode relaxes this.</li>
+<li><strong>Registry key.</strong> It signs receipts, log heads and webhooks, and from 0.6.7 it seals private data at rest. It is generated on first start and stored in the database, or provided as <code>GRANTSTAMP_REGISTRY_KEY</code> (PEM) so it survives database resets. Only the second keeps it out of the database, so that a copy of the database cannot open what is sealed. A registry that keeps it in the database, or holds a copy of it there, says so in its log at every start. <code>grantstamp admin drop-stored-key</code> removes the copy.</li>
+</ul>
+<h2 id="scaling-path">Scaling path<a class="anchor" href="#scaling-path" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Stage</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Prototype (now)</td>
+<td>1 registry instance, SQLite or PostgreSQL, in-memory rate limits. The log is a Merkle tree served as static tiles, so reads can already move to mirrors. Measured with 3,000 registered files on a 2-CPU machine: 12 ms median check, about 65 checks a second, about 76 KB of database per executable (<a href="https://github.com/grantstamp/grantstamp/blob/main/bench/LOAD.md">bench/LOAD.md</a>).</td>
+</tr>
+<tr>
+<td>More readers</td>
+<td>More mirrors on static hosts and CDNs. The token service on an always-on host, apart from the registry.</td>
+</tr>
+<tr>
+<td>Thousands of stamps</td>
+<td>PostgreSQL, a connection pool, Redis rate limits, a CDN in front of the API</td>
+</tr>
+<tr>
+<td>Millions of files</td>
+<td>Fixed-size sketches per file in place of one index row per feature. Tables partitioned by hash. Batch upload via object storage. Check maps built incrementally.</td>
+</tr>
+<tr>
+<td>Billions of files</td>
+<td>Move the <code>feats</code> index to a key-value store such as ScyllaDB or RocksDB, sharded by hash prefix</td>
+</tr>
+<tr>
+<td>Function-level similarity</td>
+<td>Add an approximate-nearest-neighbour index such as pgvector or FAISS for code embeddings</td>
+</tr>
+<tr>
+<td>Speed</td>
+<td>Port the fingerprint core to Rust with the same protocol constants. Ship it as a wheel, and as WebAssembly for the browser.</td>
+</tr>
+</tbody>
+</table>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="run-a-registry.html"><span>Previous</span>Run a registry</a><a class="next" href="implementation.html"><span>Next</span>Implementation and API</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/03-architecture.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

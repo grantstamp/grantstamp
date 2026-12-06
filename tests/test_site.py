@@ -62,11 +62,11 @@ def test_docs_are_versioned():
     import json
 
     versions = json.loads((SITE / "docs" / "versions.json").read_text())
-    assert [v["version"] for v in versions][:6] == ["0.6", "0.5", "0.4", "0.3", "0.2", "0.1"] and versions[0]["latest"] is True
+    assert [v["version"] for v in versions][:7] == ["0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1"] and versions[0]["latest"] is True
     for v in versions:
         assert (SITE / "docs" / v["version"] / "index.html").exists()
     docs = SITE / "docs"
-    newest, prev, new, old, oldest = ((docs / v / "cli.html").read_text() for v in ("0.6", "0.4", "0.3", "0.2", "0.1"))
+    newest, prev, new, old, oldest = ((docs / v / "cli.html").read_text() for v in ("0.7", "0.4", "0.3", "0.2", "0.1"))
     assert "grantstamp audit" in old and "grantstamp audit" not in oldest     # each version documents its own CLI
     assert "grantstamp recipe" in new and "grantstamp recipe" not in old
     assert "grantstamp witness" in prev and "grantstamp witness" not in new
@@ -74,7 +74,10 @@ def test_docs_are_versioned():
     assert "This is the documentation for version 0.4" in prev and "old-version" not in newest
     assert "grantstamp owner move" in newest or "owner move" in (docs / "0.6" / "owners.html").read_text()
     assert (docs / "0.5" / "how-a-check-works.html").exists() and not (docs / "0.5" / "moves-anchors-arbiters.html").exists()
-    assert "0.6/index.html" in (docs / "index.html").read_text()
+    assert "--registries" in newest and "--registries" not in (docs / "0.6" / "cli.html").read_text()   # as 0.6.10 released
+    assert (docs / "0.7" / "order-proofs.html").exists() and not (docs / "0.6" / "order-proofs.html").exists()
+    assert "This is the documentation for version 0.6" in (docs / "0.6" / "index.html").read_text()
+    assert "0.7/index.html" in (docs / "index.html").read_text()
     assert (docs / "0.3" / "accountability.html").exists() and (docs / "0.3" / "attestation.html").exists()
 
 
