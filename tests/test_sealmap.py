@@ -251,7 +251,7 @@ def test_a_check_needs_the_whole_output_to_open_anything(reg, monkeypatch):
 def _stamp_doc(**kw):
     return {"name": "stp_1", "owner": "own_1", "status": "active", "exclusive": True, "created": 1, "policy": {},
             "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record",
-            "publishers": [], "signed_by_owner": False, "subject": "stp_1", **kw}
+            "publishers": [], "signed_by_owner": False, **kw}
 
 
 def _fake_view(files, stamps, generation=3, need=None):

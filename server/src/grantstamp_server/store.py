@@ -1197,19 +1197,25 @@ class Store:
         return [got[f] for f in file_ids if f in got]
 
     def upload_commitment(self, seq: int, sid: str) -> "commit.Upload | None":
-        """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged."""
+        """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged.
+        Uploads from 0.7 have a padded tree, and those before it do not."""
         row = self.db.one("SELECT seed, root, files FROM upload_commits WHERE seq = ? AND stamp_id = ?", (seq, sid))
         if row is None:
             return None
-        upload = commit.Upload(bytes.fromhex(row["seed"]), self._stored_parts(json.loads(row["files"])))
-        return upload if upload.root().hex() == row["root"] else None
+        parts = self._stored_parts(json.loads(row["files"]))
+        for pad in (True, False):
+            upload = commit.Upload(bytes.fromhex(row["seed"]), parts, pad=pad)
+            if upload.root().hex() == row["root"]:
+                return upload
+        return None
 
     def commit_old_uploads(self, stamps: int = 50) -> list[dict[str, Any]]:
         """Files that no commitment covers, from before 0.6.4 or moved here, get their roots: one log entry for each
         stamp, a few stamps at a time, each stamp at once. As the earlier of two uploads, such files date from that
-        entry. Then uploads from 0.6.4 to 0.6.10, whose commitment sits in their own entry's payload, get it in an
-        entry of its own (0.7), so it can be read without an unlisted stamp's title. As the earlier of two, such an
-        upload dates from that entry. Safe to run again: it picks up where it stopped."""
+        entry. Then uploads from 0.6.4 to 0.6.10 of listed stamps, whose commitment sits in their own entry's
+        payload, get it in an entry of its own (0.7). As the earlier of two, such an upload dates from that entry.
+        An unlisted stamp's upload from before 0.7 gets none: its count of files was never public, and the
+        commitment was not padded. Safe to run again: it picks up where it stopped."""
         todo = self.db.query("SELECT DISTINCT stamp_id FROM files WHERE commit_seq IS NULL ORDER BY stamp_id LIMIT ?",
                              (stamps,))
         made = []
@@ -1224,10 +1230,12 @@ class Store:
                 self.keep_commitment(entry["seq"], sid, seed, root, parts, ids, entry=entry["seq"])
             made.append(entry)
         late = self.db.query("SELECT u.seq, u.stamp_id, u.root, u.parts, l.kind FROM upload_commits u "
-                             "JOIN log l ON l.seq = u.seq WHERE u.entry IS NULL ORDER BY u.seq LIMIT ?", (stamps,))
-        for r in late:
+                             "JOIN log l ON l.seq = u.seq JOIN stamps s ON s.id = u.stamp_id "
+                             "WHERE u.entry IS NULL AND (s.listed = 1 OR l.kind = 'stamp.roots') ORDER BY u.seq LIMIT ?",
+                             (stamps,))
+        for r in late:   # an unlisted stamp's upload keeps its count of parts private: it waits until it is listed
             with self.db.transaction():
-                if r["kind"] == "stamp.roots":   # its own entry holds it, and its payload is public
+                if r["kind"] == "stamp.roots":   # its own entry holds it
                     seq = int(r["seq"])
                 else:
                     e = self.log_append(COMMIT_KIND, r["stamp_id"], {"commit": {"root": r["root"], "parts": int(r["parts"])},

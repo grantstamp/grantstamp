@@ -3,6 +3,7 @@
 """Openings in the map (0.7, docs/design/0.7-sealed-map.md, Openings): what a check matched in a registered file
 opens under the commitment its upload logged, from hosts alone, and nothing else does."""
 
+import hashlib
 import json
 import shutil
 
@@ -71,12 +72,13 @@ def test_what_a_check_matched_opens_under_the_logged_commitment_from_a_mirror(re
         assert got["verdict"]["band"] == "exact"
         o = got["openings"]
         assert o["errors"] == {} and o["files"]
-        own = [f for f in o["files"].values() if f["stamp"] == stamp["id"] or
-               (not stamp["listed"] and f["stamp"].startswith("unlisted_"))]
+        subject = "sha256:" + hashlib.sha256(stamp["id"].encode()).hexdigest()
+        own = [f for f in o["files"].values() if f["subject"] == subject]
         assert own and any(commit.FILE in {leaf["layer"] for leaf in f["leaves"]} for f in own)   # its exact hash
+        assert all(f["stamp"] == (stamp["id"] if stamp["listed"] else None) for f in own)   # an alias is not named
         for f in o["files"].values():                    # and the features it shares with every file that opened
             assert {leaf["layer"] for leaf in f["leaves"]} - {commit.FILE}
-            assert f["entry"] > f["upload"] and len(f["leaves"]) > 10
+            assert f["entry"] == f["upload"] + 1 == f["dates_from"] + 1 and len(f["leaves"]) > 10
     # the registry serves the same, for a check that reads it directly
     direct = opens(reg, fingerprint(builds["release"]), mirror.Source("http://testserver", http=reg["http"]),
                    mirror.Source("http://testserver", http=reg["http"]))
@@ -118,7 +120,7 @@ def test_a_host_that_changes_opening_data_or_a_commitment_is_caught(reg, builds,
         f.write_bytes(bytes(data))
     got = opens(reg, bundle, mirror.Source(str(bad)), mirror.Source(str(bad)))
     assert got["verdict"]["band"] == "exact"                                # the check itself still answers
-    assert not got["openings"]["files"] and all("as the index lists it" in e for e in got["openings"]["errors"].values())
+    assert not got["openings"]["files"] and all("opens with its key" in e for e in got["openings"]["errors"].values())
     # with a good place after it, the changed copies are passed over
     got = opens(reg, bundle, mirror.Source(str(bad), str(dest)), mirror.Source(str(dest)))
     assert got["openings"]["errors"] == {} and got["openings"]["files"]
@@ -133,18 +135,39 @@ def test_a_host_that_changes_opening_data_or_a_commitment_is_caught(reg, builds,
     got = opens(reg, bundle, mirror.Source(str(dest)), mirror.Source(str(worse)))
     assert not got["openings"]["files"] and all("payload" in e for e in got["openings"]["errors"].values())
 
-    # opening data swapped between two files: each head names its own place in the upload
-    names = sorted(p.name for p in week.iterdir())
-    assert len(names) >= 2
-    swapped = tmp_path / "swapped"
-    shutil.copytree(dest, swapped)
-    sweek = swapped / "map" / sealmap.OPEN_DIR / str(notice["epoch"])
-    a, b = (sweek / names[0]).read_bytes(), (sweek / names[1]).read_bytes()
-    (sweek / names[0]).write_bytes(b)
-    (sweek / names[1]).write_bytes(a)
-    got = opens(reg, bundle, mirror.Source(str(swapped)), mirror.Source(str(dest)))
-    assert len(got["openings"]["files"]) < len(opens(reg, bundle, mirror.Source(str(dest)), mirror.Source(str(dest)))
-                                               ["openings"]["files"]) or got["openings"]["errors"]
+
+
+def test_a_head_for_another_place_in_the_upload_opens_nothing(reg, builds, tmp_path, monkeypatch):
+    """A registry that seals one file's head under another's key: the head names its own place in the upload."""
+    two = fingerprint(builds["release"], Options(cap=REF_CAP))
+    two["files"] += fingerprint(builds["size_Os"], Options(cap=REF_CAP))["files"]
+    reg["owner"]["client"].register(two, title="Two files", version="1", policy=POLICY, listed=True)
+    real = commit.Paged.file
+
+    def shifted(self, i):
+        head, pages = real(self, (i + 1) % self.count)
+        return head, pages
+    monkeypatch.setattr(commit.Paged, "file", shifted)
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    pull(reg, dest)
+    here = mirror.Source(str(dest))
+    got = opens(reg, fingerprint(builds["release"]), here, here)["openings"]
+    assert not got["files"] and any("another file" in e for e in got["errors"].values())
+
+
+def test_two_records_that_name_one_place_open_nothing():
+    """A registry could copy one file's record under another stamp. Two records that name one place in one
+    upload are refused before anything is read."""
+    up = {"log": b"\1" * 16, "entry": 9, "place": 0, "key": b"\2" * 32}
+    rec = {"stamp": 0, "upload": up, "layers": {}}
+    sealed = checkmap.Opened(holders={}, files={0: rec, 1: dict(rec, stamp=1)}, stamps={}, markers={})
+
+    def never(*a):
+        raise AssertionError("nothing is read")
+    got = checkmap.open_leaves(checkmap.MapView(1, {"epoch": 1}, [], [], [], None, None), sealed,
+                               {0: [("aa", "exact", "bb")], 1: [("aa", "exact", "bb")]}, never)
+    assert not got["files"] and all("same place" in e for e in got["errors"].values()) and len(got["errors"]) == 2
 
 
 def test_opening_data_keeps_its_names_within_a_week_and_changes_them_every_week(reg, builds, monkeypatch, tmp_path):
@@ -187,15 +210,51 @@ def test_each_upload_logs_its_commitment_in_an_entry_of_its_own(reg, builds):
     assert row["entry"] == got[0]["seq"] and row["seq"] == payload["upload"]
 
 
-def test_uploads_from_before_0_7_get_their_commitment_in_an_entry_of_their_own(reg, builds):
-    register(reg, builds)
+def test_uploads_from_before_0_7_get_their_commitment_in_an_entry_of_their_own(reg, builds, tmp_path):
+    """Listed stamps' uploads only: an unlisted stamp's count of files was never public."""
+    listed = register(reg, builds)
+    unlisted = register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
     store = reg["app"].state.store
     store.db.execute("UPDATE upload_commits SET entry = NULL")        # as 0.6.4 to 0.6.10 left them
     n = len(reg["http"].get("/v1/log/commits").json()["commits"])
     made = store.commit_old_uploads()
-    assert len(made) == 1 and made[0]["kind"] == "stamp.commit"
-    assert store.db.one("SELECT entry FROM upload_commits")["entry"] == made[0]["seq"]
+    assert len(made) == 1 and made[0]["kind"] == "stamp.commit" and made[0]["subject"] == listed["id"]
+    rows = {r["stamp_id"]: r["entry"] for r in store.db.query("SELECT stamp_id, entry FROM upload_commits")}
+    assert rows == {listed["id"]: made[0]["seq"], unlisted["id"]: None}
     assert store.commit_old_uploads() == [] and len(reg["http"].get("/v1/log/commits").json()["commits"]) == n + 1
+    # it dates from its own entry, not the upload's
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    pull(reg, dest)
+    here = mirror.Source(str(dest))
+    files = opens(reg, fingerprint(builds["release"]), here, here)["openings"]["files"]
+    mine = [f for f in files.values() if f["stamp"] == listed["id"]]
+    assert mine and all(f["dates_from"] == f["entry"] == made[0]["seq"] > f["upload"] + 1 for f in mine)
+    theirs = opens(reg, fingerprint(builds["debug_O0"]), here, here)["openings"]
+    assert not [f for f in theirs["files"].values() if f["upload"] == rows[listed["id"]]] and theirs["errors"]
+
+
+def test_openings_hold_when_a_stamp_is_listed_or_unlisted_later(reg, builds, tmp_path):
+    """The log names an unlisted stamp by the hash of its id, so a stamp's entries name it two ways once its
+    listing changes. Both are the same stamp (found in review)."""
+    a = register(reg, builds)
+    b = register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
+    c = reg["owner"]["client"]
+    c.set_listing(a["id"], False) if hasattr(c, "set_listing") else reg["app"].state.store.db.execute(
+        "UPDATE stamps SET listed = 0 WHERE id = ?", (a["id"],))
+    store = reg["app"].state.store
+    store.db.execute("UPDATE stamps SET listed = 1 WHERE id = ?", (b["id"],))
+    store.db.execute("UPDATE upload_commits SET entry = NULL WHERE stamp_id = ?", (b["id"],))
+    made = store.commit_old_uploads()   # logged under the plain id now, while its upload's entry names the hash
+    assert len(made) == 1 and made[0]["subject"] == b["id"]
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    pull(reg, dest)
+    here = mirror.Source(str(dest))
+    for name, stamp in (("release", a), ("debug_O0", b)):
+        o = opens(reg, fingerprint(builds[name]), here, here)["openings"]
+        subject = "sha256:" + hashlib.sha256(stamp["id"].encode()).hexdigest()
+        assert [f for f in o["files"].values() if f["subject"] == subject], (name, o["errors"])
 
 
 def test_a_record_that_names_a_commitment_of_another_stamp_or_no_upload_opens_nothing(reg, builds, tmp_path):
@@ -265,3 +324,31 @@ def test_the_token_service_answers_for_an_earlier_week_blinded_and_a_few_at_a_ti
                               key_generation=1)
     assert old["tokens"]["exact"] == [key.tokens(now, "exact", [bytes.fromhex("cd" * 32)])[0].hex()]
     assert old["key_id"] == key.key_id() != newer.key_id()
+
+
+def test_a_record_must_grade_with_the_numbers_its_upload_committed(reg, builds, tmp_path, monkeypatch):
+    """A record that says a layer has more features than the upload committed would grade a match lower or
+    higher than the commitment allows: the opening refuses it."""
+    register(reg, builds)
+    real = nodemap._rate_and_count
+    monkeypatch.setattr(nodemap, "_rate_and_count", lambda r, n: (lambda s, k: (s, k + 1000 if k else k))(*real(r, n)))
+    reg["maps"].refresh(force=True)
+    dest = tmp_path / "mirror"
+    pull(reg, dest)
+    here = mirror.Source(str(dest))
+    got = opens(reg, fingerprint(builds["release"]), here, here)["openings"]
+    assert not got["files"] and any("other than its record's" in e for e in got["errors"].values())
+
+
+def test_an_unlisted_stamps_roots_from_before_0_7_stay_private(reg, builds):
+    """Files committed later, in a "stamp.roots" entry: for an unlisted stamp from before 0.7 its count of parts
+    was never public, so the route leaves it out."""
+    a = register(reg, builds)
+    b = register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
+    store = reg["app"].state.store
+    store.db.execute("DELETE FROM upload_commits")
+    store.db.execute("UPDATE files SET commit_seq = NULL")            # as files from before 0.6.4
+    made = {e["subject"]: e for e in store.commit_old_uploads()}
+    shown = {c["seq"] for c in reg["http"].get("/v1/log/commits").json()["commits"]}
+    assert made[a["id"]]["seq"] in shown and not [e for s, e in made.items() if s != a["id"] and e["seq"] in shown]
+    assert b["id"] not in made                                         # its entry names it by the hash of its id

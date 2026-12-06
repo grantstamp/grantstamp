@@ -1152,7 +1152,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         from mirrors."""
         rows = store.db.query("SELECT l.seq, l.kind, l.subject, l.digest, o.payload FROM log l "
                               "JOIN log_openings o ON o.seq = l.seq WHERE l.kind IN (?, ?) AND l.seq > ? "
+                              "AND NOT (l.kind = 'stamp.roots' AND l.subject LIKE 'sha256:%') "   # unlisted, before 0.7:
                               "ORDER BY l.seq LIMIT ?", (*COMMIT_KINDS, max(0, after), max(1, min(limit, 200))))
+        # its count of parts was never public, and was not padded
         return {"commits": [{"seq": r["seq"], "kind": r["kind"], "subject": r["subject"], "digest": r["digest"],
                              "payload": json.loads(r["payload"])} for r in rows]}
 

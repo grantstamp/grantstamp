@@ -231,11 +231,20 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     out: dict[str, Any] = {}
     if openings is not None:
         mine = sealmap.log_id(opened.checkpoint.origin)
+        read: dict[int, dict[str, Any] | MapError] = {}   # each commitment read once, however many files name it
 
         def commitment(log: bytes, seq: int) -> dict[str, Any]:
             if log != mine:
                 raise MapError("its upload is in another log")   # a stamp moved here: read with the origin's log
-            return logged_commitment(opened, openings, seq)
+            if seq not in read:
+                try:
+                    read[seq] = logged_commitment(opened, openings, seq)
+                except MapError as exc:
+                    read[seq] = exc
+            got = read[seq]
+            if isinstance(got, MapError):
+                raise got
+            return got
         out["openings"] = open_leaves(view, sealed, matched_features(sealed, {**feats, "exact": exact_feats},
                                                                      {**toks, "exact": exact_toks}), commitment)
     return {

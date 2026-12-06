@@ -22,6 +22,10 @@ first hash and root, and the part's path to the upload's root. A verifier comput
 the one page that would hold it, and checks it up to the root the upload's commitment entry holds (check_paged).
 
 Leaves and inner nodes are hashed as in RFC 6962, with different first bytes, so neither can pass for the other.
+
+From 0.7 an upload's tree is padded to a power of two, at least 8, with leaves made from the seed, so the count
+of parts its public commitment entry holds says only roughly how many files an upload has. Uploads committed
+before 0.7 have no padding, and check the same way: an opening proves its leaf under whatever count was logged.
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ SEED_BYTES = 32
 SALT_BYTES = 16
 MAX_LEAVES = 262_144   # leaves in one file and layer, and in each recipe of a file: what a registration keeps
 PAGE = 2048            # leaf hashes in one page of opening data: a power of two, so each page is a whole subtree
+MIN_PARTS = 8          # an upload's tree is padded to a power of two, at least this (0.7)
+SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
 MAP_LAYERS = (FILE, "chunks", "strings", "winnow", "symbols")   # what a map holds, so what openings serve
 HASH_BYTES = 32
 META_KEYS = {"s", "k", "recipes"}
@@ -142,11 +148,23 @@ def _parts(seed: bytes, files: list[Mapping[str, Part]]):
             yield i, layer, sorted((leaf(i, layer, v, salt(seed, i, layer, v)), v) for v in values), dict(meta)
 
 
-def root_and_parts(seed: bytes, files: list[Mapping[str, Part]]) -> tuple[bytes, int]:
-    """What an upload's log entry needs: its root and how many files and layers are under it. This keeps only
-    one file and layer in memory at a time."""
+def pads(seed: bytes, count: int, pad: bool = True) -> list[bytes]:
+    """The padding of an upload's tree of count parts: leaves made from the seed, to a power of two, at least
+    MIN_PARTS. They hold no file and layer, so none can be opened as one."""
+    if not pad:
+        return []
+    size = max(MIN_PARTS, 1 << (count - 1).bit_length() if count > 1 else 1)
+    return [tlog.leaf_hash(canonical_json({"pad": j, "salt": hmac.new(seed, f"pad {j}".encode(), hashlib.sha256)
+                                                              .digest()[:SALT_BYTES].hex()}))
+            for j in range(count, size)]
+
+
+def root_and_parts(seed: bytes, files: list[Mapping[str, Part]], pad: bool = True) -> tuple[bytes, int]:
+    """What an upload's log entry needs: its root and how many leaves its tree has, padding included. This keeps
+    only one file and layer in memory at a time."""
     tops = [part_leaf(i, layer, _root([h for h, _ in hashed]), len(hashed), meta)
             for i, layer, hashed, meta in _parts(seed, files)]
+    tops += pads(seed, len(tops), pad)
     return _root(tops), len(tops)
 
 
@@ -154,18 +172,18 @@ class Upload:
     """The commitment of one upload, held whole, to open leaves. files[i] maps each layer of file i to its values
     and to what its part leaf also holds."""
 
-    def __init__(self, seed: bytes, files: list[Mapping[str, Part]]):
+    def __init__(self, seed: bytes, files: list[Mapping[str, Part]], pad: bool = True):
         self.seed = seed
         self._parts = []
         for i, layer, hashed, meta in _parts(seed, files):
             self._parts.append((i, layer, tlog.MemoryTree(h for h, _ in hashed),
                                 {v: k for k, (_, v) in enumerate(hashed)}, meta))
-        self._tree = tlog.MemoryTree(part_leaf(i, layer, t.at().root(), len(t.leaves), meta)
-                                     for i, layer, t, _, meta in self._parts)
+        tops = [part_leaf(i, layer, t.at().root(), len(t.leaves), meta) for i, layer, t, _, meta in self._parts]
+        self._tree = tlog.MemoryTree(tops + pads(seed, len(tops), pad))
 
     @property
     def parts(self) -> int:
-        return len(self._parts)
+        return len(self._tree.leaves)
 
     def root(self) -> bytes:
         return self._tree.at().root()
@@ -204,29 +222,42 @@ def page_roots(hashes: Sequence[bytes]) -> list[tuple[bytes, bytes]]:
 
 class Paged:
     """An upload's commitment, served file by file (0.7). parts_of(i) gives file i's parts, as an upload's files
-    list does. Only the leaves of the upload's own tree stay in memory, one for each file and layer, and one
-    file's leaves at a time."""
+    list does. Each leaf is hashed once. The leaves of the layers a map holds stay in memory, one upload at a time,
+    with one leaf for each file and layer of the upload's own tree. pad: as root_and_parts, or None to take
+    whichever of the two gives the root that was logged (see match)."""
 
-    def __init__(self, seed: bytes, count: int, parts_of: Callable[[int], Mapping[str, Part]]):
+    def __init__(self, seed: bytes, count: int, parts_of: Callable[[int], Mapping[str, Part]], pad: bool = True):
         if len(seed) != SEED_BYTES:
             raise ValueError(f"a seed is {SEED_BYTES} bytes")
-        self.seed, self.count, self._parts_of = seed, count, parts_of
+        self.seed, self.count = seed, count
         self._where: dict[tuple[int, str], int] = {}
-        tops = []
+        self._kept: dict[tuple[int, str], tuple[list[bytes], dict[str, Any]]] = {}
+        self._tops: list[bytes] = []
         for i in range(count):
-            for layer, hashes, meta in self._layers(i):
-                self._where[(i, layer)] = len(tops)
-                tops.append(part_leaf(i, layer, _root(hashes), len(hashes), meta))
-        self._tree = tlog.MemoryTree(tops)
-        self.parts = len(tops)
+            layers = parts_of(i)
+            for layer in sorted(layers):
+                values, meta = layers[layer]
+                hashes = _hashes(seed, i, layer, values)
+                if not hashes:
+                    continue
+                self._where[(i, layer)] = len(self._tops)
+                self._tops.append(part_leaf(i, layer, _root(hashes), len(hashes), dict(meta)))
+                if layer in MAP_LAYERS:
+                    self._kept[(i, layer)] = (hashes, dict(meta))
+        self.pad(pad)
 
-    def _layers(self, i: int):
-        layers = self._parts_of(i)
-        for layer in sorted(layers):
-            values, meta = layers[layer]
-            hashes = _hashes(self.seed, i, layer, values)
-            if hashes:
-                yield layer, hashes, dict(meta)
+    def pad(self, pad: bool) -> None:
+        self._tree = tlog.MemoryTree(self._tops + pads(self.seed, len(self._tops), pad))
+        self.parts = len(self._tree.leaves)
+
+    def match(self, root_hex: str, parts: int) -> bool:
+        """Whether this upload, padded or not, makes the root and count that were logged. Leaves the matching
+        tree in place: uploads from before 0.7 were not padded."""
+        for pad in (True, False):
+            self.pad(pad)
+            if self.root().hex() == root_hex and self.parts == parts:
+                return True
+        return False
 
     def root(self) -> bytes:
         return self._tree.at().root()
@@ -239,15 +270,31 @@ class Paged:
         view = self._tree.at()
         head: dict[str, Any] = {"file": i, "layers": {}}
         pages: dict[str, list[bytes]] = {}
-        for layer, hashes, meta in self._layers(i):
-            if layer not in MAP_LAYERS:
+        for (f, layer), (hashes, meta) in sorted(self._kept.items()):
+            if f != i:
                 continue
             k = self._where[(i, layer)]
             head["layers"][layer] = {"part": k, "n": len(hashes), "meta": meta,
-                                     "pages": [[f.hex(), r.hex()] for f, r in page_roots(hashes)],
+                                     "pages": [[a.hex(), r.hex()] for a, r in page_roots(hashes)],
                                      "path": [p.hex() for p in view.inclusion_proof(k)]}
             pages[layer] = [b"".join(hashes[j:j + PAGE]) for j in range(0, len(hashes), PAGE)]
         return head, pages
+
+
+def _whole(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def grading_ok(layer: str, n: int, meta: Mapping[str, Any]) -> bool:
+    """What a part says grading uses, in the shape each layer a map holds has it: a file's hash is one leaf with
+    nothing else, and a similarity layer has its sampling rate and its count of features, which no fewer leaves
+    than it holds can make. A part without a count would escape the cap (found in review, 6 December 2026)."""
+    if layer == FILE:
+        return n == 1 and dict(meta) == {}
+    if layer in SIM_LAYERS:
+        s, k = meta.get("s"), meta.get("k")
+        return set(meta) == {"s", "k"} and _whole(s) and _whole(k) and 0 <= s <= 63 and 1 <= n <= k <= MAX_LEAVES
+    return False
 
 
 def find_page(head_layer: Mapping[str, Any], leaf_hash: bytes) -> int:
@@ -265,14 +312,18 @@ def check_paged(head_layer: Mapping[str, Any], page_no: int, page: bytes, *, fil
     {"root", "parts"}. page holds the page's leaf hashes, without padding. Returns what check_opening returns."""
     try:
         _check(file, layer, value)
-        n, k, meta = int(head_layer["n"]), int(head_layer["part"]), dict(head_layer.get("meta") or {})
+        n, k, meta, parts = head_layer["n"], head_layer["part"], head_layer["meta"], logged["parts"]
+        if not all(_whole(x) for x in (n, k, page_no, parts)) or not isinstance(meta, dict):
+            raise OpeningError("a head whose numbers are not whole numbers")
         pages = [(bytes.fromhex(f), bytes.fromhex(r)) for f, r in head_layer["pages"]]
         path = [bytes.fromhex(p) for p in head_layer["path"]]
-        root, parts = bytes.fromhex(logged["root"]), int(logged["parts"])
+        root = bytes.fromhex(logged["root"])
     except OpeningError:
         raise
-    except (KeyError, TypeError, ValueError, UnicodeError) as e:
+    except (KeyError, TypeError, ValueError, UnicodeError, OverflowError) as e:
         raise OpeningError(f"not a head: {e!r}") from None
+    if not grading_ok(layer, n, meta):
+        raise OpeningError(f"a part whose count or grading numbers for {layer} are not as a map's layer has them")
     if len(salt_) != SALT_BYTES:
         raise OpeningError(f"a salt is {SALT_BYTES} bytes")
     if n < 1 or len(pages) != (n + PAGE - 1) // PAGE or not 0 <= page_no < len(pages):

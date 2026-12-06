@@ -33,8 +33,9 @@ def upload(seed=SEED):
 
 def test_an_opened_leaf_checks_against_the_logged_root():
     u = upload()
-    assert u.parts == 7 and u.logged() == {"root": u.root().hex(), "parts": 7}
-    assert root_and_parts(SEED, files()) == (u.root(), 7)            # the lean way gives the same root
+    assert u.parts == 8 and u.logged() == {"root": u.root().hex(), "parts": 8}   # 7 parts, padded to 8 (0.7)
+    assert root_and_parts(SEED, files()) == (u.root(), 8)            # the lean way gives the same root
+    assert root_and_parts(SEED, files(), pad=False)[1] == 7 == Upload(SEED, files(), pad=False).parts   # before 0.7
     for file, layer, value in [(0, FILE, GAME), (0, "chunks", feature_value(9)), (1, "winnow", feature_value(4)),
                                (0, "strings", feature_value(7)), (1, IMAGE, "00ff00ff00ff00ff"),
                                (1, "recipe", feature_value(12))]:
@@ -241,7 +242,7 @@ def test_pages_hold_the_cap_and_say_nothing_of_other_files():
     catch_all = [{"chunks": (features(*range(1, 50)), {"s": 0, "k": 4})}]
     paged = Paged(SEED, 1, lambda i: catch_all[i])
     hl, j, page = opened(paged, 0, "chunks", feature_value(7))
-    with pytest.raises(OpeningError, match="over its cap"):
+    with pytest.raises(OpeningError, match="grading numbers"):
         check_paged(hl, j, page, file=0, layer="chunks", value=feature_value(7),
                     salt_=salt(SEED, 0, "chunks", feature_value(7)), logged=paged.logged())
     two = [{"chunks": (features(*range(1, 100)), {"s": 0, "k": 99})}, {"chunks": (features(*range(1, 100)), {"s": 0, "k": 99})}]
@@ -249,3 +250,41 @@ def test_pages_hold_the_cap_and_say_nothing_of_other_files():
     a, b = p2.file(0), p2.file(1)
     assert not set(a[1]["chunks"][0][x:x + 32] for x in range(0, 99 * 32, 32)) & \
         set(b[1]["chunks"][0][x:x + 32] for x in range(0, 99 * 32, 32))   # the same values in two files: unlinked
+
+
+def test_a_part_must_say_what_grading_uses_in_the_shape_its_layer_has():
+    """Found in review: a part committed without k escaped the cap, so a registry could commit 4,999 leaves and
+    grade with k = 4. Through a map, a similarity layer must hold exactly its rate and count, with no fewer leaves
+    than its count, and a file's hash is one leaf with nothing else."""
+    for meta in ({}, {"s": 0}, {"s": 99, "k": 5000}, {"s": 0, "k": 5000, "recipes": {}}, {"s": 0, "k": "5000"},
+                 {"s": True, "k": 5000}, {"s": 0, "k": 4999}):
+        fs = [{"chunks": (features(*range(1, 5001)), meta)}]
+        paged = Paged(SEED, 1, lambda i, fs=fs: fs[i])
+        hl, j, page = opened(paged, 0, "chunks", feature_value(9))
+        with pytest.raises(OpeningError):
+            check_paged(hl, j, page, file=0, layer="chunks", value=feature_value(9),
+                        salt_=salt(SEED, 0, "chunks", feature_value(9)), logged=paged.logged())
+    two = [{FILE: ([GAME, TOOL], {})}]
+    paged = Paged(SEED, 1, lambda i: two[i])
+    hl, j, page = opened(paged, 0, FILE, GAME)
+    with pytest.raises(OpeningError):
+        check_paged(hl, j, page, file=0, layer=FILE, value=GAME, salt_=salt(SEED, 0, FILE, GAME), logged=paged.logged())
+    for odd in (float("inf"), 2.0, True, "3", None):                   # a head's numbers are whole numbers
+        fs = big_files()
+        p2 = Paged(SEED, len(fs), lambda i: fs[i])
+        hl, j, page = opened(p2, 0, "chunks", feature_value(9))
+        with pytest.raises(OpeningError):
+            check_paged({**hl, "n": odd}, j, page, file=0, layer="chunks", value=feature_value(9),
+                        salt_=salt(SEED, 0, "chunks", feature_value(9)), logged=p2.logged())
+
+
+def test_uploads_before_0_7_were_not_padded_and_still_open():
+    fs = big_files()
+    old_root, old_parts = root_and_parts(SEED, fs, pad=False)
+    paged = Paged(SEED, len(fs), lambda i: fs[i])
+    assert paged.parts == 8 and paged.match(old_root.hex(), old_parts) and paged.parts == old_parts == 6
+    hl, j, page = opened(paged, 1, FILE, TOOL)
+    assert check_paged(hl, j, page, file=1, layer=FILE, value=TOOL, salt_=salt(SEED, 1, FILE, TOOL),
+                       logged={"root": old_root.hex(), "parts": old_parts})["n"] == 1
+    assert not paged.match(old_root.hex(), 8) and not paged.match("00" * 32, old_parts)
+    assert paged.match(*[(r.hex(), n) for r, n in [root_and_parts(SEED, fs)]][0]) and paged.parts == 8

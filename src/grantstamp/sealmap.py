@@ -52,6 +52,7 @@ SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
 FILE_DOC, STAMP_DOC, OPEN_DOC = "files.bin", "stamps.bin", "openings.json"
 OPEN_DIR = "open"                    # map/open/<epoch>/<name>: opening data, the same in every generation of a week
 HEAD_MIN, PAGE_MIN = 512, 1024       # the shortest a head and a page are padded to
+OPEN_FILE_MAX = 1 << 20              # the longest a head or a page can be, sealed: a page of 2,048 hashes is 64 KiB
 _NAME = re.compile(r"[0-9a-f]{32}")
 
 
@@ -289,7 +290,7 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
 
 STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
                 "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str,
-                "publishers": list, "signed_by_owner": bool, "subject": str}
+                "publishers": list, "signed_by_owner": bool}
 PROOF_LEVELS = ("publisher", "operator")
 MAX_PUBLISHERS = 256
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -388,10 +389,14 @@ def open_opening(key: bytes, epoch: int, what: str, sealed: bytes) -> bytes:
     return unseal(_opening_keys(key, epoch), f"grantstamp opening 1 {epoch} {what}".encode(), sealed)
 
 
-def opening_index(files: dict[str, bytes]) -> bytes:
+def opening_row(data: bytes) -> tuple[str, int]:
+    """What the index lists for one opening file: its SHA-256 in hex, and its length."""
+    return hashlib.sha256(data).hexdigest(), len(data)
+
+
+def opening_index(rows: dict[str, tuple[str, int]]) -> bytes:
     """The index a notice covers: each opening file's name, digest and length, in order of their names."""
-    rows = [[name, hashlib.sha256(data).hexdigest(), len(data)] for name, data in sorted(files.items())]
-    return json.dumps(rows, separators=(",", ":")).encode()
+    return json.dumps([[name, *rows[name]] for name in sorted(rows)], separators=(",", ":")).encode()
 
 
 def read_opening_index(data: bytes) -> dict[str, tuple[str, int]]:
@@ -406,7 +411,7 @@ def read_opening_index(data: bytes) -> dict[str, tuple[str, int]]:
     for row in rows:
         if not (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str) and _NAME.fullmatch(row[0])
                 and isinstance(row[1], str) and _DIGEST.fullmatch(row[1]) and isinstance(row[2], int)
-                and not isinstance(row[2], bool) and SEALED_EXTRA < row[2] <= (64 << 20)):
+                and not isinstance(row[2], bool) and SEALED_EXTRA < row[2] <= OPEN_FILE_MAX):
             raise SealedError("an index row that is not a name, a digest and a length")
         if out and row[0] <= next(reversed(out)):
             raise SealedError("an index of opening files out of order")
