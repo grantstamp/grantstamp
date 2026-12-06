@@ -396,3 +396,57 @@ def test_a_mirror_whose_copy_falls_behind_fails_and_says_so(tmp_path):
     copy = next(s["run"] for s in __import__("yaml").safe_load((KIT / "mirror.yml").read_text())["jobs"]["copy"]["steps"]
                 if s.get("name") == "Copy and check")
     assert "::warning::" in copy and "GITHUB_STEP_SUMMARY" in copy   # a fallback is said, not hidden
+
+
+def test_only_the_jobs_that_publish_may_write_to_pages():
+    """0.7, Section 10: the website's build job, and the mirror kit's copy job, hold only what they need."""
+    yaml = pytest.importorskip("yaml")
+    for flow in (ROOT / ".github" / "workflows" / "pages.yml", KIT / "mirror.yml"):
+        doc = yaml.safe_load(flow.read_text())
+        assert doc["permissions"] == {"contents": "read"}, flow.name
+        for name, spec in doc["jobs"].items():
+            granted = spec.get("permissions", doc["permissions"])
+            writes = {k for k, v in granted.items() if v == "write"}
+            assert writes == ({"pages", "id-token"} if name == "publish" else set()), (flow.name, name, granted)
+        assert "deploy-pages" in json_dump(doc["jobs"]["publish"]) and "deploy-pages" not in json_dump(
+            {k: v for k, v in doc["jobs"].items() if k != "publish"})
+
+
+def json_dump(obj) -> str:
+    import json
+
+    return json.dumps(obj)
+
+
+def test_the_registry_image_installs_only_files_pinned_by_hash_and_they_cover_both_packages():
+    """0.7, Section 10. scripts/pin_image.py writes the list. This fails when a dependency changes without it."""
+    tomllib = pytest.importorskip("tomllib")
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    docker = (ROOT / "Dockerfile").read_text()
+    assert "--require-hashes --only-binary :all: -r image-requirements.txt" in docker
+    assert "--no-deps --no-build-isolation . ./server && pip check" in docker
+    assert docker.index("image-requirements.txt") < docker.index("COPY src")   # dependencies first, then the code
+    pinned = {}
+    for line in (ROOT / "server" / "image-requirements.txt").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        spec, *hashes = line.split()
+        name, version = spec.split("==")
+        assert hashes and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", h) for h in hashes), line
+        pinned[canonicalize_name(name)] = version
+    wanted = []
+    for path, extra in ((ROOT / "pyproject.toml", "images"), (ROOT / "server" / "pyproject.toml", "postgres")):
+        project = tomllib.loads(path.read_text())["project"]
+        wanted += project["dependencies"] + project["optional-dependencies"][extra]
+    wanted.append("hatchling>=1.24")
+    for dep in wanted:
+        req = Requirement(dep)
+        if canonicalize_name(req.name) == "grantstamp":
+            continue   # from the checkout itself
+        name = canonicalize_name(req.name)
+        assert name in pinned, f"{req.name} is not pinned: run python scripts/pin_image.py"
+        assert req.specifier.contains(pinned[name], prereleases=True), (req, pinned[name])
+        for extra in req.extras:   # psycopg[binary], uvicorn[standard]: their extras' packages are pinned too
+            assert extra != "binary" or "psycopg-binary" in pinned

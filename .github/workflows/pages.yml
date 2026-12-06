@@ -16,10 +16,9 @@ on:
   # scheduled run work only when the timer has not started one in the last 45 minutes.
   schedule:
     - cron: "*/30 * * * *"
+# Each job asks for what it needs. Only the job that publishes may write to Pages, or prove which run it is.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: pages
   # A newer build replaces an older one. A run from the backup schedule waits instead, so it never cancels a
@@ -76,6 +75,9 @@ jobs:
     needs: clock
     if: needs.clock.outputs.due == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read      # configure-pages reads the site's settings
     env:
       PYTHONPATH: ${{ github.workspace }}/src   # grantstamp runs from the checkout: only pinned tools are installed
     steps:
@@ -129,6 +131,9 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write     # deploy-pages publishes the copy the build uploaded
+      id-token: write  # and proves to Pages which run it is
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

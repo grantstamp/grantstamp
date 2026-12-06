@@ -14,16 +14,18 @@ on:
   # Use it as a backup beside another timer, not alone. To switch it on, remove the two "#" below.
   # schedule:
   #   - cron: "*/10 * * * *"
+# Each job asks for what it needs. Only the job that publishes may write to Pages, or prove which run it is.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
   copy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read      # configure-pages reads where this mirror is published
     steps:
       - uses: actions/checkout@v6
         with:
@@ -77,6 +79,9 @@ jobs:
   publish:
     needs: copy
     runs-on: ubuntu-latest
+    permissions:
+      pages: write     # deploy-pages publishes the copy the job above uploaded
+      id-token: write  # and proves to Pages which run it is
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

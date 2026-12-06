@@ -534,7 +534,7 @@ grantstamp admin resolve &lt;case&gt; rejected --note &quot;the owner showed a d
 </ul>
 <h3 id="releasing-a-new-version">Releasing a new version<a class="anchor" href="#releasing-a-new-version" title="Link to this section">#</a></h3>
 <ol>
-<li>Merge the release branch into <code>main</code>. Render redeploys the registry.</li>
+<li>Merge the release branch into <code>main</code>. Render redeploys the registry. The image installs only the files pinned in <code>server/image-requirements.txt</code>, by hash, and then the two packages from the checkout. After a change to either package's dependencies, run <code>python scripts/pin_image.py</code> with CPython 3.13 on x86_64 Linux. A test fails until you do.</li>
 <li>Wait until <code>GET https://registry.grantstamp.io/v1/status</code> reports the new version, and check the stamp page and a check.</li>
 <li>Then tag it: <code>git tag v0.3.1 &amp;&amp; git push origin v0.3.1</code>. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it. It builds both packages with the tools pinned in <code>.github/build-requirements.txt</code>, in a job that holds no credential, then publishes them from another job.</li>
 <li>Once the new version is on PyPI, run <code>python scripts/pin_kit.py 0.3.1</code> with CPython 3.13 on x86_64 Linux. Copy <code>integrations/join/requirements.txt</code> to the repositories <code>grantstamp-witness</code> and <code>grantstamp-mirror</code> as <code>requirements.txt</code>. Forks keep the version they have until their owners take the new one.</li>
