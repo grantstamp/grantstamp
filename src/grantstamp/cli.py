@@ -12,6 +12,7 @@ Operate: serve, mcp, admin ...
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -347,8 +348,9 @@ def cmd_check_registries(args):
             if "proof" in pr:
                 folder = Path(args.proofs)
                 folder.mkdir(parents=True, exist_ok=True)
-                host = urlparse(pr["registry"]).netloc or "b"
-                name = folder / f"order-{pr['proof']['sha256'][:16]}-{host}.json"
+                host = urlparse(pr["registry"]).netloc or "b"   # and the address's own hash: one host, two registries
+                tag = hashlib.sha256(pr["registry"].rstrip("/").encode()).hexdigest()[:8]
+                name = folder / f"order-{pr['proof']['sha256'][:16]}-{host}-{tag}.json"
                 name.write_text(json.dumps(pr["proof"], indent=1, sort_keys=True) + "\n")
                 pr["proof"] = str(name)
     res["list"], res["stale"] = lst.version, reg.stale(state)
@@ -1158,10 +1160,15 @@ def cmd_audit_order(args):
     from . import mirror, orderproof
     from . import registries as reg
 
+    import importlib.util
+    if importlib.util.find_spec("grantstamp_server") is None:   # a proof is checked with the grading code checks run
+        sys.exit("checking an order proof runs the registry's grading code: pip install grantstamp-server")
     try:
         doc = json.loads(Path(args.order).read_text())
     except (OSError, ValueError) as exc:
         sys.exit(f"cannot read the proof: {exc}")
+    if not isinstance(doc, dict) or not all(isinstance(doc.get(part), dict) for part in ("a", "b")):
+        sys.exit("not a proof of order: grantstamp check --registries --proofs writes them")
     state, local = reg.load_state(), reg.load_local()
     if not state.get("list"):
         sys.exit("no list of registries yet: run grantstamp registries update")
@@ -1669,8 +1676,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--maps-only", dest="maps_only", action="store_true",
                    help="with --registries: send nothing to any registry. Images then ask unless matched byte for byte")
     c.add_argument("--proofs", metavar="FOLDER",
-                   help="with --registries: write each order proof that sets a stamp aside into this folder, as a "
-                        "document that grantstamp audit --order checks again")
+                   help="with --registries: write each order proof that holds into this folder, as a document that "
+                        "grantstamp audit --order checks again")
     c.set_defaults(func=cmd_check)
 
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)

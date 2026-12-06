@@ -214,3 +214,50 @@ def test_a_check_writes_its_proofs_and_audit_checks_one_again_from_the_list(pair
     monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea])    # B left the list
     with pytest.raises(SystemExit, match="not on the list"):
         cli.main(["audit", "--order", str(proof)])
+
+
+def test_audit_refuses_what_is_not_a_proof(tmp_path, monkeypatch):
+    from grantstamp import cli
+    from grantstamp import registries as reg_mod
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
+    monkeypatch.setattr(reg_mod, "load_local", lambda: {})
+    monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [])
+    monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
+    p = tmp_path / "p.json"
+    for text in ("[]", '{"a": "x"}', '{"a": {}, "b": 3}', "not json"):
+        p.write_text(text)
+        with pytest.raises(SystemExit) as done:
+            cli.main(["audit", "--order", str(p)])
+        assert isinstance(done.value.code, str), text      # a message, not a crash
+    import importlib.util
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "grantstamp_server" else real(name, *a))
+    p.write_text('{"a": {}, "b": {}}')
+    with pytest.raises(SystemExit, match="grading code"):   # a client alone does not grade as checks do
+        cli.main(["audit", "--order", str(p)])
+
+
+def test_a_later_match_that_holds_a_file_no_proof_covers_is_not_set_aside(pair, tmp_path):
+    """B's stamp holds the file A came first with, and another file. A match is one claim: it is set aside only
+    when proofs show it later on every file it holds, so here it still counts, and the pair asks."""
+    from test_order import POLICY
+    world, a, b = pair
+    a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "courier.bin").write_bytes(b"courier" * 4096)
+    (work / "extra.bin").write_bytes(b"extra, only at B " * 512)
+    b.beacons.refresh()
+    b.owner.register(fingerprint(work), title="Both", policy=POLICY)
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    regs = [entry(a, "Studio A", folder(tmp_path, "a-anchors", files)), entry(b, "Studio B", tmp_path / "none")]
+    got = nodecheck.check_registries(fingerprint(work), "train", regs, http={a.url: a.http, b.url: b.http})
+    assert any(o.get("by") for o in got["order"]), got["order"]   # the shared file's order is shown
+    assert got["preceded"] == [] and got["decision"] == "ask", got["reasons"]
+    assert sorted(o["registry"] for o in got["owners"]) == sorted([a.url, b.url])

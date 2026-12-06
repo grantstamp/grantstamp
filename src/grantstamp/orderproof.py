@@ -35,7 +35,7 @@ import httpx
 
 from . import commit, note, ots, order, sealmap, tlog
 from .bitcoin import Header
-from .checkmap import (FIRST_MAPS_FORMAT, UPLOAD_KINDS, MapError, _entry_at, ask_tokens, canonical_subject,
+from .checkmap import (FIRST_MAPS_FORMAT, UPLOAD_KINDS, MapError, MapView, _entry_at, ask_tokens, canonical_subject,
                        check_first_map, check_held, entry_evidence, first_map_docs, latest_entry, logged_commitment,
                        open_entries, open_leaves, open_map, same_stamp, token_in, with_records)
 from .mirror import LogError, OpenedLog, Source
@@ -195,14 +195,20 @@ def side_for(r: Any, opened: OpenedLog, http: httpx.Client) -> Side:
                 vetted=bool(r.vetted))
 
 
-def grading_shares() -> dict[str, int] | None:
+def grading_shares() -> dict[str, int]:
     """How many shares open a record in a map this grantstamp grades with: a map that gives others is one a
-    check of it refuses. From the grading code, which a check through maps runs."""
+    check of it refuses. From the grading code, which a check through maps runs, and so must a proof."""
     try:
         from grantstamp_server.matching import THRESHOLDS
     except ImportError:   # pragma: no cover  (no check through maps can run here either)
-        return None
+        raise ProofError("a proof needs the grading code that checks run: pip install grantstamp-server") from None
     return sealmap.thresholds(THRESHOLDS)
+
+
+def _graded(view: MapView) -> None:
+    """A map made with thresholds other than the grading code's is one a check refuses, so no proof reads it."""
+    if view.notice["shares"] != grading_shares():
+        raise MapError("the map's thresholds are not the ones this grantstamp grades with: update one of the two")
 
 
 def _once(fetch: Callable[[str, int], bytes]) -> Callable[[str, int], bytes]:
@@ -239,6 +245,9 @@ def holders(side: Side, sha256: str, *, record: bool = False) -> dict[str, Any]:
             why = f"{base}: {exc}"
     if view is None:
         raise MapError(why)
+    _graded(view)
+    # the rest of that generation, opening data included, may come from any place: each piece is checked
+    view.source = Source(base, *[w for w in side.places.where if w != base], http=side.places.http)
     notice = view.notice
     key = bytes.fromhex(notice["tokens"]["key"])
     answer = ask_tokens(side.registry, int(notice["epoch"]), {"exact": [sha256]}, side.http, token_key=key)
@@ -304,10 +313,13 @@ def earlier(a: Side, a_upload: dict[str, Any], sha256: str,
             asked[k] = ask(notice, sha)
         return asked[k]
 
+    counted, held = set(), set()   # map generations tried, and those whose evidence held
     for m, doc in first_map_docs(a.opened, a.places, a_upload["entry"]):
-        if a_upload["entry"] not in doc.get("uploads", []):
-            continue
-        tried += 1
+        if a_upload["entry"] not in doc.get("uploads", []) or m in held:
+            continue   # another copy of a generation whose evidence held adds nothing
+        if m not in counted:
+            counted.add(m)
+            tried += 1
         if tried > FIRST_MAPS_TRIED:
             break
         try:
@@ -316,6 +328,7 @@ def earlier(a: Side, a_upload: dict[str, Any], sha256: str,
         except MapError as exc:
             why = f"first-map evidence that does not hold: {exc}"
             continue
+        held.add(m)
         current = [x for x in order.anchor_roots(a.opened, m, a.anchors, a.outside, below=_next_change(a.opened, m))
                    if fm["made"] <= x.when < fm["expires"]]
         if current:
@@ -341,6 +354,20 @@ def first_upload(opened: OpenedLog, subject: str) -> int | None:
 MAX_BEACONS = 24 * 400   # B's beacons read back from an upload: more than a year of hourly beacons
 
 
+def _first_upload_ok(c: dict[str, Any] | None, first: int) -> None:
+    """That a stamp's first upload logged its commitment in the next entry, and is no import: so it is a date."""
+    if c is None or c["kind"] != "stamp.commit" or c["upload"] != first or c["moved"]:
+        raise ProofError("the stamp's first upload at B is from before 0.7, or an import, so its date is not known")
+
+
+def newest_map(opened: OnceLog, size: int) -> int | None:
+    """The newest map generation's entry among the first `size` entries of a log: the map a check read then."""
+    for e in opened.back(size + 1):
+        if e.get("kind") == "map.generation":
+            return int(e["seq"])
+    return None
+
+
 def later(b: Side, subject: str, uploads: list[dict[str, Any]],
           roots: set[bytes]) -> tuple[int, list[order.Beaconed], order.Headers]:
     """When a stamp at B dates from, the beacons before it, and their headers: the stamp's first upload in B's log,
@@ -357,8 +384,7 @@ def later(b: Side, subject: str, uploads: list[dict[str, Any]],
     if first is None or first > min(u["upload"] for u in uploads):
         raise ProofError("B's log does not hold the stamp's uploads as its map names them")
     c = logged_commitment(b.opened, b.places, first + 1) if first + 1 <= b.opened.checkpoint.size else None
-    if c is None or c["kind"] != "stamp.commit" or c["upload"] != first or c["moved"]:
-        raise ProofError("the stamp's first upload at B is from before 0.7, or an import, so its date is not known")
+    _first_upload_ok(c, first)
     order._outside(b.opened, b.outside)
     headers, beaconed = order.Headers(), []
     for e in OnceLog.of(b.opened).back(first):
@@ -436,7 +462,7 @@ def order_exact(a: Side, b: Side, sha256: str, stamp_id: str, *, record: bool = 
                                 "beacon": {"seq": y.seq, "block": y.block_id}}
         proof = None
         if record and all(r["first"] == "a" for r in results.values()):
-            proof = _document(a, b, sha256, stamp_id, a_upload, carried, at_b, pairs)
+            proof = _document(a, b, sha256, stamp_id, a_upload, carried, at_a, at_b, pairs)
     except (ProofError, MapError, order.OrderError) as exc:
         return {"first": None, "why": str(exc)}
     except Exception as exc:  # noqa: BLE001  (a host, a mirror or a token service can fail in any way)
@@ -462,7 +488,7 @@ def _upload(f: dict[str, Any]) -> dict[str, Any]:
 
 
 def _document(a: Side, b: Side, sha256: str, stamp_id: str, a_upload: dict[str, Any], carried: dict[str, Any],
-              at_b: dict[str, Any],
+              at_a: dict[str, Any], at_b: dict[str, Any],
               pairs: dict[str, tuple[order.Anchored, order.Beaconed, order.Headers]]) -> dict[str, Any]:
     """The proof that order_exact found, as a document that check_proof checks again: what it rests on, and
     what hosts may drop (docs/design/0.7-order-proofs.md, A proof)."""
@@ -476,11 +502,14 @@ def _document(a: Side, b: Side, sha256: str, stamp_id: str, a_upload: dict[str, 
         for h in headers.between(x.block, y.block):
             chain.setdefault(h.hash, h)
         payload = b.payload(_entry_at(b.opened, y.seq))
+        first = first_upload(b.opened, subject)
         stamps.append({"subject": subject, "uploads": [_upload(u) for u in at_b["stamps"][subject]["uploads"]],
+                       "first": {"upload": first,
+                                 "payload": logged_commitment(b.opened, b.places, first + 1)["payload"]},
                        "anchor": x.size, "beacon": {"seq": y.seq, "payload": payload}})
     return {"format": PROOF_FORMAT, "made": int(time.time()), "sha256": sha256,
             "a": {"registry": a.registry, "checkpoint": a.opened.note, "stamp": stamp_id, "upload": _upload(a_upload),
-                  "first_map": carried, "anchors": [anchors[k] for k in sorted(anchors)]},
+                  "held": at_a["held"], "first_map": carried, "anchors": [anchors[k] for k in sorted(anchors)]},
             "b": {"registry": b.registry, "checkpoint": b.opened.note, "held": at_b["held"], "stamps": stamps},
             "headers": [h.raw.hex() for h in chain.values()]}
 
@@ -495,9 +524,9 @@ class TwoHistories(order.OrderError):
         self.registry = registry
 
 
-def _held_checkpoint(side: Side, text: str) -> None:
+def _held_checkpoint(side: Side, text: str) -> int:
     """That the side's log, as read now under its pinned policy, holds a checkpoint a proof was made at: signed by
-    the log, and the same root at that size."""
+    the log, and the same root at that size. Returns its size."""
     try:
         cp = note.verify_checkpoint(str(text), side.opened.policy).checkpoint
     except ValueError as exc:
@@ -508,6 +537,15 @@ def _held_checkpoint(side: Side, text: str) -> None:
         raise ProofError(f"{side.registry}'s log is read at fewer entries than the proof was made at: read it fresher")
     if tlog.Tree(cp.size, side.opened.tree.subtree).root() != cp.root:
         raise TwoHistories(side.registry, cp.size)
+    return cp.size
+
+
+def _held_then(side: Side, held: Any, size: int, sha256: str) -> dict[str, Any]:
+    """Who held the file in the map a check read at the proof's checkpoint: the carried entry must be in the
+    newest map generation among the checkpoint's entries, so that the proof's "then" is its checkpoint's."""
+    if not isinstance(held, dict) or newest_map(side.opened, size) != held.get("map_entry"):
+        raise ProofError(f"the proof's map of {side.registry} is not the newest at the checkpoint it names")
+    return check_held(held, side.opened, sha256, token_in(side.registry, side.http), grading_shares())
 
 
 def _leaf(u: dict[str, Any], logged: dict[str, Any], sha256: str) -> None:
@@ -560,14 +598,23 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
         if a.opened.checkpoint.origin == b.opened.checkpoint.origin or \
                 {note._raw(v.public) for v in a.opened.policy.logs} & {note._raw(v.public) for v in b.opened.policy.logs}:
             raise ProofError("both sides are one log, or logs under one key")
-        _held_checkpoint(a, pa["checkpoint"])
-        _held_checkpoint(b, pb["checkpoint"])
+        a_size = _held_checkpoint(a, pa["checkpoint"])
+        b_size = _held_checkpoint(b, pb["checkpoint"])
 
         stamp_id, up = str(pa["stamp"]), pa["upload"]           # A's leaf, under its upload's commitment
         logged = logged_commitment(a.opened, None, int(up["entry"]), up["payload"])
         if same_stamp(logged["subject"], stamp_id) is None or logged["upload"] != up["upload"]:
             raise ProofError("A's commitment entry is not for this stamp's upload")
         _leaf(up, logged, sha256)
+        held_a = _held_then(a, pa.get("held"), a_size, sha256)   # A's stamp held it then, listed, active, exclusive
+        a_log = sealmap.log_id(a.opened.checkpoint.origin)
+        ours = [rec for rec in held_a["files"].values() if rec["upload"] and (
+            rec["upload"]["log"], rec["upload"]["entry"], rec["upload"]["place"]) == (a_log, int(up["entry"]),
+                                                                                   int(up["place"]))]
+        st_a = held_a["stamps"].get(ours[0]["stamp"]) if len(ours) == 1 else None
+        if st_a is None or not (st_a["listed"] and st_a["status"] == "active" and st_a["exclusive"]
+                                and st_a["name"] == stamp_id):
+            raise ProofError("at the proof's checkpoint, A's stamp did not hold the file, listed, active and exclusive")
         fm = check_first_map(pa["first_map"], a.opened, sha256, stamp_id=stamp_id, commit_entry=int(up["entry"]),
                              place=int(up["place"]), token=token_in(a.registry, a.http), shares=grading_shares())
         headers = order.Headers()                                 # they check each other by their links
@@ -577,13 +624,15 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
                                                     below=_next_change(a.opened, m))
                     if fm["made"] <= x.when < fm["expires"]]
 
-        held = check_held(pb["held"], b.opened, sha256, token_in(b.registry, b.http), grading_shares())   # at B
+        held = _held_then(b, pb.get("held"), b_size, sha256)     # who held it at B then
         mine = sealmap.log_id(b.opened.checkpoint.origin)
         named: dict[tuple[int, int], dict[str, Any]] = {}
         for rec in held["files"].values():
             u = rec["upload"]
             if not u or u["log"] != mine:
                 raise ProofError("B held the file from an upload in another log: a stamp that moved")
+            if (u["entry"], u["place"]) in named:
+                raise ProofError("two records at B name the same place in one upload")
             named[(u["entry"], u["place"])] = rec
         uploads = [(st, u) for st in pb["stamps"] for u in st["uploads"]]
         carried = {(int(u["entry"]), int(u["place"])) for _st, u in uploads}
@@ -608,16 +657,19 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
                     raise ProofError("B's upload did not log its commitment in the next entry, so its date is not known")
                 _leaf(u, lc, sha256)
                 earliest = lc["upload"] if earliest is None else min(earliest, lc["upload"])
+            first = first_upload(b.opened, st["subject"])        # the stamp's date, as order_exact takes it
+            if earliest is None or first is None or first > earliest or first != int(st["first"]["upload"]):
+                raise ProofError("the proof does not date a B stamp from its first upload in B's log")
+            _first_upload_ok(logged_commitment(b.opened, None, first + 1, st["first"]["payload"]), first)
             seq, payload = int(st["beacon"]["seq"]), st["beacon"]["payload"]
             e = _entry_at(b.opened, seq)
-            if earliest is None or e.get("kind") != order.BEACON or not seq < earliest \
-                    or digest_json(payload) != e.get("digest"):
+            if e.get("kind") != order.BEACON or not seq < first or digest_json(payload) != e.get("digest"):
                 raise ProofError("the proof's beacon is not one in B's log before the stamp's earliest upload")
             y = order.Beaconed(headers.add_beacon(payload).hash, seq)
             if order.first([x for x in anchored if x.size == int(st["anchor"])], [y], headers) is None:
                 raise ProofError("the proof's anchor of A's first map is not confirmed in the beacon's block, or in "
                                  "an ancestor of it")
-            results[st["subject"]] = {"upload": earliest, "beacon": seq}
+            results[st["subject"]] = {"upload": first, "beacon": seq}
     except TwoHistories as exc:
         return {"ok": False, "why": str(exc), "two_histories": exc.registry}
     except (ProofError, MapError, order.OrderError, commit.OpeningError, LookupError, TypeError, ValueError) as exc:

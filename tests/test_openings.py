@@ -109,7 +109,6 @@ def test_a_host_that_changes_opening_data_or_a_commitment_is_caught(reg, builds,
     pull(reg, dest)
     notice = json.loads((dest / "map" / json.loads((dest / "map" / "latest.json").read_text())["generation"].__str__()
                          / "notice.json").read_text())
-    week = dest / "map" / sealmap.OPEN_DIR / str(notice["epoch"])
     bundle = fingerprint(builds["release"])
 
     # every opening file changed in one byte: no place serves it as the index lists it
@@ -605,6 +604,17 @@ def test_a_notice_whose_key_id_is_not_its_keys_is_refused(reg, builds):
     other = {**notice, "key_id": "00" * 8}
     with pytest.raises(checkmap.MapError, match="key id that is not its token key"):
         checkmap._logged_map(log_of(other), 2, other, index)
+    for when in (notice["made"] - 1, notice["expires"]):   # a map logged outside the time its notice gives
+        late = {**notice, "made": notice["made"]}
+
+        def log_at(n, ts=when):
+            entries = [{"seq": 1, "kind": "token.key", "subject": n["key_id"], "ts": ts, "digest": "x"},
+                       {"seq": 2, "kind": "map.generation", "subject": "map", "ts": ts, "digest": digest_json(n)}]
+            return types.SimpleNamespace(checkpoint=types.SimpleNamespace(size=2),
+                                         bundle=lambda i: [json.dumps(e).encode() for e in entries],
+                                         entries=lambda after=0: iter([e for e in entries if e["seq"] > after]))
+        with pytest.raises(checkmap.MapError, match="outside the time its notice gives"):
+            checkmap._logged_map(log_at(late), 2, late, index)
 
 
 def test_an_upload_that_can_have_no_evidence_yet_is_tried_for_a_week_and_starts_no_window(reg, builds, monkeypatch):

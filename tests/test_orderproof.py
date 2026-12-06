@@ -8,6 +8,8 @@ each registry, and what opens, the proof works out from each registry's own log,
 import base64
 import dataclasses
 import json
+import shutil
+import sys
 import types
 
 import httpx
@@ -591,6 +593,9 @@ def test_a_proof_document_checks_again_and_every_part_is_bound(pair, tmp_path):
         "B's checkpoint from A": {**doc, "b": {**pb, "checkpoint": pa["checkpoint"]}},
         "another format": {**doc, "format": "grantstamp.order/0"},
         "a stamp at B left out": {**doc, "b": {**pb, "stamps": pb["stamps"][1:]}},
+        "B's opening changed": {**doc, "b": {**pb, "stamps": [{**st, "uploads": [{**st["uploads"][0], "opening": {
+            **st["uploads"][0]["opening"], "salt": flip(st["uploads"][0]["opening"]["salt"])}}]},
+            *pb["stamps"][1:]]}},
         "B's bundle changed": {**doc, "b": {**pb, "held": {**pb["held"], "bundle": tlog.encode_bundle(
             tlog.decode_bundle(bytes.fromhex(pb["held"]["bundle"]))[::-1]).hex()}}},
     }
@@ -598,6 +603,16 @@ def test_a_proof_document_checks_again_and_every_part_is_bound(pair, tmp_path):
         res = check(d)
         assert res["ok"] is False and res["why"], (why, res)
     assert check(doc, a=side(w.b, {}, "Studio B"), b=side(w.a, w.files, "Studio A"))["ok"] is False   # swapped
+    assert check(doc, b=side(w.b, {}, "Studio B", outside=frozenset({"X"})))["ok"] is False   # no outside witness
+
+    # the anchor counts only while A's first map was current, as order_exact counts it
+    real = orderproof.order.anchor_roots
+    fm = doc["a"]["first_map"]["notice"]
+    for when, ok_ in ((int(fm["made"]), True), (int(fm["expires"]), False)):
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(orderproof.order, "anchor_roots", lambda *args, _t=when, **kw: [
+                dataclasses.replace(x, when=_t) for x in real(*args, **kw)])
+            assert check(doc)["ok"] is ok_, when
     assert check(doc, b=side(w.b, {}, "Studio A"))["ok"] is False                                      # one operator
 
     # a real beacon of B's, but one after the stamp's first upload
@@ -655,3 +670,245 @@ def test_beacons_are_read_back_from_the_registry_in_pages(pair, tmp_path, monkey
     walked = sum(1 for e in b.view().entries() if e["kind"] == "bitcoin.beacon" and e["seq"] < got["b"][
         next(iter(got["b"]))]["upload"])
     assert walked == 12 and len(asked) == 3, (walked, asked)   # back to the anchor's block, 5 at a time
+
+
+# ---------------------------------------------------------------- what the third review found (6 December 2026)
+def test_an_audit_dates_each_later_stamp_from_its_first_upload_too(pair, tmp_path, monkeypatch):
+    """A prover whose own code dates B from a later upload, as order_exact did before the second review, makes a
+    proof that check_proof must refuse: it takes B's first upload from B's log itself."""
+    world, a, b = pair
+    path = tmp_path / "courier.bin"
+    b_early = b.upload(tmp_path, "courier")               # B's stamp holds the file first
+    a_seq = a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    add_files(b, stamp_of(b, b_early), path)              # and again after A's anchor
+    late = max(e["seq"] for e in b.owner.log() if e["kind"] == "stamp.files")
+    store = b.app.state.store
+    ids = json.loads(store.db.one("SELECT files FROM upload_commits WHERE seq = ?", (b_early,))["files"])
+    store.db.execute(f"UPDATE files SET size = 10 WHERE id IN ({','.join(map(str, ids))})")   # B's map hides it
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    sha, stamp = sha_of(path), stamp_of(a, a_seq)
+    with monkeypatch.context() as m:
+        m.setattr(orderproof, "first_upload", lambda opened, subject: late)
+        got = orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"), sha, stamp, record=True)
+    assert got["first"] == "a" and "proof" in got           # the forger's own proof
+    res = orderproof.check_proof(json.loads(json.dumps(got["proof"])), side(a, files, "Studio A"),
+                                 side(b, {}, "Studio B"))
+    assert res["ok"] is False and "first upload" in res["why"], res
+
+
+def test_a_proof_is_about_the_maps_its_checkpoints_name(pair, tmp_path):
+    """A proof's "then" is its checkpoints. Its maps must be the newest at them: a newer checkpoint with an older
+    map, at A after its stamp was suspended or at B after an earlier holder came back, is refused."""
+    world, a, b = pair
+    path = tmp_path / "courier.bin"
+    s1 = stamp_of(b, b.upload(tmp_path, "courier"))      # B's first holder, before A
+    a_seq = a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    b.beacons.refresh()
+    b.owner.register(fingerprint(path), title="Later", policy=POLICY)   # a later holder at B
+    bs = b.app.state.store
+    bs.set_stamp_status(s1, "suspended", cause={"case": "y"})          # out of B's map for now
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    sha, stamp = sha_of(path), stamp_of(a, a_seq)
+    got = orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"), sha, stamp, record=True)
+    assert got["first"] == "a", got
+    doc = json.loads(json.dumps(got["proof"]))
+    assert orderproof.check_proof(doc, side(a, files, "Studio A"), side(b, {}, "Studio B"))["ok"]
+
+    bs.set_stamp_status(s1, "active", cause={"case": "y", "restored": True})   # the earlier holder is back
+    b.app.state.maps.refresh(force=True)
+    newer_b = b.cosign()
+    res = orderproof.check_proof({**doc, "b": {**doc["b"], "checkpoint": newer_b}}, side(a, files, "Studio A"),
+                                 side(b, {}, "Studio B"))
+    assert res["ok"] is False and "newest at the checkpoint" in res["why"], res
+
+    a.app.state.store.set_stamp_status(stamp, "suspended", cause={"case": "x"})
+    a.app.state.maps.refresh(force=True)
+    newer_a = a.cosign()
+    res = orderproof.check_proof({**doc, "a": {**doc["a"], "checkpoint": newer_a}}, side(a, files, "Studio A"),
+                                 side(b, {}, "Studio B"))
+    assert res["ok"] is False and "newest at the checkpoint" in res["why"], res
+    assert orderproof.check_proof(doc, side(a, files, "Studio A"), side(b, {}, "Studio B"))["ok"]   # still true then
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+def test_copies_of_first_map_documents_do_not_use_up_the_cap(pair, tmp_path, monkeypatch, hostile):
+    """The cap on first-map documents counts map generations, not each place's copy of one: a mirror listed first,
+    honest or not, cannot leave an honest pair unordered by serving copies."""
+    world, a, b = pair
+    a_seq = a.upload(tmp_path, "courier")
+    for _ in range(3):                                    # three builds with evidence: the anchor shows the third
+        a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    b.upload(tmp_path, "courier")
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    sha, stamp = sha_of(tmp_path / "courier.bin"), stamp_of(a, a_seq)
+    monkeypatch.setattr(orderproof, "FIRST_MAPS_TRIED", 4)
+    dest = tmp_path / "mirror"
+    entries = list(a.view().entries())
+    if hostile:   # a document that names the upload, and holds nothing, for every generation
+        tiles: dict[int, dict] = {}
+        for e in entries:
+            if e["kind"] == "map.generation":
+                tiles.setdefault((e["seq"] - 1) // 256, {})[str(e["seq"])] = {
+                    "format": checkmap.FIRST_MAPS_FORMAT, "map_entry": e["seq"], "uploads": [a_seq + 1]}
+        (dest / "first-maps").mkdir(parents=True)
+        for t, docs in tiles.items():
+            (dest / "first-maps" / f"{t}.json").write_text(json.dumps(docs))
+    else:
+        mirror.first_maps_copy(entries, dest, [], a.url, a.http)
+    two = side(a, files, "Studio A", places=mirror.Source(str(dest), a.url, http=a.http))
+    got = orderproof.order_exact(two, side(b, {}, "Studio B"), sha, stamp)
+    assert got["first"] == "a", got
+
+
+def test_an_audit_refuses_an_anchor_of_a_checkpoint_where_a_later_map_was_newest(pair, tmp_path, monkeypatch):
+    """A prover whose own code drops the bound of the next map makes a proof whose anchor is of a checkpoint in
+    which a later map was the newest. check_proof applies the bound itself."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_WINDOW", 0)    # the evidence in the first map alone
+    world, a, b = pair
+    a_seq = a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)                  # the first map, with the evidence
+    a.upload(tmp_path, "sequel")
+    a.app.state.maps.refresh(force=True)                  # newest when the checkpoint is anchored
+    _x, files = anchor(world, a)
+    b.upload(tmp_path, "courier")
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    sha, stamp = sha_of(tmp_path / "courier.bin"), stamp_of(a, a_seq)
+    assert orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"), sha, stamp)["first"] is None
+    with monkeypatch.context() as m:
+        m.setattr(orderproof, "_next_change", lambda opened, mm: opened.checkpoint.size + 1)   # the forger's code
+        got = orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"), sha, stamp, record=True)
+    assert got["first"] == "a"
+    res = orderproof.check_proof(json.loads(json.dumps(got["proof"])), side(a, files, "Studio A"),
+                                 side(b, {}, "Studio B"))
+    assert res["ok"] is False and "anchor" in res["why"], res
+
+
+def test_a_proof_opens_leaves_from_another_place_when_the_first_lacks_them(pair, tmp_path):
+    """The first place that serves the current map need not serve its opening data. Each piece is checked, so it
+    may come from any place, as a check reads it."""
+    w = world_of(pair, tmp_path)
+    sha = sha_of(w.path)
+    dest = tmp_path / "mirror-a"
+    checkmap.copy_generation(checkmap.open_map(w.a.view(), mirror.Source(w.a.url, http=w.a.http)), dest)
+    shutil.rmtree(dest / "map" / sealmap.OPEN_DIR)
+    first = side(w.a, w.files, "Studio A", places=mirror.Source(str(dest), w.a.url, http=w.a.http))
+    got = orderproof.order_exact(first, side(w.b, {}, "Studio B"), sha, w.stamp)
+    assert got["first"] == "a", got
+
+
+def test_an_audit_refuses_a_proof_made_after_a_stamp_was_unlisted(pair, tmp_path, monkeypatch):
+    """A prover whose own code skips the rule that A's stamp is listed, active and exclusive makes a proof from
+    a checkpoint after the owner unlisted it. check_proof reads A's stamp in the carried map itself."""
+    w = world_of(pair, tmp_path)
+    sha = sha_of(w.path)
+    w.a.owner.set_listed(w.stamp, False)
+    w.a.app.state.maps.refresh(force=True)
+    w.a.cosign()
+    got = orderproof.order_exact(side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"), sha, w.stamp)
+    assert got["first"] is None and "listed, active and exclusive" in got["why"], got
+    real = orderproof.holders
+
+    def forged(s, sha256, *, record=False):   # the forger's code: A's stamp reads as listed, under its name
+        held = real(s, sha256, record=record)
+        st = held["stamps"].get(orderproof.canonical_subject(w.stamp))
+        if st is not None:
+            st.update(listed=True, name=w.stamp)
+        return held
+    with monkeypatch.context() as m:
+        m.setattr(orderproof, "holders", forged)
+        got = orderproof.order_exact(side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"), sha, w.stamp,
+                                     record=True)
+    assert got["first"] == "a", got
+    res = orderproof.check_proof(json.loads(json.dumps(got["proof"])), side(w.a, w.files, "Studio A"),
+                                 side(w.b, {}, "Studio B"))
+    assert res["ok"] is False and "listed, active and exclusive" in res["why"], res
+
+
+def test_a_proof_needs_the_grading_code_and_the_shares_it_gives(pair, tmp_path, monkeypatch):
+    """A map is read as a check reads it, with the shares the grading code gives. Without that code there is no
+    proof and no audit, and a map read with other shares does not hold."""
+    w = world_of(pair, tmp_path)
+    sha = sha_of(w.path)
+    sides = lambda: (side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"))   # noqa: E731
+    got = orderproof.order_exact(*sides(), sha, w.stamp, record=True)
+    doc = json.loads(json.dumps(got["proof"]))
+    assert orderproof.check_proof(doc, *sides())["ok"] is True
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "grantstamp_server.matching", None)   # a client without the grading code
+        res = orderproof.check_proof(doc, *sides())
+        assert res["ok"] is False and "grading code" in res["why"], res
+        again = orderproof.order_exact(*sides(), sha, w.stamp)
+        assert again["first"] is None and "grading code" in again["why"], again
+    shares = orderproof.grading_shares()
+    with monkeypatch.context() as m:
+        m.setattr(orderproof, "grading_shares", lambda: {k: v + 1 for k, v in shares.items()})
+        assert orderproof.check_proof(doc, *sides())["ok"] is False
+        assert orderproof.order_exact(*sides(), sha, w.stamp)["first"] is None
+
+
+def odd_thresholds():
+    """The grading table with one more hit in every band: a map made with it gives other shares."""
+    from grantstamp_server.matching import THRESHOLDS
+    return {layer: {band: (hits + 1, c) for band, (hits, c) in t.items()} for layer, t in THRESHOLDS.items()}
+
+
+def test_an_audit_reads_the_current_map_with_the_grading_shares(pair, tmp_path, monkeypatch):
+    """A's map at the proof's checkpoint was made with other thresholds, so a check refuses it. The prover does
+    not read it, and an audit refuses a proof whose forger read it."""
+    w = world_of(pair, tmp_path)
+    sha = sha_of(w.path)
+    with monkeypatch.context() as m:
+        m.setattr(nodemap, "THRESHOLDS", odd_thresholds())
+        w.a.app.state.maps.refresh(force=True)
+    w.a.cosign()
+    sides = lambda: (side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"))   # noqa: E731
+    got = orderproof.order_exact(*sides(), sha, w.stamp)
+    assert got["first"] is None and "thresholds" in got["why"], got
+    with monkeypatch.context() as m:
+        m.setattr(orderproof, "_graded", lambda view: None)   # the forger's code
+        got = orderproof.order_exact(*sides(), sha, w.stamp, record=True)
+    assert got["first"] == "a", got
+    res = orderproof.check_proof(json.loads(json.dumps(got["proof"])), *sides())
+    assert res["ok"] is False and "thresholds" in res["why"], res
+
+
+def test_an_audit_reads_the_first_map_with_the_grading_shares(pair, tmp_path, monkeypatch):
+    """A's first map, the one anchored, was made with other thresholds. Its evidence does not hold for a prover,
+    and an audit refuses a proof whose forger graded it with those thresholds."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_WINDOW", 0)   # the evidence in the first map alone
+    world, a, b = pair
+    with monkeypatch.context() as m:
+        m.setattr(nodemap, "THRESHOLDS", odd_thresholds())
+        a_seq = a.upload(tmp_path, "courier")
+        a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    b.upload(tmp_path, "courier")
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.app.state.maps.refresh(force=True)                  # the current map, made with the grading thresholds
+    a.cosign()
+    sha, stamp = sha_of(tmp_path / "courier.bin"), stamp_of(a, a_seq)
+    sides = lambda: (side(a, files, "Studio A"), side(b, {}, "Studio B"))   # noqa: E731
+    got = orderproof.order_exact(*sides(), sha, stamp)
+    assert got["first"] is None and "thresholds" in got["why"], got
+    odd = sealmap.thresholds(odd_thresholds())
+    with monkeypatch.context() as m:   # the forger's code grades the first map with its own thresholds
+        m.setattr(orderproof, "_graded", lambda view: None)
+        m.setattr(orderproof, "grading_shares", lambda: odd)
+        got = orderproof.order_exact(*sides(), sha, stamp, record=True)
+    assert got["first"] == "a", got
+    res = orderproof.check_proof(json.loads(json.dumps(got["proof"])), *sides())
+    assert res["ok"] is False and "thresholds" in res["why"], res

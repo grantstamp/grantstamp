@@ -34,7 +34,7 @@ import httpx
 from grantstamp import note, orderproof, sealmap
 from grantstamp.checkmap import (MapError, Opened, ask_tokens, features, logged_commitment, matched_features, open_entries,
                                  open_leaves, open_map)
-from grantstamp.mirror import LogError, Source, last_seen, open_log, remember
+from grantstamp.mirror import Source, last_seen, open_log, remember
 from grantstamp.publisher import proof_level_by_digest
 from grantstamp.util import hex_to_u64, u64_to_i64
 
@@ -494,8 +494,8 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     registry matched byte for byte, such as a photo saved again, asks unless every registry that answered was
     checked for images, which only the own registry can be.
 
-    proofs: each order proof that sets a stamp aside also comes as a document under "order", which grantstamp
-    audit --order checks again.
+    proofs: each order proof that holds also comes as a document under "order", which grantstamp audit --order
+    checks again.
 
     http: one client for all, or one for each registry's address (tests)."""
     own_url = own.base.rstrip("/") if own is not None else None
