@@ -336,7 +336,8 @@ def cmd_check_registries(args):
     if args.token and own is None:
         sys.exit("licence tokens are checked by your own registry only: drop --maps-only, or name it with --own")
     recipes = () if own is None or args.no_recipes else own.recipes()
-    res = check_registries(fingerprint(args.path, Options(recipes=recipes)), args.use, regs, own=own,
+    bundle = fingerprint(args.path, Options(recipes=recipes))
+    res = check_registries(bundle, args.use, regs, own=own,
                            tokens=_licence_tokens(args) if own is not None else [], purpose=args.purpose,
                            allow_partial=args.allow_partial, max_age=args.max_age, skipped=reg.skipped(lst))
     res["list"], res["stale"] = lst.version, reg.stale(state)
@@ -350,6 +351,14 @@ def cmd_check_registries(args):
             print(f"  because of {why}")
         for o in res["owners"]:
             print(f"  owner {o['owner']} at {o['registry']}")
+        for x in res.get("preceded", []):
+            first = ", ".join(f"{b['stamp']} at {b['registry']}" for b in x["by"])
+            print(f"  set aside: {x['stamp']} at {x['registry']}, which an order proof shows came after {first}")
+        named = bundle.get("files") or []
+        for o in res.get("order", []):
+            if "why" in o:
+                f = named[o["file"]] if 0 <= o["file"] < len(named) else {}
+                print(f"  no order shown for {f.get('path') or o['file']}: {o['why'][:160]}")
         for p in res["registries"]:
             if "error" in p:
                 print(f"  {p['registry']}: no answer ({p['error'][:120]})")

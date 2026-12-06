@@ -115,3 +115,37 @@ def test_no_more_proofs_than_the_limit_and_a_publishers_file_is_left_alone(pair,
     monkeypatch.setattr(nodecheck, "check_any", signed)
     got = check(path, regs, http)
     assert got["decision"] == "ask" and "publisher" in got["order"][0]["why"]
+
+
+def test_the_command_line_names_a_stamp_set_aside_and_why_others_were_not(tmp_path, monkeypatch, capsys):
+    from grantstamp import cli
+    from grantstamp import registries as reg_mod
+    from test_registries_check import _work
+
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    entries = [type("E", (), {"url": u})() for u in ("https://a.test", "https://b.test")]
+    monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
+    monkeypatch.setattr(reg_mod, "load_local", lambda: {})
+    monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: entries)
+    monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
+    monkeypatch.setattr(reg_mod, "skipped", lambda lst: [])
+    monkeypatch.setattr(reg_mod, "stale", lambda state: False)
+    monkeypatch.setattr("grantstamp.client.Client.recipes", lambda self, max_age=3600: ())
+    work = _work(tmp_path, "courier")
+
+    def fake(bundle, use, regs, **kw):
+        return {"decision": "deny", "reasons": ["1 later stamps set aside: an order proof shows another registry's "
+                                                "stamp first"], "owners": [], "registries": [], "own": None,
+                "not_checked": [], "licences_unchecked": [], "images_unchecked": [], "skipped": [], "partial": False,
+                "preceded": [{"registry": "https://b.test", "stamp": "stamp_b", "owner": "owner_b", "files": [0],
+                              "by": [{"registry": "https://a.test", "stamp": "stamp_a"}]}],
+                "order": [{"file": 0, "by": {"registry": "https://a.test", "stamp": "stamp_a"}, "proofs": []},
+                          {"file": 1, "why": "no anchor of A's first map is confirmed in a block"}]}
+    monkeypatch.setattr(nodecheck, "check_registries", fake)
+    cli.main(["--registry", "https://b.test", "check", str(work), "--registries", "--maps-only"])
+    text = capsys.readouterr().out
+    assert "set aside: stamp_b at https://b.test, which an order proof shows came after stamp_a at https://a.test" \
+        in text
+    second = fingerprint(work)["files"][1]["path"]          # files are named by their paths, as the check read them
+    assert f"no order shown for {second}: no anchor of A's first map" in text
