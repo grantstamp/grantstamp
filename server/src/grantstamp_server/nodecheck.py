@@ -440,7 +440,7 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
             continue
         top = max(RANK[m["band"]] for _p, m in here)
         why = "no match holds it byte for byte for a listed, active stamp, high or exact and as strong as the others"
-        won = None
+        won, kept_proofs = None, []   # proofs that held, kept for the record even when another did not
         for p, m in here:
             if i not in (m["evidence"].get("exact_idx") or []) or not m["stamp"].get("listed") \
                     or m["stamp"].get("status") != "active" or RANK[m["band"]] < max(RANK["high"], top):
@@ -465,7 +465,8 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
             else:
                 won = {"file": i, "by": {"registry": p["registry"], "stamp": m["stamp"]["id"]}, "proofs": proofs}
                 break
-        out.append(won or {"file": i, "why": why})
+            kept_proofs += [pr for pr in proofs if pr["first"] == "a"]
+        out.append(won or {"file": i, "why": why, **({"proofs": kept_proofs} if kept_proofs else {})})
     return out
 
 
@@ -550,8 +551,10 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             opened = kept.get(url, {}).get("opened")
             if opened is None:
                 raise MapError("its log was not read through its map")
-            client = http.get(url) if isinstance(http, dict) else http
-            sides[url] = orderproof.side_for(by_url[url], orderproof.OnceLog.of(opened), client or opened.source.http)
+            client = (http.get(url) if isinstance(http, dict) else http) or opened.source.http
+            # read where an outside witness cosigned it: the place this answer read may be ahead of that witness
+            opened = orderproof.log_for(by_url[url], client, opened=opened) or opened
+            sides[url] = orderproof.side_for(by_url[url], orderproof.OnceLog.of(opened), client)
         return sides[url]
 
     contested = {i: here for i, here in held.items() if len({p["registry"] for p, _m in here}) >= 2}

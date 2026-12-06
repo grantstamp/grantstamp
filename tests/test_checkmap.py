@@ -553,14 +553,14 @@ def test_a_check_fetches_a_small_map_whole(reg, builds, monkeypatch):
     assert 1 < bundles <= checkmap.WHOLE_MAP_BUNDLES
 
     def fetched(bundle):
-        got, real = [], mirror.Source.get
+        got, real = [], mirror.Source._one   # each read of one place, however the reader goes through places
 
-        def get(self, path, **kw):
+        def one(self, base, path, limit=None):
             if "/tile/entries/" in path:
                 got.append(path)
-            return real(self, path, **kw)
+            return real(self, base, path, limit)
         with monkeypatch.context() as m:
-            m.setattr(mirror.Source, "get", get)
+            m.setattr(mirror.Source, "_one", one)
             via_hosts(reg, bundle, use_last_seen=False)
         return got
     near = fetched(fingerprint(builds["release"]))

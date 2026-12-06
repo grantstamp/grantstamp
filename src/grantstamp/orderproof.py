@@ -36,14 +36,15 @@ import httpx
 from . import commit, note, ots, order, sealmap, tlog
 from .bitcoin import Header
 from .checkmap import (FIRST_MAPS_FORMAT, UPLOAD_KINDS, MapError, MapView, _entry_at, ask_tokens, canonical_subject,
-                       check_first_map, check_held, entry_evidence, first_map_docs, latest_entry, logged_commitment,
+                       check_first_map, check_held, entry_evidence, first_map_copies, latest_entry, logged_commitment,
                        open_entries, open_leaves, open_map, same_stamp, token_in, with_records)
-from .mirror import LogError, OpenedLog, Source
+from .mirror import LogError, OpenedLog, Source, open_log
 from .util import digest_json
 
 PAYLOADS_LIMIT = 64 << 20
+PROOF_LIMIT = 4 << 20   # a proof is about 25 KB: an audit reads no larger file
 BEACON_PAGE = 50        # beacons the registry's route gives at a time
-FIRST_MAPS_TRIED = 32   # first-map documents read for one upload before giving up: evidence comes at the first builds
+FIRST_MAPS_TRIED = 32   # generations whose first-map copies each place serves are tried for one upload: evidence comes early
 
 
 class ProofError(ValueError):
@@ -195,6 +196,32 @@ def side_for(r: Any, opened: OpenedLog, http: httpx.Client) -> Side:
                 vetted=bool(r.vetted))
 
 
+def cosigned_outside(opened: OpenedLog, outside: frozenset[str]) -> bool:
+    """Whether a witness outside the registry cosigned the checkpoint the log is read at."""
+    return bool(set(opened.verified.cosigned) & set(outside))
+
+
+def log_for(r: Any, http: httpx.Client, *, opened: OpenedLog | None = None) -> OpenedLog | None:
+    """A registry's log as order proofs read it, from its entry on the list: the newest checkpoint that a witness
+    outside the registry cosigned, at any place the list names. Its own witness may cosign newer ones, but order
+    counts only what an outside witness saw, and a registry could keep its newest checkpoint from ever being one.
+    opened: a log already read, kept when an outside witness cosigned it. With no such checkpoint anywhere, the
+    largest that verifies, so that a proof says why it fails. None when no place serves the log."""
+    outside = frozenset(r.outside)
+    if opened is not None and cosigned_outside(opened, outside):
+        return opened
+    best = opened
+    for where in (*r.mirrors, r.url.rstrip("/") + "/log"):
+        try:
+            got = open_log(Source(where, http=http), r.policy())
+        except Exception:  # noqa: BLE001  (a place can fail in any way: the next one may not)
+            continue
+        if best is None or (cosigned_outside(got, outside), got.checkpoint.size) > \
+                (cosigned_outside(best, outside), best.checkpoint.size):
+            best = got
+    return best
+
+
 def grading_shares() -> dict[str, int]:
     """How many shares open a record in a map this grantstamp grades with: a map that gives others is one a
     check of it refuses. From the grading code, which a check through maps runs, and so must a proof."""
@@ -246,8 +273,8 @@ def holders(side: Side, sha256: str, *, record: bool = False) -> dict[str, Any]:
     if view is None:
         raise MapError(why)
     _graded(view)
-    # the rest of that generation, opening data included, may come from any place: each piece is checked
-    view.source = Source(base, *[w for w in side.places.where if w != base], http=side.places.http)
+    # the rest of that generation, bundles, tiles and opening data, may come from any place: each copy is checked
+    view.read_from(Source(base, *[w for w in side.places.where if w != base], http=side.places.http))
     notice = view.notice
     key = bytes.fromhex(notice["tokens"]["key"])
     answer = ask_tokens(side.registry, int(notice["epoch"]), {"exact": [sha256]}, side.http, token_key=key)
@@ -304,7 +331,7 @@ def earlier(a: Side, a_upload: dict[str, Any], sha256: str,
     """A's first map that was current at an anchored, outside-cosigned checkpoint, those anchors with the roots
     their timestamps reach, and the map's evidence as a proof carries it. The first-map documents after A's
     commitment entry are tried oldest first, each place's copy in turn."""
-    tried, why = 0, "no first-map evidence names A's upload"
+    why = "no first-map evidence names A's upload"
     ask, asked = token_in(a.registry, a.http), {}
 
     def token(notice: dict[str, Any], sha: str) -> tuple[bytes, bytes]:   # one question for each week and key
@@ -313,15 +340,19 @@ def earlier(a: Side, a_upload: dict[str, Any], sha256: str,
             asked[k] = ask(notice, sha)
         return asked[k]
 
-    counted, held = set(), set()   # map generations tried, and those whose evidence held
-    for m, doc in first_map_docs(a.opened, a.places, a_upload["entry"]):
+    # Each place's copies count toward a cap of their own, so a place that serves documents naming the upload for
+    # generations that hold no evidence for it uses up only its own. A generation whose evidence held is not tried
+    # again at another place.
+    tried_at: dict[str, int] = {}
+    held: set[int] = set()
+    for m, base, doc in first_map_copies(a.opened, a.places, a_upload["entry"]):
         if a_upload["entry"] not in doc.get("uploads", []) or m in held:
-            continue   # another copy of a generation whose evidence held adds nothing
-        if m not in counted:
-            counted.add(m)
-            tried += 1
-        if tried > FIRST_MAPS_TRIED:
-            break
+            continue
+        tried_at[base] = tried_at.get(base, 0) + 1
+        if tried_at[base] > FIRST_MAPS_TRIED:
+            if all(tried_at.get(w, 0) > FIRST_MAPS_TRIED for w in a.places.where):
+                break
+            continue
         try:
             fm = check_first_map(doc, a.opened, sha256, stamp_id=stamp_id, commit_entry=a_upload["entry"],
                                  place=a_upload["place"], token=token, shares=grading_shares())
@@ -545,14 +576,19 @@ def _held_then(side: Side, held: Any, size: int, sha256: str) -> dict[str, Any]:
     newest map generation among the checkpoint's entries, so that the proof's "then" is its checkpoint's."""
     if not isinstance(held, dict) or newest_map(side.opened, size) != held.get("map_entry"):
         raise ProofError(f"the proof's map of {side.registry} is not the newest at the checkpoint it names")
+    if _next_change(side.opened, int(held["map_entry"])) <= size:   # a new token key: checks then read no map
+        raise ProofError(f"a new token key of {side.registry} came between the proof's map and its checkpoint")
     return check_held(held, side.opened, sha256, token_in(side.registry, side.http), grading_shares())
 
 
 def _leaf(u: dict[str, Any], logged: dict[str, Any], sha256: str) -> None:
-    """That a carried opening is the file's exact hash at its place, under the commitment its upload logged."""
+    """That a carried opening is the file's exact hash at its place, under the commitment its upload logged, in a
+    part shaped as a map's layer has it and within its cap, as the prover's check of the paged opening requires."""
     got = commit.check_opening(u["opening"], logged)
     if (got["layer"], got["value"], got["file"]) != (commit.FILE, sha256, int(u["place"])):
         raise ProofError("an opened leaf that is not the file's exact hash at its place")
+    if not commit.grading_ok(got["layer"], got["n"], got["meta"]) or got["n"] > commit.cap(got["layer"], got["meta"]):
+        raise ProofError("an opened leaf whose part is not shaped as a map's layer has it")
 
 
 def _carried_anchors(carried: list[dict[str, Any]]) -> Callable[[str, int], bytes]:
@@ -677,4 +713,4 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001  (a host, a mirror or a token service can fail in any way)
         return {"ok": False, "why": f"could not be read: {type(exc).__name__}: {exc}"[:300]}
     return {"ok": True, "why": "A's first map was anchored before every upload of the file at B that the proof names",
-            "map_entry": m, "b": results}
+            "map_entry": m, "b": results, "checkpoints": {"a": a_size, "b": b_size}, "made": doc.get("made")}

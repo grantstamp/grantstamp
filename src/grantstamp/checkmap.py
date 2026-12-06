@@ -97,14 +97,33 @@ class MapView:
             raise MapError(f"no host served the opening file {name} as the index lists it")
         return data
 
+    def read_from(self, source: Source) -> None:
+        """Read the rest of this generation from these places: each bundle, tile and opening file from the first
+        place whose copy checks, so that a place that serves a wrong one is passed over for the next (0.7)."""
+        self.source = source
+        self.tiles.each = lambda p: copies(source, f"map/{self.generation}/{p}", TILE_LIMIT)
+
     def _bundle(self, i: int) -> list[tuple[str, bytes]]:
         return self._checked_bundle(i)[1]
 
     def _checked_bundle(self, i: int) -> tuple[bytes, list[tuple[str, bytes]]]:
-        """A bundle's bytes and leaves, after every check: in the tree, sorted, not overlapping."""
+        """A bundle's bytes and leaves, after every check: in the tree, sorted, not overlapping. Each place's copy
+        in turn: the first that passes every check."""
+        path = f"map/{self.generation}/" + tlog.tile_path("entries", i, tlog.tile_width(0, i, self.notice["map"]["size"]))
+        why: MapError | None = None
+        for data in copies(self.source, path, BUNDLE_LIMIT):
+            try:
+                return self._check_bundle(i, data)
+            except MapError as exc:
+                why = exc
+        if why is not None:
+            raise why
+        self.source.get(path, limit=BUNDLE_LIMIT)   # no place served it: fail as a fetch fails (resting, not found)
+        raise MapError(f"no place serves map bundle {i}")
+
+    def _check_bundle(self, i: int, data: bytes) -> tuple[bytes, list[tuple[str, bytes]]]:
         size = self.notice["map"]["size"]
         width = tlog.tile_width(0, i, size)
-        data = self.source.get(f"map/{self.generation}/" + tlog.tile_path("entries", i, width), limit=BUNDLE_LIMIT)
         try:
             raw = tlog.decode_bundle(data)
         except ValueError as exc:
@@ -499,6 +518,17 @@ def copy_generation(view: MapView, dest: str | Path) -> int:
     return n
 
 
+def copies(hosts: Source, path: str, limit: int) -> Iterator[bytes]:
+    """Each place's copy of a file in turn, for a caller that checks each: a place that fails is passed over."""
+    for base in hosts.where:
+        try:
+            data = hosts._one(base, path, limit=limit)
+        except (httpx.HTTPError, OSError):
+            continue
+        if data is not None:
+            yield data
+
+
 def fetch_checked(hosts: Source, path: str, digest: str, length: int) -> bytes | None:
     """An immutable file from the first place that has it exactly as logged: its SHA-256 and length. A place
     that fails, or serves other bytes, is passed over for the next."""
@@ -730,10 +760,16 @@ FIRST_MAPS_PAGE = 50   # documents the registry's route gives at a time
 
 
 def first_map_docs(opened: OpenedLog, places: Source, after: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    """As first_map_copies, without the place."""
+    for seq, _base, doc in first_map_copies(opened, places, after):
+        yield seq, doc
+
+
+def first_map_copies(opened: OpenedLog, places: Source, after: int) -> Iterator[tuple[int, str, dict[str, Any]]]:
     """The first-map documents of the map generations logged after entry `after`, oldest first, and for each, every
-    place's copy in turn: mirrors' files first, then the registry's route, read 50 documents at a time. A copy
-    counts only if it is for its entry and holds the notice the entry logs, if any. So a place that serves a wrong
-    or empty copy hides nothing that another place serves: the caller tries the next copy."""
+    place's copy in turn, with the place: mirrors' files first, then the registry's route, read 50 documents at a
+    time. A copy counts only if it is for its entry and holds the notice the entry logs, if any. So a place that
+    serves a wrong or empty copy hides nothing that another place serves: the caller tries the next copy."""
     tiles: dict[tuple[str, int], dict[str, Any] | None] = {}
     routed: dict[str, dict[int, Any]] = {}
 
@@ -776,7 +812,7 @@ def first_map_docs(opened: OpenedLog, places: Source, after: int) -> Iterator[tu
                 continue
             if "notice" in d and digest_json(d["notice"]) != e.get("digest"):
                 continue
-            yield e["seq"], d
+            yield e["seq"], base, d
 
 
 def open_entry_evidence(notice: dict[str, Any], index: list[str], ev: dict[str, Any], tok: bytes,
@@ -834,6 +870,8 @@ def open_entry_evidence(notice: dict[str, Any], index: list[str], ev: dict[str, 
             raise MapError("the stamp's record is not in the map")
         stamps[sh] = sealmap.decode_stamp_record(sealmap.unseal(sealmap.stamp_keys(key, gen),
                                                                 sealmap.context(kid, gen, "stamp", str(sh)), sealed))
+    if len({st["name"] for st in stamps.values()}) != len(stamps):
+        raise MapError("the map names two stamps alike")   # as open_entries refuses it
     return {"items": [(h, v) for h, v, _s in items], "files": files, "stamps": stamps}
 
 

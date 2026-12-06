@@ -316,6 +316,9 @@ class TileTree:
         self.root_hash = root
         self._tiles: dict[tuple[int, int], list[bytes]] = {}   # authenticated tiles only
         self._edge_checked = False
+        # each(path): every place's copy of a tile in turn. Set, a full tile is the first copy that matches its
+        # parent, so a place that serves a wrong one is passed over for the next.
+        self.each: Callable[[str], Iterable[bytes]] | None = None
 
     def _raw(self, level: int, index: int) -> list[bytes]:
         width = tile_width(level, index, self.size)
@@ -362,10 +365,23 @@ class TileTree:
             return self._tiles[key]
         if tile_width(level, index, self.size) != TILE_WIDTH:
             raise ValueError("tile does not exist at this size")   # every partial tile is on the edge
-        hashes = self._raw(level, index)
         parent = self._tile(level + 1, index // TILE_WIDTH)
-        if self._reduce(hashes) != parent[index % TILE_WIDTH]:
-            raise ValueError(f"tile {tile_path(level, index, TILE_WIDTH)} does not match its parent")
+        path = tile_path(level, index, TILE_WIDTH)
+        copies = iter(self.each(path)) if self.each is not None else None
+        while True:
+            if copies is None:
+                hashes = self._raw(level, index)
+            else:
+                data = next(copies, None)
+                if data is None:
+                    raise ValueError(f"no place serves tile {path} as its parent has it")
+                if len(data) != TILE_WIDTH * HASH_SIZE:
+                    continue
+                hashes = [data[i:i + HASH_SIZE] for i in range(0, len(data), HASH_SIZE)]
+            if self._reduce(hashes) == parent[index % TILE_WIDTH]:
+                break
+            if copies is None:
+                raise ValueError(f"tile {path} does not match its parent")
         self._tiles[key] = hashes
         return hashes
 

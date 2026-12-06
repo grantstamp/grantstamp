@@ -1157,16 +1157,19 @@ def _order_http():
 def cmd_audit_order(args):
     """grantstamp audit --order FILE: check an order proof again, reading both logs now under the policies the
     signed list pins, through their mirrors first (0.7, docs/design/0.7-order-proofs.md)."""
-    from . import mirror, orderproof
+    from . import orderproof
     from . import registries as reg
+    from .util import iso
 
     import importlib.util
     if importlib.util.find_spec("grantstamp_server") is None:   # a proof is checked with the grading code checks run
         sys.exit("checking an order proof runs the registry's grading code: pip install grantstamp-server")
     try:
+        if Path(args.order).stat().st_size > orderproof.PROOF_LIMIT:
+            sys.exit("too large to be a proof of order")
         doc = json.loads(Path(args.order).read_text())
-    except (OSError, ValueError) as exc:
-        sys.exit(f"cannot read the proof: {exc}")
+    except (OSError, ValueError, RecursionError) as exc:
+        sys.exit(f"cannot read the proof: {type(exc).__name__}: {str(exc)[:200]}")
     if not isinstance(doc, dict) or not all(isinstance(doc.get(part), dict) for part in ("a", "b")):
         sys.exit("not a proof of order: grantstamp check --registries --proofs writes them")
     state, local = reg.load_state(), reg.load_local()
@@ -1181,14 +1184,7 @@ def cmd_audit_order(args):
         r = by_url.get(url)
         if r is None:
             sys.exit(f"{url or 'a registry the proof names'} is not on the list of registries")
-        best = None   # each place in turn: the newest checkpoint that verifies
-        for where in (*r.mirrors, r.url + "/log"):
-            try:
-                opened = mirror.open_log(mirror.Source(where, http=http), r.policy())
-            except Exception:  # noqa: BLE001  (a place can fail in any way: the next one may not)
-                continue
-            if best is None or opened.checkpoint.size > best.checkpoint.size:
-                best = opened
+        best = orderproof.log_for(r, http)   # the newest checkpoint an outside witness cosigned, at any place
         if best is None:
             sys.exit(f"{url}: no place served its log")
         sides.append(orderproof.side_for(r, best, http))
@@ -1199,6 +1195,10 @@ def cmd_audit_order(args):
         print(f"order: OK, {res['why']}")
         for subject, b in res["b"].items():
             print(f"  {subject} at {sides[1].registry}: from entry {b['upload']}, after the beacon at entry {b['beacon']}")
+        made = f", made {iso(res['made'])}" if isinstance(res.get("made"), int) else ""
+        print(f"  as the logs stood when the proof was made: {res['checkpoints']['a']} entries at "
+              f"{sides[0].registry} and {res['checkpoints']['b']} at {sides[1].registry}{made}. What happened to "
+              "either stamp since is not part of it")
     else:
         print(f"order: NOT SHOWN, {res['why']}")
         if res.get("two_histories"):
