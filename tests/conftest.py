@@ -39,6 +39,7 @@ def _all_on_postgres(base: str) -> None:
                     c.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 made.append(schema)
             url = f"{base}{'&' if '?' in base else '?'}options=-csearch_path%3D{schema}&application_name={run}"
+            self.moved_for_tests = True
         real(self, url)
 
     def drop() -> None:
@@ -57,6 +58,16 @@ def _all_on_postgres(base: str) -> None:
             pass
     dbmod.Database.__init__ = init
     atexit.register(drop)
+
+    from grantstamp_server import app as appmod
+    real_app = appmod.create_app
+
+    def create_app(*args, **kwargs):   # a database that sleeps rests on the wall clock's budget: a test that plays
+        app = real_app(*args, **kwargs)   # one says so itself (tests/test_wake.py), as it does on SQLite
+        if getattr(app.state.store.db, "moved_for_tests", False):   # a test's own Postgres keeps its sleep
+            app.state.database_sleeps = False
+        return app
+    appmod.create_app = create_app
 
 
 if os.environ.get("GRANTSTAMP_TEST_ALL_PG"):

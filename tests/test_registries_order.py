@@ -365,13 +365,13 @@ def test_a_check_sets_nothing_aside_on_a_proof_that_read_other_logs_than_its_ans
                 "verdict": {"decision": "deny", "band": "exact", "stamp": m["stamp"]["id"]}}
     monkeypatch.setattr(nc, "check_any", check_any)
     monkeypatch.setattr(nc.orderproof, "side_for", lambda r, opened, http: r.url)
-    monkeypatch.setattr(nc.orderproof, "OnceLog", types.SimpleNamespace(of=lambda o: o))
-    for b_size, aside in ((20, ["stamp_b"]), (19, [])):
-        monkeypatch.setattr(nc.orderproof, "order_exact", lambda a, b, sha, stamp, record=False, _n=b_size: (
-            {"first": "a", "why": "first", "sizes": {"a": 10, "b": _n}} if (a, b) == tuple(urls)
+    monkeypatch.setattr(nc.orderproof, "OnceLog", types.SimpleNamespace(of=lambda o, also=(): o))
+    for sizes, aside in (({"a": 10, "b": 20}, ["stamp_b"]), ({"a": 10, "b": 19}, []), ({"a": 9, "b": 20}, [])):
+        monkeypatch.setattr(nc.orderproof, "order_exact", lambda a, b, sha, stamp, record=False, _n=sizes: (
+            {"first": "a", "why": "first", "sizes": _n} if (a, b) == tuple(urls)
             else {"first": None, "why": "no anchor"}))
         got = nc.check_registries({"files": [{"sha256": "ab" * 32}]}, "train", regs, http=object())
-        assert [x["stamp"] for x in got["preceded"]] == aside, (b_size, got["preceded"])
+        assert [x["stamp"] for x in got["preceded"]] == aside, (sizes, got["preceded"])
 
 
 def test_a_proof_that_held_reaches_the_answer_when_its_file_stays_unordered(monkeypatch):
@@ -394,7 +394,7 @@ def test_a_proof_that_held_reaches_the_answer_when_its_file_stays_unordered(monk
         return {"first": None, "why": "no anchor"}
     monkeypatch.setattr(nc, "check_any", check_any)
     monkeypatch.setattr(nc.orderproof, "side_for", lambda r, opened, http: r.url)
-    monkeypatch.setattr(nc.orderproof, "OnceLog", types.SimpleNamespace(of=lambda o: o))
+    monkeypatch.setattr(nc.orderproof, "OnceLog", types.SimpleNamespace(of=lambda o, also=(): o))
     monkeypatch.setattr(nc.orderproof, "order_exact", order_exact)
     got = nc.check_registries({"files": [{"sha256": "ab" * 32}]}, "train", regs, http=object(), proofs=True)
     (o,) = got["order"]
@@ -547,3 +547,155 @@ def test_a_proof_that_held_is_kept_when_another_for_the_file_did_not(monkeypatch
     (o,) = nc._ordered({"files": [{"sha256": "ab" * 32}]}, held, lambda url: url, record=True)
     assert "by" not in o and o["why"] == "no anchor", o
     assert [p["registry"] for p in o["proofs"]] == ["https://b.test"] and o["proofs"][0]["proof"], o
+
+
+def _audit_env(monkeypatch, tmp_path, regs, a, b):
+    from grantstamp import cli
+    from grantstamp import registries as reg_mod
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
+    monkeypatch.setattr(reg_mod, "load_local", lambda: {})
+    monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: regs)
+    monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
+    monkeypatch.setattr(cli, "_order_http", lambda: _Hosts([a, b]).client)
+    return cli
+
+
+def _proof_of(pair, tmp_path):
+    import json
+    a, b, files, a_stamp, b_stamp = setup(pair, tmp_path)
+    ea, eb = entry(a, "Studio A", folder(tmp_path, "a-anchors", files)), entry(b, "Studio B", tmp_path / "none")
+    got = nodecheck.check_registries(fingerprint(tmp_path / "courier.bin"), "train", [ea, eb],
+                                     http={a.url: a.http, b.url: b.http}, proofs=True)
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(got["order"][0]["proofs"][0]["proof"]))
+    return a, b, ea, eb, proof, b_stamp, files
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_a_mirror_with_a_bad_tile_does_not_stop_an_audit(pair, tmp_path, monkeypatch, capsys, damage):
+    """A mirror behind the registry lacks one interior tile of B's log, or serves it changed. It shows no second
+    history, so the audit passes it over and holds, from the registry."""
+    import json
+
+    from grantstamp import mirror, tlog
+    a, b, ea, eb, proof, _sb, _f = _proof_of(pair, tmp_path)
+    for i in range(300):
+        b.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+    b.cosign()
+    mb = tmp_path / "mirror-b"
+    mirror.pull(mirror.Source(b.url + "/log", http=b.http), mb, eb.policy())
+    for i in range(5):
+        b.app.state.store.log_append("owner.updated", "own_other", {"note": 1000 + i})
+    b.cosign()
+    tile = mb / tlog.tile_path(0, 0, tlog.TILE_WIDTH)
+    if damage == "missing":
+        tile.unlink()
+    else:
+        raw = bytearray(tile.read_bytes())
+        raw[0] ^= 1
+        tile.write_bytes(bytes(raw))
+    cli = _audit_env(monkeypatch, tmp_path, [ea, dataclasses.replace(eb, mirrors=(str(mb),))], a, b)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    out = capsys.readouterr().out
+    assert done.value.code == 0 and json.loads(out)["ok"] is True, out
+
+
+def test_an_audit_reads_the_largest_log_whatever_place_is_listed_first(pair, tmp_path, monkeypatch, capsys):
+    """A mirror listed first copied B's log before the proof was made. The audit reads the largest log the places
+    serve, so the stale copy neither stops it nor stands for B."""
+    import json
+
+    from grantstamp import mirror
+    _world, _a, b = pair
+    b.cosign()
+    stale = tmp_path / "stale-b"
+    eb0 = entry(b, "Studio B", tmp_path / "none")
+    mirror.pull(mirror.Source(b.url + "/log", http=b.http), stale, eb0.policy())   # before anything at B
+    a, b, ea, eb, proof, _sb, _f = _proof_of(pair, tmp_path)
+    cli = _audit_env(monkeypatch, tmp_path, [ea, dataclasses.replace(eb, mirrors=(str(stale),))], a, b)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    res = json.loads(capsys.readouterr().out)
+    assert done.value.code == 0 and res["ok"] is True, res
+
+
+def _fork_of(b, db, n, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier
+    from grantstamp import witness
+    from grantstamp_server.app import create_app
+    s = b.app.state.settings
+    fork = TestClient(create_app(dataclasses.replace(s, db_url=f"sqlite:///{db}", map_enabled=False),
+                                 verifier=FakeVerifier()), base_url=b.url)
+    for i in range(n):
+        fork.app.state.store.log_append("owner.updated", "own_other", {"note": f"fork {i}"})
+    witness.cosign_once(b.url, b.policy.logs, witness.State(tmp_path / f"fork-{n}.json"), b.isigner, http=fork)
+    return fork
+
+
+@sqlite_only
+@pytest.mark.parametrize("where", ["after the proof, and largest", "after the proof, at the second place"])
+def test_a_second_history_after_the_proof_is_reported_whichever_place_shows_it(pair, tmp_path, monkeypatch, capsys,
+                                                                                where):
+    """B's operator copies its database at the proof's checkpoint and grows another history from it, signed with
+    its log key and cosigned by its own witness, at a place the list names. It holds the proof's checkpoint, but
+    not the history other places show. The audit compares every place with every other, and reports it."""
+    import json
+    import sqlite3
+
+    from grantstamp import mirror
+    a, b, ea, eb, proof, _sb, _f = _proof_of(pair, tmp_path)
+    fork_db = tmp_path / "b-fork.db"
+    src, dst = sqlite3.connect(tmp_path / "b.test.db"), sqlite3.connect(fork_db)
+    src.backup(dst)
+    src.close(), dst.close()
+    for i in range(5):
+        b.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+    b.cosign()
+    honest = tmp_path / "mirror-b"
+    mirror.pull(mirror.Source(b.url + "/log", http=b.http), honest, eb.policy())
+    fork = _fork_of(b, fork_db, 40, tmp_path)
+    mf = tmp_path / "mirror-fork"
+    mirror.pull(mirror.Source(b.url + "/log", http=fork), mf, eb.policy())
+    places = (str(mf),) if where == "after the proof, and largest" else (str(honest), str(mf))
+    cli = _audit_env(monkeypatch, tmp_path, [ea, dataclasses.replace(eb, mirrors=places)], a, b)
+    with pytest.raises(SystemExit):
+        cli.main(["audit", "--order", str(proof), "--json"])
+    res = json.loads(capsys.readouterr().out)
+    assert res["ok"] is False and res.get("two_histories") == b.url, res
+
+
+@pytest.mark.parametrize("withheld", [False, True])
+def test_a_mirror_that_withholds_old_bundles_leaves_no_honest_pair_unordered(pair, tmp_path, withheld):
+    """A mirror listed first answers B's part of a check, but does not serve B's older entry bundles. The proof
+    reads the log at the checkpoint the answer read, with the bundles from any place, each checked against it."""
+    from grantstamp import mirror, tlog
+    a, b, files, a_stamp, b_stamp = setup(pair, tmp_path)
+    for i in range(300):
+        b.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    eb = entry(b, "Studio B", tmp_path / "none")
+    mb = tmp_path / "mirror-b"
+    mirror.pull(mirror.Source(b.url + "/log", http=b.http), mb, eb.policy())
+    if withheld:
+        (mb / tlog.tile_path("entries", 0, tlog.TILE_WIDTH)).unlink()
+    ea = entry(a, "Studio A", folder(tmp_path, "a-anchors", files))
+    got = nodecheck.check_registries(fingerprint(tmp_path / "courier.bin"), "train",
+                                     [ea, dataclasses.replace(eb, mirrors=(str(mb),))],
+                                     http={a.url: a.http, b.url: b.http})
+    at_b = next(p for p in got["registries"] if p["registry"] == b.url)
+    assert at_b["answer"]["host"] == str(mb)
+    assert [p["stamp"] for p in got["preceded"]] == [b_stamp], (got["decision"], got["order"])
+
+
+def test_audit_reads_no_more_of_a_device_than_a_proof_can_be(tmp_path, monkeypatch):
+    from grantstamp import cli, orderproof
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(orderproof, "PROOF_LIMIT", 1000)
+    with pytest.raises(SystemExit, match="too large"):   # an endless file: read whole, it would never end
+        cli.main(["audit", "--order", "/dev/zero"])

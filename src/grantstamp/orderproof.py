@@ -3,16 +3,17 @@
 """Order proofs (0.7, docs/design/0.7-order-proofs.md): whether a check can show that one stamp's claim on a
 file could be found before another stamp's upload of it, at another registry. Exact copies first.
 
-The four parts, each read here from the two logs and the places that copy them, mirrors first:
+The four parts, each read here from the two logs and the places that copy them, each copy checked:
 
 1. A's leaf: the file's exact hash opens under the commitment A's upload logged.
 2. A's first map: a generation G, logged at entry M, let a check find A's claim on the file, and was current at an
    anchored checkpoint that a witness outside A's operator cosigned: the newest map then, unexpired, under the
    token key the log held. A dates from M.
-3. The order: that anchor is confirmed in block X, a beacon in B's log before B's upload names block Y, and X is Y
-   or an ancestor of Y (grantstamp.order). An outside witness also cosigned B's log as it is read.
+3. The order: that anchor is confirmed in block X, a beacon in B's log before B's stamp's first upload names block
+   Y, and X is Y or an ancestor of Y (grantstamp.order). An outside witness also cosigned each log as the proof
+   reads it, and an audit checks that on the proof's own checkpoints.
 4. B's leaves: every record of B's stamp that holds the hash opens under the commitment of its upload, logged in
-   the very next entry, and B dates from the earliest. An import of a stamp that moved there dates nothing.
+   the very next entry, and B dates from the stamp's first upload in B's log. An import dates nothing.
 
 Who holds the hash at each registry, and what opens, is worked out here from that registry's own log, map and
 token service, never taken from the caller. Anything that does not hold leaves the pair unordered, and the
@@ -29,15 +30,16 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 import httpx
 
 from . import commit, note, ots, order, sealmap, tlog
 from .bitcoin import Header
-from .checkmap import (FIRST_MAPS_FORMAT, UPLOAD_KINDS, MapError, MapView, _entry_at, ask_tokens, canonical_subject,
-                       check_first_map, check_held, entry_evidence, first_map_copies, latest_entry, logged_commitment,
-                       open_entries, open_leaves, open_map, same_stamp, token_in, with_records)
+from .checkmap import (FIRST_MAPS_FORMAT, TILE_LIMIT, UPLOAD_KINDS, MapError, MapView, _entry_at, ask_tokens,
+                       canonical_subject, check_first_map, check_held, copies, entry_evidence, first_map_copies,
+                       latest_entry, logged_commitment, open_entries, open_leaves, open_map, same_stamp, token_in,
+                       with_records)
 from .mirror import LogError, OpenedLog, Source, open_log
 from .util import digest_json, loads
 
@@ -53,20 +55,39 @@ class ProofError(ValueError):
 
 @dataclass
 class OnceLog(OpenedLog):
-    """A log opened for one proof: each entry bundle is read once, as the proof walks both logs several times."""
+    """A log opened for one proof: each entry bundle is read once, as the proof walks both logs several times. also:
+    other places that serve the log. At the checkpoint it was opened at, a bundle or tile that its own place does not
+    serve, or serves wrong, is read there instead, each copy checked against the signed tree."""
     held: dict[int, list[bytes]] = field(default_factory=dict, repr=False)
+    also: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, opened: OpenedLog) -> "OnceLog":
+    def of(cls, opened: OpenedLog, also: Sequence[str] = ()) -> "OnceLog":
         if isinstance(opened, cls):
             return opened
-        return cls(opened.source, opened.policy, opened.note, opened.verified, opened.tiles)
+        log = cls(opened.source, opened.policy, opened.note, opened.verified, opened.tiles)
+        log.also = tuple(w.rstrip("/") for w in also if w.rstrip("/") not in opened.source.where)
+        if log.also:
+            every = Source(*opened.source.where, *log.also, http=opened.source.http)
+            opened.tiles.each = lambda p: (data for _base, data in copies(every, p, TILE_LIMIT))
+        return log
 
     parsed: dict[int, list[dict[str, Any]]] = field(default_factory=dict, repr=False)
 
     def bundle(self, index: int) -> list[bytes]:
         if index not in self.held:
-            self.held[index] = super().bundle(index)
+            try:
+                self.held[index] = super().bundle(index)
+            except Exception as first:  # noqa: BLE001  (a place can fail in any way: another may serve it)
+                for base in self.also:
+                    try:
+                        self.held[index] = OpenedLog(Source(base, http=self.source.http), self.policy, self.note,
+                                                     self.verified, self.tiles).bundle(index)
+                        break
+                    except Exception:  # noqa: BLE001
+                        continue
+                else:
+                    raise first
         return self.held[index]
 
     def entries_of(self, index: int) -> list[dict[str, Any]]:
@@ -210,16 +231,26 @@ def logs_at(r: Any, http: httpx.Client) -> list[OpenedLog]:
 
 
 def same_history(logs: list[OpenedLog], text: str, registry: str) -> None:
-    """That every log read holds a checkpoint a proof names, wherever it reaches that far. A log signed by the
-    registry that does not is a second history: raises TwoHistories."""
-    for opened in logs:
-        try:
-            cp = note.verify_checkpoint(str(text), opened.policy).checkpoint
-        except ValueError:
-            return   # check_proof says why the proof's checkpoint does not verify
-        if cp.origin == opened.checkpoint.origin and cp.size <= opened.checkpoint.size \
-                and tlog.Tree(cp.size, opened.tree.subtree).root() != cp.root:
-            raise TwoHistories(registry, cp.size)
+    """That the logs every place serves, and the checkpoint a proof names, are one history: each smaller one the
+    start of each larger one. Two signed checkpoints that are not is a second history: raises TwoHistories. A place
+    whose tiles do not verify, or that does not answer, shows nothing either way, and is passed over."""
+    points = [(o.checkpoint.size, o.checkpoint.root, o) for o in logs]
+    try:
+        cp = note.verify_checkpoint(str(text), logs[0].policy).checkpoint if logs else None
+    except ValueError:
+        cp = None   # check_proof says why the proof's checkpoint does not verify
+    if cp is not None and cp.origin == logs[0].checkpoint.origin:
+        points.append((cp.size, cp.root, None))
+    for size, root, _x in points:
+        for big_size, _r, big in points:
+            if big is None or big_size < size:
+                continue
+            try:
+                here = tlog.Tree(size, big.tree.subtree).root()
+            except Exception:  # noqa: BLE001  (a tile that is missing or does not verify: no evidence)
+                continue
+            if here != root:
+                raise TwoHistories(registry, size)
 
 
 def grading_shares() -> dict[str, int]:
@@ -547,14 +578,7 @@ def _document(a: Side, b: Side, sha256: str, stamp_id: str, a_upload: dict[str, 
             "headers": [h.raw.hex() for h in chain.values()]}
 
 
-class TwoHistories(order.OrderError):
-    """A log signed a checkpoint that it no longer holds: evidence that it showed two histories. Every proof that
-    rests on it is dropped, and the log is taken off the list."""
-
-    def __init__(self, registry: str, size: int):
-        super().__init__(f"{registry} signed a checkpoint at size {size} that its log no longer holds: "
-                         "it showed two histories")
-        self.registry = registry
+TwoHistories = order.TwoHistories
 
 
 def _held_checkpoint(side: Side, text: str) -> int:
@@ -663,9 +687,15 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
         headers = order.Headers()                                 # they check each other by their links
         headers.add(Header.from_hex(h) for h in doc["headers"])
         m = fm["map_entry"]
-        anchored = [x for x in order.anchors_before(a.opened, m, _carried_anchors(pa["anchors"]), headers, a.outside,
-                                                    below=_next_change(a.opened, m), view_outside=False)
-                    if fm["made"] <= x.when < fm["expires"]]
+        if not int(up["entry"]) < m <= a_size:
+            raise ProofError("A's first map is not after its commitment and within the proof's checkpoint")
+        try:   # only what the proof's checkpoint of A holds: anchors of more entries do not count
+            anchored = [x for x in order.anchors_before(a.opened, m, _carried_anchors(pa["anchors"]), headers,
+                                                        a.outside, below=min(_next_change(a.opened, m), a_size + 1),
+                                                        view_outside=False)
+                        if fm["made"] <= x.when < fm["expires"]]
+        except TwoHistories as exc:
+            raise TwoHistories(a.registry, exc.size) from None
 
         held = _held_then(b, pb.get("held"), b_size, sha256)     # who held it at B then
         mine = sealmap.log_id(b.opened.checkpoint.origin)
@@ -674,6 +704,8 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
             u = rec["upload"]
             if not u or u["log"] != mine:
                 raise ProofError("B held the file from an upload in another log: a stamp that moved")
+            if not int(u["entry"]) < int(pb["held"]["map_entry"]):   # a map names only uploads logged before it
+                raise ProofError("a record at B names an upload logged after the map that holds it")
             if (u["entry"], u["place"]) in named:
                 raise ProofError("two records at B name the same place in one upload")
             named[(u["entry"], u["place"])] = rec

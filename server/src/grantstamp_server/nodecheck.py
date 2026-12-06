@@ -552,8 +552,11 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             if opened is None:
                 raise MapError("its log was not read through its map")
             client = (http.get(url) if isinstance(http, dict) else http) or opened.source.http
-            # the log as this answer read it, and no other: the proof must be about the map the answer matched in
-            sides[url] = orderproof.side_for(by_url[url], orderproof.OnceLog.of(opened), client)
+            # the log as this answer read it, at its checkpoint, and no other: the proof must be about the map the
+            # answer matched in. Its entries may come from any place the list names, each checked against it.
+            r = by_url[url]
+            sides[url] = orderproof.side_for(r, orderproof.OnceLog.of(opened, also=(*r.mirrors, r.url + "/log")),
+                                             client)
         return sides[url]
 
     contested = {i: here for i, here in held.items() if len({p["registry"] for p, _m in here}) >= 2}

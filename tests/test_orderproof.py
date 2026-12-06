@@ -1230,3 +1230,65 @@ def test_a_place_that_served_a_wrong_bundle_is_read_no_more_for_that_map(pair, t
     b2 = side(w.b, {}, "Studio B", places=mirror.Source(str(dest), w.b.url, http=w.b.http))
     assert orderproof.order_exact(side(w.a, w.files, "Studio A"), b2, sha_of(w.path), w.stamp)["first"] == "a"
     assert len(asked) == 1, asked
+
+
+DEEP = 2_000   # the parser reads it, and a digest's walk of it would not
+
+
+def _deep():
+    return json.loads('{"x":' * DEEP + "1" + "}" * DEEP)
+
+
+@pytest.mark.parametrize("where", ["a first-map notice", "a payload", "a map notice"])
+def test_json_nested_deep_at_the_first_place_is_passed_over(pair, tmp_path, where):
+    """JSON nested deeper than any document of the protocol, at a place listed first, is a wrong copy like any
+    other: passed over for the registry's, not a reason the proof fails."""
+    w = world_of(pair, tmp_path)
+    dest = tmp_path / "hostile"
+    a_places, b_places = None, None
+    if where == "a first-map notice":
+        tiles = {}
+        for e in w.a.view().entries():
+            if e["kind"] == "map.generation":
+                tiles.setdefault((e["seq"] - 1) // 256, {})[str(e["seq"])] = {
+                    "format": checkmap.FIRST_MAPS_FORMAT, "map_entry": e["seq"], "uploads": [], "notice": _deep()}
+        (dest / "first-maps").mkdir(parents=True)
+        for t, docs in tiles.items():
+            (dest / "first-maps" / f"{t}.json").write_text(json.dumps(docs))
+        a_places = mirror.Source(str(dest), w.a.url, http=w.a.http)
+    elif where == "a payload":
+        (dest / "payloads").mkdir(parents=True)
+        size = w.b.view().checkpoint.size
+        for t in range((size + 255) // 256):
+            (dest / "payloads" / f"{t}.json").write_text(json.dumps(
+                {str(n): _deep() for n in range(t * 256 + 1, min(size, t * 256 + 256) + 1)}))
+        b_places = mirror.Source(str(dest), w.b.url, http=w.b.http)
+    else:
+        gen = json.loads(w.b.http.get("/map/latest.json").text)["generation"]
+        (dest / "map" / str(gen)).mkdir(parents=True)
+        (dest / "map" / "latest.json").write_text(json.dumps({"generation": gen}))
+        (dest / "map" / str(gen) / "notice.json").write_text(json.dumps(_deep()))
+        b_places = mirror.Source(str(dest), w.b.url, http=w.b.http)
+    got = orderproof.order_exact(side(w.a, w.files, "Studio A", places=a_places),
+                                 side(w.b, {}, "Studio B", places=b_places), sha_of(w.path), w.stamp)
+    assert got["first"] == "a", got
+
+
+def test_an_audit_refuses_a_record_at_b_naming_an_upload_after_its_map(pair, tmp_path, monkeypatch):
+    """A map names only uploads logged before it. A record at B that names a later one would make the audit read
+    B's log past the proof's checkpoint, where only B's own witness may have cosigned it. The audit refuses it."""
+    w = world_of(pair, tmp_path)
+    got = orderproof.order_exact(side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"), sha_of(w.path), w.stamp,
+                                 record=True)
+    doc = json.loads(json.dumps(got["proof"]))
+    real = orderproof._held_then
+
+    def later(s, held, size, sha256):   # the map as read, with its record naming an entry after the map
+        got = real(s, held, size, sha256)
+        if s.registry == w.b.url:
+            for rec in got["files"].values():
+                rec["upload"] = {**rec["upload"], "entry": int(held["map_entry"]) + 1}
+        return got
+    monkeypatch.setattr(orderproof, "_held_then", later)
+    res = orderproof.check_proof(doc, side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"))
+    assert res["ok"] is False and "after the map that holds it" in res["why"], res

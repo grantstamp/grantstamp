@@ -241,6 +241,9 @@ class Registry:
         outside = d.get("outside", [])
         if not isinstance(outside, list) or any(n not in witnesses for n in outside) or len(set(outside)) != len(outside):
             raise ListError(f"{url}: outside must name some of the log's witnesses, each once")
+        if outside and quorum <= len(witnesses) - len(outside):
+            # so that every checkpoint a check accepts is one an outside witness cosigned: order proofs count only those
+            raise ListError(f"{url}: with outside witnesses, the quorum must be more than the witnesses its operator runs")
         retired = d.get("retired")
         if retired is not None and retired not in RETIRED:
             raise ListError(f"{url}: retired must be one of {', '.join(RETIRED)}")

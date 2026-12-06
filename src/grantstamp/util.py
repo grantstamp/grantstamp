@@ -56,13 +56,27 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+MAX_JSON_DEPTH = 64   # deeper than any document the protocol has: digests walk values recursively
+
+
 def loads(raw: str | bytes) -> Any:
-    """JSON that a place which may be hostile served: one nested too deeply to read is a ValueError, as any other
-    JSON that does not read, so that the place is passed over like one that served a wrong copy."""
+    """JSON that a place which may be hostile served: one nested deeper than MAX_JSON_DEPTH is a ValueError, as any
+    other JSON that does not read, so that the place is passed over like one that served a wrong copy. The parser
+    reads far deeper than canonical_json can then walk."""
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except RecursionError:
         raise ValueError("JSON nested too deeply to read") from None
+    stack = [(value, 1)]
+    while stack:
+        v, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("JSON nested too deeply to read")
+        if isinstance(v, dict):
+            stack.extend((x, depth + 1) for x in v.values())
+        elif isinstance(v, list):
+            stack.extend((x, depth + 1) for x in v)
+    return value
 
 
 def digest_json(obj: Any) -> str:

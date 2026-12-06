@@ -166,6 +166,13 @@ def test_the_list_says_who_runs_a_registry_and_which_witnesses_are_outside_it():
     r = Registry.parse(entry("o.example", outside=["w1"]))
     assert r.operator == "the people at o.example" and r.outside == ("w1",)
     assert Registry.parse(entry("p.example")).outside == ()                 # no outside witness yet
+    # every checkpoint a check accepts must be one an outside witness cosigned: the quorum is more than the
+    # witnesses its operator runs, or the list pins the outside ones alone
+    two = {"witnesses": {"w1": "w1+00000000+AAAA", "own": "own+00000000+AAAA"}}
+    with pytest.raises(ListError, match="quorum must be more"):
+        Registry.parse(entry("q.example", outside=["w1"], log={**entry("q.example")["log"], **two, "quorum": 1}))
+    assert Registry.parse(entry("q.example", outside=["w1"], log={**entry("q.example")["log"], **two,
+                                                                  "quorum": 2})).outside == ("w1",)
 
 
 def test_a_registry_that_closed_is_still_read_and_one_retired_for_misbehaviour_is_not():

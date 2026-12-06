@@ -1156,7 +1156,8 @@ def _order_http():
 
 def cmd_audit_order(args):
     """grantstamp audit --order FILE: check an order proof again, reading both logs now under the policies the
-    signed list pins, through their mirrors first (0.7, docs/design/0.7-order-proofs.md)."""
+    signed list pins, at every place the list names: the largest is read, and every place must hold the same
+    history (0.7, docs/design/0.7-order-proofs.md)."""
     from . import orderproof
     from . import registries as reg
 

@@ -10,9 +10,10 @@ alone. Proof of work adds nothing to that, and it does not matter if Y later fal
 This module answers that for two log entries. Which entries stand for two uploads (an upload counts from its
 first map generation), and the openings that tie an upload to the files a check matched, are the caller's.
 
-An anchor counts only when a witness that the registry's operator does not run cosigned both the anchored
-checkpoint and the checkpoint the log is read at (Section 3). Otherwise a registry could keep a second history
-that only its own witnesses saw, and anchor that one. Any beacon before b counts, fresh or not.
+An anchor counts only when a witness that the registry's operator does not run cosigned the anchored checkpoint,
+and the checkpoint the log is read at too when a proof is made (Section 3). Otherwise a registry could keep a
+second history that only its own witnesses saw, and anchor that one. An audit of a proof checks that on the
+proof's own checkpoints instead (view_outside). Any beacon before b counts, fresh or not.
 """
 
 from __future__ import annotations
@@ -114,6 +115,16 @@ class Beaconed:
         return self.block[::-1].hex()
 
 
+class TwoHistories(OrderError):
+    """A log signed a checkpoint that a log it signed does not hold: evidence that it showed two histories. Every
+    proof that rests on it is dropped, and the list's maintainers can take it off the list."""
+
+    def __init__(self, registry: str, size: int):
+        super().__init__(f"{registry} signed a checkpoint at size {size} that its log no longer holds: "
+                         "it showed two histories")
+        self.registry, self.size = registry, size
+
+
 def _outside(view: Any, outside: frozenset[str]) -> None:
     if not set(view.verified.cosigned) & outside:
         raise OrderError("the log is read at a checkpoint that no witness outside its registry cosigned")
@@ -167,8 +178,7 @@ def anchor_roots(view: Any, seq: int, fetch: Callable[[str, int], bytes], outsid
         if cp.size != size or not set(verified.cosigned) & outside or ots.file_digest(proof, text) != proof.digest:
             continue
         if tlog.Tree(size, tree.subtree).root() != cp.root:
-            raise OrderError(f"the log signed a checkpoint at size {size} that the log it shows now does not hold: "
-                             "it showed two histories")
+            raise TwoHistories(cp.origin, size)
         when = max(t for n, t in verified.cosigned.items() if n in outside)
         roots = tuple(att.msg for att in proof.attestations if att.kind == "bitcoin")
         if roots:
