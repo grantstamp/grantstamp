@@ -26,6 +26,7 @@
 - **Licences through your own registry.** A licence token that covers a stamp matched at your own registry unlocks its uses, as in a check of that registry alone. The registry checks the token, so it needs the fix in 0.6.10.
 - **The registry's image installs only pinned files.** The Dockerfile installs every dependency from `server/image-requirements.txt`, each file checked by hash, then the two packages from the checkout without dependencies, and `pip check` must pass. Before, every deploy took the newest version of every dependency, three times a day with the witness's commits. So a bad release of any of them reached the registry within hours. The image now runs CPython 3.13, as the workflows do. `scripts/pin_image.py` writes the list, and a test fails when a dependency changes without it.
 - **Only the jobs that publish may write to Pages.** The website's build job, and the mirror kit's copy job, now hold only read access. Before, they could also publish to Pages and get the token that proves which run they are.
+- **OpenTimestamps proofs, checked without a Bitcoin node.** `grantstamp.ots` reads an anchor's `.ots` file and checks that it is for the anchored checkpoint, and that it reaches a block whose header holds the Merkle root it makes. The headers come from the caller: an order proof takes them from beacons, which link to each other. Tested on three of the live registry's own anchors, with the headers its beacons logged. A first part of order proofs.
 
 ## 0.6.9 (2026-12-03)
 
