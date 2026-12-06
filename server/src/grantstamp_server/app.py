@@ -48,7 +48,8 @@ from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
 from .logtree import LogTree
-from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, TOKEN_SLOTS, TOKEN_WAIT, MapService, blinded_for, epoch_of, price, tokens_for
+from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
+                      TokenKey, blinded_for, epoch_of, price, tokens_for)
 from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
@@ -1229,23 +1230,40 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await token_caller(request, body)
         data = parse_json(body)
         blinded = data.get("blinded")
-        asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k != "epoch"}
+        asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k not in ("epoch", "key_generation")}
         current = epoch_of()
         epoch = data.get("epoch", current)
+        generation = data.get("key_generation", maps.key.generation)
+        if not all(isinstance(x, int) and not isinstance(x, bool) for x in (epoch, generation)):
+            raise HTTPException(400, "epoch and key_generation must be whole numbers")
         late = epoch == current - 1 and time.time() < current * EPOCH_SECONDS + GRACE_SECONDS
-        if not isinstance(epoch, int) or not (epoch == current or late):
-            raise HTTPException(400, f"epoch must be {current}" + (f" or {current - 1}" if late else ""))
+        earlier = not (epoch == current or late) or generation != maps.key.generation
+        if earlier:
+            # An earlier week or key (0.7): an order proof dates an upload from the first map that held it, so it
+            # needs tokens for that map's week and key. Blinded only, a few at a time, and each costs more. A host
+            # that kept an old map still opens what it holds for whoever asks, as the design says.
+            if blinded is None:
+                raise HTTPException(400, "tokens for an earlier week or key are given for blinded features only")
+            if not 0 <= epoch <= current or not 1 <= generation <= maps.key.generation:
+                raise HTTPException(400, f"epoch must be at most {current}, and key_generation from 1 to "
+                                         f"{maps.key.generation}")
+            if not isinstance(blinded, dict) or sum(len(v) for v in blinded.values() if isinstance(v, list)) > MAX_EARLIER:
+                raise HTTPException(400, f"at most {MAX_EARLIER} features for an earlier week or key, padding included")
+        key = maps.key if generation == maps.key.generation else TokenKey(store, generation)
         map_due()
         # what may still need the database comes before the charge: a caller turned away while the registry
         # rests pays nothing
         held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can refuse a
-        said = await run_in_threadpool(token_key_said) if blinded is not None else None   # host serving an old one
-        ratelimit(request, p, cost=price(asked))   # every feature counts, blinded or not
+        said = await run_in_threadpool(token_key_said) if blinded is not None and not earlier else None   # host serving an old one
+        if earlier:
+            said = {"suite": maptokens.SUITE, "key": key.public.hex(), "key_id": key.key_id(), "generation": generation,
+                    "jws": key.statement}
+        ratelimit(request, p, cost=price(asked) * (PRICE_EARLIER if earlier else 1))   # every feature counts
 
         def work() -> dict[str, Any]:
             if blinded is not None:
-                return {**blinded_for(maps.key, epoch, blinded), "token_key": said}
-            return {"tokens": tokens_for(maps.key, epoch, data)}
+                return {**blinded_for(key, epoch, blinded), "token_key": said}
+            return {"tokens": tokens_for(key, epoch, data)}
         try:
             await asyncio.wait_for(token_slots.acquire(), TOKEN_WAIT)
         except asyncio.TimeoutError:
@@ -1257,7 +1275,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, str(exc)) from None
         finally:
             token_slots.release()
-        return {"epoch": epoch, "key_id": maps.key.key_id(), **out,
+        return {"epoch": epoch, "key_id": key.key_id(), "key_generation": generation, **out,
                 "generation": held.get("generation"), "made": held.get("made")}
 
     @app.get("/map/latest.json")

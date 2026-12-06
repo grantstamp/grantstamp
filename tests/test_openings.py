@@ -29,7 +29,8 @@ POLICY = {"preset": "standard", "contact": "licensing@starfall.example"}
 @pytest.fixture()
 def reg(tmp_path):
     settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
-                        require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps"))
+                        require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps"),
+                        limits={"anonymous": 600, "registered": 600, "trusted": 6000, "owner": 600, "dispute": 5})
     app = create_app(settings, verifier=FakeVerifier())
     r = {"app": app, "http": TestClient(app), "maps": app.state.maps, "tmp": tmp_path}
     c = make_client(r, generate_key())
@@ -224,3 +225,43 @@ def test_a_record_that_names_a_commitment_of_another_stamp_or_no_upload_opens_no
         theirs_ok = [f for f in got["files"].values() if f["stamp"] == first["id"]]
         assert not theirs_ok, why
         assert any(("another stamp" in e) or ("no upload of the same stamp" in e) for e in got["errors"].values()), why
+
+
+def test_the_token_service_answers_for_an_earlier_week_blinded_and_a_few_at_a_time(reg, builds):
+    """An order proof dates an upload from the first map that held it, so it needs tokens for that map's week and
+    key (0.7). The service gives them for blinded features only, at most MAX_EARLIER in a call, each at a higher
+    price, and never for a week to come or a key it never had."""
+    from grantstamp_server.nodemap import MAX_EARLIER, TokenKey
+
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    store, http = reg["app"].state.store, reg["http"]
+    key = TokenKey(store, 1)
+    now = nodemap.epoch_of()
+    feats = {"exact": ["ab" * 32], "strings": ["%016x" % i for i in range(5)]}
+    for week in (now - 3, now - 40):
+        got = checkmap.ask_tokens("http://testserver", week, feats, http, token_key=key.public, key_generation=1)
+        for layer, values in feats.items():
+            want = key.tokens(week, layer, [checkmap.feature_bytes(layer, v) for v in values])
+            assert got["tokens"][layer] == [t.hex() for t in want]
+        assert got["epoch"] == week and got["key_generation"] == 1
+    plain = http.post("/v1/tokens", json={"epoch": now - 3, **feats})
+    assert plain.status_code == 400 and "blinded" in plain.text            # the service never sees them
+    from grantstamp import maptokens, oprf
+
+    one = oprf.blind([bytes(8)], maptokens.info("strings", now - 3), key.public).elements[0].hex()   # a real element
+    elements = {"strings": [one]}
+    assert http.post("/v1/tokens", json={"epoch": now - 3, "blinded": elements}).status_code == 200
+    for body in ({"epoch": now + 1, "blinded": elements}, {"epoch": now - 3, "key_generation": 0, "blinded": elements},
+                 {"epoch": now - 3, "key_generation": 2, "blinded": elements},
+                 {"epoch": now - 3, "blinded": {"strings": [one] * (MAX_EARLIER + 1)}},
+                 {"epoch": "now", "blinded": elements}, {"epoch": now - 3, "key_generation": True, "blinded": elements}):
+        assert http.post("/v1/tokens", json=body).status_code == 400, body
+    got = checkmap.ask_tokens("http://testserver", now, feats, http, token_key=key.public)   # this week, as before
+    assert got["tokens"]["exact"] == [key.tokens(now, "exact", [bytes.fromhex("ab" * 32)])[0].hex()]
+    reg["maps"].key.generation = 2                                    # the key rotated: the earlier key still answers
+    newer = TokenKey(store, 2)
+    old = checkmap.ask_tokens("http://testserver", now, {"exact": ["cd" * 32]}, http, token_key=key.public,
+                              key_generation=1)
+    assert old["tokens"]["exact"] == [key.tokens(now, "exact", [bytes.fromhex("cd" * 32)])[0].hex()]
+    assert old["key_id"] == key.key_id() != newer.key_id()

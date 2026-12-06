@@ -272,12 +272,22 @@ spec/               grantstamp-protocol-v0.2.md
 <tr>
 <td><code>POST /v1/tokens</code></td>
 <td>none</td>
-<td>map tokens for features, sent as they are <code>{epoch, exact, chunks, ...}</code>, or blinded <code>{epoch, blinded: {layer: [elements]}}</code> (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. One call at a time: 503 with Retry-After when busy</td>
+<td>map tokens for features, sent as they are <code>{epoch, exact, chunks, ...}</code>, or blinded <code>{epoch, blinded: {layer: [elements]}}</code> (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. For an earlier week, or an earlier key by <code>key_generation</code>: blinded only, at most 1,024 a call, at four times the price (0.7). One call at a time: 503 with Retry-After when busy</td>
 </tr>
 <tr>
 <td><code>GET /v1/tokens/key</code></td>
 <td>none</td>
 <td>the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7)</td>
+</tr>
+<tr>
+<td><code>GET /v1/log/commits</code></td>
+<td>none</td>
+<td>entries that hold uploads' commitments, oldest first, with their public payloads: root, count of parts and the upload's entry. <code>?after=&amp;limit=</code> (0.7)</td>
+</tr>
+<tr>
+<td><code>GET /map/open/{week}/{name}</code></td>
+<td>none</td>
+<td>a file of opening data, sealed: a head or a page of leaf hashes. The generation's <code>openings.json</code> lists them (0.7)</td>
 </tr>
 <tr>
 <td><code>POST /v1/agents</code></td>

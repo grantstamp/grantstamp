@@ -383,13 +383,14 @@ def _answer(r: httpx.Response) -> dict[str, Any]:
 
 
 def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: httpx.Client, *,
-               token_key: bytes | None = None) -> dict[str, Any]:
+               token_key: bytes | None = None, key_generation: int | None = None) -> dict[str, Any]:
     """The registry's answer: tokens, the key id they were made with, and its current map generation.
 
     With a token key, taken from a map notice that the log holds, the features go blinded (0.7). The token
     service never sees them, and each layer's answer must come with a proof that this very key made it. So a
     service cannot answer with another key, even one with the same short id. Without a key, as for maps from
-    before 0.7, the features go as they are."""
+    before 0.7, the features go as they are. key_generation: for a map of an earlier key, which the service answers
+    for blinded features only, a few at a time (0.7)."""
     if token_key is None:
         answer = _answer(http.post(registry.rstrip("/") + "/v1/tokens", json={"epoch": epoch, **feats}))
         got = answer.get("tokens")
@@ -409,9 +410,11 @@ def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: htt
             inputs = [feature_bytes(layer, v) for v in feats[layer][start:end]]
             inputs += [secrets.token_bytes(32 if layer == "exact" else 8) for _ in range(size - len(inputs))]
             states[layer] = oprf.blind(inputs, maptokens.info(layer, epoch), token_key)
-        answer = _answer(http.post(registry.rstrip("/") + "/v1/tokens",
-                                   json={"epoch": epoch, "blinded": {layer: [e.hex() for e in st.elements]
-                                                                     for layer, st in states.items()}}))
+        body: dict[str, Any] = {"epoch": epoch, "blinded": {layer: [e.hex() for e in st.elements]
+                                                            for layer, st in states.items()}}
+        if key_generation is not None:
+            body["key_generation"] = key_generation
+        answer = _answer(http.post(registry.rstrip("/") + "/v1/tokens", json=body))
         if answer.get("key_id") != key_id:
             raise MapError("the token service used a key other than the one the map was made with")
         for layer, st in states.items():
