@@ -125,6 +125,8 @@ def test_the_users_own_changes_sit_on_top_of_the_signed_list():
     mine = {"drop": ["https://second.example/"], "add": [entry("mine.example"), entry("registry.example"),
                                                         entry("second.example")]}
     assert [r.url for r in effective(lst, mine)] == ["https://registry.example", "https://mine.example"]
+    # a user's own addition names its own operator and witnesses: its uploads are never ordered (0.7)
+    assert [r.vetted for r in effective(lst, mine)] == [True, False]
 
 
 def test_a_root_or_a_list_must_be_in_the_projects_witnessed_log():

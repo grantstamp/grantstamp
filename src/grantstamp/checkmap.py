@@ -20,7 +20,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -573,8 +573,9 @@ def logged_commitment(opened: OpenedLog, places: Source, seq: int) -> dict[str, 
             raise MapError(f"entry {seq} names an entry that is no upload of the same stamp")
     # An upload logs its commitment in the very next entry. One logged later, such as for an upload from before
     # 0.7, shows the commitment only from its own entry on: as the earlier of two uploads, it dates from there.
+    moved = p.get("moved", False) is not False   # an import of a stamp that moved here: its files are older
     return {"root": root, "parts": parts, "upload": upload, "entry": seq, "subject": canonical_subject(e.get("subject")),
-            "kind": e["kind"], "dates_from": upload if seq in (upload, upload + 1) else seq}
+            "kind": e["kind"], "dates_from": upload if seq in (upload, upload + 1) else seq, "moved": moved}
 
 
 def canonical_subject(subject: Any) -> str:
@@ -619,9 +620,8 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
     its opening names the stamp only as the log does ("subject"), and the caller must not take it as the alias's.
     Two records that name one place in one upload open nothing.
 
-    Returns {"files": {handle: its upload, the entry its date counts from, and the opened leaves},
-    "errors": {handle: why not}}."""
-    epoch = int(view.notice["epoch"])
+    Returns {"files": {handle: its upload, the entry its date counts from, whether it came with a stamp that
+    moved here, and the opened leaves}, "errors": {handle: why not}}."""
     files: dict[int, dict[str, Any]] = {}
     errors: dict[int, str] = {}
     places: dict[tuple[bytes, int, int], list[int]] = {}
@@ -677,7 +677,8 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
             continue
         files[h] = {"log": up["log"].hex(), "entry": up["entry"], "upload": logged["upload"],
                     "dates_from": logged["dates_from"], "subject": logged["subject"], "place": place,
-                    "stamp": st["name"] if listed else None, "leaves": leaves}
+                    "stamp": st["name"] if listed else None, "kind": logged["kind"], "moved": logged["moved"],
+                    "leaves": leaves}
     return {"files": files, "errors": errors}
 
 
@@ -710,34 +711,52 @@ def check_notice(notice: Any) -> None:
         raise MapError("the notice holds no roots over its records")
 
 
-def first_map_docs(opened: OpenedLog, places: Source, after: int) -> list[tuple[int, dict[str, Any]]]:
-    """The first-map documents of the map generations logged after entry `after`, oldest first, read from mirrors'
-    files or the registry's route. A document whose notice is not the one its entry logs is passed over."""
-    out = []
+def first_map_docs(opened: OpenedLog, places: Source, after: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    """The first-map documents of the map generations logged after entry `after`, oldest first, read lazily from
+    every place: mirrors' files and the registry's route. Each place's copy that names its entry counts, and their
+    contents are put together: a notice only if it is the one the entry logs, and sealed pieces that only a
+    verifier with the file can open. So a place that serves an empty copy hides nothing that another serves."""
+    tiles: dict[tuple[str, int], dict[str, Any] | None] = {}
+
+    def held(base: str, tile: int, seq: int) -> Any:
+        if (base, tile) not in tiles:
+            try:
+                raw = places._one(base, f"first-maps/{tile}.json", limit=PAYLOADS_LIMIT)
+                got = json.loads(raw) if raw else None
+            except (httpx.HTTPError, OSError, ValueError):
+                got = None
+            tiles[(base, tile)] = got if isinstance(got, dict) else None
+        if tiles[(base, tile)] is not None and str(seq) in tiles[(base, tile)]:
+            return tiles[(base, tile)][str(seq)]
+        try:   # not copied there yet: the registry's own route, if this place is a registry
+            raw = places._one(base, f"v1/log/first-maps?after={seq - 1}&limit=1", limit=PAYLOADS_LIMIT)
+            got = json.loads(raw) if raw else None
+        except (httpx.HTTPError, OSError, ValueError):
+            return None
+        for x in (got or {}).get("first_maps") or [] if isinstance(got, dict) else []:
+            if isinstance(x, dict) and x.get("seq") == seq:
+                return x.get("doc")
+        return None
+
     for e in opened.entries(after):
         if e.get("kind") != "map.generation":
             continue
-        doc = None
-        tile = (e["seq"] - 1) // tlog.TILE_WIDTH
+        doc: dict[str, Any] = {"format": FIRST_MAPS_FORMAT, "map_entry": e["seq"], "uploads": [], "blobs": {}}
         for base in places.where:
-            for path in (f"first-maps/{tile}.json", f"v1/log/first-maps?after={e['seq'] - 1}&limit=1"):
-                try:
-                    raw = places._one(base, path, limit=PAYLOADS_LIMIT)
-                    got = json.loads(raw) if raw else None
-                except (httpx.HTTPError, OSError, ValueError):
+            d = held(base, (e["seq"] - 1) // tlog.TILE_WIDTH, e["seq"])
+            if not (isinstance(d, dict) and d.get("format") == FIRST_MAPS_FORMAT and d.get("map_entry") == e["seq"]):
+                continue
+            if "notice" in d:
+                if digest_json(d["notice"]) != e.get("digest"):
                     continue
-                if isinstance(got, dict) and isinstance(got.get("first_maps"), list):
-                    got = {str(x.get("seq")): x.get("doc") for x in got["first_maps"] if isinstance(x, dict)}
-                d = got.get(str(e["seq"])) if isinstance(got, dict) else None
-                if isinstance(d, dict) and d.get("map_entry") == e["seq"] and \
-                        ("notice" not in d or digest_json(d["notice"]) == e.get("digest")):
-                    doc = d
-                    break
-            if doc is not None:
-                break
-        if doc is not None:
-            out.append((e["seq"], doc))
-    return out
+                doc.setdefault("notice", d["notice"])
+            if "index" not in doc and "notice" in doc and isinstance(d.get("index"), list) \
+                    and _sha(_doc_json(d["index"])) == (doc["notice"].get("digests") or {}).get("index.json"):
+                doc["index"] = d["index"]
+            doc["uploads"] = sorted(set(doc["uploads"]) | {u for u in d.get("uploads") or [] if isinstance(u, int)})
+            if isinstance(d.get("blobs"), dict):
+                doc["blobs"].update({k: v for k, v in d["blobs"].items() if k not in doc["blobs"]})
+        yield e["seq"], doc
 
 
 def check_first_map(doc: dict[str, Any], opened: OpenedLog, sha256: str, *, stamp_id: str, commit_entry: int,
@@ -826,7 +845,7 @@ def check_first_map(doc: dict[str, Any], opened: OpenedLog, sha256: str, *, stam
         raise
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, LogError, sealmap.SealedError) as exc:
         raise MapError(f"first-map evidence that does not hold: {exc}") from None
-    return {"map_entry": m, "generation": gen}
+    return {"map_entry": m, "generation": gen, "made": int(notice["made"]), "expires": int(notice["expires"])}
 
 
 def token_in(registry: str, http: httpx.Client) -> Callable[[dict[str, Any], str], tuple[bytes, bytes]]:

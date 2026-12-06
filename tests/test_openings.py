@@ -6,6 +6,7 @@ opens under the commitment its upload logged, from hosts alone, and nothing else
 import hashlib
 import json
 import shutil
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -410,13 +411,14 @@ def test_a_listed_upload_gets_first_map_evidence_and_it_checks_from_that_map_alo
     evidence for its files' exact hashes with the generation's log entry, sealed under each hash's output, so
     only someone who holds the file finds and opens it."""
     stamp, notice, opened, sha, args = _first_map_world(reg, builds)
-    docs = _docs(reg, opened, args["commit_entry"])
+    docs = list(_docs(reg, opened, args["commit_entry"]))
     with_it = [(m, d) for m, d in docs if args["commit_entry"] in d["uploads"]]
     assert len(with_it) == 1
     m, doc = with_it[0]
     assert doc["notice"] == notice and doc["blobs"] and m > args["commit_entry"]
     assert sha not in json.dumps(doc) and stamp["id"] not in json.dumps(doc)       # sealed: nothing to read
-    assert checkmap.check_first_map(doc, opened, sha, **args) == {"map_entry": m, "generation": notice["generation"]}
+    assert checkmap.check_first_map(doc, opened, sha, **args) == {"map_entry": m, "generation": notice["generation"],
+                                                                   "made": notice["made"], "expires": notice["expires"]}
 
     name = next(iter(doc["blobs"]))
     flip = lambda h: h[:-2] + format(int(h[-2:], 16) ^ 1, "02x")   # noqa: E731
@@ -435,23 +437,30 @@ def test_a_listed_upload_gets_first_map_evidence_and_it_checks_from_that_map_alo
     with pytest.raises(checkmap.MapError):                             # another file's hash: another token and output
         checkmap.check_first_map(doc, opened, "ab" * 32, **args)
 
-    # a later build writes nothing new for it, nor works it out again: the first map stays the first
+    # a later build within two hours writes it again, so that one of its maps is the one checks read at an hourly
+    # anchor. After that, never again
     store = reg["app"].state.store
+    upload = int(store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?", (stamp["id"],))["seq"])
     register(reg, builds, "debug_O0", "Second")
     written = []
     real = store.keep_first_maps
     store.keep_first_maps = lambda m_, n_, made: written.extend(u["upload"] for u in made["uploads"]) or real(m_, n_, made)
     reg["maps"].refresh(force=True)
-    assert len(written) == 1 and int(store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?",
-                                                  (stamp["id"],))["seq"]) not in written
-    assert [d for _m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]] == [doc]
+    assert upload in written and len(written) == 2
+    written.clear()
+    later = time.time() + nodemap.EVIDENCE_WINDOW + 60
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(nodemap.time, "time", lambda: later)
+        register(reg, builds, "size_Os", "Third")
+        reg["maps"].refresh(force=True)
+    assert upload not in written
 
 
 def test_a_forged_first_map_is_refused(reg, builds, monkeypatch):
     """A registry that seals evidence of its own making: what it says must be what the map held, read as a check
     of that map would read it."""
     stamp, notice, opened, sha, args = _first_map_world(reg, builds)
-    (m, doc), = [(m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
+    m, doc = next((m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"])
     tok, out = args["token"](notice, sha)
     name = sealmap.first_map_name(out, notice["generation"], args["commit_entry"])
     body = json.loads(sealmap.open_first_map(out, notice["generation"], name, bytes.fromhex(doc["blobs"][name])))
@@ -486,7 +495,7 @@ def test_evidence_for_a_stamp_that_was_not_listed_in_that_map_is_refused(reg, bu
         return real(store, commits, [{**r, "listed": 1} for r in stamp_rows], *a, **k)
     monkeypatch.setattr(nodemap, "_first_map_evidence", lying)
     stamp, notice, opened, sha, args = _first_map_world(reg, builds, listed=False)
-    (m, doc), = [(m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
+    m, doc = next((m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"])
     with pytest.raises(checkmap.MapError, match="listed"):
         checkmap.check_first_map(doc, opened, sha, **args)
 
@@ -499,7 +508,7 @@ def test_an_unlisted_upload_gets_its_evidence_at_the_first_build_after_it_is_lis
     later = reg["maps"].refresh(force=True)
     policy = note.Policy.parse(reg["http"].get("/v1/log/policy").text)
     opened = mirror.open_log(mirror.Source("http://testserver/log", http=reg["http"]), policy)
-    (m, doc), = [(m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"]]
+    m, doc = next((m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"])
     assert checkmap.check_first_map(doc, opened, sha, **args)["generation"] == later["generation"] > first["generation"]
 
 
@@ -509,12 +518,12 @@ def test_mirrors_keep_first_map_evidence_and_a_withdrawn_stamp_loses_its_own(reg
     rep = pull(reg, dest)
     assert rep["problems"] == [] and rep["first_maps_written"] >= 1 and rep["first_maps_missing"] == 0
     here = mirror.Source(str(dest))
-    (m, doc), = [(m, d) for m, d in checkmap.first_map_docs(opened, here, args["commit_entry"])
-                 if args["commit_entry"] in d["uploads"]]
+    m, doc = next((m, d) for m, d in checkmap.first_map_docs(opened, here, args["commit_entry"])
+                  if args["commit_entry"] in d["uploads"])
     assert checkmap.check_first_map(doc, opened, sha, **args)["map_entry"] == m       # from the mirror alone
     again = pull(reg, dest)
     assert again["first_maps_written"] == 0 and again["first_maps_missing"] == 0
     store = reg["app"].state.store
     store.purge_files(stamp["id"])                                     # withdrawn: no longer the earlier side
-    (_m, gone), = [(x, d) for x, d in _docs(reg, opened, args["commit_entry"]) if x == m]
+    gone = next(d for x, d in _docs(reg, opened, args["commit_entry"]) if x == m)
     assert gone["blobs"] == {} and not store.db.query("SELECT 1 FROM first_maps WHERE stamp_id = ?", (stamp["id"],))

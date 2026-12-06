@@ -81,6 +81,7 @@ class Anchored:
     """Entry a existed before this block: an anchor of size `size`, which holds a, is confirmed in it."""
     block: bytes        # the block's hash, as its header hashes
     size: int
+    when: int = 0       # when a witness outside the registry last cosigned the anchored checkpoint
 
     @property
     def block_id(self) -> str:
@@ -104,14 +105,15 @@ def _outside(view: Any, outside: frozenset[str]) -> None:
 
 
 def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], headers: Headers,
-                   outside: frozenset[str]) -> list[Anchored]:
+                   outside: frozenset[str], below: int | None = None) -> list[Anchored]:
     """Every block before which entry seq of this log existed, by its anchors. view: the log, opened under its
     pinned policy (grantstamp.mirror.open_log). fetch(name, limit) reads a file of the log's anchor folder,
     from any host. outside: the names, in the log's policy, of witnesses its operator does not run.
 
     An anchor counts when its checkpoint holds the entry, carries the log's signature and an outside witness's
     cosignature, the log the view opened still holds it, and its timestamp reaches a block among the headers.
-    A signed checkpoint that the log no longer holds is evidence that the log showed two histories."""
+    A signed checkpoint that the log no longer holds is evidence that the log showed two histories. below: only
+    anchors of fewer entries count, and the others are not read."""
     _outside(view, outside)
     try:
         index = json.loads(fetch("index.json", INDEX_LIMIT))
@@ -125,7 +127,7 @@ def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], head
             size, name = int(a["size"]), str(a["file"])
         except (KeyError, TypeError, ValueError):
             continue
-        if size < seq or size > tree.size or not ANCHOR_NAME.fullmatch(name):
+        if size < seq or size > tree.size or (below is not None and size >= below) or not ANCHOR_NAME.fullmatch(name):
             continue
         try:
             text = fetch(name, ANCHOR_LIMIT)
@@ -139,9 +141,10 @@ def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], head
         if tlog.Tree(size, tree.subtree).root() != cp.root:
             raise OrderError(f"the log signed a checkpoint at size {size} that the log it shows now does not hold: "
                              "it showed two histories")
+        when = max(t for n, t in verified.cosigned.items() if n in outside)
         for att in proof.attestations:
             if att.kind == "bitcoin":
-                out.extend(Anchored(h.hash, size) for h in headers.with_root(att.msg))
+                out.extend(Anchored(h.hash, size, when) for h in headers.with_root(att.msg))
     return out
 
 

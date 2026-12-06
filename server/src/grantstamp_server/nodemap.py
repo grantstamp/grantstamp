@@ -516,6 +516,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
 
 EVIDENCE_PER_UPLOAD = 256    # hashes an upload's first-map evidence covers at most: about 2.5 KB each
 EVIDENCE_PER_BUILD = 4_096   # and a build: uploads left over get theirs at a later build, and date from it
+EVIDENCE_WINDOW = 2 * 3600   # evidence is written again at every build for this long after an upload's first:
+#                              anchors come hourly, so one of its generations is the one checks read at an anchor
 
 
 def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows: list[dict[str, Any]],
@@ -524,20 +526,23 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
                         leaves: list[bytes], view: Any, index: list[str], sealed_files: list[bytes],
                         sealed_stamps: list[bytes], handle: dict[int, int], stamp_handle: dict[str, int],
                         generation: int) -> dict[str, Any]:
-    """This generation's first-map evidence (docs/design/0.7-order-proofs.md), for each upload that has none yet
-    and whose stamp is listed, active and exclusive now. For each of its files' exact hashes: the leaf filed under
-    the hash's token with its path, the records its entry names with their paths, and the stamp's record with its
-    path, sealed under keys from the hash's output, so only someone who holds the file and asks the token service
-    finds and opens it. A hash that another stamp also held here, or that the stamp's evidence already covers, is
-    left out. An upload whose stamp does not qualify now gets its evidence at a later build."""
+    """This generation's first-map evidence (docs/design/0.7-order-proofs.md), for each upload whose stamp is
+    listed, active and exclusive now, and that has none yet or got its first less than EVIDENCE_WINDOW ago. For
+    each of its files' exact hashes: the leaf filed under the hash's token with its path, the records its entry
+    names with their paths, and the stamp's record with its path, sealed under keys from the hash's output, so
+    only someone who holds the file and asks the token service finds and opens it. A hash that another stamp also
+    held here, or that an earlier upload of the stamp already has evidence for, is left out. An upload whose stamp
+    does not qualify now gets its evidence at a later build. Uploads with no evidence yet come first."""
     stamps = {r["id"]: r for r in stamp_rows}
     ok = {sid for sid, r in stamps.items() if r["listed"] and r["status"] == "active" and r["exclusive"]}
     todo = [c for c in commits if c["stamp_id"] in ok and c["entry"] is not None and any(f in ups for f in c["files"])]
     made: dict[str, Any] = {"index": index, "blobs": {}, "uploads": [], "commits": []}
     if not todo:
         return made
-    evidenced, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
-    todo = [c for c in todo if c["seq"] not in evidenced]
+    first, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
+    now = int(time.time())
+    todo = [c for c in todo if c["seq"] not in first or now - first[c["seq"]] < EVIDENCE_WINDOW]
+    todo.sort(key=lambda c: (c["seq"] in first, c["seq"]))   # uploads with none yet first, in log order
     if not todo:
         return made
     ftree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_files).at()
@@ -554,13 +559,14 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
         stamp_part = {"handle": sh, "sealed": sealed_stamps[sh].hex(),
                       "path": [p.hex() for p in stree.inclusion_proof(sh)]}
         hashes, names = [], []
+        others = set().union(*(h for u, h in done.get(sid, {}).items() if u < c["seq"]))   # earlier uploads' evidence
         for sha, at in sorted(places.items()):
             if len(hashes) >= EVIDENCE_PER_UPLOAD:
                 break
             value = bytes.fromhex(sha)
             o = outputs.get(("exact", value))
             tok = o[:TOKEN_BYTES] if o else None
-            if sha in done.get(sid, ()) or value not in holders["exact"] or value in ignored["exact"] or tok is None \
+            if sha in others or value not in holders["exact"] or value in ignored["exact"] or tok is None \
                     or tok in unusable:
                 continue
             i = bisect.bisect_left(leaves, tok)

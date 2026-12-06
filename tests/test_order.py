@@ -12,7 +12,7 @@ import pytest
 
 from conftest import FakeVerifier, make_client
 from grantstamp import mirror, note, order, ots, witness
-from grantstamp.bitcoin import Chain
+from grantstamp.bitcoin import Chain, retarget
 from grantstamp.crypto import generate_key, private_key_to_pem
 from grantstamp.fingerprint import fingerprint
 from test_beacons import PIN, Source, branch
@@ -42,12 +42,17 @@ class World:
         self.clock = {"now": time.time()}
 
     def grow(self, n=1, root=None):
-        """n more blocks on the tip. With root, the first holds it as its transactions' Merkle root."""
+        """n more blocks on the tip. With root, the first holds it as its transactions' Merkle root. Every few
+        blocks the difficulty changes, as the chain's rules say."""
         made = []
         for i in range(n):
             tip = self.miner.tip
             tag = int.from_bytes(root, "little") if root is not None and i == 0 else 0
-            block = mine(tip, tip.time + 10, tip.bits, tag)
+            height, bits = self.miner.height(tip.hash) + 1, tip.bits
+            if height % EASY.interval == 0:
+                first = self.miner.ancestor(tip.hash, height - EASY.interval)
+                bits = retarget(tip.bits, first.header.time, tip.time, EASY)
+            block = mine(tip, tip.time + 10, bits, tag)
             self.miner.add(block)
             self.blocks[self.miner.height(block.hash)] = block
             made.append(block)

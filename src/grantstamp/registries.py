@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -205,6 +205,7 @@ class Registry:
     retired: str | None
     mirrors: tuple[str, ...] = ()   # hosts that serve copies of its log and map, read before the registry itself
     until: int | None = None        # for one that closed: its last day of service, after which it is skipped
+    vetted: bool = True             # on the signed list. A user's own addition is not: its uploads are never ordered
 
     def policy(self) -> note.Policy:
         """Its log's witness policy, as a check opens its log with: its key, its witnesses, and a quorum of so many
@@ -352,7 +353,7 @@ def effective(lst: RegistryList, local: dict[str, Any] | None = None) -> list[Re
         if r.retired or names(r) & left:
             continue   # a user's own addition cannot bring back a registry the list retired, under any name
         if not names(r) & have and r.url not in drops:
-            out.append(r)
+            out.append(replace(r, vetted=False))   # its operator and outside witnesses are only the user's word
             have |= names(r)
     return out
 

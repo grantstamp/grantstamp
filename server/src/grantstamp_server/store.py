@@ -1156,11 +1156,13 @@ class Store:
             self.db.execute("UPDATE files SET commit_seq = ? WHERE id = ?", (seq, fid))
 
     def log_commitment(self, upload: int, sid: str, seed: bytes, root: bytes, parts: int,
-                       file_ids: list[int]) -> dict[str, Any]:
+                       file_ids: list[int], moved: bool = False) -> dict[str, Any]:
         """An upload's commitment, in an entry of its own right after the upload, in its transaction (0.7). Its
         payload holds only the root, the count of parts and the upload's entry, and is public. An unlisted stamp's
-        registration holds its title, so its commitment could not be read from that entry."""
-        entry = self.log_append(COMMIT_KIND, sid, {"commit": {"root": root.hex(), "parts": parts}, "upload": upload})
+        registration holds its title, so its commitment could not be read from that entry. moved: the upload is
+        an import of a stamp that moved here, whose files are older than this entry, so it dates nothing."""
+        entry = self.log_append(COMMIT_KIND, sid, {"commit": {"root": root.hex(), "parts": parts}, "upload": upload,
+                                                   **({"moved": True} if moved else {})})
         self.keep_commitment(upload, sid, seed, root, parts, file_ids, entry=entry["seq"])
         return entry
 
@@ -1180,14 +1182,18 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
-    def evidenced(self, stamp_ids: list[str]) -> tuple[set[int], dict[str, set[str]]]:
-        """Which uploads of these stamps have first-map evidence, and the hashes each stamp's evidence covers."""
-        rows = self.db.in_batches("SELECT seq, stamp_id, hashes FROM first_maps WHERE stamp_id IN ({IN})",
+    def evidenced(self, stamp_ids: list[str]) -> tuple[dict[int, int], dict[str, dict[int, set[str]]]]:
+        """For these stamps' uploads that have first-map evidence: when the first was written, and for each stamp,
+        the hashes each upload's evidence covers."""
+        rows = self.db.in_batches("SELECT seq, stamp_id, made, hashes FROM first_maps WHERE stamp_id IN ({IN})",
                                   stamp_ids) if stamp_ids else []
-        done: dict[str, set[str]] = {}
+        first: dict[int, int] = {}
+        done: dict[str, dict[int, set[str]]] = {}
         for r in rows:
-            done.setdefault(r["stamp_id"], set()).update(json.loads(r["hashes"]))
-        return {int(r["seq"]) for r in rows}, done
+            seq = int(r["seq"])
+            first[seq] = min(first.get(seq, int(r["made"])), int(r["made"]))
+            done.setdefault(r["stamp_id"], {}).setdefault(seq, set()).update(json.loads(r["hashes"]))
+        return first, done
 
     def keep_first_maps(self, map_entry: int, notice: dict[str, Any], made: dict[str, Any]) -> None:
         """A generation's first-map evidence, in the transaction that logs it: one document, and one row for each
@@ -1198,9 +1204,9 @@ class Store:
         self.db.execute("INSERT INTO first_map_docs (map_entry, doc) VALUES (?, ?) ON CONFLICT (map_entry) DO NOTHING",
                         (map_entry, json.dumps(doc, sort_keys=True, separators=(",", ":"))))
         self.db.executemany(
-            "INSERT INTO first_maps (seq, stamp_id, map_entry, hashes, names) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT (seq, stamp_id) DO NOTHING",
-            [(u["upload"], u["stamp_id"], map_entry, json.dumps(u["hashes"]), json.dumps(u["names"]))
+            "INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
+            [(u["upload"], u["stamp_id"], map_entry, int(notice["made"]), json.dumps(u["hashes"]), json.dumps(u["names"]))
              for u in made["uploads"]])
 
     def first_map_docs(self, after: int, limit: int) -> list[dict[str, Any]]:

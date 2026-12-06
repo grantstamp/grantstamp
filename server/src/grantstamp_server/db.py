@@ -182,8 +182,8 @@ CREATE TABLE IF NOT EXISTS upload_commits (
 );
 
 -- first-map evidence (0.7, docs/design/0.7-order-proofs.md): for each map generation's log entry, a document of
--- sealed evidence that only someone holding a file can find and open, and for each upload that got its evidence,
--- where, with the hashes it covers (private, so a later upload of the stamp skips them)
+-- sealed evidence that only someone holding a file can find and open, and for each upload and generation that
+-- got evidence, when, with the hashes it covers (private, so a later upload of the stamp skips them)
 CREATE TABLE IF NOT EXISTS first_map_docs (
   map_entry BIGINT PRIMARY KEY,
   doc TEXT NOT NULL
@@ -193,9 +193,10 @@ CREATE TABLE IF NOT EXISTS first_maps (
   seq BIGINT NOT NULL,
   stamp_id TEXT NOT NULL,
   map_entry BIGINT NOT NULL,
+  made BIGINT NOT NULL,
   hashes TEXT NOT NULL,
   names TEXT NOT NULL,
-  PRIMARY KEY (seq, stamp_id)
+  PRIMARY KEY (seq, stamp_id, map_entry)
 );
 
 -- Bitcoin block headers the registry checked itself, from the block it started at (beacons, 0.7)

@@ -1817,7 +1817,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
                 "policy": policy, "claim": first["opening"]["claim"], "origin": origin,
                 "commit": {"root": root.hex(), "parts": nparts}})
-            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids, moved=True)   # an import
             for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
                 store.add_claim(sid, "files", u["kid"], u["claim"])
                 store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
