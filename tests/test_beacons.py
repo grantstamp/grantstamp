@@ -447,3 +447,53 @@ def test_a_feed_that_comes_during_a_refresh_is_kept(world, monkeypatch):
 
 def test_feeding_a_registry_without_beacons(registry):
     assert registry["http"].post("/v1/bitcoin/headers", json={"headers": ["00" * 80]}).status_code == 404
+
+
+def test_a_mirror_copies_each_beacons_headers_and_only_exact_copies(world, tmp_path):
+    """0.7, Section 3: mirrors serve the whole chain of headers, so an order proof never needs the registry."""
+    import json
+
+    from grantstamp import mirror, note
+
+    for name in ("one", "two", "three"):
+        upload(world, tmp_path, name)
+        world["sources"]["http://a"].blocks.update(branch(world["miner"], world["miner"].tip, 2))
+        world["sources"]["http://b"].blocks = dict(world["sources"]["http://a"].blocks)
+        world["beacons"].refresh()
+    logged = beacons_in_log(world)
+    assert len(logged) >= 3
+    http = world["http"]
+    policy = note.Policy.parse(http.get("/v1/log/policy").text)
+    dest = tmp_path / "mirror"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), dest, policy, registry="http://testserver")
+    assert rep["problems"] == [] and rep["beacons_written"] == len(logged) and rep["beacons_missing"] == 0
+    headers = []
+    for b in logged:
+        payload = json.loads((dest / "beacons" / f"{b['seq']}.json").read_text())
+        assert digest_json(payload) == b["digest"]
+        headers += check_beacon(payload)
+    links(headers)                                                  # the copies link up from the first to the last
+
+    # a second mirror while the registry cannot give beacons: it takes them from the first one's files
+    down = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503) if r.url.path == "/v1/bitcoin/beacons" else
+        httpx.Response(200, content=http.get(r.url.path, params=dict(r.url.params)).content)))
+    other = tmp_path / "other"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=down), other, policy, also=[str(dest)],
+                      registry="http://testserver")
+    assert rep["beacons_written"] == len(logged) and rep["beacons_missing"] == 0 and rep["problems"] == []
+
+    # a place that serves a changed copy is passed over, and the run still succeeds, to try again later
+    bad = tmp_path / "bad"
+    for b in logged:
+        payload = json.loads((dest / "beacons" / f"{b['seq']}.json").read_text())
+        payload["height"] += 1
+        (bad / "beacons").mkdir(parents=True, exist_ok=True)
+        (bad / "beacons" / f"{b['seq']}.json").write_text(json.dumps(payload))
+    third = tmp_path / "third"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=down), third, policy, also=[str(bad)],
+                      registry="http://testserver")
+    assert rep["beacons_written"] == 0 and rep["beacons_missing"] == len(logged) and rep["problems"] == []
+    assert not (third / "beacons").exists()
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), third, policy, registry="http://testserver")
+    assert rep["beacons_written"] == len(logged) and rep["beacons_missing"] == 0     # the next run catches up

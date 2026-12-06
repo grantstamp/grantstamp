@@ -1277,6 +1277,9 @@ def cmd_mirror(args):
               f"against {policy.logs[0].name}")
         print(f"records: {rep['records']} listed stamps ({rep['records_updated']} updated, "
               f"{rep['records_removed']} removed)")
+        if rep.get("beacons_written") or rep.get("beacons_missing"):
+            print(f"beacons: {rep['beacons_written']} copied" + (f", {rep['beacons_missing']} to copy on the next run"
+                                                                 if rep["beacons_missing"] else ""))
         for prob in rep["problems"]:
             print(f"  PROBLEM, not copied: {prob}")
     sys.exit(EXIT_ERROR if rep["problems"] else EXIT_OK)

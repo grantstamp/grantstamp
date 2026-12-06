@@ -9,6 +9,7 @@ A mirror is a folder of static files that any web host can serve:
     records/<stamp id>.json     the public record of each listed stamp: what /v1/stamps/<id> and
                                 /v1/stamps/<id>/proof return
     records/index.json          a short summary of every record, for search pages
+    beacons/<seq>.json          the Bitcoin headers each beacon logged, exactly as the log holds them (0.7)
     policy                      the log key and witness policy the mirror was checked against
 
 Nothing here trusts the place it reads from. The checkpoint must carry the pinned log key's
@@ -38,6 +39,10 @@ GENESIS = "0" * 64
 REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
 REGISTRIES_SUBJECT = re.compile(r"sha256:[0-9a-f]{64}")
 REGISTRIES_LIMIT = 1 << 20   # a root or a list is small: a host that sends more is cut off
+BEACON_KIND = "bitcoin.beacon"
+BEACON_LIMIT = 1 << 20       # a beacon's headers: about 80 bytes for each block since the one before
+BEACON_PAGE = 50             # beacons the registry gives in one answer
+BEACON_TRIES = 200           # single beacon files read from other places in one run, at most
 CHECKPOINT_LIMIT = 64 << 10  # a signed checkpoint with its cosignatures is well under a kilobyte or two
 TILE_LIMIT = 8 << 10         # a full tile is 256 hashes of 32 bytes
 BUNDLE_LIMIT = 16 << 20      # 256 entries, each a few hundred bytes: a host that sends more is cut off
@@ -583,6 +588,18 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
             _write_once(dest / name, canonical_json(found))
         else:
             report["problems"].append(f"{name} not copied: no copy found that matches the log")
+    # the headers each beacon logged (0.7), so an order proof reads Bitcoin's headers from mirrors. A copy counts
+    # only if it is exactly what the log holds. While the registry rests it cannot give them, so one not found now
+    # is tried again on the next run, and is no problem for this one.
+    wanted = [e for e in entries if e["kind"] == BEACON_KIND and isinstance(e.get("seq"), int)
+              and not (dest / f"beacons/{e['seq']}.json").is_file()]
+    report["beacons_written"], report["beacons_missing"] = 0, 0
+    if wanted:
+        got = beacons_copy(places, registry or (source.where[0][:-4] if source.where[0].endswith("/log") else None),
+                           wanted, source.http)
+        for s, payload in got.items():
+            report["beacons_written"] += _write_once(dest / f"beacons/{s}.json", canonical_json(payload))
+        report["beacons_missing"] = len(wanted) - len(got)
     if any(e["kind"] == "map.generation" for e in entries):   # the check map: every mirror can serve checks
         from .checkmap import copy_generation, open_map
 
@@ -612,6 +629,59 @@ def registries_copy(places: list[str], name: str, logged_digest: str, http: http
         if env is not None and digest_json(env) == logged_digest:
             return env
     return None
+
+
+def _beacon_ok(payload: Any, logged_digest: str) -> bool:
+    """A beacon's payload counts only if it is exactly what the log holds. Whether its headers link up is for
+    whoever reads them to check. A copy keeps even a bad one, as evidence of what the registry logged."""
+    return isinstance(payload, dict) and digest_json(payload) == logged_digest
+
+
+def beacons_copy(places: list[str], registry: str | None, wanted: list[dict[str, Any]],
+                 http: httpx.Client | None) -> dict[int, Any]:
+    """The payloads of these beacon entries, each checked against the digest the log holds. From the registry's
+    beacons route a page at a time, then file by file from the other places. Returns what was found, by seq."""
+    from .client import RegistryError
+
+    need = {int(e["seq"]): e["digest"] for e in wanted}
+    found: dict[int, Any] = {}
+    if registry and need:
+        after = min(need) - 1
+        h = http or httpx.Client(timeout=30.0, follow_redirects=False)
+        while any(s not in found for s in need) and after < max(need):
+            try:
+                r = h.get(f"{registry.rstrip('/')}/v1/bitcoin/beacons", params={"after": after, "limit": BEACON_PAGE})
+                r.raise_for_status()
+                if len(r.content) > BEACON_PAGE * BEACON_LIMIT:
+                    break
+                page = r.json().get("beacons") or []
+            except (ValueError, AttributeError, httpx.HTTPError, OSError):
+                break
+            seqs = [b.get("seq") for b in page if isinstance(b, dict) and isinstance(b.get("seq"), int)]
+            if not seqs or max(seqs) <= after:
+                break
+            for b in page:
+                s = b.get("seq") if isinstance(b, dict) else None
+                if s in need and s not in found and _beacon_ok(b.get("payload"), need[s]):
+                    found[s] = b["payload"]
+            after = max(seqs)
+    tries = 0
+    for s in sorted(need):
+        if s in found:
+            continue
+        for place in places:
+            if tries >= BEACON_TRIES:
+                return found
+            tries += 1
+            try:
+                raw = Source(place, http=http).maybe(f"beacons/{s}.json", limit=BEACON_LIMIT)
+                payload = json.loads(raw) if raw else None
+            except (ValueError, httpx.HTTPError, OSError, RegistryError):
+                continue
+            if _beacon_ok(payload, need[s]):
+                found[s] = payload
+                break
+    return found
 
 
 def _fetch_record(source: Source, registry: str | None, sid: str) -> dict[str, Any] | None:
