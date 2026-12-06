@@ -42,6 +42,7 @@ from .mirror import LogError, OpenedLog, Source
 from .util import digest_json
 
 PAYLOADS_LIMIT = 64 << 20
+BEACON_PAGE = 50        # beacons the registry's route gives at a time
 FIRST_MAPS_TRIED = 32   # first-map documents read for one upload before giving up: evidence comes at the first builds
 
 
@@ -141,9 +142,17 @@ class Side:
         if e.get("kind") == order.BEACON:   # not copied yet: the registry's own route, 50 beacons at a time
             if e["seq"] not in self._fallback:
                 self._fallback[e["seq"]] = None
+                start = e["seq"]   # a proof reads beacons back from an upload: the page that ends at this one
+                if isinstance(self.opened, OnceLog):
+                    seen = 0
+                    for x in self.opened.back(e["seq"]):
+                        if x.get("kind") == order.BEACON:
+                            if x["seq"] in self._fallback or seen == BEACON_PAGE - 1:
+                                break
+                            start, seen = x["seq"], seen + 1
                 try:
                     r = self.http.get(f"{self.registry.rstrip('/')}/v1/bitcoin/beacons",
-                                      params={"after": e["seq"] - 1, "limit": 50})
+                                      params={"after": start - 1, "limit": BEACON_PAGE})
                     r.raise_for_status()
                     for b in r.json().get("beacons") or []:
                         if isinstance(b, dict) and isinstance(b.get("seq"), int) and isinstance(b.get("payload"), dict):

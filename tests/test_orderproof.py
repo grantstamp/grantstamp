@@ -617,3 +617,41 @@ def test_a_proof_document_checks_again_and_every_part_is_bound(pair, tmp_path):
     forged = signed + note.cosign(note.Checkpoint.parse(forged_text), w.a.wsigner)
     res = check({**doc, "a": {**pa, "checkpoint": forged}})
     assert res["ok"] is False and res["two_histories"] == w.a.url, res
+
+
+def test_beacons_are_read_back_from_the_registry_in_pages(pair, tmp_path, monkeypatch):
+    """With no mirror to read from, B's beacons come from its route, read back from the upload a page at a time,
+    not one request for each beacon. Here a page is 5 beacons, not 50."""
+    monkeypatch.setattr(orderproof, "BEACON_PAGE", 5)
+    world, a, b = pair
+    a_seq = a.upload(tmp_path, "courier")
+    a.app.state.maps.refresh(force=True)
+    _x, files = anchor(world, a)
+    world.grow(1)
+    filler = stamp_of(b, b.upload(tmp_path, "filler"))
+    for i in range(11):                                   # a beacon on a new block before each upload
+        world.grow(1)
+        more = tmp_path / f"filler-{i}.bin"
+        more.write_bytes(f"filler {i} ".encode() * 512)
+        add_files(b, filler, more)
+    b.upload(tmp_path, "courier")
+    b.app.state.maps.refresh(force=True)
+    b.cosign()
+    a.cosign()
+    asked = []
+    real = b.http.send
+
+    def send(request, _real=real, **kw):
+        if request.url.path.startswith("/v1/bitcoin/beacons"):
+            asked.append(request.url.params.get("after"))
+        return _real(request, **kw)
+    b.http.send = send
+    try:
+        got = orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"),
+                                     sha_of(tmp_path / "courier.bin"), stamp_of(a, a_seq))
+    finally:
+        b.http.send = real
+    assert got["first"] == "a", got
+    walked = sum(1 for e in b.view().entries() if e["kind"] == "bitcoin.beacon" and e["seq"] < got["b"][
+        next(iter(got["b"]))]["upload"])
+    assert walked == 12 and len(asked) == 3, (walked, asked)   # back to the anchor's block, 5 at a time
