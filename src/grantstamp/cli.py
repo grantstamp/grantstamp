@@ -18,6 +18,7 @@ import time
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from . import __version__, brand
 from .crypto import generate_key, load_private_key, save_private_key, thumbprint
@@ -339,7 +340,17 @@ def cmd_check_registries(args):
     bundle = fingerprint(args.path, Options(recipes=recipes))
     res = check_registries(bundle, args.use, regs, own=own,
                            tokens=_licence_tokens(args) if own is not None else [], purpose=args.purpose,
-                           allow_partial=args.allow_partial, max_age=args.max_age, skipped=reg.skipped(lst))
+                           allow_partial=args.allow_partial, max_age=args.max_age, skipped=reg.skipped(lst),
+                           proofs=bool(args.proofs))
+    for o in res.get("order", []):   # each proof's document into its own file, named in the answer
+        for pr in o.get("proofs", []):
+            if "proof" in pr:
+                folder = Path(args.proofs)
+                folder.mkdir(parents=True, exist_ok=True)
+                host = urlparse(pr["registry"]).netloc or "b"
+                name = folder / f"order-{pr['proof']['sha256'][:16]}-{host}.json"
+                name.write_text(json.dumps(pr["proof"], indent=1, sort_keys=True) + "\n")
+                pr["proof"] = str(name)
     res["list"], res["stale"] = lst.version, reg.stale(state)
     if note:
         res["note"] = note
@@ -354,6 +365,10 @@ def cmd_check_registries(args):
         for x in res.get("preceded", []):
             first = ", ".join(f"{b['stamp']} at {b['registry']}" for b in x["by"])
             print(f"  set aside: {x['stamp']} at {x['registry']}, which an order proof shows came after {first}")
+        for o in res.get("order", []):
+            for pr in o.get("proofs", []):
+                if isinstance(pr.get("proof"), str):
+                    print(f"  proof written to {pr['proof']}")
         named = bundle.get("files") or []
         for o in res.get("order", []):
             if "why" in o:
@@ -1131,9 +1146,64 @@ def cmd_qr(args):
     print(f"QR code for {c.base}/s/{args.stamp} written to {dest}")
 
 
+def _order_http():
+    """The HTTP client an audit of an order proof reads with."""
+    import httpx
+    return httpx.Client(timeout=30, follow_redirects=True, headers={"accept-encoding": "gzip, identity"})
+
+
+def cmd_audit_order(args):
+    """grantstamp audit --order FILE: check an order proof again, reading both logs now under the policies the
+    signed list pins, through their mirrors first (0.7, docs/design/0.7-order-proofs.md)."""
+    from . import mirror, orderproof
+    from . import registries as reg
+
+    try:
+        doc = json.loads(Path(args.order).read_text())
+    except (OSError, ValueError) as exc:
+        sys.exit(f"cannot read the proof: {exc}")
+    state, local = reg.load_state(), reg.load_local()
+    if not state.get("list"):
+        sys.exit("no list of registries yet: run grantstamp registries update")
+    lst = reg.RegistryList.parse(state["list"])
+    by_url = {r.url.rstrip("/"): r for r in reg.effective(lst, local) + reg.closed(lst, local)}
+    http = _order_http()
+    sides = []
+    for part in ("a", "b"):
+        url = str((doc.get(part) or {}).get("registry") or "").rstrip("/")
+        r = by_url.get(url)
+        if r is None:
+            sys.exit(f"{url or 'a registry the proof names'} is not on the list of registries")
+        best = None   # each place in turn: the newest checkpoint that verifies
+        for where in (*r.mirrors, r.url + "/log"):
+            try:
+                opened = mirror.open_log(mirror.Source(where, http=http), r.policy())
+            except Exception:  # noqa: BLE001  (a place can fail in any way: the next one may not)
+                continue
+            if best is None or opened.checkpoint.size > best.checkpoint.size:
+                best = opened
+        if best is None:
+            sys.exit(f"{url}: no place served its log")
+        sides.append(orderproof.side_for(r, best, http))
+    res = orderproof.check_proof(doc, *sides)
+    if args.json:
+        out(res, True)
+    elif res["ok"]:
+        print(f"order: OK, {res['why']}")
+        for subject, b in res["b"].items():
+            print(f"  {subject} at {sides[1].registry}: from entry {b['upload']}, after the beacon at entry {b['beacon']}")
+    else:
+        print(f"order: NOT SHOWN, {res['why']}")
+        if res.get("two_histories"):
+            print(f"  {res['two_histories']} showed two histories: report it to the list's maintainers")
+    sys.exit(EXIT_OK if res["ok"] else EXIT_ERROR)
+
+
 def cmd_audit(args):
     from .util import iso
 
+    if getattr(args, "order", None):
+        return cmd_audit_order(args)
     if args.source:
         return cmd_audit_mirror(args)
     c = client(args)
@@ -1598,6 +1668,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "Default: the registry you use, when the list names it")
     c.add_argument("--maps-only", dest="maps_only", action="store_true",
                    help="with --registries: send nothing to any registry. Images then ask unless matched byte for byte")
+    c.add_argument("--proofs", metavar="FOLDER",
+                   help="with --registries: write each order proof that sets a stamp aside into this folder, as a "
+                        "document that grantstamp audit --order checks again")
     c.set_defaults(func=cmd_check)
 
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)
@@ -1783,6 +1856,8 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--max-age", type=int, help="refuse a checkpoint the witnesses have not cosigned in this many seconds")
     au.add_argument("--anchors", nargs="?", const="default", metavar="URL_OR_FOLDER",
                     help="also check the log's hourly Bitcoin anchors (default: the public log's, or the mirror's)")
+    au.add_argument("--order", metavar="FILE",
+                    help="check an order proof again (0.7), against the signed list of registries")
 
     an = sub.add_parser("anchor", help="anchor a log's cosigned checkpoints to Bitcoin, once an hour (for a scheduled job)")
     an.add_argument("registry_url")

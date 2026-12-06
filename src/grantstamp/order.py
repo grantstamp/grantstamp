@@ -63,6 +63,20 @@ class Headers:
     def with_root(self, root: bytes) -> list[Header]:
         return list(self._by_root.get(root, ()))
 
+    def between(self, x: bytes, y: bytes) -> list[Header]:
+        """The headers from block x to block y, both included, by the links of the headers held here: what a proof
+        carries for the two. Empty when y does not descend from x here."""
+        chain, h = [], y
+        while len(chain) <= len(self._by_hash):
+            header = self._by_hash.get(h)
+            if header is None:
+                return []
+            chain.append(header)
+            if h == x:
+                return chain[::-1]
+            h = header.prev
+        return []
+
     def descends(self, x: bytes, y: bytes) -> bool:
         """Whether block x is block y, or an ancestor of y, by the links of the headers held here."""
         h = y
@@ -82,6 +96,7 @@ class Anchored:
     block: bytes        # the block's hash, as its header hashes
     size: int
     when: int = 0       # when a witness outside the registry last cosigned the anchored checkpoint
+    file: str = ""      # its file in the anchor folder
 
     @property
     def block_id(self) -> str:
@@ -104,16 +119,27 @@ def _outside(view: Any, outside: frozenset[str]) -> None:
         raise OrderError("the log is read at a checkpoint that no witness outside its registry cosigned")
 
 
-def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], headers: Headers,
-                   outside: frozenset[str], below: int | None = None) -> list[Anchored]:
-    """Every block before which entry seq of this log existed, by its anchors. view: the log, opened under its
-    pinned policy (grantstamp.mirror.open_log). fetch(name, limit) reads a file of the log's anchor folder,
-    from any host. outside: the names, in the log's policy, of witnesses its operator does not run.
+@dataclass(frozen=True)
+class Anchor:
+    """An anchor that counts for an entry, before its block is known: an anchored checkpoint of `size` entries,
+    the time an outside witness last cosigned it, its file, and the Merkle roots its timestamp reaches."""
+    size: int
+    when: int
+    file: str
+    roots: tuple[bytes, ...]
+
+
+def anchor_roots(view: Any, seq: int, fetch: Callable[[str, int], bytes], outside: frozenset[str],
+                 below: int | None = None) -> list[Anchor]:
+    """Every anchor that counts for entry seq of this log, with the Merkle roots its OpenTimestamps proof reaches.
+    view: the log, opened under its pinned policy (grantstamp.mirror.open_log). fetch(name, limit) reads a file of
+    the log's anchor folder, from any host. outside: the names, in the log's policy, of witnesses its operator does
+    not run.
 
     An anchor counts when its checkpoint holds the entry, carries the log's signature and an outside witness's
-    cosignature, the log the view opened still holds it, and its timestamp reaches a block among the headers.
-    A signed checkpoint that the log no longer holds is evidence that the log showed two histories. below: only
-    anchors of fewer entries count, and the others are not read."""
+    cosignature, and the log the view opened still holds it. A signed checkpoint that the log no longer holds is
+    evidence that the log showed two histories. below: only anchors of fewer entries count, and the others are not
+    read."""
     _outside(view, outside)
     try:
         index = json.loads(fetch("index.json", INDEX_LIMIT))
@@ -121,7 +147,7 @@ def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], head
     except Exception as exc:  # noqa: BLE001  (a host can fail in any way: then no anchor counts here)
         raise OrderError(f"the log's anchors cannot be read: {exc}") from None
     tree = view.tree
-    out: list[Anchored] = []
+    out: list[Anchor] = []
     for a in anchors if isinstance(anchors, list) else []:
         try:
             size, name = int(a["size"]), str(a["file"])
@@ -142,10 +168,22 @@ def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], head
             raise OrderError(f"the log signed a checkpoint at size {size} that the log it shows now does not hold: "
                              "it showed two histories")
         when = max(t for n, t in verified.cosigned.items() if n in outside)
-        for att in proof.attestations:
-            if att.kind == "bitcoin":
-                out.extend(Anchored(h.hash, size, when) for h in headers.with_root(att.msg))
+        roots = tuple(att.msg for att in proof.attestations if att.kind == "bitcoin")
+        if roots:
+            out.append(Anchor(size, when, name, roots))
     return out
+
+
+def blocks_of(anchors: list[Anchor], headers: Headers) -> list[Anchored]:
+    """The anchors' blocks among these headers: those whose Merkle root a timestamp reaches."""
+    return [Anchored(h.hash, a.size, a.when, a.file) for a in anchors for r in a.roots for h in headers.with_root(r)]
+
+
+def anchors_before(view: Any, seq: int, fetch: Callable[[str, int], bytes], headers: Headers,
+                   outside: frozenset[str], below: int | None = None) -> list[Anchored]:
+    """Every block before which entry seq of this log existed, by its anchors (anchor_roots), whose timestamp
+    reaches a block among the headers."""
+    return blocks_of(anchor_roots(view, seq, fetch, outside, below), headers)
 
 
 def beacons_before(view: Any, seq: int, payload_of: Callable[[dict[str, Any]], Any],

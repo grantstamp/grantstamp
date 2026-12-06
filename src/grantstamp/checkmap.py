@@ -550,14 +550,22 @@ def _payload(places: Source, seq: int, digest: str) -> Any:
     raise MapError(f"no place served the payload of entry {seq} as the log holds it")
 
 
-def logged_commitment(opened: OpenedLog, places: Source, seq: int) -> dict[str, Any]:
+def logged_commitment(opened: OpenedLog, places: Source | None, seq: int, payload: Any = None) -> dict[str, Any]:
     """The commitment that entry seq holds, and the upload it is for, all as the signed log holds them: its root,
     its count of parts, the upload's entry, and the subject both entries name. A "stamp.roots" entry is its own
-    upload. A "stamp.commit" entry names an upload of the same subject before it."""
+    upload. A "stamp.commit" entry names an upload of the same subject before it. payload: the entry's payload as
+    a proof carries it, which must be exactly what the log holds, in place of reading it from places."""
     e = _entry_at(opened, seq)
     if e.get("kind") not in COMMIT_KINDS:
         raise MapError(f"entry {seq} holds no upload's commitment")
-    p = _payload(places, seq, str(e.get("digest")))
+    if payload is not None:
+        if not isinstance(payload, dict) or digest_json(payload) != e.get("digest"):
+            raise MapError(f"the payload given for entry {seq} is not the one the log holds")
+        p = payload
+    elif places is None:
+        raise MapError(f"no place to read the payload of entry {seq} from")
+    else:
+        p = _payload(places, seq, str(e.get("digest")))
     c = p.get("commit") if isinstance(p.get("commit"), dict) else {}
     root, parts = c.get("root"), c.get("parts")
     if not (isinstance(root, str) and len(root) == 64 and all(ch in "0123456789abcdef" for ch in root)
@@ -575,7 +583,8 @@ def logged_commitment(opened: OpenedLog, places: Source, seq: int) -> dict[str, 
     # 0.7, shows the commitment only from its own entry on: as the earlier of two uploads, it dates from there.
     moved = p.get("moved", False) is not False   # an import of a stamp that moved here: its files are older
     return {"root": root, "parts": parts, "upload": upload, "entry": seq, "subject": canonical_subject(e.get("subject")),
-            "kind": e["kind"], "dates_from": upload if seq in (upload, upload + 1) else seq, "moved": moved}
+            "kind": e["kind"], "dates_from": upload if seq in (upload, upload + 1) else seq, "moved": moved,
+            "payload": p}
 
 
 def canonical_subject(subject: Any) -> str:
@@ -606,7 +615,7 @@ def matched_features(sealed: Opened, feats: dict[str, list[str]], toks: dict[str
 
 
 def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str, str, str]]],
-                commitment: Callable[[bytes, int], dict[str, Any]]) -> dict[str, Any]:
+                commitment: Callable[[bytes, int], dict[str, Any]], *, portable: bool = False) -> dict[str, Any]:
     """Open the leaves a check matched, file by file, under each file's upload commitment (0.7).
 
     matched: handle -> [(token, layer, value)], the features the check computed from its own files and found in
@@ -621,7 +630,9 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
     Two records that name one place in one upload open nothing.
 
     Returns {"files": {handle: its upload, the entry its date counts from, whether it came with a stamp that
-    moved here, and the opened leaves}, "errors": {handle: why not}}."""
+    moved here, and the opened leaves}, "errors": {handle: why not}}. portable: each opened leaf also comes as
+    an opening that its upload's commitment alone checks (commit.portable), with the commitment entry's payload,
+    for a proof to carry."""
     files: dict[int, dict[str, Any]] = {}
     errors: dict[int, str] = {}
     places: dict[tuple[bytes, int, int], list[int]] = {}
@@ -669,8 +680,12 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
                     if here <= 0 or any(raw[here:]):
                         raise MapError("a page that holds more than its head counts")
                     pages[(cl, j)] = raw[:here]
-                leaves.append(commit.check_paged(hl, j, pages[(cl, j)], file=place, layer=cl, value=value,
-                                                 salt_=salt, logged=logged))
+                got = commit.check_paged(hl, j, pages[(cl, j)], file=place, layer=cl, value=value, salt_=salt,
+                                         logged=logged)
+                if portable:
+                    got["opening"] = commit.portable(hl, j, pages[(cl, j)], file=place, layer=cl, value=value,
+                                                     salt_=salt)
+                leaves.append(got)
         except (MapError, sealmap.SealedError, commit.OpeningError, ValueError, KeyError, TypeError,
                 OverflowError) as exc:
             errors[h] = str(exc)[:300]
@@ -678,7 +693,7 @@ def open_leaves(view: MapView, sealed: Opened, matched: dict[int, list[tuple[str
         files[h] = {"log": up["log"].hex(), "entry": up["entry"], "upload": logged["upload"],
                     "dates_from": logged["dates_from"], "subject": logged["subject"], "place": place,
                     "stamp": st["name"] if listed else None, "kind": logged["kind"], "moved": logged["moved"],
-                    "leaves": leaves}
+                    "leaves": leaves, **({"payload": logged["payload"]} if portable else {})}
     return {"files": files, "errors": errors}
 
 
@@ -711,14 +726,18 @@ def check_notice(notice: Any) -> None:
         raise MapError("the notice holds no roots over its records")
 
 
-def first_map_docs(opened: OpenedLog, places: Source, after: int) -> Iterator[tuple[int, dict[str, Any]]]:
-    """The first-map documents of the map generations logged after entry `after`, oldest first, read lazily from
-    every place: mirrors' files and the registry's route. Each place's copy that names its entry counts, and their
-    contents are put together: a notice only if it is the one the entry logs, and sealed pieces that only a
-    verifier with the file can open. So a place that serves an empty copy hides nothing that another serves."""
-    tiles: dict[tuple[str, int], dict[str, Any] | None] = {}
+FIRST_MAPS_PAGE = 50   # documents the registry's route gives at a time
 
-    def held(base: str, tile: int, seq: int) -> Any:
+
+def first_map_docs(opened: OpenedLog, places: Source, after: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    """The first-map documents of the map generations logged after entry `after`, oldest first, and for each, every
+    place's copy in turn: mirrors' files first, then the registry's route, read 50 documents at a time. A copy
+    counts only if it is for its entry and holds the notice the entry logs, if any. So a place that serves a wrong
+    or empty copy hides nothing that another place serves: the caller tries the next copy."""
+    tiles: dict[tuple[str, int], dict[str, Any] | None] = {}
+    routed: dict[str, dict[int, Any]] = {}
+
+    def from_file(base: str, tile: int, seq: int) -> Any:
         if (base, tile) not in tiles:
             try:
                 raw = places._one(base, f"first-maps/{tile}.json", limit=PAYLOADS_LIMIT)
@@ -726,126 +745,281 @@ def first_map_docs(opened: OpenedLog, places: Source, after: int) -> Iterator[tu
             except (httpx.HTTPError, OSError, ValueError):
                 got = None
             tiles[(base, tile)] = got if isinstance(got, dict) else None
-        if tiles[(base, tile)] is not None and str(seq) in tiles[(base, tile)]:
-            return tiles[(base, tile)][str(seq)]
-        try:   # not copied there yet: the registry's own route, if this place is a registry
-            raw = places._one(base, f"v1/log/first-maps?after={seq - 1}&limit=1", limit=PAYLOADS_LIMIT)
-            got = json.loads(raw) if raw else None
-        except (httpx.HTTPError, OSError, ValueError):
-            return None
-        for x in (got or {}).get("first_maps") or [] if isinstance(got, dict) else []:
-            if isinstance(x, dict) and x.get("seq") == seq:
-                return x.get("doc")
-        return None
+        return (tiles[(base, tile)] or {}).get(str(seq))
+
+    def from_route(base: str, seq: int) -> Any:
+        if not base.startswith(("https://", "http://")):
+            return None   # a folder has no routes
+        held = routed.setdefault(base, {})
+        if seq not in held:
+            try:
+                raw = places._one(base, f"v1/log/first-maps?after={seq - 1}&limit={FIRST_MAPS_PAGE}",
+                                  limit=PAYLOADS_LIMIT)
+                got = json.loads(raw) if raw else None
+            except (httpx.HTTPError, OSError, ValueError):
+                got = None
+            held[seq] = None   # asked: not asked again whatever came back
+            for x in (got or {}).get("first_maps") or [] if isinstance(got, dict) else []:
+                if isinstance(x, dict) and isinstance(x.get("seq"), int) and x["seq"] >= seq:
+                    held[x["seq"]] = x.get("doc")
+        return held.get(seq)
 
     for e in opened.entries(after):
         if e.get("kind") != "map.generation":
             continue
-        doc: dict[str, Any] = {"format": FIRST_MAPS_FORMAT, "map_entry": e["seq"], "uploads": [], "blobs": {}}
+        tile = (e["seq"] - 1) // tlog.TILE_WIDTH
         for base in places.where:
-            d = held(base, (e["seq"] - 1) // tlog.TILE_WIDTH, e["seq"])
+            d = from_file(base, tile, e["seq"])
+            if d is None:
+                d = from_route(base, e["seq"])
             if not (isinstance(d, dict) and d.get("format") == FIRST_MAPS_FORMAT and d.get("map_entry") == e["seq"]):
                 continue
-            if "notice" in d:
-                if digest_json(d["notice"]) != e.get("digest"):
-                    continue
-                doc.setdefault("notice", d["notice"])
-            if "index" not in doc and "notice" in doc and isinstance(d.get("index"), list) \
-                    and _sha(_doc_json(d["index"])) == (doc["notice"].get("digests") or {}).get("index.json"):
-                doc["index"] = d["index"]
-            doc["uploads"] = sorted(set(doc["uploads"]) | {u for u in d.get("uploads") or [] if isinstance(u, int)})
-            if isinstance(d.get("blobs"), dict):
-                doc["blobs"].update({k: v for k, v in d["blobs"].items() if k not in doc["blobs"]})
-        yield e["seq"], doc
+            if "notice" in d and digest_json(d["notice"]) != e.get("digest"):
+                continue
+            yield e["seq"], d
+
+
+def open_entry_evidence(notice: dict[str, Any], index: list[str], ev: dict[str, Any], tok: bytes,
+                        out: bytes) -> dict[str, Any]:
+    """What one map's entry for a file's exact hash held, from evidence alone, as a check of that map would have
+    read it (0.7). ev holds the entry's leaf with its path under the map's root, and the records it names and their
+    stamps' records, each with its path under the notice's roots: {"leaf", "data", "path", "records": [{"handle",
+    "sealed", "path"}], "stamps": [the same]}. tok and out: the hash's token in the map's week and key, and the rest
+    of its output, from the token service.
+
+    The leaf must be filed under the token, sit under the map's root, and be in the bundle a lookup by that token
+    reads. It must open with the output, name each file once and no stamp, and give keys below the group's order.
+    Every record it names must be in the evidence, sit under the files root and open with the key the entry gives.
+    Each of their stamps' records must be in the evidence too, and no other, sit under the stamps root and open
+    with the one key its files give. Returns {"items": [(handle, value)], "files": {handle: record},
+    "stamps": {handle: record}}. Raises MapError, ValueError or KeyError."""
+    gen, kid = int(notice["generation"]), str(notice["key_id"])
+    size, root = int(notice["map"]["size"]), note._unb64(notice["map"]["root"])
+    files_root = bytes.fromhex(notice["records"]["files_root"])
+    stamps_root = bytes.fromhex(notice["records"]["stamps_root"])
+    i, leaf = int(ev["leaf"]), bytes.fromhex(ev["data"])
+    if leaf[:TOKEN_BYTES] != tok:
+        raise MapError("the evidence's entry is filed under another token than this file's hash")
+    if not tlog.verify_inclusion(i, size, tlog.leaf_hash(leaf), [bytes.fromhex(p) for p in ev["path"]], root):
+        raise MapError("the evidence's entry is not in the map")
+    if bisect.bisect_right(index, tok.hex()) - 1 != i // tlog.TILE_WIDTH:
+        raise MapError("the entry is not where a lookup in that map looks for it")
+    items = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(out, gen),
+                                                sealmap.context(kid, gen, "entry", tok.hex()), leaf[TOKEN_BYTES:]))
+    records = {int(r["handle"]): r for r in ev["records"]}
+    handles = [h for h, _v, _s in items]
+    if not items or any(h & sealmap.STAMP_ITEM for h in handles) or len(set(handles)) != len(handles) \
+            or set(handles) != set(records) or len(records) != len(ev["records"]) \
+            or any(sealmap.value_int(v) >= oprf.ORDER for _h, v, _s in items):
+        raise MapError("an entry that a check would refuse, or that names other files than the evidence shows")
+    files: dict[int, dict[str, Any]] = {}
+    for h, v, _salt in items:
+        sealed = bytes.fromhex(records[h]["sealed"])
+        if not sealmap.check_record(sealed, h, int(notice["files"]), [bytes.fromhex(p) for p in records[h]["path"]],
+                                    files_root):
+            raise MapError("a record that is not in the map")
+        files[h] = sealmap.decode_file_record(sealmap.unseal(sealmap.file_keys(sealmap.value_int(v), gen),
+                                                             sealmap.context(kid, gen, "file", str(h)), sealed))
+    keys: dict[int, set[int]] = {}
+    for rec in files.values():
+        keys.setdefault(rec["stamp"], set()).add(rec["stamp_key"])
+    given = {int(x["handle"]): x for x in ev["stamps"]}
+    if set(given) != set(keys) or len(given) != len(ev["stamps"]) or any(len(k) != 1 for k in keys.values()):
+        raise MapError("the evidence's stamp records are not those of the files the entry names, under one key each")
+    stamps: dict[int, dict[str, Any]] = {}
+    for sh, (key,) in sorted(keys.items()):
+        sealed = bytes.fromhex(given[sh]["sealed"])
+        if not sealmap.check_record(sealed, sh, int(notice["stamps"]), [bytes.fromhex(p) for p in given[sh]["path"]],
+                                    stamps_root):
+            raise MapError("the stamp's record is not in the map")
+        stamps[sh] = sealmap.decode_stamp_record(sealmap.unseal(sealmap.stamp_keys(key, gen),
+                                                                sealmap.context(kid, gen, "stamp", str(sh)), sealed))
+    return {"items": [(h, v) for h, v, _s in items], "files": files, "stamps": stamps}
+
+
+def check_bundle(notice: dict[str, Any], index: list[str], ev: dict[str, Any], bundle: str) -> None:
+    """That the bundle a lookup by the evidence's token reads is one a check accepts, as MapView._checked_bundle
+    checks it: its leaves in order, each long enough to hold an entry, within its place in the index, the
+    evidence's leaf among them. The evidence's path, rebuilt from the bundle's leaves for the part within it, ties
+    the whole bundle to the map's root: a bundle is one node of the map's tree. Raises MapError."""
+    size = int(notice["map"]["size"])
+    i = int(ev["leaf"])
+    b, j = divmod(i, tlog.TILE_WIDTH)
+    try:
+        raw = tlog.decode_bundle(bytes.fromhex(bundle))
+    except ValueError as exc:
+        raise MapError(f"the evidence's bundle cannot be read: {exc}") from None
+    if len(raw) != tlog.tile_width(0, b, size) or not 0 <= j < len(raw) or raw[j] != bytes.fromhex(ev["data"]):
+        raise MapError("the evidence's bundle is not the one its leaf is in")
+    lower = tlog.MemoryTree(tlog.leaf_hash(x) for x in raw).at().inclusion_proof(j)
+    if [bytes.fromhex(p) for p in ev["path"][:len(lower)]] != lower:
+        raise MapError("the evidence's bundle is not the one its path goes through")
+    if any(len(x) < TOKEN_BYTES + sealmap.SEALED_EXTRA for x in raw):
+        raise MapError("a leaf of the evidence's bundle is too short to hold an entry")
+    toks = [x[:TOKEN_BYTES].hex() for x in raw]
+    if toks != sorted(set(toks)) or toks[0] != index[b] or (b + 1 < len(index) and toks[-1] >= index[b + 1]):
+        raise MapError("the evidence's bundle is not in order, or not where the index puts it")
+
+
+def _logged_map(opened: OpenedLog, m: int, notice: Any, index: Any, shares: dict[str, int] | None = None) -> None:
+    """That entry m of the log is a map generation whose notice this is, one a client reads, logged within the time
+    the notice gives, under the token key the log held then (a check then used no other), and that the index is
+    the map's. Raises MapError."""
+    e = _entry_at(opened, m)
+    if e.get("kind") != "map.generation" or digest_json(notice) != e.get("digest"):
+        raise MapError("the evidence's notice is not the one the log holds at its entry")
+    check_notice(notice)
+    if not int(notice["made"]) <= int(e["ts"]) < int(notice["expires"]):
+        raise MapError("a map logged outside the time its notice gives")
+    key_at = None
+    for x in opened.entries():
+        if x["seq"] >= m:
+            break
+        if x.get("kind") == TOKEN_KEY_KIND:
+            key_at = x.get("subject")
+    if key_at != str(notice["key_id"]):
+        raise MapError("a map made with a token key the log did not hold then")
+    if not isinstance(index, list) or _sha(_doc_json(index)) != notice["digests"]["index.json"]:
+        raise MapError("the evidence's index is not the map's")
+    size = int(notice["map"]["size"])   # what open_map and a check refuse in a map, they refuse here too
+    if not all(isinstance(t, str) and len(t) == 2 * TOKEN_BYTES and all(c in "0123456789abcdef" for c in t)
+               for t in index) or len(index) != (size + tlog.TILE_WIDTH - 1) // tlog.TILE_WIDTH \
+            or index != sorted(set(index)):
+        raise MapError("the map's index has the wrong length or is not in order")
+    try:
+        key_id = maptokens.key_id(oprf.element(bytes.fromhex(notice["tokens"]["key"])))
+    except (KeyError, TypeError, ValueError):
+        raise MapError("the map's notice names a token key that is not one") from None
+    if key_id != notice["key_id"]:
+        raise MapError("the map's notice names a key id that is not its token key's")
+    if shares is not None and notice["shares"] != shares:
+        raise MapError("the map's thresholds are not the ones this grantstamp grades with")
+
+
+def check_held(held: dict[str, Any], opened: OpenedLog, sha256: str,
+               token: Callable[[dict[str, Any], str], tuple[bytes, bytes]],
+               shares: dict[str, int] | None = None) -> dict[str, Any]:
+    """Who held a file's exact hash in a map a check read, from evidence alone (0.7): the map generation the log
+    holds at held["map_entry"], read as a check of it would read it, the bundle a lookup by the hash's token reads,
+    and its entry for the token with the records it names (open_entry_evidence). opened: the registry's log,
+    opened under its pinned policy. token and shares as for check_first_map. Returns {"map_entry", "generation",
+    "items", "files", "stamps"}. Raises MapError."""
+    try:
+        m, notice = int(held["map_entry"]), held["notice"]
+        _logged_map(opened, m, notice, held.get("index"), shares)
+        tok, out = token(notice, sha256)
+        got = open_entry_evidence(notice, held["index"], held, tok, out)
+        check_bundle(notice, held["index"], held, held["bundle"])
+    except MapError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError, LogError, sealmap.SealedError) as exc:
+        raise MapError(f"evidence of who held the file that does not hold: {exc}") from None
+    return {"map_entry": m, "generation": int(notice["generation"]), **got}
+
+
+def entry_evidence(view: MapView, tok: str) -> dict[str, Any] | None:
+    """The evidence of a map's entry for one token, for a proof to carry: its leaf with its path under the map's
+    root, and the records it names and their stamps' records, each with its path. None when the map holds no
+    entry for it. What open_entry_evidence reads."""
+    b = bisect.bisect_right(view.index, tok) - 1
+    if b < 0:
+        return None
+    leaves = view._bundle(b)
+    at = next((j for j, (t, _sealed) in enumerate(leaves) if t == tok), None)
+    if at is None:
+        return None
+    i = b * tlog.TILE_WIDTH + at
+    data = bytes.fromhex(tok) + leaves[at][1]
+    bundle = tlog.encode_bundle([bytes.fromhex(t) + sealed for t, sealed in leaves])
+    return {"leaf": i, "data": data.hex(), "path": [p.hex() for p in view.tiles.tree().inclusion_proof(i)],
+            "bundle": bundle.hex()}
+
+
+def with_records(ev: dict[str, Any], view: MapView, handles: list[int], stamps: list[int]) -> dict[str, Any]:
+    """ev with the sealed records of these files and stamps, each with its path under the notice's roots."""
+    files_tree = tlog.MemoryTree(tlog.leaf_hash(x) for x in view.files).at()
+    stamps_tree = tlog.MemoryTree(tlog.leaf_hash(x) for x in view.stamps).at()
+    return {**ev,
+            "records": [{"handle": h, "sealed": view.files[h].hex(),
+                         "path": [p.hex() for p in files_tree.inclusion_proof(h)]} for h in sorted(handles)],
+            "stamps": [{"handle": sh, "sealed": view.stamps[sh].hex(),
+                        "path": [p.hex() for p in stamps_tree.inclusion_proof(sh)]} for sh in sorted(stamps)]}
+
+
+def _copies(x: Any) -> list[str]:
+    """The copies a merged document holds of one piece: places may serve different bytes under one name."""
+    return [x] if isinstance(x, str) else [y for y in x if isinstance(y, str)] if isinstance(x, list) else []
+
+
+def _first_map_body(body: dict[str, Any], doc: dict[str, Any], notice: dict[str, Any], opened: OpenedLog,
+                    stamp_id: str, commit_entry: int, place: int, tok: bytes, out: bytes) -> str:
+    """The checks of one opened piece of first-map evidence. Returns the bundle that held."""
+    if body.get("commit_entry") != commit_entry or body.get("stamp_id") != stamp_id or place not in body["places"]:
+        raise MapError("the evidence is for another upload, stamp or file")
+    sh = int(body["stamp"]["handle"])
+    got = open_entry_evidence(notice, doc["index"], {**body, "stamps": [body["stamp"]]}, tok, out)
+    if set(got["stamps"]) != {sh}:
+        raise MapError("the hash was held by another stamp in that map")
+    log_id = sealmap.log_id(opened.checkpoint.origin)
+    mine = [rec for rec in got["files"].values() if rec["upload"]
+            and (rec["upload"]["log"], rec["upload"]["entry"], rec["upload"]["place"]) == (log_id, commit_entry, place)]
+    if len(mine) != 1:
+        raise MapError("no single record in that map names this file's upload and place, under one stamp key")
+    st = got["stamps"][sh]
+    if not (st["listed"] and st["status"] == "active" and st["exclusive"] and st["name"] == stamp_id):
+        raise MapError("in that map the stamp was not this one, listed, active and exclusive")
+    why = MapError("the document does not hold the bundle the evidence's leaf is in")
+    for bundle in _copies((doc.get("bundles") or {}).get(str(int(body["leaf"]) // tlog.TILE_WIDTH))):
+        try:
+            check_bundle(notice, doc["index"], body, bundle)
+            return bundle
+        except MapError as exc:
+            why = exc
+    raise why
 
 
 def check_first_map(doc: dict[str, Any], opened: OpenedLog, sha256: str, *, stamp_id: str, commit_entry: int,
-                    place: int, token: Callable[[dict[str, Any], str], tuple[bytes, bytes]]) -> dict[str, Any]:
+                    place: int, token: Callable[[dict[str, Any], str], tuple[bytes, bytes]],
+                    shares: dict[str, int] | None = None) -> dict[str, Any]:
     """Check that the map generation a first-map document belongs to let checks find a listed stamp's claim on a
     file, by its exact hash, from that map alone, as a check then would have read it (docs/design/0.7-order-proofs.md).
 
     doc: the document of the generation's entry M. opened: the stamp's log, opened under its pinned policy.
     sha256: the hash of the verifier's own file. stamp_id, commit_entry, place: the stamp, its upload's commitment
     entry and the file's place in it, as the file's opening showed them. token(notice, sha256) gives the hash's
-    token and output in the map's week and key, asked of the token service blinded. Returns M, from which the
-    upload dates, and the generation. Raises MapError when the evidence does not hold."""
+    token and output in the map's week and key, asked of the token service blinded. shares: the thresholds this
+    grantstamp grades with, which the map's must be. A merged document may hold several copies of a piece, and
+    any one that holds will do. Returns M, from which the upload dates, the generation, when the map was made and
+    expires, and the evidence and bundle that held. Raises MapError when the evidence does not hold."""
     try:
         if doc.get("format") != FIRST_MAPS_FORMAT or commit_entry not in doc.get("uploads", []):
             raise MapError("no first-map evidence for this upload in that map")
         m, notice = doc["map_entry"], doc["notice"]
-        e = _entry_at(opened, m)
-        if e.get("kind") != "map.generation" or digest_json(notice) != e.get("digest"):
-            raise MapError("the evidence's notice is not the one the log holds at its entry")
+        _logged_map(opened, m, notice, doc.get("index"), shares)
         c = _entry_at(opened, commit_entry)
         if c.get("kind") not in COMMIT_KINDS or same_stamp(c.get("subject"), stamp_id) is None or not m > commit_entry:
             raise MapError("the commitment entry is not this stamp's, or comes after the map")
-        check_notice(notice)
-        gen, kid = int(notice["generation"]), str(notice["key_id"])
-        if not int(notice["made"]) <= int(e["ts"]) < int(notice["expires"]):
-            raise MapError("a map logged outside the time its notice gives")
-        key_at = None   # the token key the log held when the map was logged: a check then used no other
-        for x in opened.entries():
-            if x["seq"] >= m:
-                break
-            if x.get("kind") == TOKEN_KEY_KIND:
-                key_at = x.get("subject")
-        if key_at != kid:
-            raise MapError("a map made with a token key the log did not hold then")
-        index = doc["index"]
-        if _sha(_doc_json(index)) != notice["digests"]["index.json"]:
-            raise MapError("the evidence's index is not the map's")
-        size, root = int(notice["map"]["size"]), note._unb64(notice["map"]["root"])
-        files_root = bytes.fromhex(notice["records"]["files_root"])
-        stamps_root = bytes.fromhex(notice["records"]["stamps_root"])
+        gen = int(notice["generation"])
         tok, out = token(notice, sha256)
         name = sealmap.first_map_name(out, gen, commit_entry)
-        body = json.loads(sealmap.open_first_map(out, gen, name, bytes.fromhex(doc["blobs"][name])))
-        if body.get("commit_entry") != commit_entry or body.get("stamp_id") != stamp_id or place not in body["places"]:
-            raise MapError("the evidence is for another upload, stamp or file")
-        i, leaf = int(body["leaf"]), bytes.fromhex(body["data"])
-        if leaf[:TOKEN_BYTES] != tok:
-            raise MapError("the evidence's entry is filed under another token than this file's hash")
-        if not tlog.verify_inclusion(i, size, tlog.leaf_hash(leaf), [bytes.fromhex(p) for p in body["path"]], root):
-            raise MapError("the evidence's entry is not in the map")
-        if bisect.bisect_right(index, tok.hex()) - 1 != i // tlog.TILE_WIDTH:
-            raise MapError("the entry is not where a lookup in that map looks for it")
-        items = sealmap.decode_entry(sealmap.unseal(sealmap.entry_keys(out, gen),
-                                                    sealmap.context(kid, gen, "entry", tok.hex()), leaf[TOKEN_BYTES:]))
-        records = {int(r["handle"]): r for r in body["records"]}
-        handles = [h for h, _v, _s in items]
-        if not items or any(h & sealmap.STAMP_ITEM for h in handles) or len(set(handles)) != len(handles) \
-                or set(handles) != set(records) or any(sealmap.value_int(v) >= oprf.ORDER for _h, v, _s in items):
-            raise MapError("an entry that a check would refuse, or that names other files than the evidence shows")
-        log_id = sealmap.log_id(opened.checkpoint.origin)
-        mine, sh, keys = [], int(body["stamp"]["handle"]), set()
-        for h, v, _salt in items:
-            sealed = bytes.fromhex(records[h]["sealed"])
-            if not sealmap.check_record(sealed, h, int(notice["files"]), [bytes.fromhex(p) for p in records[h]["path"]],
-                                        files_root):
-                raise MapError("a record that is not in the map")
-            rec = sealmap.decode_file_record(sealmap.unseal(sealmap.file_keys(sealmap.value_int(v), gen),
-                                                            sealmap.context(kid, gen, "file", str(h)), sealed))
-            if rec["stamp"] != sh:
-                raise MapError("the hash was held by another stamp in that map")
-            keys.add(rec["stamp_key"])
-            up = rec["upload"]
-            if up and (up["log"], up["entry"], up["place"]) == (log_id, commit_entry, place):
-                mine.append(rec)
-        if len(mine) != 1 or len(keys) != 1:
-            raise MapError("no single record in that map names this file's upload and place, under one stamp key")
-        sealed = bytes.fromhex(body["stamp"]["sealed"])
-        if not sealmap.check_record(sealed, sh, int(notice["stamps"]), [bytes.fromhex(p) for p in body["stamp"]["path"]],
-                                    stamps_root):
-            raise MapError("the stamp's record is not in the map")
-        st = sealmap.decode_stamp_record(sealmap.unseal(sealmap.stamp_keys(mine[0]["stamp_key"], gen),
-                                                        sealmap.context(kid, gen, "stamp", str(sh)), sealed))
-        if not (st["listed"] and st["status"] == "active" and st["exclusive"] and st["name"] == stamp_id):
-            raise MapError("in that map the stamp was not this one, listed, active and exclusive")
+        why = MapError("no first-map evidence for this file in that map")
+        for blob in _copies((doc.get("blobs") or {}).get(name)):
+            try:
+                body = json.loads(sealmap.open_first_map(out, gen, name, bytes.fromhex(blob)))
+                bundle = _first_map_body(body, doc, notice, opened, stamp_id, commit_entry, place, tok, out)
+            except MapError as exc:
+                why = exc
+                continue
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sealmap.SealedError) as exc:
+                why = MapError(f"first-map evidence that does not hold: {exc}")
+                continue
+            return {"map_entry": m, "generation": gen, "made": int(notice["made"]), "expires": int(notice["expires"]),
+                    "blob": blob, "bundle": bundle, "leaf": int(body["leaf"])}
+        raise why
     except MapError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError, LogError, sealmap.SealedError) as exc:
         raise MapError(f"first-map evidence that does not hold: {exc}") from None
-    return {"map_entry": m, "generation": gen, "made": int(notice["made"]), "expires": int(notice["expires"])}
 
 
 def token_in(registry: str, http: httpx.Client) -> Callable[[dict[str, Any], str], tuple[bytes, bytes]]:

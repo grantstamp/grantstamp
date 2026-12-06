@@ -414,14 +414,15 @@ MAX_PROOFS = 8   # order proofs one check tries at most: each reads two logs, tw
 
 
 def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], dict[str, Any]]]],
-             side_of: Callable[[str], Any]) -> list[dict[str, Any]]:
+             side_of: Callable[[str], Any], record: bool = False) -> list[dict[str, Any]]:
     """Order proofs for the files that strong matches at two or more registries hold (0.7, Section 2). Exact
     copies only, for now. For each such file, a match can be the earlier one when it holds the file byte for
     byte, names a listed, active stamp, is high or exact, and is no weaker than any other match on the file. The
     proof must show it first against every other registry that holds the file (grantstamp.orderproof). A file
     that the client finds signed by a publisher whom a matching stamp's owner has proven is left to the publisher
-    rule, until 0.8. held: file -> (registry's answer, match). Returns, for each file tried, either
-    {"file", "by": {"registry", "stamp"}, "proofs"} or {"file", "why"}."""
+    rule, until 0.8. held: file -> (registry's answer, match). record: each proof that holds also comes as a
+    document (grantstamp.order/1). Returns, for each file tried, either {"file", "by": {"registry", "stamp"},
+    "proofs"} or {"file", "why"}."""
     qfiles = bundle.get("files") or []
     budget = MAX_PROOFS
     out: list[dict[str, Any]] = []
@@ -452,10 +453,12 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
             for q in others:
                 budget -= 1
                 try:
-                    got = orderproof.order_exact(side_of(p["registry"]), side_of(q), sha, m["stamp"]["id"])
+                    got = orderproof.order_exact(side_of(p["registry"]), side_of(q), sha, m["stamp"]["id"],
+                                                 record=record)
                 except Exception as exc:  # noqa: BLE001  (a side that cannot be read leaves the pair unordered)
                     got = {"first": None, "why": f"{type(exc).__name__}: {exc}"[:300]}
-                proofs.append({"registry": q, **{k: got[k] for k in ("first", "why", "map_entry", "b") if k in got}})
+                proofs.append({"registry": q, **{k: got[k] for k in ("first", "why", "map_entry", "b", "proof")
+                                                 if k in got}})
                 if got["first"] != "a":
                     why = got["why"]
                     break
@@ -468,7 +471,7 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
 
 def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: Any = None,
                      tokens: Sequence[str] = (), purpose: str | None = None, allow_partial: bool = False,
-                     max_age: int | None = 7200, skipped: list[str] = (),
+                     max_age: int | None = 7200, skipped: list[str] = (), proofs: bool = False,
                      http: httpx.Client | dict[str, httpx.Client] | None = None) -> dict[str, Any]:
     """A check against every registry on the list, each read through its map from hosts (0.7, Section 2).
 
@@ -490,6 +493,9 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     Every answer names the layers it could not check, and where. A map holds no image hashes. So an image that no
     registry matched byte for byte, such as a photo saved again, asks unless every registry that answered was
     checked for images, which only the own registry can be.
+
+    proofs: each order proof that sets a stamp aside also comes as a document under "order", which grantstamp
+    audit --order checks again.
 
     http: one client for all, or one for each registry's address (tests)."""
     own_url = own.base.rstrip("/") if own is not None else None
@@ -549,7 +555,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
         return sides[url]
 
     contested = {i: here for i, here in held.items() if len({p["registry"] for p, _m in here}) >= 2}
-    order = _ordered(bundle, contested, side_of) if contested else []
+    order = _ordered(bundle, contested, side_of, proofs) if contested else []
     later: dict[tuple[str, str], set[int]] = {}   # (registry, stamp) -> files on which a proof shows it later
     for o in order:
         for pr in o.get("proofs", []) if "by" in o else []:
@@ -666,5 +672,5 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
             "preceded": preceded,
             "order": [{"file": o["file"], **({"by": o["by"], "proofs": [{k: v for k, v in pr.items() if k != "b"}
                                                                          for pr in o["proofs"]]}
-                                             if "by" in o else {"why": o["why"]})} for o in order],
+                                             if "by" in o else {"why": o["why"]})} for o in order],   # documents too
             "registries": per}

@@ -1182,25 +1182,28 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
-    def evidenced(self, stamp_ids: list[str]) -> tuple[dict[int, int], dict[str, dict[int, set[str]]]]:
-        """For these stamps' uploads that have first-map evidence: when the first was written, and for each stamp,
-        the hashes each upload's evidence covers."""
+    def evidenced(self, stamp_ids: list[str]) -> tuple[dict[int, int], dict[int, int], dict[str, dict[int, set[str]]]]:
+        """For these stamps' uploads: when the first first-map evidence was written, when the first build tried
+        (with or without evidence), and for each stamp, the hashes each upload's evidence covers."""
         rows = self.db.in_batches("SELECT seq, stamp_id, made, hashes FROM first_maps WHERE stamp_id IN ({IN})",
                                   stamp_ids) if stamp_ids else []
         first: dict[int, int] = {}
+        tried: dict[int, int] = {}
         done: dict[str, dict[int, set[str]]] = {}
         for r in rows:
-            seq = int(r["seq"])
-            first[seq] = min(first.get(seq, int(r["made"])), int(r["made"]))
-            done.setdefault(r["stamp_id"], {}).setdefault(seq, set()).update(json.loads(r["hashes"]))
-        return first, done
+            seq, made, hashes = int(r["seq"]), int(r["made"]), json.loads(r["hashes"])
+            tried[seq] = min(tried.get(seq, made), made)
+            if hashes:
+                first[seq] = min(first.get(seq, made), made)
+            done.setdefault(r["stamp_id"], {}).setdefault(seq, set()).update(hashes)
+        return first, tried, done
 
     def keep_first_maps(self, map_entry: int, notice: dict[str, Any], made: dict[str, Any]) -> None:
         """A generation's first-map evidence, in the transaction that logs it: one document, and one row for each
         upload it covers, each in one statement however many there are."""
         doc = {"format": "grantstamp.first-maps/1", "map_entry": map_entry, "uploads": sorted(made["commits"])}
         if made["blobs"]:
-            doc.update(notice=notice, index=made["index"], blobs=made["blobs"])
+            doc.update(notice=notice, index=made["index"], blobs=made["blobs"], bundles=made.get("bundles") or {})
         self.db.execute("INSERT INTO first_map_docs (map_entry, doc) VALUES (?, ?) ON CONFLICT (map_entry) DO NOTHING",
                         (map_entry, json.dumps(doc, sort_keys=True, separators=(",", ":"))))
         self.db.executemany(

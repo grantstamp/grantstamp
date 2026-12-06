@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier, make_client
-from grantstamp import checkmap, commit, mirror, note, sealmap
+from grantstamp import checkmap, commit, mirror, note, sealmap, tlog
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 
@@ -417,8 +417,10 @@ def test_a_listed_upload_gets_first_map_evidence_and_it_checks_from_that_map_alo
     m, doc = with_it[0]
     assert doc["notice"] == notice and doc["blobs"] and m > args["commit_entry"]
     assert sha not in json.dumps(doc) and stamp["id"] not in json.dumps(doc)       # sealed: nothing to read
-    assert checkmap.check_first_map(doc, opened, sha, **args) == {"map_entry": m, "generation": notice["generation"],
-                                                                   "made": notice["made"], "expires": notice["expires"]}
+    got = checkmap.check_first_map(doc, opened, sha, **args)
+    assert {k: got[k] for k in ("map_entry", "generation", "made", "expires")} == {
+        "map_entry": m, "generation": notice["generation"], "made": notice["made"], "expires": notice["expires"]}
+    assert got["blob"] in doc["blobs"].values() and doc["bundles"][str(got["leaf"] // 256)] == got["bundle"]
 
     name = next(iter(doc["blobs"]))
     flip = lambda h: h[:-2] + format(int(h[-2:], 16) ^ 1, "02x")   # noqa: E731
@@ -427,6 +429,8 @@ def test_a_listed_upload_gets_first_map_evidence_and_it_checks_from_that_map_alo
            "another index": {**doc, "index": doc["index"][1:] or ["00" * 16]}, "another map entry": {**doc, "map_entry": m - 1},
            "not named": {**doc, "uploads": []}, "another format": {**doc, "format": "grantstamp.first-maps/0"}}
     assert name
+    bad["a changed copy beside the right one"] = {**doc, "blobs": {n: [flip(b), b] for n, b in doc["blobs"].items()}}
+    assert checkmap.check_first_map(bad.pop("a changed copy beside the right one"), opened, sha, **args)["map_entry"] == m
     for why, b in bad.items():
         with pytest.raises(checkmap.MapError):
             checkmap.check_first_map(b, opened, sha, **args)
@@ -470,6 +474,11 @@ def test_a_forged_first_map_is_refused(reg, builds, monkeypatch):
                                             json.dumps({**body, **change}).encode())
         return {**doc, "blobs": {name: sealed.hex()}}
     rec = body["records"][0]
+
+    def swapped(bundle_hex):   # the bundle's leaves in another order: what a lookup refuses
+        leaves = tlog.decode_bundle(bytes.fromhex(bundle_hex))
+        return tlog.encode_bundle(leaves[::-1] if len(leaves) > 1 else leaves + leaves).hex()
+    assert len(tlog.decode_bundle(bytes.fromhex(next(iter(doc["bundles"].values()))))) > 1
     cases = {
         "another stamp's name": resealed(stamp_id="stamp_0000000000000000"),
         "another place": resealed(places=[p + 1 for p in body["places"]]),
@@ -479,6 +488,11 @@ def test_a_forged_first_map_is_refused(reg, builds, monkeypatch):
         "a record's path changed": resealed(records=[{**rec, "path": ["00" * 32] + rec["path"][1:]}]),
         "the stamp's path changed": resealed(stamp={**body["stamp"], "path": ["00" * 32] + body["stamp"]["path"][1:]}),
         "another stamp handle": resealed(stamp={**body["stamp"], "handle": body["stamp"]["handle"] + 1}),
+        "no bundle": {**resealed(), "bundles": {}},
+        "a bundle out of order": {**resealed(), "bundles": {k: swapped(v) for k, v in doc["bundles"].items()}},
+        "a bundle cut short": {**resealed(), "bundles": {k: tlog.encode_bundle(tlog.decode_bundle(
+            bytes.fromhex(v))[:-1]).hex() for k, v in doc["bundles"].items()}},
+        "an index of another length": {**resealed(), "index": doc["index"] + ["ff" * 16]},
     }
     assert checkmap.check_first_map(resealed(), opened, sha, **args)["map_entry"] == m   # resealing alone changes nothing
     for why, d in cases.items():
@@ -527,3 +541,100 @@ def test_mirrors_keep_first_map_evidence_and_a_withdrawn_stamp_loses_its_own(reg
     store.purge_files(stamp["id"])                                     # withdrawn: no longer the earlier side
     gone = next(d for x, d in _docs(reg, opened, args["commit_entry"]) if x == m)
     assert gone["blobs"] == {} and not store.db.query("SELECT 1 FROM first_maps WHERE stamp_id = ?", (stamp["id"],))
+
+
+def test_a_first_map_made_with_a_key_the_log_had_replaced_is_refused(reg, builds, monkeypatch):
+    """Checks ask the token service, which answers with the key the log holds. A map made with an older key, after
+    the log took a new one, is a map no check could read: its evidence does not count."""
+    maps = reg["maps"]
+    maps.key_entry()                                   # generation 1's key, logged
+    maps.key.generation = 2
+    maps.key_entry()                                   # a new key, logged
+    maps.key.generation = 1                            # and the map made with the old one all the same
+    monkeypatch.setattr(maps, "key_entry", lambda: None)
+    stamp, notice, opened, sha, args = _first_map_world(reg, builds)
+    assert notice["tokens"]["key_generation"] == 1
+    m, doc = next((m, d) for m, d in _docs(reg, opened, args["commit_entry"]) if args["commit_entry"] in d["uploads"])
+    with pytest.raises(checkmap.MapError, match="token key the log did not hold"):
+        checkmap.check_first_map(doc, opened, sha, **args)
+
+
+def test_a_bundle_a_lookup_would_refuse_is_refused_whatever_its_path():
+    """check_bundle: the bundle a lookup by the evidence's token reads must be one a check accepts, though a
+    registry built its tree over it: in order, where the index puts it, each leaf long enough for an entry, with
+    the evidence's leaf in it and the evidence's path through it."""
+    def leaf(t, extra=4):
+        return bytes([t]) * 16 + b"\x00" * (sealmap.SEALED_EXTRA + extra)
+
+    def case(leaves, index, j=0, path=None):
+        hashes = [tlog.leaf_hash(x) for x in leaves]
+        ev = {"leaf": j, "data": leaves[j].hex(),
+              "path": path if path is not None else [p.hex() for p in tlog.MemoryTree(hashes).at().inclusion_proof(j)]}
+        checkmap.check_bundle({"map": {"size": len(leaves)}}, index, ev, tlog.encode_bundle(leaves).hex())
+
+    good = [leaf(1), leaf(2), leaf(3), leaf(4)]
+    first = [good[0][:16].hex()]
+    case(good, first, j=2)
+    for why, leaves, index, j in (("not in order", [leaf(1), leaf(3), leaf(2), leaf(4)], first, 0),
+                                  ("not in order", [leaf(1), leaf(2), leaf(2), leaf(4)], first, 0),
+                                  ("not in order", good, [leaf(0)[:16].hex()], 0),
+                                  ("too short", [leaf(1), leaf(2), leaf(3, extra=-4)[:-1], leaf(4)], first, 0)):
+        with pytest.raises(checkmap.MapError, match=why):
+            case(leaves, index, j)
+    with pytest.raises(checkmap.MapError, match="not in order"):   # running into the next bundle's place
+        case(good, first + [leaf(3)[:16].hex()], 0)
+    with pytest.raises(checkmap.MapError, match="path goes through"):
+        case(good, first, 1, path=["00" * 32, "00" * 32])
+
+
+def test_a_notice_whose_key_id_is_not_its_keys_is_refused(reg, builds):
+    """What a check refuses in a notice, the first-map check refuses too: here, a key id that is not the id of
+    the token key the notice names, logged as the log would hold it."""
+    import types
+    from grantstamp.util import digest_json
+    _stamp, notice, _opened, _sha, _args = _first_map_world(reg, builds)
+    index = json.loads(reg["http"].get(f"/map/{notice['generation']}/index.json").content)
+
+    def log_of(n):
+        entries = [{"seq": 1, "kind": "token.key", "subject": n["key_id"], "ts": n["made"], "digest": "x"},
+                   {"seq": 2, "kind": "map.generation", "subject": "map", "ts": n["made"], "digest": digest_json(n)}]
+        return types.SimpleNamespace(checkpoint=types.SimpleNamespace(size=2),
+                                     bundle=lambda i: [json.dumps(e).encode() for e in entries],
+                                     entries=lambda after=0: iter([e for e in entries if e["seq"] > after]))
+    checkmap._logged_map(log_of(notice), 2, notice, index)                       # as logged, it holds
+    other = {**notice, "key_id": "00" * 8}
+    with pytest.raises(checkmap.MapError, match="key id that is not its token key"):
+        checkmap._logged_map(log_of(other), 2, other, index)
+
+
+def test_an_upload_that_can_have_no_evidence_yet_is_tried_for_a_week_and_starts_no_window(reg, builds, monkeypatch):
+    """An upload none of whose hashes can have evidence yet, here because no file counts as an exact copy, is
+    tried at later builds for a week, with one row to say so, and its window of six hours starts only with its
+    first real evidence."""
+    store = reg["app"].state.store
+    t0 = time.time()
+    clock = {"now": t0}
+    monkeypatch.setattr(nodemap.time, "time", lambda: clock["now"])
+    real_min = nodemap.MIN_EXACT_BYTES
+    monkeypatch.setattr(nodemap, "MIN_EXACT_BYTES", 1 << 40)   # no file is an exact copy: no hash can have evidence
+    old = register(reg, builds, "release", "Old")
+    reg["maps"].refresh(force=True)
+
+    def rows(stamp):
+        return [json.loads(r["hashes"]) for r in store.db.query("SELECT hashes FROM first_maps WHERE stamp_id = ? "
+                                                                 "ORDER BY made", (stamp["id"],))]
+    clock["now"] = t0 + 86400
+    reg["maps"].refresh(force=True)
+    assert rows(old) == [[]]                                  # tried again, with no second row
+    clock["now"] = t0 + nodemap.EVIDENCE_GIVE_UP + 3600       # more than a week later
+    new = register(reg, builds, "debug_O0", "New")
+    reg["maps"].refresh(force=True)
+    assert rows(new) == [[]]
+    monkeypatch.setattr(nodemap, "MIN_EXACT_BYTES", real_min)
+    clock["now"] += 3600
+    written = []
+    real = store.keep_first_maps
+    store.keep_first_maps = lambda m_, n_, made: written.extend(u["stamp_id"] for u in made["uploads"]) or real(m_, n_, made)
+    reg["maps"].refresh(force=True)
+    assert new["id"] in written and old["id"] not in written   # the old one was given up
+    assert rows(old) == [[]] and len(rows(new)) == 2 and rows(new)[1]

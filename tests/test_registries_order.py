@@ -149,3 +149,68 @@ def test_the_command_line_names_a_stamp_set_aside_and_why_others_were_not(tmp_pa
         in text
     second = fingerprint(work)["files"][1]["path"]          # files are named by their paths, as the check read them
     assert f"no order shown for {second}: no anchor of A's first map" in text
+
+
+def test_a_side_needs_its_log_opened_under_the_policy_the_list_pins(pair, tmp_path):
+    """The witnesses the list calls outside count only in a log opened under the list's own policy: one opened
+    under another, such as a user's own pin, could give those names to the operator's own keys."""
+    from grantstamp import mirror, orderproof
+    a, b, files, a_stamp, b_stamp = setup(pair, tmp_path)
+    ea = entry(a, "Studio A", folder(tmp_path, "a-anchors", files))
+    with pytest.raises(orderproof.ProofError, match="policy the list pins"):
+        orderproof.side_for(ea, a.view(), a.http)              # opened under the registry's own policy file
+    opened = mirror.open_log(mirror.Source(a.url + "/log", http=a.http), ea.policy())
+    assert orderproof.side_for(ea, opened, a.http).outside == frozenset({"W"})
+
+
+class _Hosts:
+    """One HTTP transport for several in-memory registries, by host."""
+
+    def __init__(self, regs):
+        import httpx
+        self.by_host = {r.url.split("//")[1]: r.http for r in regs}
+        self.client = httpx.Client(transport=self)
+
+    def handle_request(self, request):
+        import httpx
+        got = self.by_host[request.url.host].request(request.method, str(request.url), content=request.read(),
+                                                     headers={k: v for k, v in request.headers.items()
+                                                              if k.lower() not in ("host", "content-length")})
+        return httpx.Response(got.status_code, content=got.content, headers=[
+            (k, v) for k, v in got.headers.items() if k.lower() not in ("content-encoding", "content-length")])
+
+
+def test_a_check_writes_its_proofs_and_audit_checks_one_again_from_the_list(pair, tmp_path, monkeypatch, capsys):
+    import json
+
+    from grantstamp import cli
+    from grantstamp import registries as reg_mod
+    a, b, files, a_stamp, b_stamp = setup(pair, tmp_path)
+    path = tmp_path / "courier.bin"
+    ea, eb = entry(a, "Studio A", folder(tmp_path, "a-anchors", files)), entry(b, "Studio B", tmp_path / "none")
+    got = nodecheck.check_registries(fingerprint(path), "train", [ea, eb], http={a.url: a.http, b.url: b.http},
+                                     proofs=True)
+    (pr,) = got["order"][0]["proofs"]
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(pr["proof"]))
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(reg_mod, "load_state", lambda: {"list": {"version": 1}})
+    monkeypatch.setattr(reg_mod, "load_local", lambda: {})
+    monkeypatch.setattr(reg_mod.RegistryList, "parse", staticmethod(lambda doc: type("L", (), {"version": 1})()))
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea, eb])
+    monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
+    monkeypatch.setattr(cli, "_order_http", lambda: _Hosts([a, b]).client)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof)])
+    text = capsys.readouterr().out
+    assert done.value.code == 0 and "order: OK" in text and b_stamp not in text, text
+
+    changed = {**pr["proof"], "sha256": "ab" * 32}
+    proof.write_text(json.dumps(changed))
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    assert done.value.code == 1 and json.loads(capsys.readouterr().out)["ok"] is False
+
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea])    # B left the list
+    with pytest.raises(SystemExit, match="not on the list"):
+        cli.main(["audit", "--order", str(proof)])

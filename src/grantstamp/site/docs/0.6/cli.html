@@ -119,6 +119,7 @@ options:
                         [--token TOKEN] [--anonymous] [--no-recipes] [--exit-code] [--json]
                         [--via-hosts] [--host HOST] [--policy POLICY] [--max-age MAX_AGE]
                         [--registries] [--allow-partial] [--own URL] [--maps-only]
+                        [--proofs FOLDER]
                         path
 
 positional arguments:
@@ -149,6 +150,8 @@ options:
                         list names it
   --maps-only           with --registries: send nothing to any registry. Images then ask
                         unless matched byte for byte
+  --proofs FOLDER       with --registries: write each order proof that sets a stamp aside into
+                        this folder, as a document that grantstamp audit --order checks again
 </code></pre>
 <h3 id="grantstamp-owner"><code>grantstamp owner</code><a class="anchor" href="#grantstamp-owner" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp owner [-h]
@@ -511,7 +514,7 @@ options:
 <h3 id="grantstamp-audit"><code>grantstamp audit</code><a class="anchor" href="#grantstamp-audit" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp audit [-h] [--witness WITNESS] [--no-witness] [--no-dns] [--json]
                         [--from SOURCE] [--policy POLICY] [--max-age MAX_AGE]
-                        [--anchors [URL_OR_FOLDER]]
+                        [--anchors [URL_OR_FOLDER]] [--order FILE]
                         [stamp ...]
 
 positional arguments:
@@ -530,6 +533,8 @@ options:
   --anchors [URL_OR_FOLDER]
                         also check the log's hourly Bitcoin anchors (default: the public
                         log's, or the mirror's)
+  --order FILE          check an order proof again (0.7), against the signed list of
+                        registries
 </code></pre>
 <h3 id="grantstamp-anchor"><code>grantstamp anchor</code><a class="anchor" href="#grantstamp-anchor" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp anchor [-h] --dir DIR [--policy POLICY] [--every SECONDS] [--ots OTS]

@@ -516,8 +516,10 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
 
 EVIDENCE_PER_UPLOAD = 256    # hashes an upload's first-map evidence covers at most: about 2.5 KB each
 EVIDENCE_PER_BUILD = 4_096   # and a build: uploads left over get theirs at a later build, and date from it
-EVIDENCE_WINDOW = 2 * 3600   # evidence is written again at every build for this long after an upload's first:
-#                              anchors come hourly, so one of its generations is the one checks read at an anchor
+EVIDENCE_WINDOW = 6 * 3600   # evidence is written again at every build for this long after an upload's first:
+#                              anchors come hourly, so one of its generations is the one checks read at an anchor,
+#                              even when a few anchor runs fail. Builds come at most every MIN_INTERVAL
+EVIDENCE_GIVE_UP = 7 * 86400  # an upload none of whose hashes could have evidence is tried for this long
 
 
 def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows: list[dict[str, Any]],
@@ -536,12 +538,17 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
     stamps = {r["id"]: r for r in stamp_rows}
     ok = {sid for sid, r in stamps.items() if r["listed"] and r["status"] == "active" and r["exclusive"]}
     todo = [c for c in commits if c["stamp_id"] in ok and c["entry"] is not None and any(f in ups for f in c["files"])]
-    made: dict[str, Any] = {"index": index, "blobs": {}, "uploads": [], "commits": []}
+    made: dict[str, Any] = {"index": index, "blobs": {}, "bundles": {}, "uploads": [], "commits": []}
     if not todo:
         return made
-    first, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
+    first, tried, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
     now = int(time.time())
-    todo = [c for c in todo if c["seq"] not in first or now - first[c["seq"]] < EVIDENCE_WINDOW]
+
+    def wanted(seq: int) -> bool:   # again within the window of its first evidence, or until it is given up
+        if seq in first:
+            return now - first[seq] < EVIDENCE_WINDOW
+        return seq not in tried or now - tried[seq] < EVIDENCE_GIVE_UP
+    todo = [c for c in todo if wanted(c["seq"])]
     todo.sort(key=lambda c: (c["seq"] in first, c["seq"]))   # uploads with none yet first, in log order
     if not todo:
         return made
@@ -582,10 +589,15 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
                     "stamp": stamp_part}
             name, sealed = sealmap.seal_first_map(o, generation, c["entry"], canonical_json(body))
             made["blobs"][name] = sealed.hex()
+            b = i // tlog.TILE_WIDTH   # what a lookup by the token reads, so a verifier can check it as a check does
+            if str(b) not in made["bundles"]:
+                made["bundles"][str(b)] = tlog.encode_bundle(leaves[b * tlog.TILE_WIDTH:(b + 1) * tlog.TILE_WIDTH]).hex()
             hashes.append(sha)
             names.append(name)
-        made["uploads"].append({"upload": c["seq"], "stamp_id": sid, "hashes": hashes, "names": names})
-        made["commits"].append(c["entry"])
+        if hashes:
+            made["commits"].append(c["entry"])
+        if hashes or c["seq"] not in tried:   # a row says it was tried: one with none starts no window
+            made["uploads"].append({"upload": c["seq"], "stamp_id": sid, "hashes": hashes, "names": names})
     return made
 
 
