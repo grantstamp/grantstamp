@@ -58,7 +58,7 @@ class World:
 class Reg:
     """A registry with beacons from the world's chain, and one witness of its own."""
 
-    def __init__(self, tmp_path, host, world, monkeypatch):
+    def __init__(self, tmp_path, host, world, monkeypatch, **extra):
         made = []
 
         def factory(store, urls):
@@ -77,7 +77,7 @@ class Reg:
                             limits={"anonymous": 600, "registered": 600, "trusted": 600, "owner": 600},
                             require_identity=False, registry_key_pem=private_key_to_pem(generate_key()).decode(),
                             witness_policy=f"witness W {w_vkey}; witness I {i_vkey}; group G any W I; quorum G",
-                            bitcoin_sources="http://a")
+                            bitcoin_sources="http://a", **extra)
         self.app = create_app(settings, verifier=FakeVerifier())
         self.app.state.log_tree.push_client = None
         self.http = TestClient(self.app, base_url=self.url)
