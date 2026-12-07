@@ -37,7 +37,7 @@ def resting_until(r: httpx.Response) -> int | None:
         return None
     try:
         until = (r.json().get("resting") or {}).get("until")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, httpx.StreamError):   # a body never read says nothing
         return None
     return int(until) if isinstance(until, (int, float)) and not isinstance(until, bool) else None
 

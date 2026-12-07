@@ -1196,6 +1196,64 @@ def test_the_proofs_own_checkpoint_must_be_the_start_of_the_log_an_audit_reads()
     ahead = _Held(honest + [b"more"])
     assert orderproof.one_history(shown, note.sign_note(ahead.checkpoint.text, signer), "https://b.test",
                                   policy) is big
+    other = _Held(honest[:35] + [b"other %d" % i for i in range(5)])   # 40 entries, as a place shows alone
+    with pytest.raises(orderproof.TwoHistories) as two:    # one size, two roots, though no log that opens is as large
+        orderproof.one_history([_shown("m", _Held(honest[:30])), _shown("r", big, alone=True)],
+                               note.sign_note(other.checkpoint.text, signer), "https://b.test", policy)
+    assert two.value.size == 40
+    forged = note.Checkpoint("log.test", 20, bytes(32)).text   # no signature: it shows nothing
+    assert orderproof.one_history(shown, forged, "https://b.test", policy) is big
+
+
+def test_a_log_read_for_a_proof_gives_the_entries_an_opened_log_gives(pair, tmp_path):
+    """A proof reads each entry once, and only the entries it reads are parsed. It gives the same entries in the
+    same order as the log it was opened from, at every bundle's edge, and no entry outside the log."""
+    w = world_of(pair, tmp_path)
+    for i in range(600):
+        w.b.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+    w.b.cosign()
+    opened = w.b.view()
+    size = opened.checkpoint.size
+    ref = [e["seq"] for e in opened.entries()]
+    assert ref == list(range(1, size + 1))
+    once = orderproof.OnceLog.of(w.b.view())
+    for after in (0, 1, 255, 256, 257, 511, 512, size - 1, size, size + 5):
+        assert [e["seq"] for e in once.entries(after)] == [x for x in ref if x > after], after
+    for before in (1, 2, 256, 257, 258, 513, size, size + 1, size + 7):
+        assert [e["seq"] for e in once.back(before)] == [x for x in reversed(ref) if x < before], before
+    assert list(once.entries()) == list(opened.entries())
+    for seq in (0, -1, size + 1, size + 300):
+        with pytest.raises(mirror.LogError):
+            once.entry(seq)
+
+
+def test_an_entry_reads_only_as_the_protocol_writes_one():
+    assert mirror.read_entry(b'{"seq": 5, "kind": "x"}', 5) == {"seq": 5, "kind": "x"}
+    for raw in (b"[5]", b'"5"', b'{"seq": 5, "x": 1.5}', b"{", b'{"x": "\\ud800"}'):
+        with pytest.raises(mirror.LogError):
+            mirror.read_entry(raw, 5)
+
+
+@pytest.mark.parametrize("page", ["too long", "float", "deep"])
+def test_a_beacons_page_from_the_registry_is_read_as_a_page_can_be(tmp_path, page, monkeypatch):
+    """A beacon no place has copied is read from the registry's route. A page longer than a page can be, or one
+    that does not read as the protocol writes it, gives nothing, and raises nothing."""
+    payload = {"headers": ["00" * 80]}
+    body = {"too long": json.dumps({"beacons": [{"seq": 5, "payload": payload}], "pad": "a" * 4_000}),
+            "float": json.dumps({"beacons": [{"seq": 5, "payload": {**payload, "x": 1.5}}]}),
+            "deep": DEEP}[page]
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body.encode())))
+    s = orderproof.Side(registry="https://b.test", opened=None, places=mirror.Source(str(tmp_path)),
+                        anchors=lambda n, lim: b"", outside=frozenset({"W"}), operator="B", http=http, vetted=True)
+    monkeypatch.setattr(orderproof, "BEACON_LIMIT", 40)   # a page of 50 beacons: 2,000 bytes
+    e = {"seq": 5, "kind": "bitcoin.beacon", "digest": digest_json(payload)}
+    assert s.payload(e) is None
+    if page == "too long":
+        monkeypatch.setattr(orderproof, "BEACON_LIMIT", 1 << 20)
+        fresh = orderproof.Side(registry="https://b.test", opened=None, places=mirror.Source(str(tmp_path)),
+                                anchors=lambda n, lim: b"", outside=frozenset({"W"}), operator="B", http=http,
+                                vetted=True)
+        assert fresh.payload(e) == payload   # the same page, within what a page can be
 
 
 def test_an_audit_refuses_a_map_followed_by_a_new_token_key_before_the_checkpoint():

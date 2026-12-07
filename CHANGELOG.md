@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a ninth independent review, of what 0.7.0 fixed in order proofs, mirrors and token answers. No answer of a check changes.
+
+- **An audit reads no entry past a proof's checkpoint.** It read one entry past each. So a proof whose checkpoint ended an entry bundle needed the next bundle too, and an entry logged right after a checkpoint could stop an audit.
+- **An audit reads what a mirror ahead withholds from a smaller place.** While a registry rests, a mirror ahead of the others could stop audits by not serving its last entry bundle. Now the entries a proof needs are read from any place whose log holds them, each checked against the largest log's tree.
+- **One size, two roots is two histories, the proof's checkpoint included.** A proof's checkpoint larger than any log that opens, beside another checkpoint of its size with another root, was reported as a second history that could not be ruled out. Now it is reported as two histories.
+- **A registry that rests is known to rest, however it is read.** An error from a place read as it comes had a body nobody could read, so `grantstamp registries update` stopped when a place it read was resting. Now an error's body is read, up to 64 KB.
+- **A mirror run passes over a record that does not read.** A mirror that copies another mirror stopped on a record that held a number no digest takes, was nested too deeply, or had the wrong shape. `grantstamp audit` against a mirror stopped on a record of the wrong shape. Both now report that record and go on.
+- **First-map documents one at a time.** When a page of them is longer than a page can be read, a mirror and a proof ask for one document at a time. A page of commitments is read no further than commitments can be.
+- **Proof file names have no colons.** A registry address with a port or a user name gave a file name with a colon or an at sign. Each such character is now an underscore.
+
 ## 0.7.0 (2026-12-07)
 
 More than one registry, to read. Protocol 0.2. The check against every registry and order proofs are experimental until a second registry runs. The designs, and how independent reviews changed them, are in docs/design/0.7-more-than-one-registry.md, docs/design/0.7-sealed-map.md and docs/design/0.7-order-proofs.md. Update mirrors with the registry: a mirror or client before 0.7 cannot read a sealed map. A check or an audit by an older client still works.

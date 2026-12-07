@@ -315,8 +315,8 @@ def test_an_audit_holds_while_the_registry_is_ahead_of_its_outside_witness(pair,
     monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea, eb])
     monkeypatch.setattr(reg_mod, "closed", lambda lst, local: [])
     monkeypatch.setattr(cli, "_order_http", lambda: _Hosts([a, b]).client)
-    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: strict)
-    with pytest.raises(SystemExit, match="no place served its log"):   # the list as it must be: B cannot be read
+    monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea, strict[1]])
+    with pytest.raises(SystemExit, match=f"{b.url}: no place served its log"):   # B, under the list as it must be
         cli.main(["audit", "--order", str(proof), "--json"])
     monkeypatch.setattr(reg_mod, "effective", lambda lst, local: [ea, eb])
     with pytest.raises(SystemExit) as done:
@@ -550,16 +550,24 @@ def test_a_check_writes_each_proof_that_holds_one_file_for_each_registry(tmp_pat
                               {"registry": "https://r.test/one", "first": "a", "proof": doc(2)}]},
                           {"file": 2, "why": "unordered", "proofs": [   # d and e each came before r.test/one
                               {"registry": "https://r.test/one", "first": "a", "proof": doc(3, "https://d.test")},
-                              {"registry": "https://r.test/one", "first": "a", "proof": doc(3, "https://e.test")}]}]}
+                              {"registry": "https://r.test/one", "first": "a", "proof": doc(3, "https://e.test")}]},
+                          {"file": 3, "why": "unordered", "proofs": [   # two on one host, with a port and a user
+                              {"registry": "https://u@p.test:8443/x", "first": "a",
+                               "proof": doc(4, "https://q.test:8443/one", "https://u@p.test:8443/x")},
+                              {"registry": "https://u@p.test:8443/x", "first": "a",
+                               "proof": doc(4, "https://q.test:8443/two", "https://u@p.test:8443/x")}]}]}
     monkeypatch.setattr(nodecheck, "check_registries", fake)
     out = tmp_path / "proofs"
     cli.main(["--registry", "https://c.test", "check", str(work), "--registries", "--maps-only", "--proofs", str(out)])
     written = sorted(p.name for p in out.iterdir())
-    assert len(written) == 5 and len({n.split("-")[1] for n in written}) == 3, written
+    assert len(written) == 7 and len({n.split("-")[1] for n in written}) == 4, written
+    assert not any(c in n for n in written for c in ":@/[]"), written
     assert all(json.loads((out / n).read_text())["format"] == "grantstamp.order/1" for n in written)
     assert {json.loads((out / n).read_text())["a"]["registry"] for n in written if "-d.test-" in n or "-e.test-" in n} \
         == {"https://d.test", "https://e.test"}
-    assert capsys.readouterr().out.count("proof written to") == 5
+    assert {json.loads((out / n).read_text())["a"]["registry"] for n in written if "q.test" in n} \
+        == {"https://q.test:8443/one", "https://q.test:8443/two"}
+    assert capsys.readouterr().out.count("proof written to") == 7
 
 
 def test_a_proof_that_held_is_kept_when_another_for_the_file_did_not(monkeypatch):
@@ -780,7 +788,7 @@ def test_a_mirror_at_the_newest_size_with_a_bad_tile_or_bundle_does_not_stop_an_
     assert done.value.code == 0 and json.loads(out)["ok"] is True, out
 
 
-def test_an_audit_reads_no_entry_bundle_past_the_proofs_checkpoints(pair, tmp_path, monkeypatch, capsys):
+def test_an_audit_reads_no_entry_past_the_proofs_checkpoints(pair, tmp_path, monkeypatch, capsys):
     """Both logs grow by hundreds of entries after the proof. The audit reads each only to see that it holds the
     proof's checkpoint, and reads no entry past it, so what either logged since cannot stop it."""
     import json
@@ -788,25 +796,101 @@ def test_an_audit_reads_no_entry_bundle_past_the_proofs_checkpoints(pair, tmp_pa
     from grantstamp import orderproof
     a, b, ea, eb, proof, _sb, _f = _proof_of(pair, tmp_path)
     doc = json.loads(proof.read_text())
-    last = {reg.policy.logs[0].name: (int(doc[part]["checkpoint"].split("\n")[1]) - 1) // 256
-            for part, reg in (("a", a), ("b", b))}
+    size = {reg.policy.logs[0].name: int(doc[part]["checkpoint"].split("\n")[1]) for part, reg in (("a", a), ("b", b))}
     for reg in (a, b):
         for i in range(600):
             reg.app.state.store.log_append("owner.updated", "own_other", {"note": i})
         reg.cosign()
-    read, real = [], orderproof.OnceLog.bundle
+    read, real = [], orderproof.OnceLog.entry
 
-    def bundle(self, index):
-        read.append((self.checkpoint.origin, index))
-        return real(self, index)
-    monkeypatch.setattr(orderproof.OnceLog, "bundle", bundle)
+    def entry_(self, seq):
+        read.append((self.checkpoint.origin, seq))
+        return real(self, seq)
+    monkeypatch.setattr(orderproof.OnceLog, "entry", entry_)
     cli = _audit_env(monkeypatch, tmp_path, [ea, eb], a, b)
     with pytest.raises(SystemExit) as done:
         cli.main(["audit", "--order", str(proof), "--json"])
     res = json.loads(capsys.readouterr().out)
     assert done.value.code == 0 and res["ok"], res
-    assert {o for o, _i in read} == set(last)
-    assert not [(o, i) for o, i in read if i > last[o]], (last, sorted(set(read)))
+    assert {o for o, _s in read} == set(size)
+    assert not [(o, s) for o, s in read if s > size[o]], (size, sorted(set(read)))
+
+
+def test_an_audit_needs_no_bundle_after_a_checkpoint_that_ends_one(pair, tmp_path, monkeypatch, capsys):
+    """B's checkpoint in the proof ends an entry bundle. While B's registry rests, a mirror serves B's log without
+    the bundle after it, which nothing in the proof needs. The audit holds."""
+    import json
+
+    from grantstamp import mirror, tlog
+    a, b, files, a_stamp, b_stamp = setup(pair, tmp_path)
+    s = b.app.state.store.db.one("SELECT MAX(seq) AS s FROM log")["s"]
+    for i in range((-s) % 256):
+        b.app.state.store.log_append("owner.updated", "own_other", {"pad": i})
+    b.cosign()
+    ea, eb = entry(a, "Studio A", folder(tmp_path, "a-anchors", files)), entry(b, "Studio B", tmp_path / "none")
+    got = nodecheck.check_registries(fingerprint(tmp_path / "courier.bin"), "train", [ea, eb],
+                                     http={a.url: a.http, b.url: b.http}, proofs=True)
+    pr = got["order"][0]["proofs"][0]
+    assert int(pr["proof"]["b"]["checkpoint"].split("\n")[1]) == 256
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(pr["proof"]))
+    for i in range(10):
+        b.app.state.store.log_append("owner.updated", "own_other", {"after": i})
+    b.cosign()
+    mb = tmp_path / "mirror-b"
+    mirror.pull(mirror.Source(b.url + "/log", http=b.http), mb, eb.policy())
+    (mb / tlog.tile_path("entries", 1, 10)).unlink()
+    cli = _audit_env(monkeypatch, tmp_path, [ea, dataclasses.replace(eb, mirrors=(str(mb),))], a, b)
+    monkeypatch.setattr(cli, "_order_http", lambda: _Resting([a, b], [b]).client)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    res = json.loads(capsys.readouterr().out)
+    assert done.value.code == 0 and res["ok"] is True, res
+
+
+def test_an_audit_reads_what_a_mirror_ahead_withholds_from_a_smaller_one(pair, tmp_path, monkeypatch, capsys):
+    """While B's registry rests, a mirror ahead of the others serves good tiles but not its own last entry bundle,
+    where the proof's checkpoint lies. A smaller mirror holds those entries, and its copy is checked against the
+    larger log's tree: the audit holds."""
+    import json
+
+    from grantstamp import mirror, tlog
+    a, b, ea, eb, proof, _sb, _f = _proof_of(pair, tmp_path)
+    smaller, ahead = tmp_path / "mirror-smaller", tmp_path / "mirror-ahead"
+    for d in (smaller, ahead):
+        for i in range(3):
+            b.app.state.store.log_append("owner.updated", "own_other", {"note": i})
+        b.cosign()
+        mirror.pull(mirror.Source(b.url + "/log", http=b.http), d, eb.policy())
+    size = mirror.open_log(mirror.Source(str(ahead)), eb.policy()).checkpoint.size
+    assert size < 256
+    (ahead / tlog.tile_path("entries", 0, size)).unlink()
+    cli = _audit_env(monkeypatch, tmp_path, [ea, dataclasses.replace(eb, mirrors=(str(smaller), str(ahead)))], a, b)
+    monkeypatch.setattr(cli, "_order_http", lambda: _Resting([a, b], [b]).client)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    res = json.loads(capsys.readouterr().out)
+    assert done.value.code == 0 and res["ok"] is True, res
+
+
+def test_a_proof_whose_checkpoint_is_made_up_does_not_name_a_second_history(pair, tmp_path, monkeypatch, capsys):
+    """A proof file whose checkpoint of B has another root and no valid signature: the audit refuses the proof,
+    and does not report that B showed two histories, which would wrong an honest registry."""
+    import json
+
+    from grantstamp import note
+    a, b, ea, eb, proof, _sb, _f = _proof_of(pair, tmp_path)
+    doc = json.loads(proof.read_text())
+    text, _sigs = note.split_note(doc["b"]["checkpoint"])
+    cp = note.Checkpoint.parse(text)
+    doc["b"]["checkpoint"] = note.Checkpoint(cp.origin, cp.size, bytes(32)).text + "\n" + \
+        doc["b"]["checkpoint"].split("\n\n", 1)[1]
+    proof.write_text(json.dumps(doc))
+    cli = _audit_env(monkeypatch, tmp_path, [ea, eb], a, b)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["audit", "--order", str(proof), "--json"])
+    res = json.loads(capsys.readouterr().out)
+    assert done.value.code == 1 and res["ok"] is False and "two_histories" not in res, res
 
 
 @sqlite_only

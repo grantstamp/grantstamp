@@ -463,6 +463,30 @@ def test_a_token_answer_is_read_no_further_than_an_answer_can_be(monkeypatch):
         checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)
 
 
+def test_a_proof_reads_first_map_documents_one_at_a_time_when_a_page_is_too_long(monkeypatch):
+    """No place has copied a generation's first-map document, and the registry's page of them is longer than a
+    page can be read. The documents are asked for one at a time."""
+    import types
+
+    docs = {5: {"format": checkmap.FIRST_MAPS_FORMAT, "map_entry": 5, "uploads": [9], "pad": "a" * 600},
+            7: {"format": checkmap.FIRST_MAPS_FORMAT, "map_entry": 7, "uploads": [9], "pad": "b" * 600}}
+    asked = []
+
+    def handler(request):
+        if request.url.path != "/v1/log/first-maps":
+            return httpx.Response(404)   # the registry keeps no copy as a file
+        after, limit = int(request.url.params["after"]), int(request.url.params["limit"])
+        asked.append(limit)
+        page = [{"seq": n, "doc": docs[n]} for n in sorted(docs) if n > after][:limit]
+        return httpx.Response(200, json={"first_maps": page})
+    places = mirror.Source("https://registry.test", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    opened = types.SimpleNamespace(entries=lambda after=0: iter([{"seq": n, "kind": "map.generation", "digest": "x"}
+                                                                 for n in (5, 7) if n > after]))
+    monkeypatch.setattr(checkmap, "PAYLOADS_LIMIT", 1_000)   # two documents are longer: one is not
+    got = [(m, d["pad"][0]) for m, _base, d in checkmap.first_map_copies(opened, places, 0)]
+    assert got == [(5, "a"), (7, "b")] and asked[0] == checkmap.FIRST_MAPS_PAGE and 1 in asked, (got, asked)
+
+
 def test_calls_are_planned_so_the_service_sees_only_powers_of_two():
     assert [checkmap.padded(n) for n in (0, 1, 2, 63, 64, 65, 1000, 4096, 4097, 65_536)] == \
         [64, 64, 64, 64, 64, 128, 1024, 4096, 8192, 65_536]

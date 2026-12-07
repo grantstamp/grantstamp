@@ -48,14 +48,33 @@ COMMIT_PAGE = 200            # commitment entries the registry gives in one answ
 PAYLOAD_ROUTES = {BEACON_KIND: ("/v1/bitcoin/beacons", "beacons", BEACON_PAGE),
                   "stamp.commit": ("/v1/log/commits", "commits", COMMIT_PAGE),
                   "stamp.roots": ("/v1/log/commits", "commits", COMMIT_PAGE)}   # whose payloads mirrors copy (0.7)
-PAYLOADS_LIMIT = 64 << 20    # one tile's payloads
+PAYLOADS_LIMIT = 64 << 20    # one tile's payloads, or one page of first-map documents
+FIRST_MAPS_PAGE = 50         # first-map documents asked for at a time: one at a time when that is too long to read
 CHECKPOINT_LIMIT = 64 << 10  # a signed checkpoint with its cosignatures is well under a kilobyte or two
 TILE_LIMIT = 8 << 10         # a full tile is 256 hashes of 32 bytes
 BUNDLE_LIMIT = 16 << 20      # 256 entries, each a few hundred bytes: a host that sends more is cut off
+COMMIT_LIMIT = 16 << 10      # an upload's commitment entry's payload: a root, a count and an entry
+ERROR_LIMIT = 64 << 10       # an error's body, read so that a caller can see why: a registry that rests says until when
 
 
 class LogError(ValueError):
     """The log, a mirror or a record failed a check. The message says which and why."""
+
+
+def raise_for_status(r: httpx.Response) -> None:
+    """r.raise_for_status() for a response read as it comes. The error's body is read first, up to ERROR_LIMIT, so
+    that whoever catches the error can read why: a registry that rests says until when. A longer one is not kept."""
+    if r.is_success:
+        return
+    body = bytearray()
+    for part in r.iter_bytes():
+        body += part
+        if len(body) > ERROR_LIMIT:
+            body = bytearray()
+            break
+    headers = [(k, v) for k, v in r.headers.items()
+               if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+    httpx.Response(r.status_code, headers=headers, content=bytes(body), request=r.request).raise_for_status()
 
 
 # ---------------------------------------------------------------- where files come from
@@ -84,7 +103,7 @@ class Source:
             with self.http.stream("GET", f"{base}/{path}") as r:   # decoded as it comes, so a bomb stops early
                 if r.status_code == 404:
                     return None
-                r.raise_for_status()
+                raise_for_status(r)
                 out = bytearray()
                 for part in r.iter_bytes():
                     out += part
@@ -565,7 +584,7 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
                 rec = loads(raw) if raw else None
             except ValueError:
                 rec = None
-            if isinstance(rec, dict) and not (audit_record(sid, rec, entries) if audit_record else []):
+            if _shaped(rec) and not _problems(audit_record, sid, rec, entries):
                 _write_atomic(rec_dir / f"{sid}.json", json.dumps(rec, sort_keys=True).encode())
                 held[sid] = rec
             else:
@@ -577,17 +596,23 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     wanted |= {s for s in changed if s.startswith("stamp_")}   # new or newly listed; unlisted ones are skipped below
     wanted = {s for s in wanted | refetch if STAMP_ID.match(s)}
     for sid in sorted(wanted):
-        rec = _fetch_record(source, registry, sid)
-        if rec is None or rec["stamp"].get("listed") is False:
-            if (rec_dir / f"{sid}.json").exists():
+        try:
+            rec = _fetch_record(source, registry, sid)
+        except ValueError as exc:   # a copy that does not read: no copy, as for one that does not check
+            rec, why = None, [f"the record cannot be read: {exc}"[:300]]
+        else:
+            why = []
+        if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
+            why = _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
+        if why:
+            report["problems"].append(f"{sid}: " + ". ".join(why))
+            if (rec_dir / f"{sid}.json").exists():          # no copy is better than a stale one
                 (rec_dir / f"{sid}.json").unlink()
                 report["records_removed"] += 1
             held.pop(sid, None)
             continue
-        problems = audit_record(sid, rec, entries) if audit_record else []
-        if problems:
-            report["problems"].append(f"{sid}: " + ". ".join(problems))
-            if (rec_dir / f"{sid}.json").exists():          # no copy is better than a stale one
+        if rec is None or rec["stamp"].get("listed") is False:
+            if (rec_dir / f"{sid}.json").exists():
                 (rec_dir / f"{sid}.json").unlink()
                 report["records_removed"] += 1
             held.pop(sid, None)
@@ -754,12 +779,17 @@ def first_maps_copy(entries: list[dict[str, Any]], dest: Path, places: list[str]
         lacking = {s_: e for s_, e in want.items() if s_ not in have}
         if lacking and registry:
             h = http or httpx.Client(timeout=30.0, follow_redirects=False)
-            after = min(lacking) - 1
+            after, per_page = min(lacking) - 1, FIRST_MAPS_PAGE
             while any(s_ not in have for s_ in lacking) and after < max(lacking):
                 try:
-                    page = route_page(h, f"{registry.rstrip('/')}/v1/log/first-maps", {"after": after, "limit": 50},
-                                      PAYLOADS_LIMIT).get("first_maps") or []
-                except (ValueError, AttributeError, httpx.HTTPError, OSError):
+                    page = route_page(h, f"{registry.rstrip('/')}/v1/log/first-maps",
+                                      {"after": after, "limit": per_page}, PAYLOADS_LIMIT).get("first_maps") or []
+                except OSError:
+                    if per_page == 1:
+                        break
+                    per_page = 1   # a page too long to read: its documents one at a time
+                    continue
+                except (ValueError, AttributeError, httpx.HTTPError):
                     break
                 seqs = [x.get("seq") for x in page if isinstance(x, dict) and isinstance(x.get("seq"), int)]
                 if not seqs or max(seqs) <= after:
@@ -780,7 +810,7 @@ def route_page(http: httpx.Client, url: str, params: dict[str, Any], limit: int)
     """One page of a registry's route, read no further than limit bytes, as loads reads JSON: a page that is
     longer, or does not read, is an OSError or a ValueError."""
     with http.stream("GET", url, params=params) as r:
-        r.raise_for_status()
+        raise_for_status(r)
         out = bytearray()
         for part in r.iter_bytes():
             out += part
@@ -801,8 +831,9 @@ def _payloads_from_registry(registry: str, lacking: dict[int, tuple[str, str]],
         after = min(need) - 1
         while any(s not in found for s in need) and after < max(need):
             try:
+                item = {"beacons": BEACON_LIMIT, "commits": COMMIT_LIMIT}[key]   # how long one of the page can be
                 page = route_page(h, f"{registry.rstrip('/')}{path}", {"after": after, "limit": page_size},
-                                  page_size * BEACON_LIMIT).get(key) or []
+                                  page_size * item).get(key) or []
             except (ValueError, AttributeError, httpx.HTTPError, OSError):
                 break
             seqs = [b.get("seq") for b in page if isinstance(b, dict) and isinstance(b.get("seq"), int)]
@@ -826,9 +857,9 @@ def _fetch_record(source: Source, registry: str | None, sid: str) -> dict[str, A
         r.raise_for_status()
         p = h.get(f"{base}/v1/stamps/{sid}/proof")
         p.raise_for_status()
-        return {"stamp": r.json(), "proof": p.json()}
+        return {"stamp": loads(r.content), "proof": loads(p.content)}
     data = source.maybe(f"records/{sid}.json")
-    return json.loads(data) if data else None
+    return loads(data) if data else None
 
 
 
@@ -868,19 +899,20 @@ def audit(source: Source, policy: note.Policy, stamps: list[str] | tuple[str, ..
             continue
         try:
             rec = loads(raw)
-            if not isinstance(rec, dict):
-                raise ValueError("not an object")
+            if not _shaped(rec):
+                raise ValueError("not a stamp's record")
         except ValueError as exc:
             report["stamps"].append({"stamp": sid, "title": None, "status": None, "owner": None, "owner_signed": False,
                                      "claims": 0, "domains": [], "notes": [],
                                      "problems": [f"the record cannot be read: {exc}"]})
             continue
-        tied = tie_problems(sid, rec, entries)
         try:
+            tied = tie_problems(sid, rec, entries)
             res = checker._audit_stamp(sid, hash_at, dns_lookup, check_dns, proof=rec["proof"], pub=rec["stamp"])
-        except (KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            tied = []
             res = {"stamp": sid, "title": None, "status": None, "owner": None, "owner_signed": False, "claims": 0,
-                   "domains": [], "notes": [], "problems": [f"the record cannot be read: {exc}"]}
+                   "domains": [], "notes": [], "problems": [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]}
         res["problems"] = tied + res["problems"]
         report["stamps"].append(res)
     report["ok"] = not any(s["problems"] for s in report["stamps"])
@@ -890,16 +922,34 @@ def audit(source: Source, policy: note.Policy, stamps: list[str] | tuple[str, ..
 
 
 def record_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
-    """The checks a mirror runs on a record before copying it: tied to the verified log, and signed."""
+    """The checks a mirror runs on a record before copying it: tied to the verified log, and signed. A record that
+    is not one, in any way, cannot be read."""
     from .client import Client
 
-    tied = tie_problems(sid, rec, entries)
-    if tied:
-        return tied
+    if not _shaped(rec):
+        return ["the record cannot be read: not a stamp's record"]
     hash_at = {e["seq"]: e["hash"] for e in entries}
     try:
+        tied = tie_problems(sid, rec, entries)
+        if tied:
+            return tied
         res = Client("https://mirror.invalid")._audit_stamp(sid, hash_at, None, False,
                                                             proof=rec["proof"], pub=rec["stamp"])
-    except (KeyError, TypeError, ValueError) as exc:
-        return [f"the record cannot be read: {exc}"]
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]
     return res["problems"]
+
+
+def _shaped(rec: Any) -> bool:
+    """A record has the shape of one: a stamp and its proof, each an object."""
+    return isinstance(rec, dict) and isinstance(rec.get("stamp"), dict) and isinstance(rec.get("proof"), dict)
+
+
+def _problems(audit_record: Any, sid: str, rec: Any, entries: list[dict[str, Any]]) -> list[str]:
+    """What audit_record finds wrong with a record. However a record fails, that is a problem, not a crash."""
+    if audit_record is None:
+        return [] if _shaped(rec) else ["the record cannot be read: not a stamp's record"]
+    try:
+        return audit_record(sid, rec, entries)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]

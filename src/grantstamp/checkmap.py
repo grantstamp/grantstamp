@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterator
 import httpx
 
 from . import commit, maptokens, note, oprf, sealmap, tlog
-from .mirror import LogError, OpenedLog, Source, _write_atomic
+from .mirror import LogError, OpenedLog, Source, _write_atomic, raise_for_status
 from .util import canonical_json, digest_json, loads
 
 TOKEN_BYTES = 16
@@ -416,7 +416,7 @@ def _answer(http: httpx.Client, url: str, body: dict[str, Any]) -> dict[str, Any
     """The token service's answer to one call, read no further than an answer can be, as loads reads JSON. Its
     current map generation must be a number, as the answer passes it on."""
     with http.stream("POST", url, json=body) as r:
-        r.raise_for_status()
+        raise_for_status(r)
         raw = bytearray()
         for part in r.iter_bytes():
             raw += part
@@ -568,8 +568,12 @@ def _entry_at(opened: OpenedLog, seq: int) -> dict[str, Any]:
     """One log entry, checked against the signed tree."""
     if not 0 < seq <= opened.checkpoint.size:
         raise MapError(f"entry {seq} is not in the log as signed")
+    one = getattr(opened, "entry", None)   # a log read for a proof gives one entry, and needs of its bundle only that
     try:
-        e = loads(opened.bundle((seq - 1) // tlog.TILE_WIDTH)[(seq - 1) % tlog.TILE_WIDTH])
+        if one is not None:
+            e = one(seq)
+        else:
+            e = loads(opened.bundle((seq - 1) // tlog.TILE_WIDTH)[(seq - 1) % tlog.TILE_WIDTH])
     except (LogError, ValueError, IndexError, FileNotFoundError) as exc:
         raise MapError(f"entry {seq} cannot be read: {exc}") from None
     if not isinstance(e, dict) or e.get("seq") != seq:
@@ -804,12 +808,16 @@ def first_map_copies(opened: OpenedLog, places: Source, after: int) -> Iterator[
             return None   # a folder has no routes
         held = routed.setdefault(base, {})
         if seq not in held:
-            try:
-                raw = places._one(base, f"v1/log/first-maps?after={seq - 1}&limit={FIRST_MAPS_PAGE}",
-                                  limit=PAYLOADS_LIMIT)
-                got = loads(raw) if raw else None
-            except (httpx.HTTPError, OSError, ValueError):
-                got = None
+            got = None
+            for per_page in (FIRST_MAPS_PAGE, 1):   # a page too long to read: its documents one at a time
+                try:
+                    raw = places._one(base, f"v1/log/first-maps?after={seq - 1}&limit={per_page}", limit=PAYLOADS_LIMIT)
+                    got = loads(raw) if raw else None
+                    break
+                except OSError:
+                    continue
+                except (httpx.HTTPError, ValueError):
+                    break
             held[seq] = None   # asked: not asked again whatever came back
             for x in (got or {}).get("first_maps") or [] if isinstance(got, dict) else []:
                 if isinstance(x, dict) and isinstance(x.get("seq"), int) and x["seq"] >= seq:

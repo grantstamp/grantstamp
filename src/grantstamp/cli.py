@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
 import os
@@ -352,7 +353,8 @@ def cmd_check_registries(args):
                 # registries, and two earlier registries may each come before one later one
                 first = str((pr["proof"].get("a") or {}).get("registry") or "").rstrip("/")
                 then = str(pr["registry"]).rstrip("/")
-                hosts = "-".join(urlparse(u).netloc or x for u, x in ((first, "a"), (then, "b")))
+                hosts = "-".join(re.sub(r"[^A-Za-z0-9.]", "_", urlparse(u).netloc) or x   # no ":" or "@" in a name
+                                 for u, x in ((first, "a"), (then, "b")))
                 tag = hashlib.sha256(f"{first}\n{then}".encode()).hexdigest()[:8]
                 name = folder / f"order-{pr['proof']['sha256'][:16]}-{hosts}-{tag}.json"
                 name.write_text(json.dumps(pr["proof"], indent=1, sort_keys=True) + "\n")
