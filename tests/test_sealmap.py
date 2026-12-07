@@ -489,3 +489,54 @@ def test_a_host_that_serves_too_much_or_a_broken_bundle_is_skipped(reg, tmp_path
                     policy=note.Policy.parse(http.get("/v1/log/policy").text), http=http, use_last_seen=False)
     assert len(got["skipped"]) == 2 and got["verdict"]["band"] in ("medium", "high")
     assert "longer than" in got["skipped"][0] and "cannot be read" in got["skipped"][1]
+
+
+def test_static_paths_refuse_a_query_so_a_cache_keeps_one_copy(reg):
+    register(reg, [_file(strings=_values(41, 40))])
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    latest = http.get("/map/latest.json").json()
+    tile = "/log/tile/0/000.p/" + str(int(http.get("/log/checkpoint").text.splitlines()[1]) % 256 or 256)
+    for path in ("/log/checkpoint", tile, "/map/latest.json", f"/map/{latest['generation']}/manifest.json"):
+        assert http.get(path).status_code in (200, 404)          # the path itself is unchanged
+        r = http.get(path + "?x=1")
+        assert r.status_code == 400 and r.headers["cache-control"] == "no-store", path
+    assert http.get("/v1/log/head?x=1").status_code == 200      # routes of the API are not static
+
+
+def test_first_map_pages_are_the_ones_clients_ask_for_and_a_cache_may_keep_them(reg, monkeypatch):
+    import grantstamp_server.app as app_mod
+    register(reg, [_file(strings=_values(42, 40))])
+    reg["maps"].refresh(force=True)
+    register(reg, [_file(strings=_values(43, 40))], who=1, title="Second")
+    reg["maps"].refresh(force=True)
+    http = reg["http"]
+    gens = [r["seq"] for r in reg["app"].state.store.db.query(
+        "SELECT seq FROM log WHERE kind = 'map.generation' ORDER BY seq")]
+    assert len(gens) >= 2
+    first = http.get("/v1/log/first-maps")                      # after 0, a page of 50: every generation
+    assert first.status_code == 200 and [x["seq"] for x in first.json()["first_maps"]] == gens
+    assert first.headers["cache-control"] == "public, max-age=86400"
+    for g in gens:                                               # what mirrors and checks send
+        for after, limit in ((g - 1, 1), (g - 1, 50), (g, 50)):
+            r = http.get("/v1/log/first-maps", params={"after": after, "limit": limit})
+            assert r.status_code == 200, (after, limit)
+        one = http.get("/v1/log/first-maps", params={"after": g - 1, "limit": 1}).json()["first_maps"]
+        assert [x["seq"] for x in one] == [g]
+    last = http.get("/v1/log/first-maps", params={"after": gens[-1], "limit": 50})
+    assert last.json()["first_maps"] == [] and last.headers["cache-control"] == "public, max-age=600"
+    elsewhere = next(s for s in range(1, gens[-1] + 9) if s not in gens and s + 1 not in gens)
+    for params in ({"limit": 2}, {"limit": 49}, {"limit": 0}, {"after": elsewhere}, {"after": gens[-1] + 7},
+                   {"after": -1}, {"after": 0, "limit": 50, "x": 1}):
+        assert http.get("/v1/log/first-maps", params=params).status_code == 400, params
+    # a page stops before it passes the size it may reach, after its first document, and paging still reaches all
+    monkeypatch.setattr(app_mod, "FIRST_MAPS_BYTES", 1)
+    seen, after = [], 0
+    while True:
+        page = http.get("/v1/log/first-maps", params={"after": after, "limit": 50}).json()["first_maps"]
+        if not page:
+            break
+        assert len(page) == 1
+        seen.append(page[0]["seq"])
+        after = page[0]["seq"]
+    assert seen == gens

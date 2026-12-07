@@ -1212,13 +1212,26 @@ class Store:
             [(u["upload"], u["stamp_id"], map_entry, int(notice["made"]), json.dumps(u["hashes"]), json.dumps(u["names"]))
              for u in made["uploads"]])
 
-    def first_map_docs(self, after: int, limit: int) -> list[dict[str, Any]]:
+    def first_map_docs(self, after: int, limit: int, max_bytes: int | None = None) -> list[dict[str, Any]]:
         """Each map generation's entry after `after`, oldest first, with its document of first-map evidence. A
-        generation that wrote none gets an empty one, so that a mirror knows there is nothing to copy."""
+        generation that wrote none gets an empty one, so that a mirror knows there is nothing to copy. With
+        max_bytes, the list stops before its documents pass that many bytes, but holds at least one."""
         rows = self.db.query("SELECT l.seq, d.doc FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
                              "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
-        return [{"seq": int(r["seq"]), "doc": json.loads(r["doc"]) if r["doc"] else
-                 {"format": "grantstamp.first-maps/1", "map_entry": int(r["seq"]), "uploads": []}} for r in rows]
+        out, size = [], 0
+        for r in rows:
+            size += len(r["doc"] or "")
+            if out and max_bytes is not None and size > max_bytes:
+                break
+            out.append({"seq": int(r["seq"]), "doc": json.loads(r["doc"]) if r["doc"] else
+                        {"format": "grantstamp.first-maps/1", "map_entry": int(r["seq"]), "uploads": []}})
+        return out
+
+    def map_generation_at(self, *seqs: int) -> bool:
+        """Whether any of these log entries is a map generation's."""
+        marks = ",".join("?" for _ in seqs)
+        return self.db.one(f"SELECT 1 AS one FROM log WHERE kind = 'map.generation' AND seq IN ({marks}) LIMIT 1",
+                           tuple(seqs)) is not None
 
     def parts_by_file(self, file_ids: list[int]) -> dict[int, dict[str, commit.Part]]:
         """What stored files commit to, by their ids, read back the way file_parts reads a request. A few reads
