@@ -35,7 +35,7 @@ from typing import Any, Iterator
 import httpx
 
 from . import note, tlog
-from .util import canonical_json, digest_json, home_dir, sha256_hex
+from .util import canonical_json, digest_json, home_dir, loads, sha256_hex
 
 GENESIS = "0" * 64
 REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
@@ -225,10 +225,22 @@ class OpenedLog:
             for j, raw in enumerate(self.bundle(index)):
                 seq = index * tlog.TILE_WIDTH + j + 1
                 if seq > after:
-                    e = json.loads(raw)
+                    e = read_entry(raw, seq)
                     if e.get("seq") != seq:
                         raise LogError(f"entry at position {seq} says it is entry {e.get('seq')}")
                     yield e
+
+
+def read_entry(raw: bytes, seq: int) -> dict[str, Any]:
+    """A log entry as the protocol writes it: an object that reads as loads reads. The bytes are the ones the signed
+    tree holds, so one that does not read is the log's own failing."""
+    try:
+        e = loads(raw)
+    except ValueError as exc:
+        raise LogError(f"entry {seq} does not read: {exc}") from None
+    if not isinstance(e, dict):
+        raise LogError(f"entry {seq} is not an object")
+    return e
 
 
 def open_log(source: Source, policy: note.Policy, *, max_age: int | None = None,
@@ -522,7 +534,7 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
             mem.append(tlog.leaf_hash(raw))
     if mem.at(cp.size).root() != cp.root:
         raise LogError("the entries do not add up to the signed root")
-    entries = [json.loads(r) for r in raw_entries]
+    entries = [read_entry(r, i + 1) for i, r in enumerate(raw_entries)]
     check_chain(entries)                 # each entry's hash covers its fields, and names the one before
     for level, index, width in tlog.tile_paths(cp.size):
         report["tiles_written"] += _write_once(dest / tlog.tile_path(level, index, width), mem.tile(level, index, cp.size))
@@ -540,13 +552,20 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     refetch: set[str] = set()
     if baseline is not None and baseline is not local:   # start from the published copy's records
         idx = baseline.maybe("records/index.json")
-        for s in (json.loads(idx).get("stamps", []) if idx else []):
+        try:
+            listed = (loads(idx).get("stamps", []) if idx else [])
+        except (ValueError, AttributeError):
+            listed = []                                    # an index that does not read: the records come afresh
+        for s in listed if isinstance(listed, list) else []:
             sid = s.get("id") if isinstance(s, dict) else None
             if not isinstance(sid, str) or not STAMP_ID.match(sid) or sid not in in_log or sid in held:
                 continue                                   # only well-formed ids that the verified log names
             raw = baseline.maybe(f"records/{sid}.json")
-            rec = json.loads(raw) if raw else None
-            if rec is not None and not (audit_record(sid, rec, entries) if audit_record else []):
+            try:
+                rec = loads(raw) if raw else None
+            except ValueError:
+                rec = None
+            if isinstance(rec, dict) and not (audit_record(sid, rec, entries) if audit_record else []):
                 _write_atomic(rec_dir / f"{sid}.json", json.dumps(rec, sort_keys=True).encode())
                 held[sid] = rec
             else:
@@ -636,7 +655,7 @@ def registries_copy(places: list[str], name: str, logged_digest: str, http: http
     for place in places:
         try:
             raw = Source(place, http=http).maybe(name, limit=REGISTRIES_LIMIT)
-            env = json.loads(raw) if raw else None
+            env = loads(raw) if raw else None
         except (ValueError, httpx.HTTPError, OSError, RegistryError):
             continue
         if env is not None and digest_json(env) == logged_digest:
@@ -673,7 +692,7 @@ def payloads_copy(entries: list[dict[str, Any]], dest: Path, places: list[str], 
         for place in places:
             try:
                 raw = Source(place, http=http).maybe(f"payloads/{t}.json", limit=PAYLOADS_LIMIT)
-                got = json.loads(raw) if raw else None
+                got = loads(raw) if raw else None
             except (ValueError, httpx.HTTPError, OSError, RegistryError):
                 continue
             if not isinstance(got, dict):
@@ -720,7 +739,7 @@ def first_maps_copy(entries: list[dict[str, Any]], dest: Path, places: list[str]
         for place in places:
             try:
                 raw = Source(place, http=http).maybe(f"first-maps/{t}.json", limit=PAYLOADS_LIMIT)
-                got = json.loads(raw) if raw else None
+                got = loads(raw) if raw else None
             except (ValueError, httpx.HTTPError, OSError, RegistryError):
                 continue
             if not isinstance(got, dict):
@@ -738,11 +757,8 @@ def first_maps_copy(entries: list[dict[str, Any]], dest: Path, places: list[str]
             after = min(lacking) - 1
             while any(s_ not in have for s_ in lacking) and after < max(lacking):
                 try:
-                    r = h.get(f"{registry.rstrip('/')}/v1/log/first-maps", params={"after": after, "limit": 50})
-                    r.raise_for_status()
-                    if len(r.content) > PAYLOADS_LIMIT:
-                        break
-                    page = r.json().get("first_maps") or []
+                    page = route_page(h, f"{registry.rstrip('/')}/v1/log/first-maps", {"after": after, "limit": 50},
+                                      PAYLOADS_LIMIT).get("first_maps") or []
                 except (ValueError, AttributeError, httpx.HTTPError, OSError):
                     break
                 seqs = [x.get("seq") for x in page if isinstance(x, dict) and isinstance(x.get("seq"), int)]
@@ -760,6 +776,19 @@ def first_maps_copy(entries: list[dict[str, Any]], dest: Path, places: list[str]
     return written, missing
 
 
+def route_page(http: httpx.Client, url: str, params: dict[str, Any], limit: int) -> Any:
+    """One page of a registry's route, read no further than limit bytes, as loads reads JSON: a page that is
+    longer, or does not read, is an OSError or a ValueError."""
+    with http.stream("GET", url, params=params) as r:
+        r.raise_for_status()
+        out = bytearray()
+        for part in r.iter_bytes():
+            out += part
+            if len(out) > limit:
+                raise OSError(f"{url} gave more than the {limit} bytes a page can be")
+    return loads(bytes(out))
+
+
 def _payloads_from_registry(registry: str, lacking: dict[int, tuple[str, str]],
                             http: httpx.Client | None) -> dict[int, Any]:
     """The payloads of these entries from the registry's routes, a page at a time, each checked against the log."""
@@ -772,11 +801,8 @@ def _payloads_from_registry(registry: str, lacking: dict[int, tuple[str, str]],
         after = min(need) - 1
         while any(s not in found for s in need) and after < max(need):
             try:
-                r = h.get(f"{registry.rstrip('/')}{path}", params={"after": after, "limit": page_size})
-                r.raise_for_status()
-                if len(r.content) > page_size * BEACON_LIMIT:
-                    break
-                page = r.json().get(key) or []
+                page = route_page(h, f"{registry.rstrip('/')}{path}", {"after": after, "limit": page_size},
+                                  page_size * BEACON_LIMIT).get(key) or []
             except (ValueError, AttributeError, httpx.HTTPError, OSError):
                 break
             seqs = [b.get("seq") for b in page if isinstance(b, dict) and isinstance(b.get("seq"), int)]
@@ -840,7 +866,15 @@ def audit(source: Source, policy: note.Policy, stamps: list[str] | tuple[str, ..
                                      "claims": 0, "domains": [], "notes": [],
                                      "problems": ["this mirror has no record of the stamp (unlisted, or not copied yet)"]})
             continue
-        rec = json.loads(raw)
+        try:
+            rec = loads(raw)
+            if not isinstance(rec, dict):
+                raise ValueError("not an object")
+        except ValueError as exc:
+            report["stamps"].append({"stamp": sid, "title": None, "status": None, "owner": None, "owner_signed": False,
+                                     "claims": 0, "domains": [], "notes": [],
+                                     "problems": [f"the record cannot be read: {exc}"]})
+            continue
         tied = tie_problems(sid, rec, entries)
         try:
             res = checker._audit_stamp(sid, hash_at, dns_lookup, check_dns, proof=rec["proof"], pub=rec["stamp"])

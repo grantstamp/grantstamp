@@ -117,9 +117,11 @@ def test_only_what_no_map_holds_goes_to_the_own_registry_and_nothing_to_any_othe
     monkeypatch.setattr(own, "_request", lambda method, path, body=None, **kw: sent.append((method, path, body))
                         or real(method, path, body, **kw))
     elsewhere = []
-    real_b = b.http.request
+    real_b, real_stream = b.http.request, b.http.stream   # a token answer is read as it comes, up to a limit
     monkeypatch.setattr(b.http, "request", lambda method, url, *x, **kw: elsewhere.append((method, str(url)))
                         or real_b(method, url, *x, **kw))
+    monkeypatch.setattr(b.http, "stream", lambda method, url, *x, **kw: elsewhere.append((method, str(url)))
+                        or real_stream(method, url, *x, **kw))
     check_registries(bundle, "train", [a.entry, b.entry], own=own, http={a.url: a.http, b.url: b.http})
 
     checks = [body for method, path, body in sent if path == "/v1/check"]

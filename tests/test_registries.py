@@ -284,6 +284,44 @@ def test_a_mirror_copies_every_logged_root_and_list_and_only_exact_copies(tmp_pa
     assert any("not copied" in p for p in report["problems"]) and not (tmp_path / "copy2" / _name(chain[1])).exists()
 
 
+DEEP = '{"x":' * 2_000 + "1" + "}" * 2_000
+NOT_DIGESTED = ['{"signed": {"x": 1.5}, "signatures": []}', '{"signed": {"x": "\\ud800"}, "signatures": []}', DEEP]
+
+
+@pytest.mark.parametrize("bad", NOT_DIGESTED, ids=["float", "surrogate", "deep"])
+def test_a_place_whose_copy_of_a_list_does_not_read_is_passed_over(tmp_path, bad):
+    """A copy that parses but that no digest takes, or JSON nested too deep, is a wrong copy: the next place's
+    exact copy is taken."""
+    import json
+
+    from grantstamp import mirror
+    from grantstamp.util import digest_json
+    env = {"signed": {"_type": "x", "version": 1}, "signatures": []}
+    name = "registries/sha256-" + "ab" * 32 + ".json"
+    good, hostile = tmp_path / "good", tmp_path / "hostile"
+    for d, text in ((good, json.dumps(env)), (hostile, bad)):
+        (d / "registries").mkdir(parents=True)
+        (d / name).write_text(text)
+    assert mirror.registries_copy([str(hostile), str(good)], name, digest_json(env), None) == env
+
+
+@server
+@pytest.mark.parametrize("bad", NOT_DIGESTED, ids=["float", "surrogate", "deep"])
+def test_a_place_named_first_that_serves_a_list_that_does_not_read_cannot_hold_a_client_back(tmp_path, bad):
+    from grantstamp import registries
+    app, http = _registry(tmp_path)
+    log = {"policy": http.get("/v1/log/policy").text, "urls": ["https://registry.example/log"]}
+    root1 = sign({**root_doc(1, ROOT_KEYS, LIST_KEYS), "log": log}, ROOT_KEYS[:2])
+    chain = lists(2)
+    for env in (root1, *chain):
+        admin.log_registries(app.state.store, env)
+    hostile = tmp_path / "hostile"
+    (hostile / "registries").mkdir(parents=True)
+    (hostile / _name(chain[1])).write_text(bad)
+    got = registries.update(root1, {}, places=[str(hostile), "http://testserver/log"], http=http)
+    assert got["list"] == chain[1]
+
+
 @server
 def test_a_client_walks_the_logged_roots_and_lists_from_the_root_its_release_ships(tmp_path):
     from grantstamp import registries

@@ -31,6 +31,7 @@ from .util import canonical_json, digest_json, loads
 TOKEN_BYTES = 16
 BLINDED_PER_CALL = 65_536   # elements in one call to a token service, as the service allows
 PADDED_AT_LEAST = 64        # each layer's count of blinded elements is padded to a power of two, at least this
+TOKEN_ANSWER_LIMIT = 32 << 20   # bytes: an answer for a full call, or 200,000 features sent as they are, is under 10 MB
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
 WHOLE_MAP_BUNDLES = 64      # a map of up to this many bundles (16,384 tokens) is fetched whole by every check
 NOTICE_LIMIT = 1 << 20      # bytes: what a notice, or the pointer to it, can be at most
@@ -411,14 +412,25 @@ def plan(counts: dict[str, int]) -> list[dict[str, tuple[int, int, int]]]:
     return calls
 
 
-def _answer(r: httpx.Response) -> dict[str, Any]:
-    r.raise_for_status()
+def _answer(http: httpx.Client, url: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The token service's answer to one call, read no further than an answer can be, as loads reads JSON. Its
+    current map generation must be a number, as the answer passes it on."""
+    with http.stream("POST", url, json=body) as r:
+        r.raise_for_status()
+        raw = bytearray()
+        for part in r.iter_bytes():
+            raw += part
+            if len(raw) > TOKEN_ANSWER_LIMIT:
+                raise MapError("the token service answered with more than an answer can be")
     try:
-        answer = r.json()
+        answer = loads(bytes(raw))
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
         raise MapError("the token service did not answer with an object")
+    gen = answer.get("generation")
+    if gen is not None and (not isinstance(gen, int) or isinstance(gen, bool)):
+        raise MapError("the token service named its current map with something other than a number")
     return answer
 
 
@@ -432,7 +444,7 @@ def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: htt
     before 0.7, the features go as they are. key_generation: for a map of an earlier key, which the service answers
     for blinded features only, a few at a time (0.7)."""
     if token_key is None:
-        answer = _answer(http.post(registry.rstrip("/") + "/v1/tokens", json={"epoch": epoch, **feats}))
+        answer = _answer(http, registry.rstrip("/") + "/v1/tokens", {"epoch": epoch, **feats})
         got = answer.get("tokens")
         if not isinstance(got, dict) or any(len(got.get(layer) or []) != len(values) for layer, values in feats.items()):
             raise MapError("the token service answered with the wrong number of tokens")
@@ -454,7 +466,7 @@ def ask_tokens(registry: str, epoch: int, feats: dict[str, list[str]], http: htt
                                                             for layer, st in states.items()}}
         if key_generation is not None:
             body["key_generation"] = key_generation
-        answer = _answer(http.post(registry.rstrip("/") + "/v1/tokens", json=body))
+        answer = _answer(http, registry.rstrip("/") + "/v1/tokens", body)
         if answer.get("key_id") != key_id:
             raise MapError("the token service used a key other than the one the map was made with")
         for layer, st in states.items():

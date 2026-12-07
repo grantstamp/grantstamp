@@ -77,10 +77,10 @@ Anyone can check a proof again later, from the two logs:
 
 ```bash
 pip install grantstamp-server         # an audit grades maps with the code checks run
-grantstamp audit --order ./proofs/order-<hash>-<host>-<tag>.json
+grantstamp audit --order ./proofs/order-<hash>-<earlier host>-<later host>-<tag>.json
 ```
 
-A proof is a JSON document of about 25 KB. It carries what hosts may drop: the evidence that a check could find the first claim in its registry's map, the Bitcoin anchor of a checkpoint in which that map was current, each registry's map entry for the file at the proof's checkpoint, each file opened under its upload's commitment, each later stamp's first upload and the beacon before it, and the Bitcoin headers in between. The audit reads both logs again through their mirrors, under the policies the signed list pins, and checks every rule again. It asks each token service again, blinded. A log that no longer holds the proof's checkpoint showed two histories, and the audit says so.
+A proof is a JSON document of about 25 KB. It carries what hosts may drop: the evidence that a check could find the first claim in its registry's map, the Bitcoin anchor of a checkpoint in which that map was current, each registry's map entry for the file at the proof's checkpoint, each file opened under its upload's commitment, each later stamp's first upload and the beacon before it, and the Bitcoin headers in between. The audit reads both logs again through their mirrors, under the policies the signed list pins, and checks every rule again. It asks each token service again, blinded. A log that no longer holds the proof's checkpoint showed two histories, and the audit says so. So does a place that shows another history. Where the audit cannot tell, because no place serves the tiles to read a log back to a checkpoint some place shows, it does not pass.
 
 *Rules out:* a registry dating its own upload earlier, or hiding an earlier upload of its own. Order rests on Bitcoin blocks and on hash links that anyone can check, not on a registry's clock. The full rules are in [Order proofs](design/0.7-order-proofs.md).
 

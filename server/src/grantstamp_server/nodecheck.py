@@ -141,7 +141,9 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     origin = policy.logs[0].name if policy.logs else ""
     last = last_seen(origin, policy) if use_last_seen else None
     witnessed = policy.quorum != "none"
-    opened = open_log(log, policy, max_age=max_age if witnessed else None, last=last, now=now)
+    # kept as read: an order proof reads this log further, and finds here every bundle this answer read, so a
+    # place that answered cannot withhold one afterwards
+    opened = orderproof.OnceLog.of(open_log(log, policy, max_age=max_age if witnessed else None, last=last, now=now))
     view = open_map(opened, hosts, now=now)
     if view.notice["shares"] != sealmap.thresholds(THRESHOLDS):   # else a record could stay shut on a real match
         raise MapError("the map's thresholds are not the ones this grantstamp grades with: update one of the two")

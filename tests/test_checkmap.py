@@ -9,6 +9,7 @@ must be caught, and the map must hold nothing a host could use to recognise a fi
 import json
 import shutil
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -424,15 +425,42 @@ def test_blinded_tokens_are_the_tokens_the_map_holds(reg, builds, monkeypatch):
     assert checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))["tokens"] \
         == blind["tokens"]
     monkeypatch.undo()
-    sent, real_post = [], reg["http"].post
+    sent, real_stream = [], reg["http"].stream
 
-    def post(url, **kw):
+    def stream(method, url, **kw):   # a client reads the token service's answer as it comes, up to a limit
         if url.endswith("/v1/tokens"):
             sent.append(kw["json"])
-        return real_post(url, **kw)
-    monkeypatch.setattr(reg["http"], "post", post)
+        return real_stream(method, url, **kw)
+    monkeypatch.setattr(reg["http"], "stream", stream)
     assert via_hosts(reg, b)["verdict"]["decision"] == "deny"              # a check blinds by itself, for a 0.7 map
     assert sent and all("blinded" in body and set(body) == {"epoch", "blinded"} for body in sent)
+
+
+DEEP_LIST = "[" * 2_000 + "]" * 2_000
+
+
+@pytest.mark.parametrize("answer,why", [
+    ('{"tokens": {"exact": ["00"]}, "generation": %s}' % DEEP_LIST, "did not answer with an object"),
+    ('{"tokens": {"exact": ["00"]}, "generation": 7.5}', "did not answer with an object"),
+    ('{"tokens": {"exact": ["00"]}, "generation": "7"}', "something other than a number"),
+    ('{"tokens": {"exact": ["00"]}, "generation": true}', "something other than a number"),
+    ('{"tokens": {"exact": ["00"]}, "generation": [7]}', "something other than a number"),
+    ("[1]", "did not answer with an object")], ids=["deep", "float", "text", "true", "list", "not an object"])
+def test_a_token_answer_that_does_not_read_as_the_protocol_writes_it_is_refused(answer, why):
+    """The token service's answer goes into a check's answer, which is printed and kept. One nested too deep, or
+    with a number or text no digest takes, or a current map named by something other than a number, is refused."""
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=answer.encode())))
+    with pytest.raises(checkmap.MapError, match=why):
+        checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)
+
+
+def test_a_token_answer_is_read_no_further_than_an_answer_can_be(monkeypatch):
+    body = b'{"tokens": {"exact": ["' + b"0" * 5_000 + b'"]}, "generation": 7}'
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body)))
+    assert checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)["generation"] == 7
+    monkeypatch.setattr(checkmap, "TOKEN_ANSWER_LIMIT", 1_000)
+    with pytest.raises(checkmap.MapError, match="more than an answer can be"):
+        checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)
 
 
 def test_calls_are_planned_so_the_service_sees_only_powers_of_two():
@@ -457,13 +485,13 @@ def test_a_client_pads_each_layer_so_its_count_names_no_file(reg, builds, monkey
     register(reg, builds)
     reg["maps"].refresh(force=True)
     feats = checkmap.features(fingerprint(builds["release"]))
-    sent, real_post = [], reg["http"].post
+    sent, real_stream = [], reg["http"].stream
 
-    def post(url, **kw):
+    def stream(method, url, **kw):
         if url.endswith("/v1/tokens") and "blinded" in kw["json"]:
             sent.append({layer: len(v) for layer, v in kw["json"]["blinded"].items()})
-        return real_post(url, **kw)
-    monkeypatch.setattr(reg["http"], "post", post)
+        return real_stream(method, url, **kw)
+    monkeypatch.setattr(reg["http"], "stream", stream)
     got = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))
     assert {layer: len(v) for layer, v in got["tokens"].items()} == {layer: len(v) for layer, v in feats.items()}
     assert {layer: n for call in sent for layer, n in call.items()} == {layer: checkmap.padded(len(v)) for layer, v in feats.items()}

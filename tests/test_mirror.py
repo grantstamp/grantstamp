@@ -607,3 +607,72 @@ def test_a_genuine_payload_cannot_vouch_for_a_changed_record(registry, owner, bu
             {"act": "attest", "jws": claims.sign(k, "attest", stamp=sid, title="Anything")}]
     got = problems_with(swapped_attestation)
     assert any("attestation" in p for p in got) and any("never recorded" in p for p in got)
+
+
+DEEP = '{"x":' * 2_000 + "1" + "}" * 2_000
+
+
+@pytest.mark.parametrize("bad", ['{"x": 1.5}', '{"x": "\\ud800"}', DEEP], ids=["float", "surrogate", "deep"])
+@pytest.mark.parametrize("what", ["payloads", "first-maps"])
+def test_a_published_copy_that_does_not_read_is_passed_over(tmp_path, bad, what):
+    """A mirror run reads payloads and first-map documents from its own folder and its published copies first. A
+    copy that parses but that no digest takes, or JSON nested too deep, is passed over for the next."""
+    import json
+
+    from grantstamp.util import digest_json
+    payload = {"headers": ["00"]}
+    e = {"seq": 5, "kind": "bitcoin.beacon" if what == "payloads" else "map.generation", "digest": digest_json(payload)}
+    good, hostile, dest = tmp_path / "good", tmp_path / "hostile", tmp_path / "dest"
+    dest.mkdir()
+    doc = payload if what == "payloads" else {"format": "grantstamp.first-maps/1", "map_entry": 5, "uploads": []}
+    wrong = bad if what == "payloads" else \
+        '{"format": "grantstamp.first-maps/1", "map_entry": 5, "uploads": [], "notice": %s}' % bad
+    for d, text in ((good, json.dumps({"5": doc})), (hostile, '{"5": %s}' % wrong)):
+        (d / what).mkdir(parents=True)
+        (d / what / "0.json").write_text(text)
+    copy = mirror.payloads_copy if what == "payloads" else mirror.first_maps_copy
+    assert copy([e], dest, [str(dest), str(hostile), str(good)], None, None) == (1, 0)
+
+
+@pytest.mark.parametrize("answer", ["right", "too long", "deep", "float"])
+@pytest.mark.parametrize("what", ["payloads", "first-maps"])
+def test_a_registry_page_too_long_or_that_does_not_read_stops_the_copy_and_nothing_else(tmp_path, answer, what):
+    """The registry's routes are read a page at a time, each page no longer than a page can be, and as JSON a digest
+    takes. A page that is not is where the copy stops: what is missing is copied on a later run."""
+    import httpx
+
+    from grantstamp.util import digest_json
+    payload = {"headers": ["00"]}
+    doc = {"format": "grantstamp.first-maps/1", "map_entry": 5, "uploads": []}
+    page = {"beacons": [{"seq": 5, "payload": payload}], "first_maps": [{"seq": 5, "doc": doc}]}
+    body = {"right": json.dumps(page).encode(), "too long": json.dumps({**page, "more": "a" * (2 << 10)}).encode(),
+            "deep": DEEP.encode(), "float": json.dumps({**page, "x": 1.5}).encode()}[answer]
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        return httpx.Response(200, content=body)
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    e = {"seq": 5, "kind": "bitcoin.beacon" if what == "payloads" else "map.generation", "digest": digest_json(payload)}
+    copy = mirror.payloads_copy if what == "payloads" else mirror.first_maps_copy
+    limit = "BEACON_LIMIT" if what == "payloads" else "PAYLOADS_LIMIT"
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(mirror, limit, 1 << 10 if what == "first-maps" else (1 << 10) // mirror.BEACON_PAGE)
+        assert copy([e], dest, [str(dest)], "https://registry.test", http) == ((1, 0) if answer == "right" else (0, 1))
+    assert asked and set(asked) <= {"/v1/bitcoin/beacons", "/v1/log/first-maps"}
+
+
+def test_a_record_a_mirror_serves_that_does_not_read_is_a_problem_of_its_stamp(registry, owner, builds, tmp_path):
+    """An audit from a mirror whose copy of a record is not JSON, JSON no digest takes, or not an object, names
+    that stamp's record as one that cannot be read, and goes on."""
+    sid = register(owner, builds)["id"]
+    dest = tmp_path / "mirror"
+    policy = policy_of(registry)
+    mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    for text in ("not json", '{"stamp": {"x": 1.5}}', "[]"):
+        (dest / "records" / f"{sid}.json").write_text(text)
+        rep = mirror.audit(mirror.Source(str(dest)), policy, [sid], use_last_seen=False)
+        (st,) = rep["stamps"]
+        assert not rep["ok"] and any("cannot be read" in p for p in st["problems"]), st

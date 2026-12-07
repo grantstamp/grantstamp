@@ -89,6 +89,7 @@ class Reg:
         self.beacons = made[0]
         self.policy = note.Policy.parse(self.http.get("/v1/log/policy").text)
         self.wstate = witness.State(tmp_path / f"{host}.w.json")
+        self.istate = witness.State(tmp_path / f"{host}.i.json")
         self.owner = make_client({"http": self.http}, generate_key())
         self.owner.base = self.url
         self.owner.create_owner(f"Studio at {host}", f"legal@{host}", None)
@@ -101,7 +102,10 @@ class Reg:
         return max(e["seq"] for e in self.owner.log() if e["kind"] == "stamp.registered")
 
     def cosign(self):
+        """Both witnesses cosign the log as it is: the outside one, and the one its operator runs. A list that names
+        an outside witness needs both, its quorum being more than the witnesses its operator runs."""
         witness.cosign_once(self.url, self.policy.logs, self.wstate, self.wsigner, http=self.http)
+        witness.cosign_once(self.url, self.policy.logs, self.istate, self.isigner, http=self.http)
         return self.http.get("/log/checkpoint").text
 
     def view(self):

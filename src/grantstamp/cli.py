@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 from . import __version__, brand
 from .crypto import generate_key, load_private_key, save_private_key, thumbprint
-from .util import default_registry, home_dir
+from .util import default_registry, home_dir, loads
 
 EXIT_OK, EXIT_ERROR, EXIT_DENY, EXIT_ASK = 0, 1, 2, 3
 
@@ -348,9 +348,13 @@ def cmd_check_registries(args):
             if "proof" in pr:
                 folder = Path(args.proofs)
                 folder.mkdir(parents=True, exist_ok=True)
-                host = urlparse(pr["registry"]).netloc or "b"   # and the address's own hash: one host, two registries
-                tag = hashlib.sha256(pr["registry"].rstrip("/").encode()).hexdigest()[:8]
-                name = folder / f"order-{pr['proof']['sha256'][:16]}-{host}-{tag}.json"
+                # named by the file and both registries, with a hash of both addresses: one host may run two
+                # registries, and two earlier registries may each come before one later one
+                first = str((pr["proof"].get("a") or {}).get("registry") or "").rstrip("/")
+                then = str(pr["registry"]).rstrip("/")
+                hosts = "-".join(urlparse(u).netloc or x for u, x in ((first, "a"), (then, "b")))
+                tag = hashlib.sha256(f"{first}\n{then}".encode()).hexdigest()[:8]
+                name = folder / f"order-{pr['proof']['sha256'][:16]}-{hosts}-{tag}.json"
                 name.write_text(json.dumps(pr["proof"], indent=1, sort_keys=True) + "\n")
                 pr["proof"] = str(name)
     res["list"], res["stale"] = lst.version, reg.stale(state)
@@ -1169,8 +1173,8 @@ def cmd_audit_order(args):
             raw = f.read(orderproof.PROOF_LIMIT + 1)
         if len(raw) > orderproof.PROOF_LIMIT:
             sys.exit("too large to be a proof of order")
-        doc = json.loads(raw)
-    except (OSError, ValueError, RecursionError) as exc:
+        doc = loads(raw)
+    except (OSError, ValueError) as exc:
         sys.exit(f"cannot read the proof: {type(exc).__name__}: {str(exc)[:200]}")
     if not isinstance(doc, dict) or not all(isinstance(doc.get(part), dict) for part in ("a", "b")):
         sys.exit("not a proof of order: grantstamp check --registries --proofs writes them")
@@ -1186,17 +1190,18 @@ def cmd_audit_order(args):
         r = by_url.get(url)
         if r is None:
             sys.exit(f"{url or 'a registry the proof names'} is not on the list of registries")
-        logs = orderproof.logs_at(r, http)   # every place: the largest is read, and each must hold the proof
-        if not logs:
+        shown = orderproof.logs_at(r, http)   # every place: the largest is read, and each must show one history
+        if not shown:
             sys.exit(f"{url}: no place served its log")
-        read.append((r.url, logs, str(doc[part].get("checkpoint") or "")))
-        sides.append(orderproof.side_for(r, max(logs, key=lambda o: o.checkpoint.size), http))
+        read.append((r, shown, str(doc[part].get("checkpoint") or "")))
     try:
-        for url, logs, text in read:
-            orderproof.same_history(logs, text, url)
+        for r, shown, text in read:
+            sides.append(orderproof.side_for(r, orderproof.one_history(shown, text, r.url, r.policy()), http))
         res = orderproof.check_proof(doc, *sides)
     except orderproof.TwoHistories as exc:
         res = {"ok": False, "why": str(exc), "two_histories": exc.registry}
+    except (orderproof.LogError, orderproof.ProofError) as exc:
+        res = {"ok": False, "why": str(exc)[:300]}
     if args.json:
         out(res, True)
     elif res["ok"]:

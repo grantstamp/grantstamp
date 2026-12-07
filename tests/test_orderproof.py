@@ -6,6 +6,7 @@ in a block. Later, after a beacon on a later block, B's owner registers the same
 each registry, and what opens, the proof works out from each registry's own log, map and token service."""
 
 import base64
+import contextlib
 import dataclasses
 import json
 import shutil
@@ -373,14 +374,14 @@ def test_what_cannot_be_read_leaves_the_pair_unordered(pair, tmp_path):
     sha = sha_of(w.path)
 
     busy = side(w.a, w.files, "Studio A")
-    real_post = w.a.http.post
-    w.a.http.post = lambda url, **kw: httpx.Response(429, json={"detail": "slow down"},
-                                                     request=httpx.Request("POST", url)) \
-        if "/v1/tokens" in str(url) else real_post(url, **kw)
+    real_stream = w.a.http.stream
+    w.a.http.stream = lambda method, url, **kw: contextlib.nullcontext(
+        httpx.Response(429, json={"detail": "slow down"}, request=httpx.Request(method, url))) \
+        if "/v1/tokens" in str(url) else real_stream(method, url, **kw)
     try:
         got = orderproof.order_exact(busy, side(w.b, {}, "Studio B"), sha, w.stamp)
     finally:
-        w.a.http.post = real_post
+        w.a.http.stream = real_stream
     assert got["first"] is None and got["why"]
 
     lost = side(w.b, {}, "Studio B")
@@ -788,7 +789,7 @@ def test_an_audit_refuses_an_anchor_of_a_checkpoint_where_a_later_map_was_newest
     sha, stamp = sha_of(tmp_path / "courier.bin"), stamp_of(a, a_seq)
     assert orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"), sha, stamp)["first"] is None
     with monkeypatch.context() as m:
-        m.setattr(orderproof, "_next_change", lambda opened, mm: opened.checkpoint.size + 1)   # the forger's code
+        m.setattr(orderproof, "_next_change", lambda opened, mm, until=None: opened.checkpoint.size + 1)   # the forger's code
         got = orderproof.order_exact(side(a, files, "Studio A"), side(b, {}, "Studio B"), sha, stamp, record=True)
     assert got["first"] == "a"
     res = orderproof.check_proof(json.loads(json.dumps(got["proof"])), side(a, files, "Studio A"),
@@ -1120,6 +1121,83 @@ def test_an_audit_refuses_a_stamp_at_b_whose_first_upload_is_an_import(tmp_path,
     assert res["ok"] is False and "or an import" in res["why"], res
 
 
+class _Held:
+    """A log as an audit holds one, in memory: its checkpoint, and a tree that cannot give the hashes in `missing`,
+    as when no place serves a tile as the tree has it."""
+
+    def __init__(self, leaves, missing=()):
+        self.mem = tlog.MemoryTree([tlog.leaf_hash(x) for x in leaves])
+        self.checkpoint = note.Checkpoint("log.test", len(leaves), self.mem.at().root())
+        self.missing = set(missing)
+
+    @property
+    def tree(self):
+        def subtree(level, index):
+            if (level, index) in self.missing:
+                raise ValueError("no place serves tile tile/0/000 as its parent has it")
+            return self.mem.subtree(level, index)
+        return tlog.Tree(self.checkpoint.size, subtree)
+
+
+def _shown(place, log, *, alone=False):
+    return orderproof.Shown(place, log.checkpoint, None if alone else log)
+
+
+def test_every_checkpoint_a_place_shows_must_be_the_start_of_the_log_an_audit_reads():
+    """The audit reads the largest log a place shows, and each checkpoint any place shows, and the proof's, must
+    be the start of it. Two at one size with other roots are two histories, tiles or not. A place whose tiles do not
+    add up shows its checkpoint alone, which can still show another history. Where the largest log cannot be read
+    back to a checkpoint, or a checkpoint is larger than any log that opens, a second history cannot be ruled
+    out, and the audit stops."""
+    honest = [b"entry %d" % i for i in range(40)]
+    other = honest[:12] + [b"other %d" % i for i in range(20)]
+    big, small, fork = _Held(honest), _Held(honest[:25]), _Held(other)
+    policy = note.Policy()
+    assert orderproof.one_history([_shown("m", small), _shown("r", big)], "", "https://b.test", policy) is big
+    assert orderproof.one_history([_shown("m", small, alone=True), _shown("r", big)], "", "https://b.test",
+                                  policy) is big
+    with pytest.raises(orderproof.TwoHistories) as two:      # a smaller second history, its checkpoint alone
+        orderproof.one_history([_shown("f", fork, alone=True), _shown("r", big)], "", "https://b.test", policy)
+    assert two.value.registry == "https://b.test" and two.value.size == 32
+    with pytest.raises(orderproof.TwoHistories):             # one listed before the largest, opened in full
+        orderproof.one_history([_shown("f", fork), _shown("m", small), _shown("r", big)], "", "https://b.test", policy)
+    same_size = _Held(honest[:31] + [b"other"] + honest[32:])
+    for alone in (False, True):                              # one size, two roots: no tile needed to tell
+        with pytest.raises(orderproof.TwoHistories):
+            orderproof.one_history([_shown("r", big), _shown("f", same_size, alone=alone)], "", "https://b.test",
+                                   policy)
+    with pytest.raises(orderproof.TwoHistories):             # even where no log that opens is as large
+        orderproof.one_history([_shown("m", small), _shown("r", big, alone=True), _shown("f", same_size, alone=True)],
+                               "", "https://b.test", policy)
+    blind = _Held(honest, missing={(0, 24)})                 # the largest cannot be read back to 25 entries
+    with pytest.raises(orderproof.LogError, match="cannot be told"):
+        orderproof.one_history([_shown("m", small), _shown("r", blind)], "", "https://b.test", policy)
+    with pytest.raises(orderproof.LogError, match="cannot be told"):   # more than any log that opens shows
+        orderproof.one_history([_shown("m", small), _shown("r", big, alone=True)], "", "https://b.test", policy)
+    with pytest.raises(orderproof.LogError, match="no place"):
+        orderproof.one_history([_shown("r", big, alone=True)], "", "https://b.test", policy)
+
+
+def test_the_proofs_own_checkpoint_must_be_the_start_of_the_log_an_audit_reads():
+    """A proof's checkpoint that is not the start of the largest log is a second history, even where every place
+    agrees. One of more entries than any place shows is left to check_proof, which says to read the log fresher."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    signer = note.Signer("log.test", note.SIG_ED25519, Ed25519PrivateKey.generate())
+    policy = note.Policy.parse(f"log {signer.verifier.vkey}\nquorum none\n")
+    honest = [b"entry %d" % i for i in range(40)]
+    big = _Held(honest)
+    forked = _Held(honest[:9] + [b"other"] + honest[10:20])
+    shown = [_shown("m", _Held(honest[:30])), _shown("r", big)]
+    assert orderproof.one_history(shown, note.sign_note(_Held(honest[:20]).checkpoint.text, signer),
+                                  "https://b.test", policy) is big
+    with pytest.raises(orderproof.TwoHistories) as two:
+        orderproof.one_history(shown, note.sign_note(forked.checkpoint.text, signer), "https://b.test", policy)
+    assert two.value.size == 20
+    ahead = _Held(honest + [b"more"])
+    assert orderproof.one_history(shown, note.sign_note(ahead.checkpoint.text, signer), "https://b.test",
+                                  policy) is big
+
+
 def test_an_audit_refuses_a_map_followed_by_a_new_token_key_before_the_checkpoint():
     """A new token key logged after the proof's map and before its checkpoint: checks then asked the token service
     under the new key, so they read no map until the next was built. The prover refuses that, and so does the
@@ -1234,12 +1312,34 @@ def test_a_place_that_served_a_wrong_bundle_is_read_no_more_for_that_map(pair, t
 
 DEEP = '{"x":' * 2_000 + "1" + "}" * 2_000   # as text: newer parsers read it, older ones give up, and either way
 # a digest's walk could not
+FLOAT = '{"x": 1.5}'                          # parses, but no digest takes it
+SURROGATE = '{"x": "\\ud800"}'               # parses to text that is not Unicode: no digest takes it either
 
 
-@pytest.mark.parametrize("where", ["a first-map notice", "a payload", "a map notice"])
-def test_json_nested_deep_at_the_first_place_is_passed_over(pair, tmp_path, where):
-    """JSON nested deeper than any document of the protocol, at a place listed first, is a wrong copy like any
-    other: passed over for the registry's, not a reason the proof fails."""
+def test_json_from_a_place_reads_only_as_the_protocol_writes_it():
+    """What a place serves reads only if every digest can take it: whole numbers, Unicode text, no NaN or
+    Infinity, and nesting no deeper than a document of the protocol goes. Anything else is a ValueError, as JSON
+    that does not parse is, so the place is passed over."""
+    from grantstamp.util import MAX_JSON_DEPTH, digest_json, loads
+    good = {"seq": 7, "kind": "map.generation", "names": ["\u00e9t\u00e9", "\U0001f600"], "x": None, "ok": True,
+            "deep": [[[[{"y": -12}]]]]}
+    assert loads(json.dumps(good)) == good and digest_json(loads(json.dumps(good).encode()))
+    assert loads("[" * MAX_JSON_DEPTH + "]" * MAX_JSON_DEPTH) is not None
+    for bad in (DEEP, "[" * (MAX_JSON_DEPTH + 1) + "]" * (MAX_JSON_DEPTH + 1), FLOAT, '{"x": 1e3}', '[NaN]',
+                '{"x": Infinity}', '[-Infinity]', SURROGATE, '{"\\udc00": 1}', '["a", ["\\ud83d"]]', "not json",
+                b"\xff\xfe"):
+        with pytest.raises(ValueError):
+            loads(bad)
+
+
+@pytest.mark.parametrize("where,bad", [("a first-map notice", DEEP), ("a payload", DEEP), ("a map notice", DEEP),
+                                       ("a first-map notice", FLOAT), ("a payload", FLOAT),
+                                       ("a first-map notice", SURROGATE), ("a payload", SURROGATE)])
+def test_json_no_digest_takes_at_the_first_place_is_passed_over(pair, tmp_path, where, bad):
+    """JSON nested deeper than any document of the protocol, or holding a number or text no digest takes, at a
+    place listed first, is a wrong copy like any other: passed over for the registry's, not a reason the proof
+    fails. A payload holds it for every beacon and every commitment of B."""
+    DEEP = bad   # noqa: N806  (each kind of bad copy, where the deep one went)
     w = world_of(pair, tmp_path)
     dest = tmp_path / "hostile"
     a_places, b_places = None, None

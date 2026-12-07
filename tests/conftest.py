@@ -64,15 +64,17 @@ def _all_on_postgres(base: str) -> None:
     real_app = appmod.create_app
 
     def create_app(*args, **kwargs):
-        """A registry moved here starts as on SQLite: awake, with nothing counted against its budget. A Postgres
-        that sleeps counts its waking on the wall clock, and a fresh one assumes an even share of the day spent
-        so far, so late in a UTC day it would rest at once. A test that plays a sleeping database says so itself
-        (tests/test_wake.py, tests/test_server.py). A test's own Postgres keeps all of it."""
+        """A registry moved here starts as on SQLite: awake, with nothing counted against its budget, and no gate
+        before each use of the database. A Postgres that sleeps counts its waking on the wall clock, and a fresh
+        one assumes an even share of the day spent so far, so late in a UTC day it would rest at once. A test that
+        plays a sleeping database says so itself (tests/test_wake.py, tests/test_server.py). A test's own Postgres
+        keeps all of it, and with it the paths a hosted Postgres runs: tests/test_postgres.py."""
         app = real_app(*args, **kwargs)
         if getattr(app.state.store.db, "moved_for_tests", False):
             app.state.database_sleeps = False
             app.state.wake = WakeMeter(app.state.budget.idle)
-            app.state.store.db.on_use = None
+            app.state.store.db.on_use = None    # no count, and no gate before each use: as on SQLite
+            app.state.store.db.may_use = None
         return app
     appmod.create_app = create_app
 

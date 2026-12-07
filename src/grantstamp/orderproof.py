@@ -40,7 +40,8 @@ from .checkmap import (FIRST_MAPS_FORMAT, TILE_LIMIT, UPLOAD_KINDS, MapError, Ma
                        canonical_subject, check_first_map, check_held, copies, entry_evidence, first_map_copies,
                        latest_entry, logged_commitment, open_entries, open_leaves, open_map, same_stamp, token_in,
                        with_records)
-from .mirror import LogError, OpenedLog, Source, open_log
+from .mirror import (BEACON_LIMIT, CHECKPOINT_LIMIT, LogError, OpenedLog, Source, open_log, read_entry,
+                     route_page)
 from .util import digest_json, loads
 
 PAYLOADS_LIMIT = 64 << 20
@@ -55,24 +56,28 @@ class ProofError(ValueError):
 
 @dataclass
 class OnceLog(OpenedLog):
-    """A log opened for one proof: each entry bundle is read once, as the proof walks both logs several times. also:
-    other places that serve the log. At the checkpoint it was opened at, a bundle or tile that its own place does not
-    serve, or serves wrong, is read there instead, each copy checked against the signed tree."""
+    """A log opened for one proof, or for a check that may make one: each entry bundle is read once, and each entry
+    parsed once, only when it is read, as a proof walks both logs several times. A check keeps the bundles its
+    answer read, the one that ends at its checkpoint among them, so the place that answered cannot withhold them
+    from the proof afterwards. also: other places that serve the log. At the checkpoint it was opened at, a bundle
+    or tile that its own place does not serve, or serves wrong, is read there instead, each copy checked against
+    the signed tree."""
     held: dict[int, list[bytes]] = field(default_factory=dict, repr=False)
     also: tuple[str, ...] = ()
+    parsed: dict[int, dict[str, Any]] = field(default_factory=dict, repr=False)
 
     @classmethod
     def of(cls, opened: OpenedLog, also: Sequence[str] = ()) -> "OnceLog":
-        if isinstance(opened, cls):
-            return opened
-        log = cls(opened.source, opened.policy, opened.note, opened.verified, opened.tiles)
-        log.also = tuple(w.rstrip("/") for w in also if w.rstrip("/") not in opened.source.where)
-        if log.also:
-            every = Source(*opened.source.where, *log.also, http=opened.source.http)
-            opened.tiles.each = lambda p: (data for _base, data in copies(every, p, TILE_LIMIT))
+        """The log as a OnceLog, which keeps what it has read. also: more places to read it at."""
+        log = opened if isinstance(opened, cls) else cls(opened.source, opened.policy, opened.note, opened.verified,
+                                                          opened.tiles)
+        more = tuple(dict.fromkeys(w.rstrip("/") for w in also
+                                   if w.rstrip("/") not in (*log.source.where, *log.also)))
+        if more:
+            log.also = (*log.also, *more)
+            every = Source(*log.source.where, *log.also, http=log.source.http)
+            log.tiles.each = lambda p: (data for _base, data in copies(every, p, TILE_LIMIT))
         return log
-
-    parsed: dict[int, list[dict[str, Any]]] = field(default_factory=dict, repr=False)
 
     def bundle(self, index: int) -> list[bytes]:
         if index not in self.held:
@@ -90,31 +95,27 @@ class OnceLog(OpenedLog):
                     raise first
         return self.held[index]
 
-    def entries_of(self, index: int) -> list[dict[str, Any]]:
-        """One bundle's entries, parsed once."""
-        if index not in self.parsed:
-            got = [loads(raw) for raw in self.bundle(index)]
-            for j, e in enumerate(got):
-                if e.get("seq") != index * tlog.TILE_WIDTH + j + 1:
-                    raise LogError(f"entry at position {index * tlog.TILE_WIDTH + j + 1} says it is entry {e.get('seq')}")
-            self.parsed[index] = got
-        return self.parsed[index]
+    def entry(self, seq: int) -> dict[str, Any]:
+        """One entry, parsed once, and no other entry of its bundle parsed for it."""
+        if seq not in self.parsed:
+            if not 1 <= seq <= self.checkpoint.size:
+                raise LogError(f"the log is read at {self.checkpoint.size} entries: no entry {seq}")
+            index, j = divmod(seq - 1, tlog.TILE_WIDTH)
+            e = read_entry(self.bundle(index)[j], seq)
+            if e.get("seq") != seq:
+                raise LogError(f"entry at position {seq} says it is entry {e.get('seq')}")
+            self.parsed[seq] = e
+        return self.parsed[seq]
 
     def entries(self, after: int = 0) -> Iterator[dict[str, Any]]:
-        """As OpenedLog.entries, each bundle parsed once."""
-        size = self.checkpoint.size
-        for index in range(after // tlog.TILE_WIDTH, (size + tlog.TILE_WIDTH - 1) // tlog.TILE_WIDTH):
-            for e in self.entries_of(index):
-                if e["seq"] > after:
-                    yield e
+        """As OpenedLog.entries, each entry parsed once."""
+        for seq in range(max(after, 0) + 1, self.checkpoint.size + 1):
+            yield self.entry(seq)
 
     def back(self, before: int) -> Iterator[dict[str, Any]]:
         """The entries before entry `before`, newest first."""
-        last = min(before - 1, self.checkpoint.size)
-        for index in range((last - 1) // tlog.TILE_WIDTH, -1, -1) if last > 0 else ():
-            for e in reversed(self.entries_of(index)):
-                if e["seq"] < before:
-                    yield e
+        for seq in range(min(before - 1, self.checkpoint.size), 0, -1):
+            yield self.entry(seq)
 
 
 def operator_id(name: str) -> str:
@@ -173,13 +174,12 @@ class Side:
                                 break
                             start, seen = x["seq"], seen + 1
                 try:
-                    r = self.http.get(f"{self.registry.rstrip('/')}/v1/bitcoin/beacons",
-                                      params={"after": start - 1, "limit": BEACON_PAGE})
-                    r.raise_for_status()
-                    for b in loads(r.content).get("beacons") or []:
+                    page = route_page(self.http, f"{self.registry.rstrip('/')}/v1/bitcoin/beacons",
+                                      {"after": start - 1, "limit": BEACON_PAGE}, BEACON_PAGE * BEACON_LIMIT)
+                    for b in page.get("beacons") or []:
                         if isinstance(b, dict) and isinstance(b.get("seq"), int) and isinstance(b.get("payload"), dict):
                             self._fallback[b["seq"]] = b["payload"]
-                except (httpx.HTTPError, ValueError, AttributeError):
+                except (httpx.HTTPError, OSError, ValueError, AttributeError):
                     pass
             p = self._fallback[e["seq"]]
             return p if p is not None and digest_json(p) == e.get("digest") else None
@@ -217,40 +217,73 @@ def side_for(r: Any, opened: OpenedLog, http: httpx.Client) -> Side:
                 vetted=bool(r.vetted))
 
 
-def logs_at(r: Any, http: httpx.Client) -> list[OpenedLog]:
-    """A registry's log as each place the list names serves it, opened under the policy the list pins: the
-    places that fail are left out. An audit reads the largest, and checks the proof against every one, so that a
-    place that shows another history is reported, whichever it is."""
+@dataclass(frozen=True)
+class Shown:
+    """What one place shows of a registry's log: its signed checkpoint, and the log opened at it, or None where the
+    place's tiles do not add up to it. A signed checkpoint alone can still show a second history."""
+    place: str
+    checkpoint: note.Checkpoint
+    log: OnceLog | None
+
+
+def logs_at(r: Any, http: httpx.Client) -> list[Shown]:
+    """A registry's log as each place the list names shows it, under the policy the list pins. A place whose
+    checkpoint does not verify, or that does not answer, shows nothing and is left out. One whose tiles do not add
+    up to its checkpoint shows the checkpoint alone. Each log that opens reads a tile its own place does not serve
+    right at the other places, each copy checked against its tree."""
+    places = [*r.mirrors, r.url.rstrip("/") + "/log"]
     out = []
-    for where in (*r.mirrors, r.url.rstrip("/") + "/log"):
+    for where in places:
+        source = Source(where, http=http)
         try:
-            out.append(open_log(Source(where, http=http), r.policy()))
+            text = source.get("checkpoint", first_only=True, limit=CHECKPOINT_LIMIT).decode("utf-8")
+            cp = note.verify_checkpoint(text, r.policy()).checkpoint
         except Exception:  # noqa: BLE001  (a place can fail in any way: the next one may not)
             continue
+        try:
+            log: OnceLog | None = OnceLog.of(open_log(source, r.policy(), checkpoint_text=text), also=places)
+        except Exception:  # noqa: BLE001
+            log = None
+        out.append(Shown(where, cp, log))
     return out
 
 
-def same_history(logs: list[OpenedLog], text: str, registry: str) -> None:
-    """That the logs every place serves, and the checkpoint a proof names, are one history: each smaller one the
-    start of each larger one. Two signed checkpoints that are not is a second history: raises TwoHistories. A place
-    whose tiles do not verify, or that does not answer, shows nothing either way, and is passed over."""
-    points = [(o.checkpoint.size, o.checkpoint.root, o) for o in logs]
+def one_history(shown: list[Shown], text: str, registry: str, policy: note.Policy) -> OnceLog:
+    """The log an audit reads: the largest a place shows, once each checkpoint any place shows, and the one the
+    proof names, is seen to be the start of it. Two signed checkpoints that are not one history raise TwoHistories.
+    Where the largest log cannot show whether a checkpoint is part of it, as no place serves the tiles that would,
+    or a place shows a larger checkpoint than any log that opens, a second history cannot be ruled out, and the
+    audit stops there: LogError. A place that serves a wrong tile of the log is read through the others."""
+    logs = [s.log for s in shown if s.log is not None]
+    if not logs:
+        raise LogError(f"{registry}: no place serves its log in full")
+    big = max(logs, key=lambda o: o.checkpoint.size)
+    points = [(s.checkpoint.size, s.checkpoint.root, s.place) for s in shown]
     try:
-        cp = note.verify_checkpoint(str(text), logs[0].policy).checkpoint if logs else None
+        cp = note.verify_checkpoint(str(text), policy).checkpoint
     except ValueError:
         cp = None   # check_proof says why the proof's checkpoint does not verify
-    if cp is not None and cp.origin == logs[0].checkpoint.origin:
-        points.append((cp.size, cp.root, None))
-    for size, root, _x in points:
-        for big_size, _r, big in points:
-            if big is None or big_size < size:
-                continue
-            try:
-                here = tlog.Tree(size, big.tree.subtree).root()
-            except Exception:  # noqa: BLE001  (a tile that is missing or does not verify: no evidence)
-                continue
-            if here != root:
-                raise TwoHistories(registry, size)
+    if cp is not None and cp.origin == big.checkpoint.origin and cp.size <= big.checkpoint.size:
+        points.append((cp.size, cp.root, "the proof"))   # one of more entries: check_proof says to read it fresher
+    roots: dict[int, bytes] = {}
+    for size, root, _where in points:   # one size, two roots: two histories, whatever the tiles show
+        if roots.setdefault(size, root) != root:
+            raise TwoHistories(registry, size)
+    unknown = []
+    for size, root, where in sorted(points):
+        if size > big.checkpoint.size:
+            unknown.append(f"{where} shows {size} entries, and its tiles do not add up to its checkpoint")
+            continue
+        try:
+            here = tlog.Tree(size, big.tree.subtree).root()
+        except Exception as exc:  # noqa: BLE001  (no place serves a tile as the tree has it)
+            unknown.append(f"the log of {big.checkpoint.size} entries cannot be read back to {where}'s {size}: {exc}")
+            continue
+        if here != root:
+            raise TwoHistories(registry, size)
+    if unknown:
+        raise LogError(f"{registry}: whether every place shows one history cannot be told, as {unknown[0]}")
+    return big
 
 
 def grading_shares() -> dict[str, int]:
@@ -348,13 +381,17 @@ def holders(side: Side, sha256: str, *, record: bool = False) -> dict[str, Any]:
     return got
 
 
-def _next_change(opened: OpenedLog, m: int) -> int:
+def _next_change(opened: OpenedLog, m: int, until: int | None = None) -> int:
     """The entry after m at which the map of entry m stopped being the one checks read: the next map generation,
-    or a new token key, whichever comes first, or past the end of the log as read."""
+    or a new token key, whichever comes first, or past the last entry read. until: read no further than that
+    entry, as an audit reads nothing past a proof's checkpoint. By default, the end of the log as read."""
+    last = opened.checkpoint.size if until is None else min(until, opened.checkpoint.size)
     for e in opened.entries(m):
+        if e["seq"] > last:
+            break
         if e["seq"] > m and e.get("kind") in ("map.generation", "token.key"):
             return int(e["seq"])
-    return opened.checkpoint.size + 1
+    return last + 1
 
 
 def earlier(a: Side, a_upload: dict[str, Any], sha256: str,
@@ -607,7 +644,7 @@ def _held_then(side: Side, held: Any, size: int, sha256: str) -> dict[str, Any]:
     newest map generation among the checkpoint's entries, so that the proof's "then" is its checkpoint's."""
     if not isinstance(held, dict) or newest_map(side.opened, size) != held.get("map_entry"):
         raise ProofError(f"the proof's map of {side.registry} is not the newest at the checkpoint it names")
-    if _next_change(side.opened, int(held["map_entry"])) <= size:   # a new token key: checks then read no map
+    if _next_change(side.opened, int(held["map_entry"]), size) <= size:   # a new token key: checks then read no map
         raise ProofError(f"a new token key of {side.registry} came between the proof's map and its checkpoint")
     return check_held(held, side.opened, sha256, token_in(side.registry, side.http), grading_shares())
 
@@ -691,7 +728,7 @@ def check_proof(doc: dict[str, Any], a: Side, b: Side) -> dict[str, Any]:
             raise ProofError("A's first map is not after its commitment and within the proof's checkpoint")
         try:   # only what the proof's checkpoint of A holds: anchors of more entries do not count
             anchored = [x for x in order.anchors_before(a.opened, m, _carried_anchors(pa["anchors"]), headers,
-                                                        a.outside, below=min(_next_change(a.opened, m), a_size + 1),
+                                                        a.outside, below=_next_change(a.opened, m, a_size),
                                                         view_outside=False)
                         if fm["made"] <= x.when < fm["expires"]]
         except TwoHistories as exc:
