@@ -123,13 +123,14 @@ def test_a_beacon_goes_right_before_each_upload_and_the_sweep_waits_an_hour(worl
     assert len(beacons_in_log(world)) == 1 and bc.chain().height(bc.chain().tip.hash) == 814
     upload(world, tmp_path, "first")
     log = kinds(world)
-    assert log[-2:] == ["bitcoin.beacon", "stamp.registered"]       # right before the upload
+    assert log[-3:] == ["bitcoin.beacon", "stamp.registered", "stamp.commit"]   # right before the upload, and its
+    #                                                               commitment in an entry of its own right after
     second = beacons_in_log(world)[-1]["payload"]
     assert check_beacon(second)[-1].id == bc.chain().tip.id
     assert check_beacon(second)[0].prev == world["blocks"][812].hash   # it starts after the last beacon's block
     assert len(check_beacon(second)) == 2
     upload(world, tmp_path, "second")                             # no new block: no new beacon
-    assert kinds(world)[-1] == "stamp.registered" and len(beacons_in_log(world)) == 2
+    assert kinds(world)[-2:] == ["stamp.registered", "stamp.commit"] and len(beacons_in_log(world)) == 2
     tip = bc.chain().tip
     for src in world["sources"].values():
         src.blocks.update(branch(world["miner"], tip, 1))
@@ -447,3 +448,66 @@ def test_a_feed_that_comes_during_a_refresh_is_kept(world, monkeypatch):
 
 def test_feeding_a_registry_without_beacons(registry):
     assert registry["http"].post("/v1/bitcoin/headers", json={"headers": ["00" * 80]}).status_code == 404
+
+
+def test_a_mirror_copies_each_beacons_headers_and_only_exact_copies(world, tmp_path):
+    """0.7, Section 3: mirrors serve the whole chain of headers, so an order proof never needs the registry. They
+    keep the payloads of a tile of entries in one file, and fetch from the registry only what no copy holds."""
+    import json
+
+    from grantstamp import mirror, note
+
+    for name in ("one", "two", "three"):
+        upload(world, tmp_path, name)
+        world["sources"]["http://a"].blocks.update(branch(world["miner"], world["miner"].tip, 2))
+        world["sources"]["http://b"].blocks = dict(world["sources"]["http://a"].blocks)
+        world["beacons"].refresh()
+    logged = beacons_in_log(world)
+    assert len(logged) >= 3
+    http = world["http"]
+    commits = http.get("/v1/log/commits").json()["commits"]
+    assert len(commits) == 3                                        # one for each upload, each in an entry of its own
+    want = len(logged) + len(commits)
+    policy = note.Policy.parse(http.get("/v1/log/policy").text)
+    dest = tmp_path / "mirror"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), dest, policy, registry="http://testserver")
+    assert rep["problems"] == [] and rep["payloads_written"] == want and rep["payloads_missing"] == 0
+    held = json.loads((dest / "payloads" / "0.json").read_text())
+    headers = []
+    for b in logged:
+        payload = held[str(b["seq"])]
+        assert digest_json(payload) == b["digest"]
+        headers += check_beacon(payload)
+    links(headers)                                                  # the copies link up from the first to the last
+    for c in commits:
+        assert digest_json(held[str(c["seq"])]) == c["digest"] and held[str(c["seq"])]["upload"] < c["seq"]
+
+    # a second mirror while the registry cannot give them: it takes them from the first one's files
+    asked = []
+
+    def relay(r):
+        asked.append(r.url.path)
+        if r.url.path in ("/v1/bitcoin/beacons", "/v1/log/commits"):
+            return httpx.Response(503)
+        return httpx.Response(200, content=http.get(r.url.path, params=dict(r.url.params)).content)
+    down = httpx.Client(transport=httpx.MockTransport(relay))
+    other = tmp_path / "other"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=down), other, policy, also=[str(dest)],
+                      registry="http://testserver")
+    assert rep["payloads_written"] == want and rep["payloads_missing"] == 0 and rep["problems"] == []
+    assert "/v1/bitcoin/beacons" not in asked and "/v1/log/commits" not in asked   # a copy held them all
+
+    # a place that serves a changed copy is passed over, and the run still succeeds, to try again later
+    bad = tmp_path / "bad"
+    changed = {k: {**v, "height": v["height"] + 1} if "height" in v else {**v, "upload": 1} for k, v in held.items()}
+    (bad / "payloads").mkdir(parents=True, exist_ok=True)
+    (bad / "payloads" / "0.json").write_text(json.dumps(changed))
+    third = tmp_path / "third"
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=down), third, policy, also=[str(bad)],
+                      registry="http://testserver")
+    assert rep["payloads_written"] == 0 and rep["payloads_missing"] == want and rep["problems"] == []
+    assert not (third / "payloads").exists()
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), third, policy, registry="http://testserver")
+    assert rep["payloads_written"] == want and rep["payloads_missing"] == 0     # the next run catches up
+    rep = mirror.pull(mirror.Source("http://testserver/log", http=http), third, policy, registry="http://testserver")
+    assert rep["payloads_written"] == 0 and rep["payloads_missing"] == 0       # and then holds them

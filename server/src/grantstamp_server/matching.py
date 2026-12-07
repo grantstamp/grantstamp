@@ -50,10 +50,28 @@ MAX_QUERY_RECIPES = 64
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
+# A feature or a file that more live files than this hold says little about any one of them. The check map's
+# entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching ignores the rest as the map does.
+MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
+MAX_HOLDERS = 1024
 
 
 class QueryError(ValueError):
     pass
+
+
+def signers_of(rows: list[dict[str, Any]]) -> list[str]:
+    """Every publisher that signs one of these registered files, from their stored publisher records, in order.
+    A record that does not read counts for nothing. The check map applies the same rule (0.7)."""
+    out = set()
+    for r in rows:
+        try:
+            who = json.loads(r["publisher"]).get("publisher") if r.get("publisher") else None
+        except (TypeError, ValueError, AttributeError):
+            who = None
+        if isinstance(who, str) and who:
+            out.add(who)
+    return sorted(out)
 
 
 @dataclass
@@ -146,7 +164,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
     # ------------------------------------------------------------ exact
     shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
-    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE sha256 IN ({IN})", shas)
+    # the registered file must be large enough too, by its own word, as in the check map: one claimed as small
+    # matches nothing exactly, and counts toward no one's commonness
+    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE size >= ? AND "
+                               "sha256 IN ({IN})", shas, prefix=[MIN_EXACT_BYTES])
     by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in exact_rows:
         by_sha[r["sha256"]].append(r)
@@ -158,12 +179,16 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     shared_sha, common_sha = set(), set()
     for sha, rows in by_sha.items():
         live = [r for r in rows if meta.get(r["stamp_id"], {}).get("status") in statuses]
-        signer = next((json.loads(r["publisher"]).get("publisher") for r in live if r.get("publisher")), None)
-        if signer and len({r["owner_id"] for r in live}) >= 2:
-            # an owner who proved they are the file's signer is not contested by owners who did not
-            proven = [r for r in live if store.publisher_proof(r["owner_id"], signer)]
+        crowded = len(live) > MAX_HOLDERS
+        signers = signers_of(live)
+        if signers and len({r["owner_id"] for r in live}) >= 2:
+            # an owner who proved they are the file's signer is not contested by owners who did not. Every
+            # publisher that signs a copy counts, so the answer does not hang on which row comes first (0.7)
+            names = store.proven_names_of(r["owner_id"] for r in live)   # one read, however many hold it (0.7)
+            proven = [r for r in live if any(store.publisher_proof(r["owner_id"], s, names[r["owner_id"]])
+                                             for s in signers)]
             live = proven or live
-        if len({r["owner_id"] for r in live}) >= common_owners:
+        if len({r["owner_id"] for r in live}) >= common_owners or crowded:
             common_sha.add(sha)   # held by so many owners that it says nothing about any one of them
         elif len({r["owner_id"] for r in live}) >= 2 and any(meta[r["stamp_id"]]["exclusive"] for r in live):
             shared_sha.add(sha)
@@ -230,8 +255,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # suppress features shared by many owners: owners of live stamps, as for exact copies and in the check map
     for name, m in hits_by_layer.items():
         for h in list(m):
-            owners = {meta[f]["owner_id"] for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps}
-            if len(owners) >= common_owners:
+            held = [f for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps]
+            if len({meta[f]["owner_id"] for f in held}) >= common_owners or len(held) > MAX_HOLDERS:
                 del m[h]
 
     # ------------------------------------------------------------ per query file evidence
@@ -375,9 +400,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             "score": _score(band, c),
             "evidence": {
                 "query_files": len(qfiles),
-                "query_idx": sorted({p["q"] for p in pairs})[:200],
+                "query_idx": sorted({p["q"] for p in pairs})[:MAX_QUERY_FILES],
                 "files_matched": len({p["q"] for p in pairs}),
                 "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact") and not p["ev"].get("shared")}),
+                "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],
                 "shared_exact_files": len({p["q"] for p in pairs if p["ev"].get("shared")}),
                 "stamp_files_matched": len({p["file"] for p in pairs}),
                 "layers": layers,

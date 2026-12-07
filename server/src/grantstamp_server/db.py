@@ -181,6 +181,24 @@ CREATE TABLE IF NOT EXISTS upload_commits (
   PRIMARY KEY (seq, stamp_id)
 );
 
+-- first-map evidence (0.7, docs/design/0.7-order-proofs.md): for each map generation's log entry, a document of
+-- sealed evidence that only someone holding a file can find and open, and for each upload and generation that
+-- got evidence, when, with the hashes it covers (private, so a later upload of the stamp skips them)
+CREATE TABLE IF NOT EXISTS first_map_docs (
+  map_entry BIGINT PRIMARY KEY,
+  doc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS first_maps (
+  seq BIGINT NOT NULL,
+  stamp_id TEXT NOT NULL,
+  map_entry BIGINT NOT NULL,
+  made BIGINT NOT NULL,
+  hashes TEXT NOT NULL,
+  names TEXT NOT NULL,
+  PRIMARY KEY (seq, stamp_id, map_entry)
+);
+
 -- Bitcoin block headers the registry checked itself, from the block it started at (beacons, 0.7)
 CREATE TABLE IF NOT EXISTS btc_headers (
   hash TEXT PRIMARY KEY,
@@ -299,6 +317,7 @@ COLUMNS = [
     ("disputes", "notice_jws", "TEXT"),
     ("disputes", "decision_jws", "TEXT"),
     ("files", "commit_seq", "BIGINT"),
+    ("upload_commits", "entry", "BIGINT"),   # the entry that holds the commitment, public (0.7)
     ("disputes", "appeal", "TEXT"),
     ("disputes", "appeal_jws", "TEXT"),
     ("disputes", "appeal_decision_jws", "TEXT"),
@@ -356,7 +375,10 @@ class Database:
         import psycopg  # type: ignore
         from psycopg.rows import dict_row  # type: ignore
 
-        self.conn = psycopg.connect(self.url, autocommit=False, row_factory=dict_row, connect_timeout=20,
+        # Autocommit: a read or a single write outside a transaction is one round trip, not three (BEGIN, the
+        # statement, COMMIT). A hosted database is far away, about 57 ms each way from the first registry's host.
+        # A transaction says BEGIN itself (0.7).
+        self.conn = psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=20,
                                     keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
 
     def _reconnect(self) -> None:
@@ -382,8 +404,9 @@ class Database:
 
         if self.conn.closed or getattr(self.conn, "broken", False):
             self._reconnect()
-        elif self.conn.info.transaction_status == psycopg.pq.TransactionStatus.INERROR:
-            self.conn.rollback()
+        elif self.conn.info.transaction_status in (psycopg.pq.TransactionStatus.INERROR,
+                                                   psycopg.pq.TransactionStatus.INTRANS):
+            self.conn.rollback()   # a transaction left open: with autocommit, nothing else would end it
         elif time.monotonic() - self._last_used > self.IDLE_PROBE_SECONDS:
             try:
                 self.conn.execute("SELECT 1")
@@ -413,7 +436,9 @@ class Database:
 
     # ------------------------------------------------------------ helpers
     def _sql(self, sql: str) -> str:
-        return sql.replace("?", "%s") if self.dialect == "postgres" else sql
+        """Placeholders are "?" in both dialects. psycopg reads "%" as the start of one, so a "%" written into the
+        SQL itself, as in a LIKE pattern, is doubled for Postgres (0.7: one was, and only Postgres refused it)."""
+        return sql.replace("%", "%%").replace("?", "%s") if self.dialect == "postgres" else sql
 
     def migrate(self) -> None:
         ddl = SCHEMA.replace("{AUTOID}", AUTOID[self.dialect])
@@ -426,6 +451,7 @@ class Database:
             self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
 
     def _columns(self, table: str) -> set[str]:
@@ -448,8 +474,16 @@ class Database:
             outer = self._in_tx == 0
             if outer:
                 self._ensure_connection()
-            if outer and self.dialect == "sqlite":
-                self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                if outer and self.dialect == "sqlite":
+                    self.conn.execute("BEGIN IMMEDIATE")
+                elif outer:
+                    self.conn.execute("BEGIN")   # the connection autocommits, so a transaction begins itself
+            except BaseException:
+                if outer:
+                    self._recover()
+                    self._ended()   # a use that failed at its start still began
+                raise
             self._in_tx += 1
             try:
                 yield
@@ -500,6 +534,18 @@ class Database:
             self.on_use(True)
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> None:
+        if self.dialect == "postgres":
+            with self.lock:
+                if not self._in_tx:   # one statement, committed as it runs: one round trip
+                    self._ensure_connection()
+                    try:
+                        self._raw_execute(sql, params)
+                    except BaseException:
+                        self._recover()
+                        raise
+                    finally:
+                        self._ended()
+                    return
         with self.transaction():
             self._raw_execute(sql, params)
 
@@ -515,15 +561,11 @@ class Database:
                 if self.dialect == "sqlite":
                     self.conn.execute("VACUUM")
                     self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                else:
-                    self.conn.autocommit = True
-                    try:
-                        for t in tables:
-                            if not t.isidentifier():
-                                raise ValueError("a table name")
-                            self.conn.execute(f"VACUUM FULL {t}")
-                    finally:
-                        self.conn.autocommit = False
+                else:   # outside any transaction, as VACUUM must be: the connection autocommits
+                    for t in tables:
+                        if not t.isidentifier():
+                            raise ValueError("a table name")
+                        self.conn.execute(f"VACUUM FULL {t}")
             finally:
                 self._ended()
 
@@ -543,9 +585,7 @@ class Database:
             try:
                 for attempt in (1, 2):
                     try:
-                        rows = self._raw_execute(sql, params).fetchall()
-                        if self.dialect == "postgres":
-                            self.conn.commit()  # end the implicit read transaction
+                        rows = self._raw_execute(sql, params).fetchall()   # on Postgres, autocommitted
                         return [dict(r) for r in rows]
                     except Exception as exc:  # noqa: BLE001
                         self._recover()

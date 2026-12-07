@@ -9,11 +9,12 @@ must be caught, and the map must hold nothing a host could use to recognise a fi
 import json
 import shutil
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier, make_client
-from grantstamp import checkmap, mirror, note, tlog
+from grantstamp import checkmap, mirror, note, sealmap, tlog
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
 
@@ -74,20 +75,35 @@ def test_hosts_answer_as_the_registry_does(reg, builds):
 
 
 def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
-    register(reg, builds)
-    register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
+    """A sealed map (0.7): a host sees tokens, sealed entries and sealed records, and nothing it could read."""
+    listed = register(reg, builds)
+    unlisted = register(reg, builds, "debug_O0", "Unlisted Build", listed=False)
     notice = reg["maps"].refresh(force=True)
+    gdir = reg["tmp"] / "maps" / str(notice["generation"])
     blob = b"".join(p.read_bytes() for p in (reg["tmp"] / "maps").rglob("*") if p.is_file())
     b = fingerprint(builds["release"], Options(cap=REF_CAP))
     raw = [b["files"][0]["sha256"], *b["files"][0]["strings"]["h"][:200], *b["files"][0]["chunks"]["h"][:50]]
-    assert not any(x.encode() in blob for x in raw)                     # no hash of the file, in any form
-    stamps = json.loads((reg["tmp"] / "maps" / str(notice["generation"]) / "stamps.json").read_text())
-    hidden = [k for k in stamps if k.startswith("unlisted_")]
-    assert len(hidden) == 1 and "title" not in stamps[hidden[0]] and b"Unlisted Build" not in blob
-    assert b"Starfall Studio" not in blob and b"legal@starfall.example" not in blob   # no owner names or contacts
-    # the unlisted stamp still matches, under its alias
+    assert not any(x.encode() in blob or bytes.fromhex(x) in blob for x in raw)   # no hash of the file, in any form
+    for secret in (listed["id"], unlisted["id"], reg["owner"]["id"], "Starfall", "Unlisted Build", "licensing@",
+                   "legal@starfall.example", "unlisted_"):
+        assert secret.encode() not in blob, secret    # no stamps, owners, aliases, titles or contacts
+    sealed = b"".join(p.read_bytes() for p in (reg["tmp"] / "maps").rglob("*") if p.is_file() and p.name != "notice.json")
+    assert not any(word in sealed for word in (b"policy", b"owner", b"exclusive", b"status", b"port"))   # nor records
+    assert sorted(p.name for p in gdir.iterdir() if p.is_file()) == ["files.bin", "index.json", "notice.json",
+                                                                     "openings.json", "stamps.bin"]
+    assert notice["format"] == "sealed1" and notice["stamps"] == 2 and notice["files"] >= 2
+    # opening data (0.7): a head for each file and pages of leaf hashes, sealed, under names that say nothing, in
+    # lengths of a few sizes, all listed in an index the notice covers
+    week = reg["tmp"] / "maps" / sealmap.OPEN_DIR / str(notice["epoch"])
+    held = {p.name: p.read_bytes() for p in week.iterdir()}
+    index = sealmap.read_opening_index((gdir / sealmap.OPEN_DOC).read_bytes())
+    assert sorted(held) == sorted(index) and len(held) > notice["files"]
+    assert all(len(d) - sealmap.SEALED_EXTRA in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536) for d in held.values())
+    assert all(checkmap._sha(d) == "sha256:" + index[n][0] for n, d in held.items())
+    assert len((gdir / "files.bin").read_bytes()) == notice["files"] * sealmap.FILE_SEALED_BYTES   # each one length
+    # the unlisted stamp still matches, under its alias, once the file's own features open it
     got = via_hosts(reg, fingerprint(builds["debug_O0"]))
-    assert any(m["stamp"]["id"] == hidden[0] and m["band"] == "exact" for m in got["matches"])
+    assert any(m["stamp"]["id"].startswith("unlisted_") and m["band"] == "exact" for m in got["matches"])
 
 
 def test_a_mirror_is_a_host(reg, builds, tmp_path):
@@ -115,13 +131,13 @@ def test_a_host_cannot_change_hide_or_replay_anything(reg, builds, tmp_path):
     reg["maps"].refresh(force=True)
     b = fingerprint(builds["release"])
 
-    # a changed policy in stamps.json
+    # a changed stamp record in stamps.bin
     d, gen = _copy_host(reg, tmp_path, "policy")
-    f = d / "map" / str(gen) / "stamps.json"
-    doc = json.loads(f.read_text())
-    doc[sid]["policy"]["uses"]["port"] = "allow"
-    f.write_text(json.dumps(doc))
-    with pytest.raises(checkmap.MapError, match="stamps.json"):
+    f = d / "map" / str(gen) / "stamps.bin"
+    data = bytearray(f.read_bytes())
+    data[-20] ^= 1
+    f.write_bytes(bytes(data))
+    with pytest.raises(checkmap.MapError, match="stamps.bin"):
         via_hosts(reg, b, hosts=mirror.Source(str(d)))
 
     # a hidden match: a leaf removed from its bundle
@@ -133,13 +149,12 @@ def test_a_host_cannot_change_hide_or_replay_anything(reg, builds, tmp_path):
     with pytest.raises(checkmap.MapError):
         via_hosts(reg, b, hosts=mirror.Source(str(d)))
 
-    # an added match: a leaf's file list changed
+    # an added match: a leaf's sealed entry changed
     d, gen = _copy_host(reg, tmp_path, "add")
     size = json.loads((d / "map" / str(gen) / "notice.json").read_text())["map"]["size"]
     bundle = d / "map" / str(gen) / tlog.tile_path("entries", 0, tlog.tile_width(0, 0, size))
     leaves = tlog.decode_bundle(bundle.read_bytes())
-    tok, refs = json.loads(leaves[0])
-    leaves[0] = json.dumps([tok, refs + [0]], separators=(",", ":")).encode()
+    leaves[0] = leaves[0][:16] + bytes(len(leaves[0]) - 16)
     bundle.write_bytes(tlog.encode_bundle(leaves))
     with pytest.raises(checkmap.MapError, match="logged root"):
         via_hosts(reg, b, hosts=mirror.Source(str(d)))
@@ -160,7 +175,7 @@ def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg
     kept, gen = _copy_host(reg, tmp_path, "kept")
     reg["owner"]["client"].withdraw(sid)
     maps = reg["maps"]
-    maps.key.rotate()
+    maps.key.generation += 1          # what a new GRANTSTAMP_TOKEN_KEY_GENERATION and a restart do
     maps.refresh(force=True)
     # a client with fresh tokens, pointed at the copy a host kept: nothing in it matches any more
     b = fingerprint(builds["release"])
@@ -169,8 +184,7 @@ def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg
     toks = checkmap.get_tokens("http://testserver", epoch, feats, reg["http"])
     stale = mirror.Source(str(kept))
     old_notice = json.loads(stale.get(f"map/{gen}/notice.json"))
-    view = checkmap.MapView(gen, old_notice, json.loads(stale.get(f"map/{gen}/files.json")), {}, {},
-                            json.loads(stale.get(f"map/{gen}/index.json")), stale,
+    view = checkmap.MapView(gen, old_notice, [], [], json.loads(stale.get(f"map/{gen}/index.json")), stale,
                             tlog.TileTree(old_notice["map"]["size"], lambda p: stale.get(f"map/{gen}/{p}"),
                                           __import__("base64").b64decode(old_notice["map"]["root"])))
     assert view.lookup({t for layer in toks.values() for t in layer}) == {}
@@ -178,9 +192,9 @@ def test_withdrawn_tokens_kept_by_a_host_match_nothing_after_the_key_changes(reg
 
 def test_the_token_service_counts_features(reg, builds):
     http = reg["http"]
-    many = {"strings": ["%016x" % i for i in range(9000)]}
+    many = {"strings": ["%016x" % i for i in range(5000)]}
     codes = [http.post("/v1/tokens", json=many).status_code for _ in range(4)]
-    assert codes[0] == 200 and 429 in codes                              # 30 a minute, 9,000 features cost 10
+    assert codes[0] == 200 and 429 in codes                              # 30 a minute, 5,000 features cost 21
     assert http.post("/v1/tokens", json={"epoch": 1, "strings": []}).status_code == 400
     assert http.post("/v1/tokens", json={"exact": ["zz"]}).status_code in (400, 429)
 
@@ -305,7 +319,7 @@ def test_a_restart_brings_the_same_map_back_without_a_new_log_entry(reg, builds)
     assert made is not None and made["generation"] == first["generation"] + 1 and entries() == n + 1
 
 
-def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
+def test_a_new_token_key_comes_with_a_new_generation_in_the_settings(reg, builds, tmp_path):
     from grantstamp_server import admin
 
     register(reg, builds)
@@ -313,11 +327,13 @@ def test_a_new_token_key_takes_effect_at_once_everywhere(reg, builds, tmp_path):
     b = fingerprint(builds["release"])
     host = _full_copy(reg, tmp_path / "host")
     assert via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)["verdict"]["decision"] == "deny"
-    # the operator rotates the key from the command line, while the web server keeps running
     app = reg["app"]
-    admin.map_command(app.state.store, app.state.settings, "rotate-map-key", out=str(reg["tmp"] / "maps"))
+    with pytest.raises(SystemExit, match="GRANTSTAMP_TOKEN_KEY_GENERATION"):   # the command says how, from 0.7
+        admin.map_command(app.state.store, app.state.settings, "rotate-map-key", out=str(reg["tmp"] / "maps"))
+    app.state.maps.key.generation += 1                                  # a new generation, and a restart
+    reg["maps"].refresh(force=True)
     assert via_hosts(reg, b)["verdict"]["decision"] == "deny"           # no stale key in the web server
-    with pytest.raises(checkmap.MapError, match="rotated"):
+    with pytest.raises(checkmap.MapError, match="key other than the one the map was made with"):
         via_hosts(reg, b, hosts=host, log=host, use_last_seen=False)     # a copy made with the old key
 
 
@@ -345,18 +361,18 @@ def test_a_mirror_copies_only_the_bytes_it_checked_under_the_right_number(reg, b
     seen = {}
 
     class Flip(mirror.Source):          # honest the first time, other bytes after that
-        def get(self, path, *, first_only=False):
-            data = super().get(path, first_only=first_only)
+        def get(self, path, *, first_only=False, **kw):
+            data = super().get(path, first_only=first_only, **kw)
             seen[path] = seen.get(path, 0) + 1
-            if seen[path] > 1 and path.endswith("stamps.json"):
-                return b'{"stamp_x":{}}'
+            if seen[path] > 1 and path.endswith("stamps.bin"):
+                return b"\0" * 64
             return data
     opened = mirror.open_log(mirror.Source("http://testserver/log", http=http), policy_of(reg))
     view = checkmap.open_map(opened, Flip("http://testserver", http=http))
     dest = tmp_path / "copy"
     checkmap.copy_generation(view, dest)
     gen = view.generation
-    assert (dest / "map" / str(gen) / "stamps.json").read_bytes() == http.get(f"/map/{gen}/stamps.json").content
+    assert (dest / "map" / str(gen) / "stamps.bin").read_bytes() == http.get(f"/map/{gen}/stamps.bin").content
     # a host that serves the current map under another number is refused
     d, gen = _copy_host(reg, tmp_path, "renumbered")
     shutil.move(str(d / "map" / str(gen)), str(d / "map" / str(gen + 5)))
@@ -388,6 +404,169 @@ def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_kee
     assert len(kept) == 2 and kept[1] == kept[0] + 1
 
 
+# ---------------------------------------------------------------- blinded tokens (0.7)
+def _key(r):
+    return r["maps"].key.public
+
+
+def test_blinded_tokens_are_the_tokens_the_map_holds(reg, builds, monkeypatch):
+    from grantstamp_server.nodemap import epoch_of
+    register(reg, builds)
+    notice = reg["maps"].refresh(force=True)
+    assert notice["tokens"]["key"] == _key(reg).hex()                    # the logged notice names the whole key
+    b = fingerprint(builds["release"])
+    feats = checkmap.features(b)
+    plain = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"])
+    blind = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))
+    assert blind["tokens"] == {layer: plain["tokens"][layer] for layer in feats}
+    assert blind["key_id"] == plain["key_id"] == reg["maps"].key.key_id() and blind["generation"] == plain["generation"]
+    monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 64)                # many small calls give the same tokens
+    monkeypatch.setattr(checkmap, "PADDED_AT_LEAST", 2)
+    assert checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))["tokens"] \
+        == blind["tokens"]
+    monkeypatch.undo()
+    sent, real_stream = [], reg["http"].stream
+
+    def stream(method, url, **kw):   # a client reads the token service's answer as it comes, up to a limit
+        if url.endswith("/v1/tokens"):
+            sent.append(kw["json"])
+        return real_stream(method, url, **kw)
+    monkeypatch.setattr(reg["http"], "stream", stream)
+    assert via_hosts(reg, b)["verdict"]["decision"] == "deny"              # a check blinds by itself, for a 0.7 map
+    assert sent and all("blinded" in body and set(body) == {"epoch", "blinded"} for body in sent)
+
+
+DEEP_LIST = "[" * 2_000 + "]" * 2_000
+
+
+@pytest.mark.parametrize("answer,why", [
+    ('{"tokens": {"exact": ["00"]}, "generation": %s}' % DEEP_LIST, "did not answer with an object"),
+    ('{"tokens": {"exact": ["00"]}, "generation": 7.5}', "did not answer with an object"),
+    ('{"tokens": {"exact": ["00"]}, "generation": "7"}', "something other than a number"),
+    ('{"tokens": {"exact": ["00"]}, "generation": true}', "something other than a number"),
+    ('{"tokens": {"exact": ["00"]}, "generation": [7]}', "something other than a number"),
+    ("[1]", "did not answer with an object")], ids=["deep", "float", "text", "true", "list", "not an object"])
+def test_a_token_answer_that_does_not_read_as_the_protocol_writes_it_is_refused(answer, why):
+    """The token service's answer goes into a check's answer, which is printed and kept. One nested too deep, or
+    with a number or text no digest takes, or a current map named by something other than a number, is refused."""
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=answer.encode())))
+    with pytest.raises(checkmap.MapError, match=why):
+        checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)
+
+
+def test_a_token_answer_is_read_no_further_than_an_answer_can_be(monkeypatch):
+    body = b'{"tokens": {"exact": ["' + b"0" * 5_000 + b'"]}, "generation": 7}'
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body)))
+    assert checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)["generation"] == 7
+    monkeypatch.setattr(checkmap, "TOKEN_ANSWER_LIMIT", 1_000)
+    with pytest.raises(checkmap.MapError, match="more than an answer can be"):
+        checkmap.ask_tokens("https://registry.test", 1, {"exact": ["ab" * 32]}, http)
+
+
+def test_calls_are_planned_so_the_service_sees_only_powers_of_two():
+    assert [checkmap.padded(n) for n in (0, 1, 2, 63, 64, 65, 1000, 4096, 4097, 65_536)] == \
+        [64, 64, 64, 64, 64, 128, 1024, 4096, 8192, 65_536]
+    assert checkmap.plan({"exact": 1, "chunks": 0}) == [{"exact": (0, 1, 64), "chunks": (0, 0, 64)}]
+    big = checkmap.plan({"exact": 3, "winnow": 66_000})                  # padded to 131,072 first, then split
+    assert big == [{"exact": (0, 3, 64)}, {"winnow": (0, 65_536, 65_536)}, {"winnow": (65_536, 66_000, 65_536)}]
+    edge = checkmap.plan({"chunks": 32_769, "strings": 65_536, "exact": 1})
+    assert edge == [{"chunks": (0, 32_769, 65_536)}, {"strings": (0, 65_536, 65_536)}, {"exact": (0, 1, 64)}]
+    for counts in ({"a": 5, "b": 130, "c": 70}, {"a": 40_000, "b": 1, "c": 25_000, "d": 100_000}):
+        calls = checkmap.plan(counts)
+        assert all(sum(size for _, _, size in call.values()) <= checkmap.BLINDED_PER_CALL for call in calls)
+        assert all(size & (size - 1) == 0 for call in calls for _, _, size in call.values())
+        for layer, n in counts.items():                                  # every feature goes, once, in order
+            spans = [call[layer][:2] for call in calls if layer in call]
+            assert spans[0][0] == 0 and spans[-1][1] == n and all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+
+
+def test_a_client_pads_each_layer_so_its_count_names_no_file(reg, builds, monkeypatch):
+    from grantstamp_server.nodemap import epoch_of
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    feats = checkmap.features(fingerprint(builds["release"]))
+    sent, real_stream = [], reg["http"].stream
+
+    def stream(method, url, **kw):
+        if url.endswith("/v1/tokens") and "blinded" in kw["json"]:
+            sent.append({layer: len(v) for layer, v in kw["json"]["blinded"].items()})
+        return real_stream(method, url, **kw)
+    monkeypatch.setattr(reg["http"], "stream", stream)
+    got = checkmap.ask_tokens("http://testserver", epoch_of(), feats, reg["http"], token_key=_key(reg))
+    assert {layer: len(v) for layer, v in got["tokens"].items()} == {layer: len(v) for layer, v in feats.items()}
+    assert {layer: n for call in sent for layer, n in call.items()} == {layer: checkmap.padded(len(v)) for layer, v in feats.items()}
+    with pytest.raises(ValueError, match="power of two"):
+        monkeypatch.setattr(checkmap, "BLINDED_PER_CALL", 100)
+        checkmap.plan({"exact": 1})
+
+
+def test_a_client_refuses_an_answer_it_cannot_check(reg, builds, monkeypatch):
+    import grantstamp_server.app as appmod
+    from grantstamp import oprf
+    from grantstamp_server import nodemap
+    register(reg, builds)
+    reg["maps"].refresh(force=True)
+    feats = checkmap.features(fingerprint(builds["release"]))
+    epoch = nodemap.epoch_of()
+    other = oprf.generate_key_pair()[1]
+    with pytest.raises(checkmap.MapError, match="key other than the one the map was made with"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], token_key=other)
+    with pytest.raises(checkmap.MapError, match="not one"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], token_key=b"\xff" * 32)
+
+    class Other:                                                           # a service that uses another key,
+        secret = oprf.generate_key_pair()[0]                               # though it names the right one
+    monkeypatch.setattr(appmod, "blinded_for", lambda key, e, blinded: nodemap.blinded_for(Other, e, blinded))
+    with pytest.raises(checkmap.MapError, match="does not hold"):
+        checkmap.ask_tokens("http://testserver", epoch, feats, reg["http"], token_key=_key(reg))
+    monkeypatch.undo()
+    import httpx
+    for body in ([1, 2], "text", None):                                    # an answer that is not an object
+        fake = httpx.Client(transport=httpx.MockTransport(lambda req, body=body: httpx.Response(200, json=body)))
+        with pytest.raises(checkmap.MapError, match="object"):
+            checkmap.ask_tokens("http://fake", epoch, feats, fake, token_key=_key(reg))
+        with pytest.raises(checkmap.MapError, match="object"):
+            checkmap.ask_tokens("http://fake", epoch, feats, fake)
+
+
+def test_the_token_service_refuses_blinded_input_it_cannot_use(reg, monkeypatch):
+    from grantstamp_server import nodemap
+    from grantstamp_server.nodemap import epoch_of
+    monkeypatch.setattr(nodemap, "MAX_FEATURES", 3)                       # the cap, small enough to reach here
+    http, epoch = reg["http"], epoch_of()
+    good = checkmap.oprf.blind([b"\x00" * 8], b"x", _key(reg)).elements[0].hex()
+    assert http.post("/v1/tokens", json={"epoch": epoch, "blinded": {"chunks": [good]}}).status_code == 200
+    for blinded in ({}, [], "x", {"nolayer": [good]}, {"exact": []}, {"exact": [1]}, {"exact": ["zz"]},
+                    {"exact": ["00" * 32]}, {"exact": ["ff" * 32]}, {"exact": [good] * 4}):
+        assert http.post("/v1/tokens", json={"epoch": epoch, "blinded": blinded}).status_code == 400, blinded
+    plain = {"strings": ["%016x" % i for i in range(4)]}                  # features as they are keep their own cap
+    assert http.post("/v1/tokens", json={"epoch": epoch, **plain}).status_code == 200
+    monkeypatch.setattr(nodemap, "MAX_PLAIN", 3)
+    assert http.post("/v1/tokens", json={"epoch": epoch, **plain}).status_code == 400
+
+
+def test_a_blinded_call_costs_what_the_same_features_cost_as_they_are(reg):
+    from grantstamp_server.nodemap import epoch_of, price
+    assert price({"exact": [0] * 50, "chunks": [0] * 250}) == price({"exact": [0] * 50, "winnow": [0] * 250}) == 3
+    http, epoch = reg["http"], epoch_of()
+    many = [checkmap.oprf.blind([b"\x00" * 8], b"x", _key(reg)).elements[0].hex()] * 5000   # 21 units each
+    codes = [http.post("/v1/tokens", json={"epoch": epoch, "blinded": {"strings": many}}).status_code for _ in range(3)]
+    assert codes[0] == 200 and 429 in codes                              # 30 a minute, as for features as they are
+
+
+def test_a_busy_token_service_says_when_to_come_back(tmp_path, monkeypatch):
+    import grantstamp_server.app as appmod
+    monkeypatch.setattr(appmod, "TOKEN_SLOTS", 0)                         # every slot taken
+    monkeypatch.setattr(appmod, "TOKEN_WAIT", 0.05)
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "map")))
+    r = TestClient(app).post("/v1/tokens", json={"strings": ["%016x" % 1]})
+    assert r.status_code == 503 and r.headers["retry-after"] == "15"
+    with pytest.raises(ValueError, match="TOKEN_KEY_GENERATION"):
+        create_app(Settings(db_url=f"sqlite:///{tmp_path}/z.db", public_url="http://testserver", dev=True,
+                            require_identity=False, map_enabled=True, token_key_generation=0))
+
+
 def test_a_check_fetches_a_small_map_whole(reg, builds, monkeypatch):
     # A host learns nothing from which bundles a check fetches: while the map is small, every check fetches all of
     # them, in order, whatever it holds.
@@ -402,14 +581,14 @@ def test_a_check_fetches_a_small_map_whole(reg, builds, monkeypatch):
     assert 1 < bundles <= checkmap.WHOLE_MAP_BUNDLES
 
     def fetched(bundle):
-        got, real = [], mirror.Source.get
+        got, real = [], mirror.Source._one   # each read of one place, however the reader goes through places
 
-        def get(self, path, **kw):
+        def one(self, base, path, limit=None):
             if "/tile/entries/" in path:
                 got.append(path)
-            return real(self, path, **kw)
+            return real(self, base, path, limit)
         with monkeypatch.context() as m:
-            m.setattr(mirror.Source, "get", get)
+            m.setattr(mirror.Source, "_one", one)
             via_hosts(reg, bundle, use_last_seen=False)
         return got
     near = fetched(fingerprint(builds["release"]))
@@ -442,6 +621,73 @@ def test_a_host_one_generation_ahead_of_the_log_is_still_used(reg, builds):
     view = checkmap.open_map(opened, mirror.Source("http://testserver", http=http))
     assert view.generation == newer["generation"] - 1      # the one the trusted log names, which the host keeps
 
+
+
+def _poll(http, path, want=200, seconds=10.0):
+    import time as time_
+
+    end = time_.monotonic() + seconds
+    while True:
+        r = http.get(path)
+        if r.status_code == want or time_.monotonic() > end:
+            return r
+        time_.sleep(0.05)
+
+
+def test_after_a_restart_the_map_comes_back_with_no_other_work(reg, builds, monkeypatch):
+    """0.7: map and token requests do not run the sweep. A registry that restarted brings its map back at start,
+    and a map request nudges the map service when nothing is held. Neither builds a new generation."""
+    register(reg, builds)
+    first = reg["maps"].refresh(force=True)
+    store = reg["app"].state.store
+    count = lambda: store.db.one("SELECT COUNT(*) AS n FROM log WHERE kind = 'map.generation'")["n"]  # noqa: E731
+    n = count()
+    shutil.rmtree(reg["tmp"] / "maps")                             # a restart on a host without a disk of its own
+    settings = reg["app"].state.settings
+    again = create_app(settings, verifier=FakeVerifier())          # brings the map back at start
+    monkeypatch.setattr(again.state, "database_sleeps", True)      # as on Postgres: map requests run no sweep
+    http = TestClient(again)
+    got = _poll(http, "/map/latest.json")
+    assert got.status_code == 200 and got.json()["generation"] == first["generation"] and count() == n
+
+    # nothing held again, and the files gone: a map request asks the map service to catch up
+    shutil.rmtree(reg["tmp"] / "maps")
+    again.state.maps._latest = None
+    got = _poll(http, "/map/latest.json")
+    assert got.status_code == 200 and got.json()["generation"] == first["generation"] and count() == n
+
+    # a new epoch: the map held is of the last one, so a map request has the next one built
+    from grantstamp_server import nodemap
+
+    later = nodemap.epoch_of() + 1
+    monkeypatch.setattr(nodemap, "epoch_of", lambda ts=None: later)
+    again.state.maps._last_try = 0.0
+    import time as time_
+
+    end = time_.monotonic() + 10
+    while json.loads(http.get("/map/latest.json").text)["generation"] == first["generation"] and time_.monotonic() < end:
+        time_.sleep(0.05)
+    assert json.loads(http.get(f"/map/{first['generation'] + 1}/notice.json").text)["epoch"] == later
+
+
+def test_a_restore_after_a_domain_came_of_age_gives_the_same_map(reg, builds, monkeypatch):
+    """A map's owners are read as of the time in its notice. So a domain that comes of age, which logs nothing,
+    does not stop a restart from bringing back the same generation."""
+    from grantstamp_server import store as store_mod
+
+    register(reg, builds)
+    store = reg["app"].state.store
+    made_at = store_mod.now()
+    store.db.execute("INSERT INTO domains (owner_id, domain, challenge, method, verified_at, created, registered_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",            # verified, but new at the build: not counted yet
+                     (reg["owner"]["id"], "starfall.example", "c", "dns", made_at - 60, made_at - 120,
+                      made_at - store.domain_min_age + 3600))
+    first = reg["maps"].refresh(force=True)
+    later = made_at + 2 * 3600                                     # an hour after the build, it counts
+    monkeypatch.setattr(store_mod, "now", lambda: later)
+    assert store.owner_public(reg["owner"]["id"])["verified"] is True
+    shutil.rmtree(reg["tmp"] / "maps")
+    assert reg["maps"].restore() is not None and reg["maps"].latest()["notice"]["generation"] == first["generation"]
 
 
 def test_a_mirror_fetches_a_map_from_the_registry_once_and_then_from_its_own_copy(reg, builds, tmp_path):

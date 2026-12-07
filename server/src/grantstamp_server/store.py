@@ -52,8 +52,12 @@ SALTED_KINDS = {"owner.created": "public", "owner.identity": "public", "owner.co
 # not public in the stamp's record. Owner entries are salted instead, so they can be made unlinkable.
 # A beacon's payload is Bitcoin's block headers, public too.
 OPENED_KINDS = frozenset({"stamp.registered", "stamp.files", "stamp.attested", "stamp.policy", "stamp.status",
-                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots"})
+                          "stamp.listing", "registry.arbiters", "bitcoin.beacon", "stamp.roots", "token.key",
+                          "registries.root", "registries.list", "stamp.commit"})
+REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's signed list of registries (0.7)
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
+COMMIT_KIND = "stamp.commit"   # an upload's commitment in an entry of its own, with a public payload (0.7)
+COMMIT_KINDS = (COMMIT_KIND, "stamp.roots")   # "stamp.roots" is its own upload: files committed later
 
 
 def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
@@ -121,6 +125,15 @@ RECEIPT_TYP = "grantstamp-receipt+jws"
 class NoRegistryKey(RuntimeError):
     """The database holds no registry key, and none was given."""
 
+
+
+def _parts(ids: list[str], size: int = 500) -> list[list[str]]:
+    """ids in parts small enough for one IN (...) each."""
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
+
+
+def _marks(part: list[str]) -> str:
+    return ", ".join("?" * len(part))
 
 class Store:
     def __init__(self, db: Database, registry_key_pem: str | None = None, *, make_key: bool = True):
@@ -365,6 +378,18 @@ class Store:
             )
         return entry
 
+    def registries_logged(self, kind: str) -> list[dict[str, Any]]:
+        """Every root, or every list of registries, that this log holds, oldest first."""
+        rows = self.db.query("SELECT o.payload FROM log l JOIN log_openings o ON o.seq = l.seq WHERE l.kind = ? "
+                             "ORDER BY l.seq", (kind,))
+        return [json.loads(r["payload"]) for r in rows]
+
+    def registries_file(self, subject: str) -> bytes | None:
+        """A logged root or list, by the hash of its signed part, as the log keeps it."""
+        row = self.db.one("SELECT o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                          "WHERE l.kind IN (?, ?) AND l.subject = ?", (*REGISTRIES_KINDS, subject))
+        return row["payload"].encode() if row else None
+
     _LOG_SELECT = ("SELECT l.*, CASE WHEN s.public = 1 THEN s.salt END AS salt FROM log l "
                    "LEFT JOIN log_salts s ON s.seq = l.seq ")
 
@@ -420,11 +445,7 @@ class Store:
         o = self.owner_row(oid)
         if not o:
             return None
-        domains = self.db.query(
-            "SELECT domain, method, verified_at, registered_at FROM domains WHERE owner_id = ? "
-            "AND verified_at IS NOT NULL ORDER BY verified_at", (oid,))
-        for d in domains:  # a domain registered very recently proves little: it does not count yet
-            d["new"] = d["registered_at"] is not None and d["registered_at"] > now() - self.domain_min_age
+        domains = self.verified_domains_of([oid])[oid]
         settled = [d["domain"] for d in domains if not d["new"]]
         return {
             "id": o["id"], "name": o["name"], "url": o["url"], "status": o["status"], "created": o["created"],
@@ -442,21 +463,54 @@ class Store:
         """Everything on record about who stands behind an owner account, strongest first. Operator use only:
         it includes names that LinkedIn supplied, which are never published. Expired attestations count for
         nothing, and are left out unless asked for."""
-        rows = self.db.query("SELECT provider, subject, name, profile_url, categories, verified_at, note, expires "
-                             "FROM identities WHERE owner_id = ? AND (expires IS NULL OR expires > ? OR ?) "
-                             "ORDER BY verified_at", (oid, now(), include_expired))
-        for row in rows:
-            for f in ("name", "profile_url", "note"):
-                row[f] = self.at_rest().open(row[f], field=f, row=f"{oid}:{row['provider']}")
-            row["categories"] = json.loads(row["categories"])
-            row["level"] = identity_level(row["provider"], row["categories"])
-        rows.sort(key=lambda r: LEVELS.index(r["level"]))
-        return rows
+        return self.identities_of([oid], include_expired=include_expired)[oid]
+
+    def identities_of(self, oids: Iterable[str], *, include_expired: bool = False,
+                      at: int | None = None) -> dict[str, list[dict[str, Any]]]:
+        """identities() for many owners, in one read for every 500. A list or a map build reads them so, not
+        once for each owner. at: the time that decides what has expired, now unless given. A map build gives
+        the time in its notice, so building again gives the same map."""
+        ids = list(dict.fromkeys(oids))
+        out: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
+        for part in _parts(ids):
+            rows = self.db.query("SELECT owner_id, provider, subject, name, profile_url, categories, verified_at, note, "
+                                 f"expires FROM identities WHERE owner_id IN ({_marks(part)}) "
+                                 "AND (expires IS NULL OR expires > ? OR ?) ORDER BY verified_at",
+                                 (*part, now() if at is None else at, include_expired))
+            for row in rows:
+                oid = row.pop("owner_id")
+                for f in ("name", "profile_url", "note"):
+                    row[f] = self.at_rest().open(row[f], field=f, row=f"{oid}:{row['provider']}")
+                row["categories"] = json.loads(row["categories"])
+                row["level"] = identity_level(row["provider"], row["categories"])
+                out[oid].append(row)
+        for rows in out.values():
+            rows.sort(key=lambda r: LEVELS.index(r["level"]))
+        return out
+
+    def verified_domains_of(self, oids: Iterable[str], *, at: int | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Each owner's verified domains, oldest first, in one read for every 500. A domain registered very
+        recently proves little: it is marked new, and does not count yet. at: the time that decides what is new,
+        now unless given, as for identities_of."""
+        ids = list(dict.fromkeys(oids))
+        out: dict[str, list[dict[str, Any]]] = {oid: [] for oid in ids}
+        when = now() if at is None else at
+        for part in _parts(ids):
+            for d in self.db.query("SELECT owner_id, domain, method, verified_at, registered_at FROM domains "
+                                   f"WHERE owner_id IN ({_marks(part)}) AND verified_at IS NOT NULL ORDER BY verified_at",
+                                   tuple(part)):
+                d["new"] = d["registered_at"] is not None and d["registered_at"] > when - self.domain_min_age
+                out[d.pop("owner_id")].append(d)
+        return out
 
     def identity(self, oid: str) -> dict[str, Any] | None:
         """Who stands behind an owner account, as published: what was checked, and a name only where the
         registry checked it (an operator's check, or the organisation in a code-signing certificate)."""
-        rows = self.identities(oid)
+        return self.identity_from(self.identities(oid))
+
+    @staticmethod
+    def identity_from(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """identity(), from rows that identities() or identities_of() already read."""
         if not rows:
             return None
         top = rows[0]
@@ -476,8 +530,17 @@ class Store:
     def proven_names(self, oid: str) -> list[tuple[str, str]]:
         """(level, name) for each name the registry has checked for this owner: certificate organisations and
         operator-checked identities. The owner account's own name is chosen by the owner and never counts."""
+        return self.proven_names_of([oid])[oid]
+
+    def proven_names_of(self, oids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
+        """proven_names() for many owners, in one read for every 500."""
+        return {oid: self.proven_from(rows) for oid, rows in self.identities_of(oids).items()}
+
+    @staticmethod
+    def proven_from(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        """proven_names() from an owner's identity rows, as identities_of() reads them."""
         # an identity another registry attested is shown, never counted as proof: it was not checked here
-        return [(r["level"], r["name"]) for r in self.identities(oid)
+        return [(r["level"], r["name"]) for r in rows
                 if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
 
     def erase_identity(self, oid: str, provider: str | None = None) -> int:
@@ -717,44 +780,72 @@ class Store:
         return row["stamp_id"] if row else None
 
     # ------------------------------------------------------------ publisher signatures
-    def publisher_proof(self, oid: str, publisher: str) -> str | None:
+    def publisher_proof(self, oid: str, publisher: str, names: list[tuple[str, str]] | None = None) -> str | None:
         """How the registry knows this owner is the named publisher: "publisher" (they signed a challenge with
-        that certificate), "operator" (the operator checked that name), or None (not proven)."""
-        from grantstamp.publisher import same_party
+        that certificate), "operator" (the operator checked that name), or None (not proven). names: the owner's
+        proven names, when already read."""
+        from grantstamp.publisher import proof_level
 
-        return next((level for level, name in self.proven_names(oid) if same_party(publisher, name)), None)
+        return proof_level(publisher, self.proven_names(oid) if names is None else names)
 
     def stamp_publishers(self, sid: str, oid: str) -> dict[str, Any]:
         """Who signed the stamp's executables (verified by the registry), and whether the owner has proven
         to be that publisher."""
         rows = self.db.query("SELECT publisher, COUNT(*) AS n FROM files WHERE stamp_id = ? AND publisher IS NOT NULL "
-                             "GROUP BY publisher ORDER BY n DESC LIMIT 20", (sid,))
+                             "GROUP BY publisher", (sid,))
         if not rows:
             return {}
-        signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows]
+        rows.sort(key=lambda r: (-int(r["n"]), r["publisher"]))
+        names = self.proven_names(oid)   # read once, however many publishers signed (0.7)
+        signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows[:20]]
         for s_ in signed:
-            s_["proven_by"] = self.publisher_proof(oid, s_["publisher"])
+            s_["proven_by"] = self.publisher_proof(oid, s_["publisher"], names)
             s_["is_owner"] = s_["proven_by"] is not None
+        # every publisher counts here, not only the 20 shown, as in the check map's records (0.7)
         return {"signed_by": signed, "publisher_mismatch": any(not s_["is_owner"] for s_ in signed),
-                "signed_by_owner": any(s_["proven_by"] == "publisher" for s_ in signed)}
+                "signed_by_owner": signed_by_owner([r["publisher"] for r in rows], names)}
 
     def case_for_stamp(self, sid: str) -> dict[str, Any] | None:
         """The case that currently affects a stamp: one under review after a notice, or the one that ended
         in its suspension."""
-        row = self.db.one("SELECT id, status, respond_by, notice_at, resolved FROM disputes WHERE stamp_id = ? "
-                          "AND status IN ('noticed', 'answered') ORDER BY notice_at DESC LIMIT 1", (sid,))
-        if row:
-            return {"id": row["id"], "status": "under_review", "respond_by": row["respond_by"],
-                    "answered": row["status"] == "answered"}
-        row = self.db.one("SELECT id, appeal FROM disputes WHERE stamp_id = ? AND status = 'appealed' "
-                          "ORDER BY resolved DESC LIMIT 1", (sid,))
-        if row:
-            return {"id": row["id"], "status": "under_appeal", "appeal_by": json.loads(row["appeal"])["by"]}
-        row = self.db.one("SELECT id, status, resolved FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed') "
-                          "ORDER BY resolved DESC LIMIT 1", (sid,))
-        if row:
-            return {"id": row["id"], "status": row["status"], "resolved": row["resolved"]}
-        return None
+        return self.cases_for([sid])[sid]
+
+    def cases_for(self, sids: Iterable[str]) -> dict[str, dict[str, Any] | None]:
+        """case_for_stamp() for many stamps, in one read for every 500."""
+        ids = list(dict.fromkeys(sids))
+        found: dict[str, list[dict[str, Any]]] = {sid: [] for sid in ids}
+        for part in _parts(ids):
+            for r in self.db.query("SELECT stamp_id, id, status, respond_by, notice_at, resolved, appeal FROM disputes "
+                                   f"WHERE stamp_id IN ({_marks(part)}) "
+                                   "AND status IN ('noticed', 'answered', 'appealed', 'upheld', 'lapsed')", tuple(part)):
+                found[r["stamp_id"]].append(r)
+
+        def newest(rows: list[dict[str, Any]], when: str) -> dict[str, Any] | None:   # ties settled by id
+            return max(rows, key=lambda r: (r[when] is not None, r[when] or 0, r["id"]), default=None)
+
+        out: dict[str, dict[str, Any] | None] = {}
+        for sid, rows in found.items():
+            row = newest([r for r in rows if r["status"] in ("noticed", "answered")], "notice_at")
+            if row:
+                out[sid] = {"id": row["id"], "status": "under_review", "respond_by": row["respond_by"],
+                            "answered": row["status"] == "answered"}
+                continue
+            row = newest([r for r in rows if r["status"] == "appealed"], "resolved")
+            if row:
+                out[sid] = {"id": row["id"], "status": "under_appeal", "appeal_by": json.loads(row["appeal"])["by"]}
+                continue
+            row = newest([r for r in rows if r["status"] in ("upheld", "lapsed")], "resolved")
+            out[sid] = {"id": row["id"], "status": row["status"], "resolved": row["resolved"]} if row else None
+        return out
+
+    def badge_view(self, sid: str) -> dict[str, Any] | None:
+        """What a badge shows, in three reads: the stamp's status, a case under review, and how its owner was
+        checked. Badges sit in READMEs and are fetched often, so they skip the rest of the stamp's page."""
+        row = self.db.one("SELECT status, owner_id FROM stamps WHERE id = ?", (sid,))
+        if not row:
+            return None
+        return {"status": row["status"], "case": self.case_for_stamp(sid),
+                "owner": {"identity": self.identity_from(self.identities(row["owner_id"]))}}
 
     def set_pending_policy(self, sid: str, pending: dict[str, Any] | None) -> None:
         self.db.execute("UPDATE stamps SET pending_policy = ? WHERE id = ?",
@@ -814,17 +905,19 @@ class Store:
             "SELECT s.id, s.title, s.version, s.kind, s.files, s.created, s.owner_id, o.name AS owner_name "
             "FROM stamps s JOIN owners o ON o.id = s.owner_id WHERE " + " AND ".join(where) +
             " ORDER BY s.created DESC, s.id LIMIT ?", (*params, max(1, min(limit, 50))))
-        # the same rules as the stamp page: a new domain does not count, and the level says what was checked
-        owners = {oid: self.owner_public(oid) or {} for oid in {r["owner_id"] for r in rows}}
+        # the same rules as the stamp page: a new domain does not count, and the level says what was checked.
+        # Every owner on the page is read at once: two reads, however many owners (0.7)
+        oids = [r["owner_id"] for r in rows]
+        domains, idents = self.verified_domains_of(oids), self.identities_of(oids)
 
         def who(oid: str) -> dict[str, Any] | None:
-            ident = owners[oid].get("identity")
+            ident = self.identity_from(idents[oid])
             return {"level": ident["level"], "label": ident["label"]} if ident else None
 
         return [{"id": r["id"], "title": r["title"], "version": r["version"], "kind": r["kind"],
                  "files": r["files"], "created": r["created"],
                  "owner": {"id": r["owner_id"], "name": r["owner_name"],
-                           "verified": bool(owners[r["owner_id"]].get("verified")), "identity": who(r["owner_id"])}}
+                           "verified": any(not d["new"] for d in domains[r["owner_id"]]), "identity": who(r["owner_id"])}}
                 for r in rows]
 
     # ------------------------------------------------------------ owner claims and proofs
@@ -896,6 +989,16 @@ class Store:
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now
+            # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds it
+            for r in self.db.query("SELECT map_entry, names FROM first_maps WHERE stamp_id = ?", (sid,)):
+                row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (r["map_entry"],))
+                if row:
+                    doc = json.loads(row["doc"])
+                    for name in json.loads(r["names"]):
+                        (doc.get("blobs") or {}).pop(name, None)
+                    self.db.execute("UPDATE first_map_docs SET doc = ? WHERE map_entry = ?",
+                                    (json.dumps(doc, sort_keys=True, separators=(",", ":")), r["map_entry"]))
+            self.db.execute("DELETE FROM first_maps WHERE stamp_id = ?", (sid,))
 
     def database_bytes(self) -> int | None:
         if self.db.dialect != "postgres":
@@ -1043,13 +1146,35 @@ class Store:
         return {"files": len(files), "features": n_feats}
 
     # ------------------------------------------------------------ what each upload commits to (from 0.6.4)
-    def keep_commitment(self, seq: int, sid: str, seed: bytes, root: bytes, parts: int, file_ids: list[int]) -> None:
+    def keep_commitment(self, seq: int, sid: str, seed: bytes, root: bytes, parts: int, file_ids: list[int],
+                        entry: int | None = None) -> None:
         """The seed stays here: it makes every leaf's salt, so it is what lets the registry open one leaf later.
-        Each file notes the entry that commits to it."""
-        self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files) VALUES (?, ?, ?, ?, ?, ?)",
-                        (seq, sid, seed.hex(), root.hex(), parts, json.dumps(file_ids)))
+        Each file notes the entry that commits to it. entry: the entry that holds the commitment, public."""
+        self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files, entry) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)", (seq, sid, seed.hex(), root.hex(), parts, json.dumps(file_ids), entry))
         for fid in file_ids:
             self.db.execute("UPDATE files SET commit_seq = ? WHERE id = ?", (seq, fid))
+
+    def log_commitment(self, upload: int, sid: str, seed: bytes, root: bytes, parts: int,
+                       file_ids: list[int], moved: bool = False) -> dict[str, Any]:
+        """An upload's commitment, in an entry of its own right after the upload, in its transaction (0.7). Its
+        payload holds only the root, the count of parts and the upload's entry, and is public. An unlisted stamp's
+        registration holds its title, so its commitment could not be read from that entry. moved: the upload is
+        an import of a stamp that moved here, whose files are older than this entry, so it dates nothing."""
+        entry = self.log_append(COMMIT_KIND, sid, {"commit": {"root": root.hex(), "parts": parts}, "upload": upload,
+                                                   **({"moved": True} if moved else {})})
+        self.keep_commitment(upload, sid, seed, root, parts, file_ids, entry=entry["seq"])
+        return entry
+
+    def commitments_for(self, stamp_ids: list[str]) -> list[dict[str, Any]]:
+        """Every upload commitment of these stamps: its upload's entry, the entry that holds it, its seed, root,
+        count of parts, and its files' ids in their places."""
+        rows = self.db.in_batches("SELECT seq, stamp_id, seed, root, parts, files, entry FROM upload_commits "
+                                  "WHERE stamp_id IN ({IN})", stamp_ids) if stamp_ids else []
+        return [{"seq": int(r["seq"]), "stamp_id": r["stamp_id"], "seed": bytes.fromhex(r["seed"]), "root": r["root"],
+                 "parts": int(r["parts"]), "files": [int(f) for f in json.loads(r["files"])],
+                 "entry": int(r["entry"]) if r["entry"] is not None else None}
+                for r in sorted(rows, key=lambda r: int(r["seq"]))]
 
     def registration_commit(self, sid: str) -> dict[str, Any] | None:
         """What the stamp's registration logged as its commitment, so a mirror can recompute that entry's digest."""
@@ -1057,15 +1182,54 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
-    def _stored_parts(self, file_ids: list[int]) -> list[dict[str, commit.Part]]:
-        """What a set of stored files commits to, in the order given, read back the way file_parts reads a request."""
+    def evidenced(self, stamp_ids: list[str]) -> tuple[dict[int, int], dict[int, int], dict[str, dict[int, set[str]]]]:
+        """For these stamps' uploads: when the first first-map evidence was written, when the first build tried
+        (with or without evidence), and for each stamp, the hashes each upload's evidence covers."""
+        rows = self.db.in_batches("SELECT seq, stamp_id, made, hashes FROM first_maps WHERE stamp_id IN ({IN})",
+                                  stamp_ids) if stamp_ids else []
+        first: dict[int, int] = {}
+        tried: dict[int, int] = {}
+        done: dict[str, dict[int, set[str]]] = {}
+        for r in rows:
+            seq, made, hashes = int(r["seq"]), int(r["made"]), json.loads(r["hashes"])
+            tried[seq] = min(tried.get(seq, made), made)
+            if hashes:
+                first[seq] = min(first.get(seq, made), made)
+            done.setdefault(r["stamp_id"], {}).setdefault(seq, set()).update(hashes)
+        return first, tried, done
+
+    def keep_first_maps(self, map_entry: int, notice: dict[str, Any], made: dict[str, Any]) -> None:
+        """A generation's first-map evidence, in the transaction that logs it: one document, and one row for each
+        upload it covers, each in one statement however many there are."""
+        doc = {"format": "grantstamp.first-maps/1", "map_entry": map_entry, "uploads": sorted(made["commits"])}
+        if made["blobs"]:
+            doc.update(notice=notice, index=made["index"], blobs=made["blobs"], bundles=made.get("bundles") or {})
+        self.db.execute("INSERT INTO first_map_docs (map_entry, doc) VALUES (?, ?) ON CONFLICT (map_entry) DO NOTHING",
+                        (map_entry, json.dumps(doc, sort_keys=True, separators=(",", ":"))))
+        self.db.executemany(
+            "INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
+            [(u["upload"], u["stamp_id"], map_entry, int(notice["made"]), json.dumps(u["hashes"]), json.dumps(u["names"]))
+             for u in made["uploads"]])
+
+    def first_map_docs(self, after: int, limit: int) -> list[dict[str, Any]]:
+        """Each map generation's entry after `after`, oldest first, with its document of first-map evidence. A
+        generation that wrote none gets an empty one, so that a mirror knows there is nothing to copy."""
+        rows = self.db.query("SELECT l.seq, d.doc FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
+                             "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
+        return [{"seq": int(r["seq"]), "doc": json.loads(r["doc"]) if r["doc"] else
+                 {"format": "grantstamp.first-maps/1", "map_entry": int(r["seq"]), "uploads": []}} for r in rows]
+
+    def parts_by_file(self, file_ids: list[int]) -> dict[int, dict[str, commit.Part]]:
+        """What stored files commit to, by their ids, read back the way file_parts reads a request. A few reads
+        for any number of files."""
         rows = {r["id"]: r for r in self.db.in_batches(
             "SELECT id, sha256, dhash, recipes, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
             "symbols_s, symbols_k FROM files WHERE id IN ({IN})", file_ids)}
         feats: dict[int, list[tuple[int, int]]] = {f: [] for f in file_ids}
         for r in self.db.in_batches("SELECT file_id, layer, h FROM feats WHERE file_id IN ({IN})", file_ids):
             feats[r["file_id"]].append((r["layer"], r["h"]))
-        out = []
+        out = {}
         for f in file_ids:
             if f not in rows:
                 continue
@@ -1074,21 +1238,34 @@ class Store:
                     for name in SIM_LAYER_NAMES if r[f"{name}_s"] is not None}
             if r["recipes"]:
                 meta["recipe"] = {"recipes": {rid: [int(x[0]), int(x[1])] for rid, x in json.loads(r["recipes"]).items()}}
-            out.append(parts_of(r["sha256"], r["dhash"], feats[f], meta))
+            out[f] = parts_of(r["sha256"], r["dhash"], feats[f], meta)
         return out
 
+    def _stored_parts(self, file_ids: list[int]) -> list[dict[str, commit.Part]]:
+        """What a set of stored files commits to, in the order given."""
+        got = self.parts_by_file(file_ids)
+        return [got[f] for f in file_ids if f in got]
+
     def upload_commitment(self, seq: int, sid: str) -> "commit.Upload | None":
-        """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged."""
+        """An upload's commitment, made again from what is stored. None when it kept none, or its files were purged.
+        Uploads from 0.7 have a padded tree, and those before it do not."""
         row = self.db.one("SELECT seed, root, files FROM upload_commits WHERE seq = ? AND stamp_id = ?", (seq, sid))
         if row is None:
             return None
-        upload = commit.Upload(bytes.fromhex(row["seed"]), self._stored_parts(json.loads(row["files"])))
-        return upload if upload.root().hex() == row["root"] else None
+        parts = self._stored_parts(json.loads(row["files"]))
+        for pad in (True, False):
+            upload = commit.Upload(bytes.fromhex(row["seed"]), parts, pad=pad)
+            if upload.root().hex() == row["root"]:
+                return upload
+        return None
 
     def commit_old_uploads(self, stamps: int = 50) -> list[dict[str, Any]]:
         """Files that no commitment covers, from before 0.6.4 or moved here, get their roots: one log entry for each
         stamp, a few stamps at a time, each stamp at once. As the earlier of two uploads, such files date from that
-        entry. Safe to run again: it picks up where it stopped."""
+        entry. Then uploads from 0.6.4 to 0.6.10 of listed stamps, whose commitment sits in their own entry's
+        payload, get it in an entry of its own (0.7). As the earlier of two, such an upload dates from that entry.
+        An unlisted stamp's upload from before 0.7 gets none: its count of files was never public, and the
+        commitment was not padded. Safe to run again: it picks up where it stopped."""
         todo = self.db.query("SELECT DISTINCT stamp_id FROM files WHERE commit_seq IS NULL ORDER BY stamp_id LIMIT ?",
                              (stamps,))
         made = []
@@ -1100,8 +1277,23 @@ class Store:
             root, parts = commit.root_and_parts(seed, self._stored_parts(ids))
             with self.db.transaction():
                 entry = self.log_append("stamp.roots", sid, {"commit": {"root": root.hex(), "parts": parts}})
-                self.keep_commitment(entry["seq"], sid, seed, root, parts, ids)
+                self.keep_commitment(entry["seq"], sid, seed, root, parts, ids, entry=entry["seq"])
             made.append(entry)
+        late = self.db.query("SELECT u.seq, u.stamp_id, u.root, u.parts, l.kind FROM upload_commits u "
+                             "JOIN log l ON l.seq = u.seq JOIN stamps s ON s.id = u.stamp_id "
+                             "WHERE u.entry IS NULL AND (s.listed = 1 OR l.kind = 'stamp.roots') ORDER BY u.seq LIMIT ?",
+                             (stamps,))
+        for r in late:   # an unlisted stamp's upload keeps its count of parts private: it waits until it is listed
+            with self.db.transaction():
+                if r["kind"] == "stamp.roots":   # its own entry holds it
+                    seq = int(r["seq"])
+                else:
+                    e = self.log_append(COMMIT_KIND, r["stamp_id"], {"commit": {"root": r["root"], "parts": int(r["parts"])},
+                                                                      "upload": int(r["seq"])})
+                    seq = e["seq"]
+                    made.append(e)
+                self.db.execute("UPDATE upload_commits SET entry = ? WHERE seq = ? AND stamp_id = ?",
+                                (seq, r["seq"], r["stamp_id"]))
         return made
 
     def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None) -> None:
@@ -1320,3 +1512,18 @@ def rate_filter(hashes: list[int], s: int) -> list[int]:
 
 def u64(v: int) -> int:
     return i64_to_u64(v)
+
+
+def signed_by_owner(publishers: Iterable[str], names: list[tuple[str, str]]) -> bool:
+    """Whether a stamp's own files were signed by a publisher its owner proved to be, with that publisher's
+    certificate. publishers: the files' publisher records, as stored. One that does not read counts for nothing."""
+    from grantstamp.publisher import proof_level
+
+    for p in publishers:
+        try:
+            who = json.loads(p).get("publisher")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if isinstance(who, str) and proof_level(who, names) == "publisher":
+            return True
+    return False

@@ -13,6 +13,7 @@ import math
 
 import pytest
 
+from conftest import sqlite_only
 from grantstamp_server.db import Resting
 from grantstamp_server.wake import DAY, Budget, WakeMeter, gate, share_today, ticks_left_today
 
@@ -254,7 +255,7 @@ def test_while_resting_the_api_says_when_it_opens_and_pages_still_work(registry,
     assert "retry-after" in r.headers["access-control-expose-headers"]
     assert http.head("/v1/log/head").status_code == 503
     assert http.post("/v1/check", json={}).status_code == 503
-    assert http.get("/map/latest.json").status_code == 503      # it reads the database too
+    assert http.get("/map/latest.json").status_code == 404      # not held back since 0.7: this registry has no map
     page = http.get("/s/gs_abc")                                 # a stamp link, opened by a person
     assert page.status_code == 503 and page.headers["content-type"].startswith("text/html")
     assert "opens again at 10:30 UTC" in page.text
@@ -272,6 +273,75 @@ def test_while_resting_the_api_says_when_it_opens_and_pages_still_work(registry,
             app.state.cache[name] = (made - 4 * 3600, value)
     assert http.get("/v1/status").status_code == http.get("/v1/stats").status_code == 200
     assert reads == []
+
+
+def test_while_resting_a_check_through_hosts_still_gets_tokens_and_the_newest_map(tmp_path, monkeypatch, builds):
+    """0.7: the token service and /map/latest.json answer from memory. So they neither wait for the database nor
+    wake it, and a check through hosts works while the registry rests."""
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier, make_client
+    from grantstamp.crypto import generate_key
+    from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.nodemap import epoch_of
+
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps")),
+                     verifier=FakeVerifier())
+    http = TestClient(app)
+    owner = make_client({"http": http}, generate_key())
+    owner.create_owner("Starfall Studio", "legal@starfall.example", None)
+    owner.register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="Starfall Courier",
+                   policy={"preset": "standard"})
+    agent = make_client({"http": http}, generate_key())
+    agent.create_agent("Prober")
+    known_key = generate_key()
+    known = make_client({"http": http}, known_key)
+    known.create_agent("Known prober")
+    made = app.state.maps.refresh(force=True)
+    known._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["ef" * 32]}, sign=True)   # its key, kept
+    _resting({"app": app}, monkeypatch, 10 * 3600 + 20 * 60)
+    db = app.state.store.db
+    monkeypatch.setattr(db, "may_use", app.state.may_use)        # a use of the database now raises, as on Neon
+    reads: list[str] = []
+    real = db.query
+    monkeypatch.setattr(db, "query", lambda *a, **k: reads.append(a[0]) or real(*a, **k))
+    assert http.get("/v1/log/head").status_code == 503             # the API rests
+    latest = http.get("/map/latest.json")
+    assert latest.status_code == 200 and latest.json()["generation"] == made["generation"]
+    r = http.post("/v1/tokens", json={"epoch": epoch_of(), "exact": ["ab" * 32]})
+    assert r.status_code == 200 and r.json()["generation"] == made["generation"] and len(r.json()["tokens"]["exact"]) == 1
+    assert http.get(f"/map/{made['generation']}/notice.json").status_code == 200
+    signed = agent._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["cd" * 32]}, sign=True)
+    assert signed["generation"] == made["generation"]               # a key never seen counts as anonymous meanwhile
+    import json as json_
+
+    from grantstamp.httpsig import sign_request
+    raw = json_.dumps({"epoch": epoch_of(), "exact": ["cd" * 32]}, separators=(",", ":")).encode()
+    headers = {"content-type": "application/json",
+               **sign_request("POST", "http://testserver/v1/tokens", raw, known_key)}
+    assert http.post("/v1/tokens", content=raw, headers=headers).status_code == 200   # a kept key checks it
+    replayed = http.post("/v1/tokens", content=raw, headers=headers)
+    assert replayed.status_code == 401 and "nonce" in replayed.text                 # and its nonce, while resting too
+    bad = {**headers, "Signature": headers["Signature"][:-6] + "AAAAA:"}
+    assert http.post("/v1/tokens", content=raw, headers=bad).status_code == 401      # a kept key, a bad signature
+    for pid, (at, limit) in list(app.state.agent_limits.items()):
+        app.state.agent_limits[pid] = (at - 120, limit)              # its own limit, last read two minutes ago
+    later = known._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["aa" * 32]}, sign=True)
+    assert later["generation"] == made["generation"]               # the last limit known, while resting
+    assert reads == []                                             # nothing read, so nothing woken
+    for kid, (at, key, who) in list(app.state.token_callers.items()):
+        app.state.token_callers[kid] = (at - 601, key, who)          # kept longer than ten minutes
+    stale = known._request("POST", "/v1/tokens", {"epoch": epoch_of(), "exact": ["bb" * 32]}, sign=True)
+    assert stale["generation"] == made["generation"] and reads == []  # counts as anonymous, unread, while resting
+
+    # after a restart nothing is held yet: the newest map is not known without the database, and the database
+    # layer refuses the read before it reaches the database, which rests
+    app.state.maps._latest = None
+    r = http.get("/map/latest.json")
+    assert r.status_code == 503 and "opens again at 10:30 UTC" in r.json()["detail"]
 
 
 def test_while_resting_with_no_snapshot_status_says_so_and_does_not_call_the_database_down(registry, monkeypatch):
@@ -292,6 +362,7 @@ def test_while_resting_the_jobs_window_is_open(registry, monkeypatch):
     assert registry["http"].get("/v1/status").json()["resting"] is None
 
 
+@sqlite_only
 def test_a_database_file_never_rests(registry, monkeypatch):
     app = registry["app"]
     assert app.state.database_sleeps is False and app.state.store.db.on_use is None
@@ -311,6 +382,7 @@ def _sleeping(registry, monkeypatch, at):
     now = [at]
     monkeypatch.setattr(app.state, "database_sleeps", True)
     monkeypatch.setattr(app.state, "clock", lambda: now[0])
+    monkeypatch.setattr(app.state, "wake", WakeMeter(app.state.budget.idle))   # a Postgres already counted its start
     monkeypatch.setattr(db, "on_use", app.state.count_use)
     monkeypatch.setattr(db, "may_use", app.state.may_use)
     app.state.cache.pop("work", None)
@@ -548,7 +620,8 @@ def test_a_failed_commit_still_counts_the_end_of_its_use(registry, monkeypatch):
 
     monkeypatch.setattr(db, "conn", Broken(db.conn))
     with pytest.raises(RuntimeError):
-        db.execute("UPDATE meta SET v = v WHERE k = 'none'")
+        with db.transaction():   # a single statement on Postgres commits as it runs, with nothing to fail after
+            db.execute("UPDATE meta SET v = v WHERE k = 'none'")
     assert app.state.wake.day_seconds == pytest.approx(900 + B.idle)
 
 
@@ -644,6 +717,17 @@ def test_a_body_without_its_length_is_counted_as_it_comes(registry, monkeypatch)
     assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]
     ok = registry["http"].post("/v1/log/cosign", content=iter([b"not a ", b"cosignature"]))
     assert ok.status_code == 422                                    # under the limit, the handler gets it all
+    r = registry["http"].post("/v1/tokens", content=chunks())      # the token service skips the database gate (0.7)
+    assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]   # but not the limit
+
+
+def test_the_token_service_takes_no_body_larger_than_a_call_can_need(registry, monkeypatch):
+    from grantstamp_server.app import TOKEN_BODY
+
+    big = b"x" * (TOKEN_BODY + 1)
+    assert registry["http"].post("/v1/tokens", content=big).status_code == 413                 # by its length
+    assert registry["http"].post("/v1/tokens", content=iter([big[:TOKEN_BODY], b"x"])).status_code == 413
+    assert registry["http"].post("/v1/check", content=big).status_code != 413                  # others keep theirs
 
 
 def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
@@ -662,3 +746,66 @@ def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
     (copy / "tile" / "0").mkdir(parents=True)
     (copy / "tile" / "0" / "000").write_bytes(b"a tile")
     assert Source("https://registry.example/log", str(copy), http=resting).get("tile/0/000") == b"a tile"
+
+
+def test_a_kept_token_caller_key_lasts_ten_minutes_from_its_last_confirmation(tmp_path, builds):
+    """A revoked key counts as its caller for ten minutes at most, then the database says no (0.7)."""
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier, make_client
+    from grantstamp.crypto import generate_key
+    from grantstamp.util import now
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.nodemap import epoch_of
+
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps")),
+                     verifier=FakeVerifier())
+    http = TestClient(app)
+    key = generate_key()
+    agent = make_client({"http": http}, key)
+    agent.create_agent("Prober")
+    app.state.maps.refresh(force=True)
+    body = {"epoch": epoch_of(), "exact": ["ab" * 32]}
+    agent._request("POST", "/v1/tokens", body, sign=True)                      # kept
+    app.state.store.db.execute("UPDATE keys SET revoked = ? WHERE pid IN (SELECT id FROM agents)", (now(),))
+    agent._request("POST", "/v1/tokens", {**body, "exact": ["cd" * 32]}, sign=True)   # still kept: under ten minutes
+    for kid, (at, k, who) in list(app.state.token_callers.items()):
+        app.state.token_callers[kid] = (at - 601, k, who)
+    from grantstamp.client import RegistryError
+
+    with pytest.raises(RegistryError) as refused:
+        agent._request("POST", "/v1/tokens", {**body, "exact": ["ef" * 32]}, sign=True)
+    assert refused.value.status == 401 and not app.state.token_callers               # and it is no longer kept
+
+
+def test_a_map_request_reads_nothing_while_a_build_could_not_start(tmp_path, monkeypatch, builds):
+    """After a build, the next may not start for ten minutes. A map request in a new epoch then leaves the map
+    service alone, rather than read the database for nothing every five seconds (0.7)."""
+    import time as time_
+
+    from fastapi.testclient import TestClient
+
+    from conftest import FakeVerifier, make_client
+    from grantstamp.crypto import generate_key
+    from grantstamp_server import nodemap
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+
+    app = create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                              require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps")),
+                     verifier=FakeVerifier())
+    http = TestClient(app)
+    make_client({"http": http}, generate_key()).create_owner("Studio", "s@example.org", None)
+    made = app.state.maps.refresh(force=True)
+    monkeypatch.setattr(app.state, "database_sleeps", True)         # map requests run no sweep, as on Postgres
+    later = nodemap.epoch_of() + 1
+    monkeypatch.setattr(nodemap, "epoch_of", lambda ts=None: later)
+    reads: list[str] = []
+    real = app.state.store.db.query
+    monkeypatch.setattr(app.state.store.db, "query", lambda *a, **k: reads.append(a[0]) or real(*a, **k))
+    for _ in range(3):
+        assert http.get("/map/latest.json").json()["generation"] == made["generation"]
+    time_.sleep(0.3)
+    assert reads == []

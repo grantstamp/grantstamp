@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from conftest import make_client
+from conftest import make_client, sqlite_only
 from grantstamp import claims
 from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key, jws_verify, jwk_to_public_key
@@ -385,14 +385,18 @@ def test_status_and_health(registry):
     h = http.get("/healthz").json()
     assert h["ok"] and h["version"] and "started" in h
     st = http.get("/v1/status").json()
-    assert st["ok"] and st["database"] == {"ok": True, "ms": st["database"]["ms"], "engine": "sqlite", "bytes": None,
+    engine = registry["app"].state.store.db.dialect   # Postgres gives its size, a SQLite file does not
+    assert st["ok"] and st["database"] == {"ok": True, "ms": st["database"]["ms"], "engine": engine,
+                                           "bytes": None if engine == "sqlite" else st["database"]["bytes"],
                                            "features": 0, "features_limit": 4_000_000,
                                            "checked": st["database"]["checked"]}
+    assert engine == "sqlite" or st["database"]["bytes"] > 0
     assert st["now"] - 5 <= st["database"]["checked"] <= st["now"]   # when the registry last asked its database
     assert st["protocol"] and st["log"] is None
     assert http.get("/v1/docs").status_code == 200  # API reference moved here; /docs is the site's documentation
 
 
+@sqlite_only
 def test_a_0_1_database_is_upgraded_in_place(tmp_path):
     path = tmp_path / "old.db"
     con = sqlite3.connect(path)

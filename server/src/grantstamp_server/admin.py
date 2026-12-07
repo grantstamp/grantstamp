@@ -344,11 +344,19 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
 
     from .nodemap import MapService
 
+    if cmd == "rotate-map-key":   # from 0.7 the token key comes from the settings, so they change it
+        generation = getattr(settings, "token_key_generation", 1)
+        raise SystemExit(f"the map's token key comes from the registry key and GRANTSTAMP_TOKEN_KEY_GENERATION "
+                         f"(now {generation}). Set it to {generation + 1} on the web service and restart it: "
+                         "the registry then builds and logs a new generation of the map under the new key.")
     maps = MapService(store, Path(out or settings.map_dir or Path(tempfile.gettempdir()) / "grantstamp-map-admin"),
-                      limit=ADMIN_BUILD_LIMIT)
-    if cmd == "rotate-map-key":
-        maps.key.rotate()
-        store.log_append("map.key_rotated", "map", {"at": int(time.time())})
+                      limit=ADMIN_BUILD_LIMIT, key_generation=getattr(settings, "token_key_generation", 1),
+                      common_owners=getattr(settings, "common_owners", 3))
+    from grantstamp import maptokens
+    logged = store.db.one("SELECT subject FROM log WHERE kind = ? ORDER BY seq DESC LIMIT 1", (maptokens.LOG_KIND,))
+    if logged and logged["subject"] != maps.key.key_id():   # a map no token answer of the web service would match
+        raise SystemExit(f"the registry's newest token key is {logged['subject']}, but this command's settings give "
+                         f"{maps.key.key_id()}. Run it with the web service's GRANTSTAMP_TOKEN_KEY_GENERATION.")
     notice = maps.refresh(force=True)
     return {"generation": notice["generation"] if notice else None, "dir": str(maps.out_dir), "notice": notice}
 
@@ -383,6 +391,56 @@ def log_key(store: Store, settings: Any) -> dict[str, Any]:
     origin = settings.log_origin or origin_for(settings.public_url)
     signer = note.Signer(origin, note.SIG_ED25519, store.registry_key(settings.registry_key_pem))
     return {"origin": origin, "vkey": signer.verifier.vkey}
+
+
+def log_registries(store: Store, envelope: Any) -> dict[str, Any]:
+    """Put a root or a list of registries into this registry's log, which is the project's log for now (0.7).
+
+    A root must follow the last root logged, signed by enough keys of both. A list must be signed by enough list
+    keys of the newest root logged, and follow the last list logged. So the log holds every root and every list,
+    in order. Mirrors copy them, and clients take the newest list from the log, through the mirrors."""
+    from grantstamp import registries as reg
+
+    signed = envelope.get("signed") if isinstance(envelope, dict) else None
+    what = signed.get("_type") if isinstance(signed, dict) else None
+
+    def logged(_digest: str) -> bool:   # what came before is in the log, and this one is about to be
+        return True
+
+    # the checks and the entry in one transaction, with other writers to the log held off: two runs at once
+    # could otherwise both follow the same last list, and log two lists with one number
+    with store.db.transaction():
+        if store.db.dialect == "postgres":
+            store.db.execute("LOCK TABLE log IN SHARE ROW EXCLUSIVE MODE")
+        roots = store.registries_logged("registries.root")
+        try:
+            if what == reg.ROOT_TYPE:
+                if roots:
+                    current = reg.walk_roots(reg.first_root(roots[0]), roots[1:], logged=logged)
+                    new_root = reg.walk_roots(current, [envelope], logged=logged)
+                    keys = current.root_keys + new_root.root_keys
+                else:
+                    new_root = reg.first_root(envelope)
+                    keys = new_root.root_keys
+                kind, version = "registries.root", new_root.version
+            elif what == reg.LIST_TYPE:
+                if not roots:
+                    raise reg.ListError("log a root before any list")
+                root = reg.walk_roots(reg.first_root(roots[0]), roots[1:], logged=logged)
+                lists = store.registries_logged("registries.list")
+                seen = reg.RegistryList.parse(lists[-1]) if lists else None
+                new_list = reg.accept(envelope, root, seen, logged=logged)
+                if seen is not None and new_list.version == seen.version:
+                    raise reg.ListError(f"list {new_list.version} is in the log already")
+                kind, version, keys = "registries.list", new_list.version, root.list_keys
+            else:
+                raise reg.ListError("this is neither a root nor a list of registries")
+        except reg.ListError as exc:
+            raise SystemExit(str(exc)) from None
+        # what the log keeps, and everyone serves for good: the signed part, and only the signatures that count
+        clean = {"signed": envelope["signed"], "signatures": reg.good_signatures(envelope, keys)}
+        entry = store.log_append(kind, reg.digest(clean), clean)
+    return {"seq": entry["seq"], "kind": kind, "version": version, "digest": reg.digest(clean)}
 
 
 def export_owner(store: Store, owner_id: str) -> dict[str, Any]:

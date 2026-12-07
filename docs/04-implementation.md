@@ -68,7 +68,7 @@ Each feature counts once for each registered file, however often an upload liste
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance <= 4 | <= 10 | none |
-| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB. A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing (0.6.6). |
+| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7). A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing. |
 
 Per stamp:
 
@@ -118,6 +118,11 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `GET /s/{id}/qr.svg`, `qr.png`, `badge.svg` | none | QR code for the stamp's page, and a badge |
 | `GET /v1/stamps/{id}/snippet?lang=` | none | marker source snippet |
 | `POST /v1/tokens/verify`, `POST /v1/tokens/revoke` | none * owner | licence tokens |
+| `POST /v1/tokens` | none | map tokens for features, sent as they are `{epoch, exact, chunks, ...}`, or blinded `{epoch, blinded: {layer: [elements]}}` (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. For an earlier week, or an earlier key by `key_generation`: blinded only, at most 1,024 a call, at four times the price (0.7). One call at a time: 503 with Retry-After when busy |
+| `GET /v1/tokens/key` | none | the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7) |
+| `GET /v1/log/first-maps` | none | each map generation's entry with its first-map evidence, sealed under the outputs of files' hashes. `?after=&limit=` (0.7) |
+| `GET /v1/log/commits` | none | entries that hold uploads' commitments, oldest first, with their public payloads: root, count of parts and the upload's entry. `?after=&limit=` (0.7) |
+| `GET /map/open/{week}/{name}` | none | a file of opening data, sealed: a head or a page of leaf hashes. The generation's `openings.json` lists them (0.7) |
 | `POST /v1/agents` | signed by the new key | register an agent key |
 | `POST /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/disputes/new?stamp=` | none | cases against a stamp (form included) |
 | `POST /v1/disputes/{id}/response` | owner | answer a notice the registry issued<br>`{statement, evidence?}` |
@@ -198,7 +203,8 @@ It prints `permissionDecision: deny|ask` with the owner's guidance and stays sil
 ## Tests and benchmark
 
 ```bash
-pytest                                   # 75 tests (the Postgres tests run if GRANTSTAMP_TEST_PG is set)
+pytest                                   # the Postgres tests run if GRANTSTAMP_TEST_PG is set
+GRANTSTAMP_TEST_ALL_PG=postgresql://... pytest   # every test's registries on Postgres, as the hosted one runs
 python examples/demo.py                  # end-to-end story in ~10 s
 python bench/run_bench.py                # detection + cross-match + throughput -> bench/RESULTS.md
 python bench/load_bench.py --db postgresql://...   # speed and storage with 3,000 files -> bench/LOAD.md

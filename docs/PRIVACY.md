@@ -15,6 +15,8 @@
 
 The client does not send the name of the folder you check or the names and paths of its files.
 
+**When you check through maps**, from version 0.7, the registry's token service gets your features blinded, so it cannot read them. It sees how many of each kind you sent. A check against every registry (`grantstamp check --registries`) also sends your own registry, and no other, each image's hash and the features of owners' own procedures. When a check through its map matches one of its stamps, and you hold a licence for that stamp, it sends that licence with the stamp's id, so that registry learns which of its stamps matched. It sends nothing else about your files. That registry could register what it is sent before you do. `--maps-only` sends it nothing.
+
 We store:
 
 - a digest of the query, not the query itself
@@ -65,7 +67,7 @@ A mirror that keeps an old copy after you change or withdraw a stamp shows an ol
 
 Unlisted stamps are not copied, and from version 0.4 the log names them only by a hash of their id.
 
-If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us, and each stamp's owner id, status and policy. It holds no names or contacts, and no titles of unlisted stamps.
+If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us. From version 0.7 everything else in it is sealed: each stamp's owner id, status and policy open only for someone who holds enough of a registered file to match it. It holds no names or contacts, and no titles of unlisted stamps. The names an owner has proven, such as a software publisher's, appear in it only as digests, so someone who opens a record can test a guess at one.
 
 **Who can see what:**
 

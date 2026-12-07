@@ -1,14 +1,20 @@
 # Grantstamp registry server
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     GRANTSTAMP_DB=sqlite:////data/grantstamp.db PORT=8000
 WORKDIR /app
+# Every dependency is pinned to exact files, checked by hash, as the workflows pin theirs (0.7). So a deploy
+# changes what runs only when server/image-requirements.txt changes (scripts/pin_image.py writes it).
+COPY server/image-requirements.txt ./
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r image-requirements.txt
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 COPY server ./server
-# grantstamp (client, Apache-2.0) + grantstamp-server (AGPL-3.0-only)
-RUN pip install --no-cache-dir ".[images]" "./server[postgres]" && useradd -m -u 10001 grantstamp && mkdir -p /data && chown grantstamp /data
+# grantstamp (client, Apache-2.0) + grantstamp-server (AGPL-3.0-only), from this checkout and nothing else.
+# pip check stops the build if the pinned files miss anything they need.
+RUN pip install --no-cache-dir --no-deps --no-build-isolation . ./server && pip check \
+    && useradd -m -u 10001 grantstamp && mkdir -p /data && chown grantstamp /data
 USER grantstamp
 VOLUME ["/data"]
 EXPOSE 8000

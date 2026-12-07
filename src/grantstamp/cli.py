@@ -12,16 +12,18 @@ Operate: serve, mcp, admin ...
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from . import __version__, brand
 from .crypto import generate_key, load_private_key, save_private_key, thumbprint
-from .util import default_registry, home_dir
+from .util import default_registry, home_dir, loads
 
 EXIT_OK, EXIT_ERROR, EXIT_DENY, EXIT_ASK = 0, 1, 2, 3
 
@@ -101,6 +103,95 @@ def cmd_keygen(args):
     print(f"wrote {args.role} key {p}")
     print(f"key id (RFC 7638 thumbprint): {thumbprint(key)}")
     print("back this file up somewhere safe; it is your identity on the registry")
+
+
+def cmd_registries(args):
+    """The project's signed list of registries (0.7): update it from the project's log, show it, and keep your own
+    changes on top. keygen and sign are for whoever holds the project's list and root keys, offline."""
+    from . import registries as reg
+    from .crypto import generate_key, load_private_key, public_jwk
+
+    def read(path: str) -> Any:
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            sys.exit(f"cannot read {path}: {exc}")
+
+    if args.registries_cmd == "keygen":
+        import os
+
+        from .crypto import private_key_to_pem
+
+        target = Path(args.out).expanduser()
+        key = generate_key()
+        try:   # a new file only: never over another, and never through a link
+            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except FileExistsError:
+            sys.exit(f"{target} already exists: pick another file")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(private_key_to_pem(key))
+        print(json.dumps(public_jwk(key)))
+        print(f"wrote {target}. Keep it offline. The line above is its public key, for a root.", file=sys.stderr)
+        return
+    if args.registries_cmd == "sign":
+        doc = read(args.file)
+        envelope = doc if isinstance(doc, dict) and "signed" in doc else {"signed": doc, "signatures": []}
+        try:   # a root or a list that reads, before anyone signs it
+            (reg.Root if (envelope.get("signed") or {}).get("_type") == reg.ROOT_TYPE else reg.RegistryList).parse(envelope)
+        except (reg.ListError, AttributeError) as exc:
+            sys.exit(f"not signed: {exc}")
+        key = load_private_key(args.key)
+        fresh = reg.sign(envelope["signed"], [key])["signatures"][0]
+        envelope["signatures"] = [x for x in envelope.get("signatures") or [] if x.get("keyid") != fresh["keyid"]] + [fresh]
+        Path(args.out or args.file).write_text(json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"signed with {fresh['keyid']}: {len(envelope['signatures'])} signatures. Hash of the signed part: "
+              f"{reg.digest(envelope)}")
+        return
+    local = reg.load_local()
+    if args.registries_cmd == "add":
+        entry = read(args.file)
+        try:
+            reg.Registry.parse(entry)
+        except reg.ListError as exc:
+            sys.exit(str(exc))
+        local["add"] = [e for e in local.get("add", []) if str(e.get("url")).rstrip("/") != entry["url"].rstrip("/")] + [entry]
+        reg.save_local(local)
+        print(f"added {entry['url']} on this machine")
+        return
+    if args.registries_cmd == "drop":
+        url = args.url.rstrip("/")
+        local["drop"] = sorted(set(local.get("drop", [])) | {url})
+        local["add"] = [e for e in local.get("add", []) if str(e.get("url")).rstrip("/") != url]
+        reg.save_local(local)
+        print(f"dropped {url} on this machine")
+        return
+    state = reg.load_state()
+    if args.registries_cmd == "update":
+        shipped = read(args.root) if args.root else reg.shipped_root()
+        if shipped is None:
+            sys.exit("this release ships no root for the list of registries yet. Give one with --root")
+        try:
+            state = reg.update(shipped, state, places=args.places or [])
+        except reg.ListError as exc:
+            sys.exit(f"the list of registries was not updated: {exc}")
+        reg.save_state(state)
+    lst = reg.RegistryList.parse(state["list"]) if state.get("list") else None
+    shown = {"list": lst.version if lst else None, "root": reg.Root.parse(state["root"]).version if state.get("root") else None,
+             "stale": reg.stale(state), "registries": [r.url for r in reg.effective(lst, local)] if lst else [],
+             "closed": [r.url for r in reg.closed(lst, local)] if lst else [], "local": local}
+    if args.json:
+        out(shown, True)
+        return
+    if lst is None:
+        print("no list of registries yet: run grantstamp registries update")
+        return
+    print(f"list {lst.version}, under root {shown['root']}:")
+    for url in shown["registries"]:
+        print(f"  {url}")
+    for url in shown["closed"]:
+        print(f"  {url} (closed: read, and a match there asks)")
+    if shown["stale"]:
+        print("the project's log has not been seen cosigned in the last 30 days: this list may be out of date")
 
 
 def cmd_fingerprint(args):
@@ -198,19 +289,145 @@ def cmd_check_nodes(args):
         sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
 
 
+def _licence_tokens(args) -> list[str]:
+    """The licence tokens a check may use: those given, and those saved in ~/.grantstamp/licenses."""
+    tokens = list(args.token or [])
+    tdir = home_dir() / "licenses"
+    if tdir.exists():
+        tokens += [p.read_text().strip() for p in sorted(tdir.glob("*.jws"))]
+    return tokens
+
+
+def cmd_check_registries(args):
+    """Experimental (0.7): check against every registry on the signed list, each through its map. The user's own
+    registry alone is sent what no map holds: image hashes, the features of owners' own procedures, and licences."""
+    try:
+        from grantstamp_server.nodecheck import check_registries
+    except ImportError:
+        sys.exit("checking through maps runs the registry's matching code: pip install grantstamp-server")
+    from . import registries as reg
+    from .client import Client
+    from .fingerprint import Options, fingerprint
+
+    state, local = reg.load_state(), reg.load_local()
+    if not state.get("list"):
+        sys.exit("no list of registries yet: run grantstamp registries update")
+    lst = reg.RegistryList.parse(state["list"])
+    regs = reg.effective(lst, local) + reg.closed(lst, local)
+    on_list = {r.url.rstrip("/") for r in regs}
+    own_url, note = None, None
+    if args.own and args.maps_only:
+        sys.exit("--own and --maps-only do not go together")
+    if args.own:
+        own_url = args.own.rstrip("/")
+        if own_url not in on_list:
+            sys.exit(f"{own_url} is not on the list of registries: add it with grantstamp registries add, "
+                     "or name one that is")
+    elif not args.maps_only:
+        mine = registry_url(args)
+        if mine in on_list:
+            own_url = mine
+        else:
+            note = (f"your registry {mine} is not on the list, so nothing went to any registry: "
+                    "image hashes, owners' own procedures and licences were not checked. --own names one on the list")
+    own = None
+    if own_url is not None:
+        role = "agent" if key_path("agent").exists() and not args.anonymous else None
+        key = load_key(role, False) if role else None
+        own = Client(own_url, key, signature_agent=load_config().get("agent_url") if role else None)
+    if args.token and own is None:
+        sys.exit("licence tokens are checked by your own registry only: drop --maps-only, or name it with --own")
+    recipes = () if own is None or args.no_recipes else own.recipes()
+    bundle = fingerprint(args.path, Options(recipes=recipes))
+    res = check_registries(bundle, args.use, regs, own=own,
+                           tokens=_licence_tokens(args) if own is not None else [], purpose=args.purpose,
+                           allow_partial=args.allow_partial, max_age=args.max_age, skipped=reg.skipped(lst),
+                           proofs=bool(args.proofs))
+    for o in res.get("order", []):   # each proof's document into its own file, named in the answer
+        for pr in o.get("proofs", []):
+            if "proof" in pr:
+                folder = Path(args.proofs)
+                folder.mkdir(parents=True, exist_ok=True)
+                # named by the file and both registries, with a hash of both addresses: one host may run two
+                # registries, and two earlier registries may each come before one later one
+                first = str((pr["proof"].get("a") or {}).get("registry") or "").rstrip("/")
+                then = str(pr["registry"]).rstrip("/")
+                hosts = "-".join(urlparse(u).netloc or x for u, x in ((first, "a"), (then, "b")))
+                tag = hashlib.sha256(f"{first}\n{then}".encode()).hexdigest()[:8]
+                name = folder / f"order-{pr['proof']['sha256'][:16]}-{hosts}-{tag}.json"
+                name.write_text(json.dumps(pr["proof"], indent=1, sort_keys=True) + "\n")
+                pr["proof"] = str(name)
+    res["list"], res["stale"] = lst.version, reg.stale(state)
+    if note:
+        res["note"] = note
+    if args.json:
+        out(res, True)
+    else:
+        print(f"decision: {res['decision']}  (list {lst.version}, {len(regs)} registries)")
+        for why in res["reasons"]:
+            print(f"  because of {why}")
+        for o in res["owners"]:
+            print(f"  owner {o['owner']} at {o['registry']}")
+        for x in res.get("preceded", []):
+            first = ", ".join(f"{b['stamp']} at {b['registry']}" for b in x["by"])
+            print(f"  set aside: {x['stamp']} at {x['registry']}, which an order proof shows came after {first}")
+        for o in res.get("order", []):
+            for pr in o.get("proofs", []):
+                if isinstance(pr.get("proof"), str):
+                    print(f"  proof written to {pr['proof']}")
+        named = bundle.get("files") or []
+        for o in res.get("order", []):
+            if "why" in o:
+                f = named[o["file"]] if 0 <= o["file"] < len(named) else {}
+                print(f"  no order shown for {f.get('path') or o['file']}: {o['why'][:160]}")
+        for p in res["registries"]:
+            if "error" in p:
+                print(f"  {p['registry']}: no answer ({p['error'][:120]})")
+            else:
+                v = p["answer"]["verdict"]
+                print(f"  {p['registry']}: {v['decision']}" + (f", {v['band']} match with {v['stamp']}" if v["stamp"] else "")
+                      + (" (closed)" if p["closed"] else ""))
+        own_res = res["own"]
+        if own_res is not None:
+            sent = own_res["sent"]
+            if own_res["answered"]:
+                print(f"  your own registry {own_res['registry']} checked {sent['images']} image hashes and "
+                      f"{sent['recipe_files']} files by owners' own procedures"
+                      + (f", and {own_res['licences']['sent']} licences" if own_res["licences"]["sent"] else ""))
+            else:
+                print(f"  your own registry {own_res['registry']} did not answer for images and owners' own procedures "
+                      f"({(own_res['error'] or '')[:120]})")
+        for x in res["not_checked"]:
+            print(f"  not checked at {x['registry']}: " + ", ".join(x["layers"]))
+        for x in res["licences_unchecked"]:
+            print(f"  a licence you hold for {x['stamp']} at {x['registry']} was not checked: {x['why']}")
+        for path in res["images_unchecked"][:20]:
+            print(f"  image not checked: {path}")
+        for url in res["skipped"]:
+            print(f"  {url}: not read, it left the list")
+        if res["partial"]:
+            print("partial: some registries did not answer, and --allow-partial was given")
+        if note:
+            print(note)
+        if res["stale"]:
+            print("the project's log has not been seen cosigned in the last 30 days: this list may be out of date")
+    if args.exit_code:
+        d = res["decision"]
+        sys.exit(EXIT_DENY if d == "deny" else EXIT_ASK if d == "ask" else EXIT_OK)
+
+
 def cmd_check(args):
     from .fingerprint import Options, fingerprint
 
+    if args.registries:
+        return cmd_check_registries(args)
     if args.via_hosts:
         return cmd_check_nodes(args)
 
     # run the procedures owners defined, so the registry can compare like with like
     own = () if args.no_recipes else client(args, None, required=False).recipes()
     b = fingerprint(args.path, Options(recipes=own))
-    tokens = list(args.token or [])
-    tdir = home_dir() / "licenses"
-    if tdir.exists():
-        tokens += [p.read_text().strip() for p in sorted(tdir.glob("*.jws"))]
+    tokens = _licence_tokens(args)
     role = "agent" if key_path("agent").exists() and not args.anonymous else None
     res = client(args, role, required=False).check_with_tokens(b, use=args.use, purpose=args.purpose, tokens=tokens)
     if args.json:
@@ -935,9 +1152,77 @@ def cmd_qr(args):
     print(f"QR code for {c.base}/s/{args.stamp} written to {dest}")
 
 
+def _order_http():
+    """The HTTP client an audit of an order proof reads with."""
+    import httpx
+    return httpx.Client(timeout=30, follow_redirects=True, headers={"accept-encoding": "gzip, identity"})
+
+
+def cmd_audit_order(args):
+    """grantstamp audit --order FILE: check an order proof again, reading both logs now under the policies the
+    signed list pins, at every place the list names: the largest is read, and every place must hold the same
+    history (0.7, docs/design/0.7-order-proofs.md)."""
+    from . import orderproof
+    from . import registries as reg
+
+    import importlib.util
+    if importlib.util.find_spec("grantstamp_server") is None:   # a proof is checked with the grading code checks run
+        sys.exit("checking an order proof runs the registry's grading code: pip install grantstamp-server")
+    try:
+        with open(args.order, "rb") as f:   # read no further than a proof can be: a pipe or a device has no size
+            raw = f.read(orderproof.PROOF_LIMIT + 1)
+        if len(raw) > orderproof.PROOF_LIMIT:
+            sys.exit("too large to be a proof of order")
+        doc = loads(raw)
+    except (OSError, ValueError) as exc:
+        sys.exit(f"cannot read the proof: {type(exc).__name__}: {str(exc)[:200]}")
+    if not isinstance(doc, dict) or not all(isinstance(doc.get(part), dict) for part in ("a", "b")):
+        sys.exit("not a proof of order: grantstamp check --registries --proofs writes them")
+    state, local = reg.load_state(), reg.load_local()
+    if not state.get("list"):
+        sys.exit("no list of registries yet: run grantstamp registries update")
+    lst = reg.RegistryList.parse(state["list"])
+    by_url = {r.url.rstrip("/"): r for r in reg.effective(lst, local) + reg.closed(lst, local)}
+    http = _order_http()
+    sides, read = [], []
+    for part in ("a", "b"):
+        url = str((doc.get(part) or {}).get("registry") or "").rstrip("/")
+        r = by_url.get(url)
+        if r is None:
+            sys.exit(f"{url or 'a registry the proof names'} is not on the list of registries")
+        shown = orderproof.logs_at(r, http)   # every place: the largest is read, and each must show one history
+        if not shown:
+            sys.exit(f"{url}: no place served its log")
+        read.append((r, shown, str(doc[part].get("checkpoint") or "")))
+    try:
+        for r, shown, text in read:
+            sides.append(orderproof.side_for(r, orderproof.one_history(shown, text, r.url, r.policy()), http))
+        res = orderproof.check_proof(doc, *sides)
+    except orderproof.TwoHistories as exc:
+        res = {"ok": False, "why": str(exc), "two_histories": exc.registry}
+    except (orderproof.LogError, orderproof.ProofError) as exc:
+        res = {"ok": False, "why": str(exc)[:300]}
+    if args.json:
+        out(res, True)
+    elif res["ok"]:
+        print(f"order: OK, {res['why']}")
+        for subject, b in res["b"].items():
+            print(f"  {subject} at {sides[1].registry}: from entry {b['upload']}, after the beacon at entry {b['beacon']}")
+        print(f"  as the logs stood at the proof's checkpoints: {res['checkpoints']['a']} entries at "
+              f"{sides[0].registry} and {res['checkpoints']['b']} at {sides[1].registry}. What happened to either "
+              "stamp since is not part of it")
+    else:
+        print(f"order: NOT SHOWN, {res['why']}")
+        if res.get("two_histories"):
+            print(f"  {res['two_histories']} showed two histories: report it to the list's maintainers")
+    sys.exit(EXIT_OK if res["ok"] else EXIT_ERROR)
+
+
 def cmd_audit(args):
     from .util import iso
 
+    if getattr(args, "order", None):
+        return cmd_audit_order(args)
     if args.source:
         return cmd_audit_mirror(args)
     c = client(args)
@@ -1091,6 +1376,9 @@ def cmd_mirror(args):
               f"against {policy.logs[0].name}")
         print(f"records: {rep['records']} listed stamps ({rep['records_updated']} updated, "
               f"{rep['records_removed']} removed)")
+        if rep.get("payloads_written") or rep.get("payloads_missing"):
+            print(f"beacons and commitments: {rep['payloads_written']} copied"
+                  + (f", {rep['payloads_missing']} to copy on the next run" if rep["payloads_missing"] else ""))
         for prob in rep["problems"]:
             print(f"  PROBLEM, not copied: {prob}")
     sys.exit(EXIT_ERROR if rep["problems"] else EXIT_OK)
@@ -1388,6 +1676,20 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--host", action="append", help="a mirror to read the check map from (repeatable; the registry is the fallback)")
     c.add_argument("--policy", help="log policy file (default: the pinned one)")
     c.add_argument("--max-age", type=int, default=7200, help="with --via-hosts: oldest witnessed checkpoint accepted, in seconds")
+    c.add_argument("--registries", action="store_true",
+                   help="experimental (0.7): check against every registry on the signed list, each through its map. "
+                        "Run grantstamp registries update first")
+    c.add_argument("--allow-partial", dest="allow_partial", action="store_true",
+                   help="with --registries: a registry that does not answer does not keep the check from allowing")
+    c.add_argument("--own", metavar="URL",
+                   help="with --registries: your own registry, which must be on the list. It alone is sent what no "
+                        "map holds: image hashes, the features of owners' own procedures, and licences. "
+                        "Default: the registry you use, when the list names it")
+    c.add_argument("--maps-only", dest="maps_only", action="store_true",
+                   help="with --registries: send nothing to any registry. Images then ask unless matched byte for byte")
+    c.add_argument("--proofs", metavar="FOLDER",
+                   help="with --registries: write each order proof that holds into this folder, as a document that "
+                        "grantstamp audit --order checks again")
     c.set_defaults(func=cmd_check)
 
     o = sub.add_parser("owner", help="owner account").add_subparsers(dest="owner_cmd", required=True)
@@ -1573,6 +1875,8 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--max-age", type=int, help="refuse a checkpoint the witnesses have not cosigned in this many seconds")
     au.add_argument("--anchors", nargs="?", const="default", metavar="URL_OR_FOLDER",
                     help="also check the log's hourly Bitcoin anchors (default: the public log's, or the mirror's)")
+    au.add_argument("--order", metavar="FILE",
+                    help="check an order proof again (0.7), against the signed list of registries")
 
     an = sub.add_parser("anchor", help="anchor a log's cosigned checkpoints to Bitcoin, once an hour (for a scheduled job)")
     an.add_argument("registry_url")
@@ -1597,6 +1901,26 @@ def build_parser() -> argparse.ArgumentParser:
     ls_.add_argument("--json", action="store_true")
     ls_.set_defaults(func=cmd_log_show)
 
+    rg = sub.add_parser("registries", help="the project's signed list of registries that checks go to (0.7)")
+    rsub = rg.add_subparsers(dest="registries_cmd", required=True)
+    x = rsub.add_parser("update", help="take the newest list from the project's log, through mirrors")
+    x.add_argument("--root", help="a root to start from, if this release ships none")
+    x.add_argument("--from", dest="places", action="append", metavar="URL",
+                   help="a copy of the project's log to read first (a mirror, or a folder)")
+    x.add_argument("--json", action="store_true")
+    x = rsub.add_parser("show", help="the registries a check goes to, with your own changes")
+    x.add_argument("--json", action="store_true")
+    x = rsub.add_parser("add", help="add a registry on this machine only")
+    x.add_argument("file", help="the registry's entry, as JSON, in the list's form")
+    x = rsub.add_parser("drop", help="drop a registry on this machine only")
+    x.add_argument("url")
+    x = rsub.add_parser("keygen", help="make a key for a root or a list (keep it offline)")
+    x.add_argument("out", help="file for the private key")
+    x = rsub.add_parser("sign", help="add your signature to a root or a list")
+    x.add_argument("file", help="the document, or a document already signed by others")
+    x.add_argument("--key", required=True, help="your private key file")
+    x.add_argument("--out", help="write here instead of over the file")
+    rg.set_defaults(func=cmd_registries)
     mi = sub.add_parser("mirror", help="copy the log and the listed stamps into a folder any web host can serve")
     mi.add_argument("source", help="where to copy from: the registry's log (https://registry.grantstamp.io/log) or a mirror")
     mi.add_argument("dest", help="folder to create or update")
@@ -1746,6 +2070,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("domain")
     x.add_argument("--note", default="manual review")
     asub.add_parser("log-key", help="print the log's verifier key from the stored registry key (compare before pinning)")
+    x = asub.add_parser("log-registries", help="put a signed root or list of registries into the log (0.7)")
+    x.add_argument("file", help="the signed root or list, as JSON")
     x = asub.add_parser("build-map", help="write and log a new generation of the check map now")
     x.add_argument("--out", help="folder for the map files (default: GRANTSTAMP_MAP_DIR)")
     x = asub.add_parser("rotate-map-key", help="change the token key: copies of older maps stop matching")

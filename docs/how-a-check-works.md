@@ -59,6 +59,18 @@ The registry answers with the owner, the owner's public contact, the band, the d
 
 The tool tells the user that it will not port the file, why, and how to reach the owner. If the studio set a webhook, it knows within seconds.
 
+## 6. When another registry holds it too
+
+From 0.7 a tool can check against every registry on a list that the project signs, with `grantstamp check --registries`. It reads each registry through its map, so no registry but the user's own is sent the fingerprints. This is experimental while one registry runs.
+
+Say a stranger registered the same build at a second registry, months after Starfall. Both registries now match the file byte for byte. Which owner does the check believe?
+
+Neither registry's word decides. The check tries an order proof. Starfall's registry wrote evidence that a check could find Starfall's claim in its map. A checkpoint of its log in which that map was the current one was anchored in a Bitcoin block. The second registry logged a later Bitcoin block, a beacon, before the stranger's first upload. So the stranger uploaded after anyone could find Starfall's claim. The stranger's stamp is set aside, and Starfall's decision stands.
+
+When no proof holds, the check cannot tell who came first. That happens when the two uploads are only hours apart, or when the first registry's log has no witness its operator does not run. A deny then becomes ask, and the answer names both owners.
+
+Anyone can save a proof and check it again later. See [Verify a stamp yourself](verification.md#check-an-order-proof).
+
 ## What each decision asks of the tool
 
 On allow, the tool goes ahead and keeps the receipt. On ask, it tells the user who claims the content and continues only if the user confirms the right to. On deny, it refuses that use and says how to reach the owner. The full rules for each answer are in [Connect an AI tool](agents.md#what-comes-back).
@@ -67,6 +79,6 @@ If the registry cannot be reached, the MCP tool says that ownership could not be
 
 ## What the registry never sees
 
-The file. Only fingerprints leave the user's machine. A check through a mirror goes further: the mirror sees no fingerprints at all. See [How trust works](how-trust-works.md).
+The file. Only fingerprints leave the user's machine. A check through a map goes further. A host sees only the sealed map, and from 0.7 the registry's token service gets the fingerprints blinded, so it cannot read them either. See [How trust works](how-trust-works.md).
 
 To add the check to a tool, see [Connect an AI tool](agents.md). To stamp your own work, see [Register your first stamp](owners.md).

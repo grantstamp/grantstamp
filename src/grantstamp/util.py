@@ -56,6 +56,38 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+MAX_JSON_DEPTH = 64   # deeper than any document the protocol has: digests walk values recursively
+
+
+def _no_float(text: str) -> Any:
+    raise ValueError(f"a number that is not whole: {text[:20]}")
+
+
+def loads(raw: str | bytes) -> Any:
+    """JSON that a place which may be hostile served, as the protocol's documents are: no number that is not whole,
+    no NaN or Infinity, no text that is not Unicode, and no nesting deeper than MAX_JSON_DEPTH. Anything else is a
+    ValueError, as any other JSON that does not read, so that the place is passed over like one that served a wrong
+    copy. So whatever reads is something canonical_json, and with it every digest, can take."""
+    try:
+        value = json.loads(raw, parse_float=_no_float, parse_constant=_no_float)
+    except RecursionError:
+        raise ValueError("JSON nested too deeply to read") from None
+    stack = [(value, 1)]
+    while stack:
+        v, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("JSON nested too deeply to read")
+        if isinstance(v, dict):
+            for k in v:
+                k.encode("utf-8")   # a lone surrogate, which \ud800 gives, is no text: UnicodeEncodeError
+            stack.extend((x, depth + 1) for x in v.values())
+        elif isinstance(v, list):
+            stack.extend((x, depth + 1) for x in v)
+        elif isinstance(v, str):
+            v.encode("utf-8")
+    return value
+
+
 def digest_json(obj: Any) -> str:
     """sha256 hex of canonical JSON."""
     return sha256_hex(canonical_json(obj))

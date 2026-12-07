@@ -37,6 +37,7 @@
     <li data-check="db"><span class="name">Database</span><span class="detail">&nbsp;</span><span class="state">Checking</span></li>
     <li data-check="log"><span class="name">Transparency log</span><span class="detail">&nbsp;</span><span class="state">Checking</span></li>
     <li data-check="witness"><span class="name">Daily copy of the log</span><span class="detail">Kept on GitHub and timestamped in Bitcoin</span><span class="state">Checking</span></li>
+    <li data-check="mirrors"><span class="name">Mirrors</span><span class="detail">Copies of the log that anyone can check</span><span class="state">Checking</span></li>
     <li data-check="site"><span class="name">Website</span><span class="detail">grantstamp.io</span><span class="state up">Operational</span></li>
   </ul>
 
@@ -85,7 +86,7 @@
     <h2 id="gap-title">Not done yet</h2>
     <ul class="limits">
       <li>Two witnesses run by the project prove no more than one. Whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. The software is ready for one.</li>
-      <li>A check through mirrors still needs the registry's token service, so it needs the registry awake. Auditing a mirror does not.</li>
+      <li>A check through mirrors still needs the registry's token service. Since 0.7 the service answers while the registry rests, but the registry's server must be up. Auditing a mirror does not need it.</li>
       <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
       <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
       <li>An owner who loses their key waits a week to replace it. Several keys per owner are planned.</li>

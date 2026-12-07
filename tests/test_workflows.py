@@ -363,3 +363,90 @@ def test_a_step_that_finds_the_registry_closed_leaves_its_work_to_the_next_run(t
     for name in ("Save the state when the log grew", "Hand the cosignature to the registry"):
         at = kit_lines.index(f"- name: {name}")
         assert kit_lines[at + 1] == "if: steps.cosign.outputs.closed != 'true'", name
+
+
+def _age_check(tmp_path, cosigned_at: list[float]) -> subprocess.CompletedProcess:
+    """Run the mirror kit's own age check on a checkpoint whose cosignatures carry these times."""
+    import base64
+    import yaml
+
+    steps = yaml.safe_load((KIT / "mirror.yml").read_text())["jobs"]["copy"]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == "Fail when the copy is old")
+    lines = ["registry.example/log", "139", base64.b64encode(bytes(32)).decode(), ""]
+    lines.append("— registry.example/log " + base64.b64encode(bytes(68)).decode())   # the log's own signature
+    for i, t in enumerate(cosigned_at):
+        raw = bytes(4) + int(t).to_bytes(8, "big") + bytes(64)
+        lines.append(f"— witness{i}.example/w " + base64.b64encode(raw).decode())
+    (tmp_path / "site").mkdir(parents=True)
+    (tmp_path / "site" / "checkpoint").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+
+
+def test_a_mirror_whose_copy_falls_behind_fails_and_says_so(tmp_path):
+    """Until 0.6.9, mirror jobs that could not read the registry published their old copy again and stayed green
+    for two days. The kit now fails once the newest cosignature in its copy is more than six hours old."""
+    import time
+
+    now = time.time()
+    fresh = _age_check(tmp_path / "a", [now - 7 * 3600, now - 1200])
+    assert fresh.returncode == 0 and "0.3 hours old" in fresh.stdout
+    old = _age_check(tmp_path / "b", [now - 7 * 3600])
+    assert old.returncode == 1 and "::error::This copy has fallen behind" in old.stdout
+    assert _age_check(tmp_path / "c", []).returncode == 1      # no cosignature at all
+    copy = next(s["run"] for s in __import__("yaml").safe_load((KIT / "mirror.yml").read_text())["jobs"]["copy"]["steps"]
+                if s.get("name") == "Copy and check")
+    assert "::warning::" in copy and "GITHUB_STEP_SUMMARY" in copy   # a fallback is said, not hidden
+
+
+def test_only_the_jobs_that_publish_may_write_to_pages():
+    """0.7, Section 10: the website's build job, and the mirror kit's copy job, hold only what they need."""
+    yaml = pytest.importorskip("yaml")
+    for flow in (ROOT / ".github" / "workflows" / "pages.yml", KIT / "mirror.yml"):
+        doc = yaml.safe_load(flow.read_text())
+        assert doc["permissions"] == {"contents": "read"}, flow.name
+        for name, spec in doc["jobs"].items():
+            granted = spec.get("permissions", doc["permissions"])
+            writes = {k for k, v in granted.items() if v == "write"}
+            assert writes == ({"pages", "id-token"} if name == "publish" else set()), (flow.name, name, granted)
+        assert "deploy-pages" in json_dump(doc["jobs"]["publish"]) and "deploy-pages" not in json_dump(
+            {k: v for k, v in doc["jobs"].items() if k != "publish"})
+
+
+def json_dump(obj) -> str:
+    import json
+
+    return json.dumps(obj)
+
+
+def test_the_registry_image_installs_only_files_pinned_by_hash_and_they_cover_both_packages():
+    """0.7, Section 10. scripts/pin_image.py writes the list. This fails when a dependency changes without it."""
+    tomllib = pytest.importorskip("tomllib")
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    docker = (ROOT / "Dockerfile").read_text()
+    assert "--require-hashes --only-binary :all: -r image-requirements.txt" in docker
+    assert "--no-deps --no-build-isolation . ./server && pip check" in docker
+    assert docker.index("image-requirements.txt") < docker.index("COPY src")   # dependencies first, then the code
+    pinned = {}
+    for line in (ROOT / "server" / "image-requirements.txt").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        spec, *hashes = line.split()
+        name, version = spec.split("==")
+        assert hashes and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", h) for h in hashes), line
+        pinned[canonicalize_name(name)] = version
+    wanted = []
+    for path, extra in ((ROOT / "pyproject.toml", "images"), (ROOT / "server" / "pyproject.toml", "postgres")):
+        project = tomllib.loads(path.read_text())["project"]
+        wanted += project["dependencies"] + project["optional-dependencies"][extra]
+    wanted.append("hatchling>=1.24")
+    for dep in wanted:
+        req = Requirement(dep)
+        if canonicalize_name(req.name) == "grantstamp":
+            continue   # from the checkout itself
+        name = canonicalize_name(req.name)
+        assert name in pinned, f"{req.name} is not pinned: run python scripts/pin_image.py"
+        assert req.specifier.contains(pinned[name], prereleases=True), (req, pinned[name])
+        for extra in req.extras:   # psycopg[binary], uvicorn[standard]: their extras' packages are pinned too
+            assert extra != "binary" or "psycopg-binary" in pinned

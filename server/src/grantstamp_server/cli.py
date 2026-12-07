@@ -83,6 +83,14 @@ def admin(args) -> None:
         res = ops.set_agent_limit(store, args.agent, args.per_minute)
     elif args.admin_cmd == "drop-stored-key":
         res = ops.drop_stored_key(store, env, different=args.different)
+    elif args.admin_cmd == "log-registries":
+        from pathlib import Path as Path_   # under its own name: an import here would hide the module's own
+
+        try:
+            envelope = json.loads(Path_(args.file).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"grantstamp admin log-registries: cannot read {args.file}: {exc}") from exc
+        res = ops.log_registries(store, envelope)
     elif args.admin_cmd == "owner-edit":
         res = ops.edit_owner(store, args.owner, name=args.name, url=args.url, contact=args.contact)
     else:

@@ -38,7 +38,7 @@ Version 0.4 lets anyone serve the registry's data. A host that serves it is trus
 | A mirror hides or adds a match | The map piece no longer hashes to the root the log committed to | Nothing |
 | A mirror serves an old copy | The token service names the current map<br>a client never accepts a log older than one it saw<br>old cosignatures are refused | Answers up to 2 hours old |
 | A mirror goes silent or slow | The client tries the next mirror, then the registry | Slower checks |
-| A mirror tries to read the data | It holds keyed tokens. Only the token service can make them, and it counts every one. | It can see which parts of the map a client fetches |
+| A mirror tries to read the data | It holds keyed tokens. Only the token service can make them, and it counts every one. From 0.7 everything else in the map is sealed: a file's stamp, owner and policy open only for someone who holds enough of the file. | It can see which parts of a large map a client fetches, how many entries, files and stamps a map has, and what changed between two maps of one week |
 | The registry shows different histories to different people | Witnesses cosign only a history that extends what they saw | Today both cosigning witnesses are the project's own, so one takeover of its GitHub organisation reaches both. An independent witness, required by the quorum, is needed. |
 | The token service is down | Checks at the registry and audits of mirrors do not need it | Checks through mirrors stop |
 

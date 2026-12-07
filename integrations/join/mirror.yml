@@ -14,16 +14,18 @@ on:
   # Use it as a backup beside another timer, not alone. To switch it on, remove the two "#" below.
   # schedule:
   #   - cron: "*/10 * * * *"
+# Each job asks for what it needs. Only the job that publishes may write to Pages, or prove which run it is.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: pages
   cancel-in-progress: true
 jobs:
   copy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read      # configure-pages reads where this mirror is published
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,15 +41,36 @@ jobs:
         uses: actions/configure-pages@v6
       - name: Copy and check
         # The registry first. Files that never change are taken from the copy already published.
-        # If the registry cannot be reached, the published copy is checked and kept.
+        # If the registry cannot be reached, the published copy is checked and kept, and the run says so.
         run: |
           registry="https://registry.grantstamp.io"
           mine="${{ steps.pages.outputs.base_url }}"
           curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 -o /dev/null "$registry/healthz" || true
-          grantstamp mirror "$registry/log" site --also "$mine" \
-            || grantstamp mirror "$mine" site \
-            || echo "published what could be checked"
+          if ! grantstamp mirror "$registry/log" site --also "$mine"; then
+            echo "::warning::The registry could not be copied. This run publishes the last good copy again."
+            echo "The registry could not be copied. This run published the last good copy again." >> "$GITHUB_STEP_SUMMARY"
+            grantstamp mirror "$mine" site || echo "published what could be checked"
+          fi
           test -f site/checkpoint   # never publish an empty folder over a good copy
+      - name: Fail when the copy is old
+        # Witnesses cosign every 30 minutes, so a copy that keeps up holds a cosignature under an hour old.
+        # A copy whose newest cosignature is more than six hours old has fallen behind, and the run fails.
+        run: |
+          python3 - site/checkpoint <<'EOF'
+          import base64, sys, time
+          note = open(sys.argv[1], encoding="utf-8").read()
+          times = []
+          for line in note.split("\n\n", 1)[-1].splitlines():
+              if line.startswith("\u2014 "):
+                  raw = base64.b64decode(line.rsplit(" ", 1)[-1])
+                  if len(raw) == 76:   # a cosignature: key hash, time, signature
+                      times.append(int.from_bytes(raw[4:12], "big"))
+          hours = (time.time() - max(times, default=0)) / 3600
+          print(f"newest cosignature: {hours:.1f} hours old")
+          if hours > 6:
+              print(f"::error::This copy has fallen behind: its newest cosignature is {hours:.0f} hours old.")
+              sys.exit(1)
+          EOF
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
@@ -56,6 +79,9 @@ jobs:
   publish:
     needs: copy
     runs-on: ubuntu-latest
+    permissions:
+      pages: write     # deploy-pages publishes the copy the job above uploaded
+      id-token: write  # and proves to Pages which run it is
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

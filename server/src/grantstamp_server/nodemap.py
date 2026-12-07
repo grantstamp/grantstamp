@@ -2,57 +2,79 @@
 # Copyright 2026 The Grantstamp Authors
 """The check map: everything a check needs, in a form untrusted hosts can serve.
 
-Every fingerprint feature is replaced by a *token*: a keyed hash under a key only the registry holds,
-changed every week. A host that stores the map sees tokens, which say nothing about any file and
+Every fingerprint feature is replaced by a *token*: from 0.7, the first 16 bytes of the partly oblivious
+function of RFC 9497 under the registry's token key, with the layer and the week's epoch as its public input
+(grantstamp.maptokens). A host that stores the map sees tokens, which say nothing about any file and
 cannot be computed without asking the registry's token service, which rate-limits and counts every
-feature. Exact SHA-256 hashes are tokens too, so the map cannot be used to look files up offline.
+feature. A client can ask with its features blinded, so the service never sees them, and the service proves
+that it used the key the registry signed and logged. Exact SHA-256 hashes are tokens too, so the map cannot
+be used to look files up offline.
 
-A *generation* of the map is a sorted list of (token, files that have it), published as a Merkle tree
-in the same tile format as the log, with small JSON files beside it. The registry writes a notice
-with the tree's root and the files' digests into the transparency log. A client checks the notice
-against the witnessed log, then every byte it reads against the notice. So a host can refuse to
-answer. It cannot add, change or hide a match: the sorted tree proves absence as well as presence.
+A *generation* of the map is a sorted list of (token, sealed entry), published as a Merkle tree in the same
+tile format as the log, with a few files beside it. The registry writes a notice with the tree's root and the
+files' digests into the transparency log. A client checks the notice against the witnessed log, then every
+byte it reads against the notice. So a host can refuse to answer. It cannot add, change or hide a match: the
+sorted tree proves absence as well as presence.
+
+From 0.7 the map is sealed (grantstamp.sealmap, docs/design/0.7-sealed-map.md). An entry opens only with the
+rest of its feature's output, so only for someone who holds the feature. It names the files that have the
+feature by their handles, with a share of each file's record key. Enough shares open a file's record, and its
+stamp's record, which hold what an answer needs. A host sees tokens, sealed entries and records, and how many.
 
 What the map leaves out, on purpose:
 - image hashes (a blinded 16-bit band can be enumerated, so they stay with the registry);
 - owner names and contacts (owners appear by id, with their verified-domain flag and identity label);
-- titles of unlisted stamps (they appear under an alias that changes with the key).
+- titles of unlisted stamps (they appear under an alias that changes with the key);
+- features that matching ignores, because the files of common_owners owners or more hold them.
 
     /map/<generation>/notice.json    what the log entry commits to
     /map/<generation>/index.json     the first token of each entry bundle, for finding the right one
-    /map/<generation>/files.json     per registered file: stamp, owner, sample rates and sizes
-    /map/<generation>/stamps.json    per stamp: owner, status, policy, case, exclusive, title if listed
-    /map/<generation>/owners.json    per owner: verified domain, identity label
-    /map/<generation>/tile/...       the sorted (token, file references) leaves and their tree
+    /map/<generation>/files.bin      a sealed record for each file, by handle
+    /map/<generation>/stamps.bin     a sealed record for each stamp, by handle
+    /map/<generation>/tile/...       the sorted (token, sealed entry) leaves and their tree
 """
 
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import hmac
 import json
-import secrets
+import logging
+import os
+import re
 import shutil
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from grantstamp import tlog
+from grantstamp import commit, maptokens, oprf, sealmap, tlog
+from grantstamp.publisher import party_digest, proof_level
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .beacons import KIND as BEACON
-from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
+from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, signers_of
+from .store import LAYER_IDS, SIM_LAYER_NAMES, Store, signed_by_owner
 
+logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
+if MAX_HOLDERS != sealmap.MAX_ITEMS:   # matching ignores what one entry of the map cannot name
+    raise ImportError("matching.MAX_HOLDERS and sealmap.MAX_ITEMS must agree")
 GRACE_SECONDS = 86400              # a client may still use last week's tokens for a day
 TOKEN_BYTES = 16
 MAP_LAYERS = ("exact", *SIM_LAYER_NAMES)
 LAYER_BYTE = {"exact": 0, **{n: LAYER_IDS[n] for n in SIM_LAYER_NAMES}}
-MAX_FEATURES = 200_000             # per call to the token service
+MAX_FEATURES = 65_536              # blinded, per call to the token service: one batch, one proof for each layer
+MAX_PLAIN = 200_000                # features sent as they are, per call, as before 0.7
+MAX_EARLIER = 1_024                # blinded features per call for an earlier week or key, padding included (0.7)
+PRICE_EARLIER = 4                  # each costs four times as much: an order proof needs few, and guesses cost
+PRICE_EXACT, PRICE_OTHER = 1 / 50, 1 / 250   # rate-limit units for each feature: each now costs about 0.1 ms
+TOKEN_SLOTS = 1                    # calls to the token service at work at once: the work is all CPU
+TOKEN_WAIT = 20                    # seconds a call waits for its turn before it is told to come back
 BUILD_LIMIT = 400_000              # features: about what a 512 MB server can build; larger maps: admin build-map
-DOC_NAMES = ("notice.json", "index.json", "files.json", "stamps.json", "owners.json")
+DOC_NAMES = ("notice.json", "index.json", sealmap.FILE_DOC, sealmap.STAMP_DOC, sealmap.OPEN_DOC)
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
 
 
@@ -61,39 +83,57 @@ def epoch_of(ts: float | None = None) -> int:
 
 
 class TokenKey:
-    """The weekly token keys, derived from one master key kept in the database.
+    """The map's token key (0.7 design, Section 5): a key of the partly oblivious function, derived from the
+    registry key and the generation in settings. So the token service needs neither the database nor a secret
+    of its own. A new generation gives a new key: every token changes, and copies of older maps match nothing
+    new. Unlisted stamps appear under aliases, made with a key of their own, derived the same way. The key id
+    goes into every notice and every token answer, so a client never mixes tokens and maps of different keys."""
 
-    The master key is read from the database every time, so a rotation made by another process (the
-    admin command) takes effect at once. Its id goes into every notice and every token answer, so a
-    client never mixes tokens and maps made under different keys.
-    """
-
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, generation: int = 1):
         self.store = store
+        self.generation = generation
+        self._keys: tuple[int, bytes, bytes, bytes, str, bytes] | None = None
 
-    def master(self) -> bytes:
-        v = self.store.meta_get("map_key")
-        if v is None:
-            self.store.db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO NOTHING",
-                                  ("map_key", secrets.token_hex(32)))
-            v = self.store.meta_get("map_key")
-        return bytes.fromhex(v)  # type: ignore[arg-type]
+    def _derive(self) -> tuple[int, bytes, bytes, bytes, str, bytes]:
+        if self._keys is None or self._keys[0] != self.generation:
+            registry = self.store.registry_key()
+            secret, public = maptokens.derive(registry, self.generation)
+            self._keys = (self.generation, secret, public, maptokens.alias_key(registry, self.generation),
+                          maptokens.statement(registry, public, self.generation),
+                          maptokens.seal_secret(registry, self.generation))
+        return self._keys
+
+    @property
+    def secret(self) -> bytes:
+        return self._derive()[1]
+
+    @property
+    def public(self) -> bytes:
+        return self._derive()[2]
+
+    @property
+    def statement(self) -> str:
+        """The registry's signed word that this is its token key."""
+        return self._derive()[4]
+
+    @property
+    def seal_secret(self) -> bytes:
+        """What every key of a sealed map comes from (grantstamp.sealmap)."""
+        return self._derive()[5]
 
     def key_id(self) -> str:
-        return hashlib.sha256(b"grantstamp map key id " + self.master()).hexdigest()[:16]
+        return maptokens.key_id(self.public)
 
-    def rotate(self) -> None:
-        """A new master key: every token changes, and copies of old maps match nothing new."""
-        self.store.meta_set("map_key", secrets.token_hex(32))
+    def outputs(self, epoch: int, layer: str, values: list[bytes]) -> list[bytes]:
+        """The function's whole output for features of one layer in one epoch: the token, then what keys an entry."""
+        return oprf.evaluate_batch(self.secret, values, maptokens.info(layer, epoch)) if values else []
 
-    def epoch_key(self, epoch: int) -> bytes:
-        return hmac.new(self.master(), b"grantstamp map epoch v1" + epoch.to_bytes(8, "big"), hashlib.sha256).digest()
+    def tokens(self, epoch: int, layer: str, values: list[bytes]) -> list[bytes]:
+        """The tokens of features of one layer in one epoch."""
+        return [maptokens.token(o) for o in self.outputs(epoch, layer, values)]
 
-    def token(self, epoch_key: bytes, layer: str, value: bytes) -> bytes:
-        return hmac.new(epoch_key, bytes([LAYER_BYTE[layer]]) + value, hashlib.sha256).digest()[:TOKEN_BYTES]
-
-    def alias(self, epoch_key: bytes, sid: str) -> str:
-        return "unlisted_" + hmac.new(epoch_key, b"alias " + sid.encode(), hashlib.sha256).hexdigest()[:16]
+    def alias(self, epoch: int, sid: str) -> str:
+        return "unlisted_" + hmac.new(self._derive()[3], f"alias {epoch} {sid}".encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def feature_bytes(layer: str, text: str) -> bytes:
@@ -104,19 +144,51 @@ def feature_bytes(layer: str, text: str) -> bytes:
     return raw
 
 
+def _counted(total: int, n: int, cap: int) -> int:
+    total += n
+    if total > cap:
+        raise ValueError(f"at most {cap} features per request")
+    return total
+
+
+def price(asked: dict[str, Any]) -> float:
+    """What a call to the token service costs against the caller's rate limit: one unit for the call, and a part
+    of one for each feature, by its layer. Blinded or not, each feature costs the service the same work."""
+    count = {layer: len(v) if isinstance(v, list) else 0 for layer, v in asked.items()} if isinstance(asked, dict) else {}
+    exact = count.get("exact", 0)
+    return 1 + exact * PRICE_EXACT + (sum(count.values()) - exact) * PRICE_OTHER
+
+
 def tokens_for(key: TokenKey, epoch: int, request: dict[str, Any]) -> dict[str, list[str]]:
-    ek = key.epoch_key(epoch)
+    """Tokens for features sent as they are, as clients before 0.7 ask. The service sees the features."""
     out: dict[str, list[str]] = {}
     total = 0
     for layer in MAP_LAYERS:
         values = request.get(layer) or []
         if not isinstance(values, list):
             raise ValueError(f"{layer} must be a list")
-        total += len(values)
-        if total > MAX_FEATURES:
-            raise ValueError(f"at most {MAX_FEATURES} features per request")
-        out[layer] = [key.token(ek, layer, feature_bytes(layer, str(v))).hex() for v in values]
+        total = _counted(total, len(values), MAX_PLAIN)
+        out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, str(v)) for v in values])]
     return out
+
+
+def blinded_for(key: TokenKey, epoch: int, blinded: Any) -> dict[str, Any]:
+    """The service's work on blinded features, layer by layer: the evaluated elements, and one proof for each
+    layer that the registry's token key made them. The service never sees a feature."""
+    if not isinstance(blinded, dict) or not blinded:
+        raise ValueError("blinded must map layers to lists of elements")
+    evaluated: dict[str, list[str]] = {}
+    proofs: dict[str, str] = {}
+    total = 0
+    for layer, values in sorted(blinded.items()):
+        if layer not in MAP_LAYERS:
+            raise ValueError(f"the map has no layer {layer!r}")
+        if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
+            raise ValueError(f"{layer} must be a list of elements in hex")
+        total = _counted(total, len(values), MAX_FEATURES)
+        got, proof = oprf.blind_evaluate(key.secret, [bytes.fromhex(v) for v in values], maptokens.info(layer, epoch))
+        evaluated[layer], proofs[layer] = [e.hex() for e in got], proof.hex()
+    return {"evaluated": evaluated, "proofs": proofs}
 
 
 # ---------------------------------------------------------------- building a generation
@@ -124,68 +196,299 @@ def _json(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
 
 
-def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
-          now: int | None = None, limit: int = BUILD_LIMIT) -> dict[str, Any]:
-    """Write one generation of the map into out_dir/<generation>/ and return its notice.
+class Sealer:
+    """Every key of one build of a sealed map, from the map secret and the build's salt, which its notice names
+    (docs/design/0.7-sealed-map.md, Keys). So building a generation again with the same salt gives the same
+    bytes, and two builds never share a polynomial, even under one generation number."""
 
-    The output depends only on the database and the key, so building again gives the same bytes.
+    def __init__(self, secret: bytes, generation: int, salt: bytes):
+        self.secret = hmac.new(secret, b"build " + str(generation).encode() + b" " + salt.hex().encode(),
+                               hashlib.sha256).digest()
+        self.generation = generation
+        self._records: dict[int, int] = {}
+
+    def _mac(self, label: str, digest: Any = hashlib.sha512) -> bytes:
+        return hmac.new(self.secret, label.encode(), digest).digest()
+
+    def _number(self, label: str) -> int:
+        return int.from_bytes(self._mac(label), "big") % oprf.ORDER
+
+    def record_key(self, fid: int) -> int:
+        if fid not in self._records:
+            self._records[fid] = self._number(f"record {self.generation} {fid}")
+        return self._records[fid]
+
+    def stamp_key(self, sid: str) -> bytes:
+        return self._mac(f"stamp {self.generation} {sid}", hashlib.sha256)
+
+    def coefficients(self, fid: int, layer: str, t: int) -> list[int]:
+        """A polynomial of degree t-1 whose value at 0 is the file's record key."""
+        return [self.record_key(fid)] + [self._number(f"coefficient {self.generation} {fid} {layer} {t} {j}")
+                                         for j in range(1, t)]
+
+    def order(self, what: str, ident: Any) -> bytes:
+        return self._mac(f"order {self.generation} {what} {ident}", hashlib.sha256)
+
+
+def _rate_and_count(row: dict[str, Any], layer: str) -> tuple[int, int]:
+    """A layer's rate and count as a record holds them. Uploads are checked since 0.7. A row kept before that
+    could hold anything, and one row must never stop a build."""
+    try:
+        s, k = int(row[f"{layer}_s"] or 0), int(row[f"{layer}_k"] or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+    return min(max(s, 0), 63), min(max(k, 0), 2 ** 32 - 1)
+
+
+def _publisher_digest(stored: str | None) -> bytes | None:
+    """The digest of the publisher that signed a file, as its record holds it, from the file's stored publisher
+    record. One that does not read counts as no publisher, so one row never stops a build."""
+    if not stored:
+        return None
+    try:
+        name = json.loads(stored).get("publisher")
+    except (TypeError, ValueError, AttributeError):
+        return None
+    d = party_digest(name) if isinstance(name, str) else None
+    return bytes.fromhex(d) if d else None
+
+
+def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
+          now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
+          salt: bytes | None = None, log_origin: str | None = None,
+          open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] | None = None,
+          open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Write one generation of the sealed map into out_dir/<generation>/ and return its notice
+    (docs/design/0.7-sealed-map.md).
+
+    The output depends only on the database, the registry key, the generation, the salt, the log's origin and
+    the time in the notice (owners' domains and identities age), so building again with them gives the same
+    bytes. A new build takes a new salt.
+
+    With log_origin, each file's opening data for this week goes to open_dir/<epoch>/ (out_dir/open by default),
+    named so that a host cannot tell whose it is, and the notice covers their index. They are the same in every
+    generation of the week, so open_cache keeps, for each upload and week, what was written, and a later build
+    skips them. A file that no notice lists counts for nothing, so they are written in place, even by a restore.
+
+    evidence_out: filled with this generation's first-map evidence for the uploads that have none yet, whose
+    stamps are listed, active and exclusive, for their files' exact hashes (docs/design/0.7-order-proofs.md).
     """
     now = int(time.time()) if now is None else now
-    ek = key.epoch_key(epoch)
+    salt = os.urandom(16) if salt is None else salt
     db = store.db
     stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
-    file_rows = sorted(db.in_batches("SELECT id, stamp_id, owner_id, sha256, chunks_s, chunks_k, strings_s, strings_k, "
-                                     "winnow_s, winnow_k, symbols_s, symbols_k, publisher FROM files "
+    file_rows = sorted(db.in_batches("SELECT id, stamp_id, owner_id, sha256, size, chunks_s, chunks_k, strings_s, "
+                                     "strings_k, winnow_s, winnow_k, symbols_s, symbols_k, publisher FROM files "
                                      "WHERE stamp_id IN ({IN})", stamp_ids), key=lambda r: int(r["id"])) if stamp_ids else []
-    ref_of = {int(r["id"]): i for i, r in enumerate(file_rows)}
-    names = {r["id"]: (r["id"] if r["listed"] else key.alias(ek, r["id"])) for r in stamp_rows}
+    owner_of = {int(r["id"]): r["owner_id"] for r in file_rows}
+    names = {r["id"]: (r["id"] if r["listed"] else key.alias(epoch, r["id"])) for r in stamp_rows}
+    sealer = Sealer(key.seal_secret, generation, salt)
+    key_id = key.key_id()
+    shares = sealmap.thresholds(THRESHOLDS)
 
-    postings: dict[bytes, set[int]] = {}
-    for r in file_rows:
-        postings.setdefault(key.token(ek, "exact", bytes.fromhex(r["sha256"])), set()).add(ref_of[int(r["id"])])
+    # The files that hold each feature, layer by layer, by their ids.
+    holders: dict[str, dict[bytes, set[int]]] = {layer: {} for layer in MAP_LAYERS}
+    for r in file_rows:   # a file under MIN_EXACT_BYTES is never an exact copy (matching): its hash stays out
+        if int(r["size"] or 0) >= MIN_EXACT_BYTES:
+            holders["exact"].setdefault(bytes.fromhex(r["sha256"]), set()).add(int(r["id"]))
     layer_ids = [LAYER_IDS[n] for n in SIM_LAYER_NAMES]
     by_id = {v: k for k, v in LAYER_IDS.items()}
-    if ref_of:   # count before loading anything, so a large registry is refused, not run out of memory
+    if owner_of:   # count before loading anything, so a large registry is refused, not run out of memory
         count = sum(int(r["n"]) for r in db.in_batches(
-            "SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({IN}) AND layer IN (1, 2, 3, 5)", sorted(ref_of)))
+            "SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({IN}) AND layer IN (1, 2, 3, 5)", sorted(owner_of)))
         if count > limit:
             raise RuntimeError(f"the map has {count} features, more than {limit} to build here. "
                                "Run `grantstamp admin build-map` on a machine with more memory.")
         for f in db.in_batches("SELECT layer, h, file_id FROM feats WHERE file_id IN ({IN}) AND layer IN (1, 2, 3, 5)",
-                               sorted(ref_of)):
+                               sorted(owner_of)):
             if int(f["layer"]) not in layer_ids:
                 continue
-            tok = key.token(ek, by_id[int(f["layer"])], i64_to_u64(int(f["h"])).to_bytes(8, "big"))
-            postings.setdefault(tok, set()).add(ref_of[int(f["file_id"])])
+            value = i64_to_u64(int(f["h"])).to_bytes(8, "big")
+            holders[by_id[int(f["layer"])]].setdefault(value, set()).add(int(f["file_id"]))
+    # Features and hashes that the files of common_owners owners or more hold, or more files than one entry can
+    # name: matching ignores them, so their entries name no files. They stay in the map, so that a check can
+    # tell they are common here, and still opens nothing with them.
+    # An exact hash that the owners of several stamps hold counts toward common by owners, as in matching: when a
+    # publisher signs a copy and one of the holders proved to be that publisher, only such holders count (0.7).
+    oids = sorted({r["owner_id"] for r in stamp_rows})
+    idents = store.identities_of(oids, at=now)   # as of the notice
+    proven = {oid: Store.proven_from(rows) for oid, rows in idents.items()}
+    row_of = {int(r["id"]): r for r in file_rows}
 
-    leaves = [canonical_json([t.hex(), sorted(refs)]) for t, refs in sorted(postings.items())]
+    def counted(layer: str, fids: set[int]) -> set[str]:
+        owners = {owner_of[f] for f in fids}
+        signers = signers_of([row_of[f] for f in fids]) if layer == "exact" and len(owners) >= 2 else []
+        if signers:
+            narrowed = {owner_of[f] for f in fids if any(proof_level(s, proven[owner_of[f]]) for s in signers)}
+            return narrowed or owners
+        return owners
+
+    ignored = {layer: {v for v, fids in held.items() if len(fids) > sealmap.MAX_ITEMS or
+                       len(counted(layer, fids)) >= common_owners}
+               for layer, held in holders.items()}
+    markers = {sealmap.marker_value(r["id"]): r["id"] for r in stamp_rows if r["listed"]}
+    for value in set(markers) & set(holders["exact"]):   # no file has such a hash: one claimed it, and loses it
+        logger.warning("a registered hash is a listed stamp's marker value: its files' exact entry is left out")
+        del holders["exact"][value]
+
+    # The function's whole output for each feature: its token, and the keys of its entry.
+    outputs: dict[tuple[str, bytes], bytes] = {}
+    for layer in MAP_LAYERS:
+        values = sorted(holders[layer]) + (sorted(markers) if layer == "exact" else [])
+        outputs.update(zip(((layer, v) for v in values), key.outputs(epoch, layer, values)))
+    seen: dict[bytes, int] = {}
+    for o in outputs.values():
+        seen[o[:TOKEN_BYTES]] = seen.get(o[:TOKEN_BYTES], 0) + 1
+    unusable = {t for t, n in seen.items() if n > 1 or not any(t)}   # a token of zeros would hand out the key itself
+
+    # Where each file's leaves open (0.7): its upload's commitment entry, its place in that upload, and the key of
+    # its opening data for this week. Items carry the salt of the file's leaf for their feature, masked.
+    ups: dict[int, dict[str, Any]] = {}       # file id -> what its record names
+    seeds: dict[int, tuple[bytes, int]] = {}  # file id -> (its upload's seed, its place)
+    opening: dict[str, tuple[str, int]] = {}  # this week's opening files: name -> (sha256, length), for the index
+    odir = (open_dir or out_dir / sealmap.OPEN_DIR) / str(epoch)
+    if log_origin:
+        log = sealmap.log_id(log_origin)
+        listed = {r["id"]: bool(r["listed"]) for r in stamp_rows}
+        todo = []
+        commits_list = store.commitments_for(stamp_ids)
+        for c in commits_list:
+            # a commitment counts when its entry is public: an unlisted stamp's upload from before 0.7 has none
+            if c["entry"] is None or (c["entry"] == c["seq"] and not listed.get(c["stamp_id"])):
+                continue
+            here = [(place, f) for place, f in enumerate(c["files"]) if f in row_of]
+            if not here:
+                continue
+            for place, f in here:
+                seeds[f] = (c["seed"], place)
+                ups[f] = {"log": log, "entry": c["entry"], "place": place,
+                          "key": sealmap.opening_key(c["seed"], epoch, place)}
+            cached = open_cache.get((c["seq"], epoch)) if open_cache is not None else None
+            if cached and all((odir / n).is_file() for n in cached):
+                opening.update(cached)   # written already, the same all week
+            else:
+                todo.append((c, here))
+        batch: list[tuple[dict[str, Any], list[tuple[int, int]]]] = []
+        for k, item in enumerate(todo):   # a few hundred files at a time: a few reads, and bounded memory
+            batch.append(item)
+            if k + 1 < len(todo) and sum(len(c["files"]) for c, _ in batch) + len(todo[k + 1][0]["files"]) <= 900:
+                continue
+            parts = store.parts_by_file(sorted({f for c, _ in batch for f in c["files"]}))
+            for c, here in batch:
+                ids = c["files"]
+                paged = None
+                if all(f in parts for f in ids):
+                    paged = commit.Paged(c["seed"], len(ids), lambda i, ids=ids: parts[ids[i]])
+                if paged is None or not paged.match(c["root"], c["parts"]):
+                    logger.warning("an upload's stored files do not make its logged root: its leaves cannot be opened")
+                    for place, f in here:
+                        del ups[f], seeds[f]
+                    continue
+                rows: dict[str, tuple[str, int]] = {}
+                for place, f in here:
+                    head, pages = paged.file(place)
+                    k_ = ups[f]["key"]
+                    for what, data in [("head", canonical_json(head))] + [
+                            (f"page {layer} {j}", page) for layer, ps in pages.items() for j, page in enumerate(ps)]:
+                        name, sealed = sealmap.seal_opening(k_, epoch, what, data)
+                        if not (odir / name).is_file():
+                            _write(odir / name, sealed)
+                        rows[name] = sealmap.opening_row(sealed)
+                opening.update(rows)
+                if open_cache is not None:
+                    open_cache[(c["seq"], epoch)] = rows
+            batch = []
+
+    def salt_of(f: int, layer: str, value: bytes, tok: bytes, record_key: int) -> bytes:
+        if f not in seeds:
+            return bytes(sealmap.SALT_BYTES)
+        seed, place = seeds[f]
+        leaf_salt = commit.salt(seed, place, commit.FILE if layer == "exact" else layer, value.hex())
+        return sealmap.mask(leaf_salt, record_key, layer, tok)
+
+    file_order = sorted(file_rows, key=lambda r: sealer.order("file", int(r["id"])))
+    handle = {int(r["id"]): h for h, r in enumerate(file_order)}
+    stamp_order = sorted(stamp_rows, key=lambda r: sealer.order("stamp", r["id"]))
+    stamp_handle = {r["id"]: h for h, r in enumerate(stamp_order)}
+
+    polys: dict[tuple[int, str], list[int]] = {}
+    leaves = []
+    for (layer, value), o in outputs.items():
+        tok = o[:TOKEN_BYTES]
+        if tok in unusable:
+            continue
+        if layer == "exact" and value in markers:   # a listed stamp, by its marker
+            sid = markers[value]
+            items = [(stamp_handle[sid] | sealmap.STAMP_ITEM, sealer.stamp_key(sid))]
+        elif value in ignored[layer]:
+            items = []
+        elif layer == "exact":
+            items = [(handle[f], sealmap.value_bytes(sealer.record_key(f)),
+                      salt_of(f, layer, value, tok, sealer.record_key(f))) for f in holders[layer][value]]
+        else:
+            x = sealmap.x_of(tok)
+            items = []
+            for f in holders[layer][value]:
+                if (f, layer) not in polys:   # t shares rebuild the key. A file with fewer features never opens here
+                    polys[(f, layer)] = sealer.coefficients(f, layer, shares[layer])
+                items.append((handle[f], sealmap.value_bytes(sealmap.evaluate(polys[(f, layer)], x)),
+                              salt_of(f, layer, value, tok, sealer.record_key(f))))
+        items.sort()
+        leaves.append(tok + sealmap.seal(sealmap.entry_keys(o, generation),
+                                         sealmap.context(key_id, generation, "entry", tok.hex()),
+                                         sealmap.encode_entry(items)))
+    leaves.sort()
     mem = tlog.MemoryTree(tlog.leaf_hash(x) for x in leaves)
     size = len(leaves)
     root = mem.at(size).root()
 
-    files = [{"stamp": names[r["stamp_id"]], "owner": r["owner_id"], "signed": bool(r["publisher"]),
-              **{f"{n}_{x}": r[f"{n}_{x}"] for n in SIM_LAYER_NAMES for x in ("s", "k")}} for r in file_rows]
-    stamps: dict[str, Any] = {}
-    for r in stamp_rows:
-        case = store.case_for_stamp(r["id"])
-        doc = {"owner": r["owner_id"], "status": r["status"], "exclusive": bool(r["exclusive"]),
+    sealed_files = [
+        sealmap.seal(sealmap.file_keys(sealer.record_key(int(r["id"])), generation),
+                     sealmap.context(key_id, generation, "file", str(h)),
+                     sealmap.encode_file_record(stamp_handle[r["stamp_id"]], sealer.stamp_key(r["stamp_id"]),
+                                                {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
+                                                _publisher_digest(r["publisher"]), ups.get(int(r["id"]))))
+        for h, r in enumerate(file_order)]
+    files_bin = b"".join(sealed_files)
+    # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
+    domains = store.verified_domains_of(oids, at=now)   # as of the notice
+    owners = {oid: {"verified": any(not d["new"] for d in domains[oid]),
+                    "identity": (store.identity_from(idents[oid]) or {}).get("label") or "Not on record"}
+              for oid in domains}
+    cases = store.cases_for(r["id"] for r in stamp_order)
+    # What the publisher rule needs, so that a client applies it as the registry does (0.7): the names each owner
+    # has proven, as digests that show no name, and whether the stamp's own files were signed by one of them.
+    signers: dict[str, set[str]] = {}
+    for r in file_rows:
+        if r["publisher"]:
+            signers.setdefault(r["stamp_id"], set()).add(r["publisher"])
+    sealed_stamps = []
+    for h, r in enumerate(stamp_order):
+        case = cases[r["id"]]
+        names_proven = proven[r["owner_id"]]
+        doc = {"name": names[r["id"]], "owner": r["owner_id"], "status": r["status"], "exclusive": bool(r["exclusive"]),
                "created": r["created"], "policy": json.loads(r["policy"]), "listed": bool(r["listed"]),
-               "case": "under_review" if case and case.get("status") == "under_review" else None}
+               "case": "under_review" if case and case.get("status") == "under_review" else None,
+               "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"],
+               "publishers": sorted({(level, d) for level, n in names_proven if (d := party_digest(n))},
+                                    key=lambda x: (x[0] != "publisher", x)),   # as the registry orders them
+               "signed_by_owner": signed_by_owner(sorted(signers.get(r["id"], ())), names_proven)}
         if r["listed"]:
             doc.update(title=r["title"], version=r["version"])
-        stamps[names[r["id"]]] = doc
-    owners: dict[str, Any] = {}
-    for oid in sorted({r["owner_id"] for r in stamp_rows}):
-        o = store.owner_public(oid) or {}
-        ident = o.get("identity") or {}
-        owners[oid] = {"verified": bool(o.get("verified")), "identity": ident.get("label") or "Not on record"}
-    index = [json.loads(leaves[i])[0] for i in range(0, size, tlog.TILE_WIDTH)]
+        sealed_stamps.append(sealmap.seal(sealmap.stamp_keys(sealer.stamp_key(r["id"]), generation),
+                                          sealmap.context(key_id, generation, "stamp", str(h)),
+                                          sealmap.encode_stamp_record(doc)))
+    index = [leaves[i][:TOKEN_BYTES].hex() for i in range(0, size, tlog.TILE_WIDTH)]
+    if evidence_out is not None and log_origin:
+        evidence_out.update(_first_map_evidence(store, commits_list, stamp_rows, row_of, ups, holders, ignored, outputs,
+                                                unusable, leaves, mem.at(size), index, sealed_files, sealed_stamps,
+                                                handle, stamp_handle, generation))
 
     gdir = out_dir / str(generation)
-    docs = {"files.json": _json(files), "stamps.json": _json(stamps), "owners.json": _json(owners),
-            "index.json": _json(index)}
+    docs = {"index.json": _json(index), sealmap.FILE_DOC: files_bin, sealmap.STAMP_DOC: sealmap.encode_stamps(sealed_stamps),
+            sealmap.OPEN_DOC: sealmap.opening_index(opening)}
     for name, data in docs.items():
         _write(gdir / name, data)
     for level, idx, width in tlog.tile_paths(size):
@@ -194,15 +497,108 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
         width = tlog.tile_width(0, idx, size)
         _write(gdir / tlog.tile_path("entries", idx, width), tlog.encode_bundle(leaves[idx * 256:idx * 256 + width]))
     notice = {
-        "generation": generation, "epoch": epoch, "key_id": key.key_id(), "made": now,
+        "format": sealmap.FORMAT,
+        "generation": generation, "epoch": epoch, "key_id": key_id, "made": now,
+        "tokens": {"suite": maptokens.SUITE, "key": key.public.hex(), "key_generation": key.generation},
         "expires": (epoch + 1) * EPOCH_SECONDS + GRACE_SECONDS,
         "token_bytes": TOKEN_BYTES, "layers": list(MAP_LAYERS),
+        "shares": shares, "common_owners": common_owners, "seal_salt": salt.hex(),
         "map": {"size": size, "root": base64.b64encode(root).decode()},
+        "records": {"files_root": sealmap.records_root(sealmap.decode_files(files_bin)).hex(),
+                    "stamps_root": sealmap.records_root(sealed_stamps).hex()},   # one record shown by a path (0.7)
         "digests": {name: "sha256:" + hashlib.sha256(data).hexdigest() for name, data in sorted(docs.items())},
-        "stamps": len(stamps), "files": len(files),
+        "sizes": {name: len(data) for name, data in sorted(docs.items())},   # so a reader stops at the right length
+        "stamps": len(stamp_rows), "files": len(file_rows),
     }
     _write(gdir / "notice.json", _json(notice))
     return notice
+
+
+EVIDENCE_PER_UPLOAD = 256    # hashes an upload's first-map evidence covers at most: about 2.5 KB each
+EVIDENCE_PER_BUILD = 4_096   # and a build: uploads left over get theirs at a later build, and date from it
+EVIDENCE_WINDOW = 6 * 3600   # evidence is written again at every build for this long after an upload's first:
+#                              anchors come hourly, so one of its generations is the one checks read at an anchor,
+#                              even when a few anchor runs fail. Builds come at most every MIN_INTERVAL
+EVIDENCE_GIVE_UP = 7 * 86400  # an upload none of whose hashes could have evidence is tried for this long
+
+
+def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows: list[dict[str, Any]],
+                        row_of: dict[int, dict[str, Any]], ups: dict[int, Any], holders: dict[str, dict[bytes, set[int]]],
+                        ignored: dict[str, set[bytes]], outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes],
+                        leaves: list[bytes], view: Any, index: list[str], sealed_files: list[bytes],
+                        sealed_stamps: list[bytes], handle: dict[int, int], stamp_handle: dict[str, int],
+                        generation: int) -> dict[str, Any]:
+    """This generation's first-map evidence (docs/design/0.7-order-proofs.md), for each upload whose stamp is
+    listed, active and exclusive now, and that has none yet or got its first less than EVIDENCE_WINDOW ago. For
+    each of its files' exact hashes: the leaf filed under the hash's token with its path, the records its entry
+    names with their paths, and the stamp's record with its path, sealed under keys from the hash's output, so
+    only someone who holds the file and asks the token service finds and opens it. A hash that another stamp also
+    held here, or that an earlier upload of the stamp already has evidence for, is left out. An upload whose stamp
+    does not qualify now gets its evidence at a later build. Uploads with no evidence yet come first."""
+    stamps = {r["id"]: r for r in stamp_rows}
+    ok = {sid for sid, r in stamps.items() if r["listed"] and r["status"] == "active" and r["exclusive"]}
+    todo = [c for c in commits if c["stamp_id"] in ok and c["entry"] is not None and any(f in ups for f in c["files"])]
+    made: dict[str, Any] = {"index": index, "blobs": {}, "bundles": {}, "uploads": [], "commits": []}
+    if not todo:
+        return made
+    first, tried, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
+    now = int(time.time())
+
+    def wanted(seq: int) -> bool:   # again within the window of its first evidence, or until it is given up
+        if seq in first:
+            return now - first[seq] < EVIDENCE_WINDOW
+        return seq not in tried or now - tried[seq] < EVIDENCE_GIVE_UP
+    todo = [c for c in todo if wanted(c["seq"])]
+    todo.sort(key=lambda c: (c["seq"] in first, c["seq"]))   # uploads with none yet first, in log order
+    if not todo:
+        return made
+    ftree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_files).at()
+    stree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_stamps).at()
+    for c in todo:
+        sid, places = c["stamp_id"], {}
+        for place, f in enumerate(c["files"]):
+            r = row_of.get(f)
+            if r is not None and f in ups and int(r["size"] or 0) >= MIN_EXACT_BYTES:
+                places.setdefault(r["sha256"], []).append(place)
+        if len(made["blobs"]) + min(len(places), EVIDENCE_PER_UPLOAD) > EVIDENCE_PER_BUILD:
+            break
+        sh = stamp_handle[sid]
+        stamp_part = {"handle": sh, "sealed": sealed_stamps[sh].hex(),
+                      "path": [p.hex() for p in stree.inclusion_proof(sh)]}
+        hashes, names = [], []
+        others = set().union(*(h for u, h in done.get(sid, {}).items() if u < c["seq"]))   # earlier uploads' evidence
+        for sha, at in sorted(places.items()):
+            if len(hashes) >= EVIDENCE_PER_UPLOAD:
+                break
+            value = bytes.fromhex(sha)
+            o = outputs.get(("exact", value))
+            tok = o[:TOKEN_BYTES] if o else None
+            if sha in others or value not in holders["exact"] or value in ignored["exact"] or tok is None \
+                    or tok in unusable:
+                continue
+            i = bisect.bisect_left(leaves, tok)
+            if i == len(leaves) or leaves[i][:TOKEN_BYTES] != tok:
+                continue
+            named = sorted(holders["exact"][value], key=lambda g: handle[g])
+            if any(row_of[g]["stamp_id"] != sid for g in named):   # another stamp held it here
+                continue
+            body = {"upload": c["seq"], "commit_entry": c["entry"], "stamp_id": sid, "places": at, "leaf": i,
+                    "data": leaves[i].hex(), "path": [p.hex() for p in view.inclusion_proof(i)],
+                    "records": [{"handle": handle[g], "sealed": sealed_files[handle[g]].hex(),
+                                 "path": [p.hex() for p in ftree.inclusion_proof(handle[g])]} for g in named],
+                    "stamp": stamp_part}
+            name, sealed = sealmap.seal_first_map(o, generation, c["entry"], canonical_json(body))
+            made["blobs"][name] = sealed.hex()
+            b = i // tlog.TILE_WIDTH   # what a lookup by the token reads, so a verifier can check it as a check does
+            if str(b) not in made["bundles"]:
+                made["bundles"][str(b)] = tlog.encode_bundle(leaves[b * tlog.TILE_WIDTH:(b + 1) * tlog.TILE_WIDTH]).hex()
+            hashes.append(sha)
+            names.append(name)
+        if hashes:
+            made["commits"].append(c["entry"])
+        if hashes or c["seq"] not in tried:   # a row says it was tried: one with none starts no window
+            made["uploads"].append({"upload": c["seq"], "stamp_id": sid, "hashes": hashes, "names": names})
+    return made
 
 
 def _write(path: Path, data: bytes) -> None:
@@ -217,16 +613,59 @@ class MapService:
 
     MIN_INTERVAL = 600   # seconds between generations at most
 
-    def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT):
+    def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT, key_generation: int = 1,
+                 common_owners: int = 3, origin: str | None = None):
         self.store = store
-        self.key = TokenKey(store)
+        self._origin = origin
+        self._open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] = {}   # each upload's opening files, by week
+        self.common_owners = common_owners
+        self.key = TokenKey(store, key_generation)
         self.out_dir = out_dir
         self.limit = limit
         self._lock = threading.Lock()
         self._last_try = 0.0
+        self._key_lock = threading.Lock()
+        self._key_entry: dict[str, Any] | None = None
+        self._latest: dict[str, Any] | None = None   # the newest whole generation, once read (0.7)
+        self._latest_lock = threading.Lock()
+        self._too_large: tuple[int, int] | None = None   # (epoch, log size) at which the map was too large to build
+        self._log_size_seen = 0
 
-    def latest(self) -> dict[str, Any] | None:
-        """The newest logged notice: (its log entry and the notice itself, if this server still has it)."""
+    def origin(self) -> str | None:
+        """The log's origin, which file records name their uploads' log by. The registry notes it at its start,
+        so a map built elsewhere (grantstamp admin build-map) names the same log."""
+        if self._origin is None:
+            self._origin = self.store.meta_get("log_origin")
+        return self._origin
+
+    def key_entry(self) -> dict[str, Any]:
+        """The log entry that holds the current token key's statement. When the newest such entry names another
+        key, the statement is logged first. What is served is that entry's statement, so a client reads what the
+        log holds, whenever the registry started."""
+        with self._key_lock:
+            key_id = self.key.key_id()
+            if self._key_entry and self._key_entry["key_id"] == key_id:
+                return self._key_entry
+            row = self.store.db.one("SELECT l.seq, l.subject, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
+                                    "WHERE l.kind = ? ORDER BY l.seq DESC LIMIT 1", (maptokens.LOG_KIND,))
+            if row and row["subject"] == key_id:
+                seq, payload = int(row["seq"]), json.loads(row["payload"])
+            else:
+                payload = {"jws": self.key.statement, "key": self.key.public.hex(), "generation": self.key.generation}
+                seq = int(self.store.log_append(maptokens.LOG_KIND, key_id, payload)["seq"])
+            self._key_entry = {"key_id": key_id, "seq": seq, **payload}
+            return self._key_entry
+
+    def latest(self, *, fresh: bool = False) -> dict[str, Any] | None:
+        """The newest logged notice: (its log entry and the notice itself, if this server still has it).
+
+        Once a whole generation is read, it is kept in memory. Only this server logs new generations, and it
+        reads the newest again each time it does. So the token service and /map/latest.json leave the database
+        asleep (0.7). The sweep reads it fresh too, so a generation that another server logged, as while a
+        deploy runs two, shows up at the next sweep."""
+        held = self._latest
+        if not fresh and self._whole(held):
+            return held
         row = self.store.db.one("SELECT seq, digest FROM log WHERE kind = 'map.generation' ORDER BY seq DESC LIMIT 1")
         if not row:
             return None
@@ -235,7 +674,37 @@ class MapService:
         notice = json.loads(f.read_bytes()) if f and f.is_file() else None
         if notice and digest_json(notice) != row["digest"]:
             notice = None
-        return {"seq": row["seq"], "digest": row["digest"], "notice": notice}
+        out = {"seq": row["seq"], "digest": row["digest"], "notice": notice}
+        with self._latest_lock:   # a read that began before a newer generation was held never puts back an older one
+            now_held = self._latest
+            if notice and (now_held is None or row["seq"] >= now_held["seq"]):
+                self._latest = out
+            elif fresh and not notice and now_held is not None and row["seq"] >= now_held["seq"]:
+                self._latest = None   # the files of the newest generation are gone: nothing whole is held
+        return out
+
+    def _whole(self, held: dict[str, Any] | None) -> bool:
+        return held is not None and (self.out_dir / str(held["notice"]["generation"]) / "notice.json").is_file()
+
+    def busy(self) -> bool:
+        """Whether a build, a restore or a refresh is running."""
+        return self._lock.locked()
+
+    def may_catch_up(self) -> bool:
+        """Whether asking for a refresh now could bring anything. Not within MIN_INTERVAL of the last build, and
+        not after a map too large to build here until the epoch or the log moves on: either would only read
+        the database again for nothing (0.7)."""
+        if self._latest is None and not self._last_try:
+            return True                                  # nothing held, nothing tried: a restore may do it
+        if time.time() - self._last_try < self.MIN_INTERVAL:
+            return False
+        return self._too_large != (epoch_of(), self._log_size_seen)
+
+    def held_current(self) -> bool:
+        """Whether a whole generation of this epoch is held in memory. If not, the map service has work to do:
+        bring back the files after a restart, or build the new epoch's map."""
+        held = self._latest
+        return self._whole(held) and held["notice"].get("epoch") == epoch_of()
 
     def restore(self) -> dict[str, Any] | None:
         """Write the current generation's files again when this server lost them, without a new log entry.
@@ -258,17 +727,41 @@ class MapService:
             return None
         gen = int(was["generation"])
         try:
-            notice = build(self.store, self.key, self.out_dir, gen, int(was["epoch"]), now=int(was["made"]), limit=self.limit)
+            salt = bytes.fromhex(str(was["seal_salt"]))
+        except (KeyError, ValueError):
+            return None                               # a map from before 0.7: a new generation is due
+        trial = self.out_dir / f".restore-{gen}"      # built apart, so a host never sees files that do not count
+        shutil.rmtree(trial, ignore_errors=True)
+        try:
+            notice = build(self.store, self.key, trial, gen, int(was["epoch"]), now=int(was["made"]), limit=self.limit,
+                           common_owners=self.common_owners, salt=salt, log_origin=self.origin(),
+                           open_cache=self._open_cache, open_dir=self.out_dir / sealmap.OPEN_DIR)
+            if digest_json(notice) != row["digest"]:  # the data moved on without a log entry: a new generation is due
+                return None
+            shutil.rmtree(self.out_dir / str(gen), ignore_errors=True)
+            (trial / str(gen)).rename(self.out_dir / str(gen))
         except RuntimeError:
             return None
-        if digest_json(notice) != row["digest"]:      # the data moved on without a log entry: a new generation is due
-            shutil.rmtree(self.out_dir / str(gen), ignore_errors=True)
-            return None
+        finally:
+            shutil.rmtree(trial, ignore_errors=True)
         self.store.meta_set("map_generation", str(gen))
         return notice
 
+    def bring_back(self) -> None:
+        """At start: write the current generation's files again if this server lost them, and hold it in memory,
+        without building a new one. A host without a disk of its own starts empty after every restart, and map
+        and token requests do not run the sweep, so without this the map would wait for other work (0.7)."""
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            latest = self.latest(fresh=True)
+            if latest is not None and latest["notice"] is None and self.restore():
+                self.latest(fresh=True)
+        finally:
+            self._lock.release()
+
     def needs_build(self) -> bool:
-        latest = self.latest()
+        latest = self.latest(fresh=True)
         if latest is None or latest["notice"] is None:
             return True
         if latest["notice"]["epoch"] != epoch_of():
@@ -292,24 +785,61 @@ class MapService:
         if not self._lock.acquire(blocking=force):
             return None
         try:
-            latest = self.latest()
+            latest = self.latest(fresh=True)
             if latest is not None and latest["notice"] is None and not force and self.restore():
+                self.latest(fresh=True)   # kept in memory again
                 return None       # the files were lost (a restart): the same generation is back, nothing new to log
             if not force and (time.time() - self._last_try < self.MIN_INTERVAL or not self.needs_build()):
                 return None
             self._last_try = time.time()
+            self.key_entry()                    # the key's statement goes into the log before any map made with it
             gen = int(self.store.meta_get("map_generation") or 0) + 1
-            notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit)
+            size = self.store.db.one("SELECT COUNT(*) AS n FROM log")
+            self._log_size_seen = int(size["n"]) if size else 0
+            try:
+                evidence: dict[str, Any] = {}
+                notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
+                               common_owners=self.common_owners, log_origin=self.origin(), open_cache=self._open_cache,
+                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_out=evidence)
+            except RuntimeError:
+                self._too_large = (epoch_of(), self._log_size_seen)   # until the epoch or the log moves on
+                raise
             with self.store.db.transaction():   # all three, or none: a generation is never left half recorded
                 self.store.meta_set("map_generation", str(gen))
                 self.store.meta_set("map_notice", _json(notice).decode())   # so a restart can write the same files again
-                self.store.log_append("map.generation", "map", notice)
+                logged = self.store.log_append("map.generation", "map", notice)
+                if evidence.get("uploads"):   # with the entry that logs the generation, or not at all
+                    self.store.keep_first_maps(int(logged["seq"]), notice, evidence)
             for old in self.out_dir.iterdir() if self.out_dir.is_dir() else ():   # keep this one and the last
                 if old.is_dir() and old.name.isdigit() and int(old.name) < gen - 1:
                     shutil.rmtree(old, ignore_errors=True)
+            self._prune_openings(gen)
+            self.latest(fresh=True)   # the new one, kept in memory
             return notice
         finally:
             self._lock.release()
+
+    def _prune_openings(self, gen: int) -> None:
+        """Keep the weeks of opening data that the generations kept here still list."""
+        weeks = set()
+        for g in (gen - 1, gen):
+            try:
+                weeks.add(int(json.loads((self.out_dir / str(g) / "notice.json").read_bytes())["epoch"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        base = self.out_dir / sealmap.OPEN_DIR
+        for week in base.iterdir() if base.is_dir() and weeks else ():
+            if week.is_dir() and week.name.isdigit() and int(week.name) < min(weeks):
+                shutil.rmtree(week, ignore_errors=True)
+        for k in [k for k in self._open_cache if weeks and k[1] < min(weeks)]:
+            del self._open_cache[k]
+
+    def open_file(self, epoch: int, name: str) -> Path | None:
+        """A file of opening data, or None: map/open/<epoch>/<name>, a name of 32 hex digits."""
+        if epoch < 0 or not re.fullmatch(r"[0-9a-f]{32}", name):
+            return None
+        f = self.out_dir / sealmap.OPEN_DIR / str(epoch) / name
+        return f if f.is_file() else None
 
     def file(self, generation: int, path: str) -> Path | None:
         """A map file, or None. Only the file names a map has, and tile paths spelled exactly as the

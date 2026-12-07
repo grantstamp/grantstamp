@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import asyncio
 import contextvars
 import ipaddress
 import json
@@ -31,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
-from grantstamp import bitcoin, claims, commit, tlog
+from grantstamp import bitcoin, claims, commit, maptokens, tlog
 from grantstamp import pow as pow_mod
 from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
@@ -39,7 +40,7 @@ from grantstamp.crypto import (SignatureError, jwk_to_public_key, jws_decode_unv
                                private_key_from_pem, public_jwk, thumbprint)
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
-from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
+from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
 from .atrest import SealError
@@ -47,7 +48,8 @@ from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
 from .logtree import LogTree
-from .nodemap import EPOCH_SECONDS, GRACE_SECONDS, MapService, epoch_of, tokens_for
+from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
+                      TokenKey, blinded_for, epoch_of, price, tokens_for)
 from .matching import BANDS, RANK, QueryError, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
@@ -56,11 +58,13 @@ from grantstamp import portable
 
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
+from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
+from .store import COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
+TOKEN_BODY = 8 * 1024 * 1024   # the most a call to the token service may send
 MAX_RECIPES_PER_STAMP = 4
 MAX_RECIPES_PER_OWNER = 12
 MAX_FILES_PER_UPLOAD = 5000
@@ -180,7 +184,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.log_append("registry.arbiters", "registry", listed)
     map_dir = Path(s.map_dir) if s.map_dir else \
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
-    maps = MapService(store, map_dir)
+    if store.meta_get("log_origin") != tree.origin:   # so a map built elsewhere names this log too (0.7)
+        store.meta_set("log_origin", tree.origin)
+    maps = MapService(store, map_dir, key_generation=s.token_key_generation, common_owners=s.common_owners,
+                      origin=tree.origin)
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
@@ -232,9 +239,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
+        # the token service answers while the registry rests, so its bodies are held to what a call can need:
+        # 65,536 blinded elements or 200,000 features are under 5 MB (0.7)
+        max_body = min(s.max_body, TOKEN_BODY) if request.url.path == "/v1/tokens" else s.max_body
         cl = request.headers.get("content-length")
-        if cl and cl.isdigit() and int(cl) > s.max_body:
-            return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+        if cl and cl.isdigit() and int(cl) > max_body:
+            return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
         scope = db_scope.set({})
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
@@ -250,8 +260,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     return resting_response(request, until)
                 cache["work"] = (time.monotonic(), None)
                 await run_in_threadpool(sweep_if_due)
-            elif not app.state.database_sleeps and request.url.path != "/healthz":
-                await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
+            else:
+                # outside the gate only the token service takes a body: anything else answers without reading one
+                if request.method == "POST" and request.url.path == "/v1/tokens" and not await read_body(request, max_body):
+                    return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
+                if not app.state.database_sleeps and request.url.path != "/healthz":
+                    await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
         finally:
             db_scope.reset(scope)
@@ -314,10 +328,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         app.mount("/assets", StaticFiles(directory=str(site / "assets")), name="assets")
 
     def uses_database(path: str) -> bool:
-        """The requests that need the database anyway: the API, the log, the stamp pages and the newest map, but
-        not status, stats or the API's own documentation. The wake budget gates exactly these."""
-        return (path.startswith(("/v1/", "/log/", "/s/")) or path == "/map/latest.json") \
-            and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json")
+        """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats,
+        the API's own documentation, the token service or the map. The wake budget gates exactly these. Tokens and
+        the newest map come from memory since 0.7, so a check through hosts works while the registry rests."""
+        return path.startswith(("/v1/", "/log/", "/s/", "/registries/")) \
+            and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json", "/v1/tokens", "/v1/tokens/key")
 
     def resting_until(late: float = 0.0) -> float | None:
         """None while requests may reach the database. Otherwise when the registry opens again (wake.py)."""
@@ -376,6 +391,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return thread
 
     app.state.background = background
+    if s.map_enabled:   # the map's files come back at once after a restart, if the registry is open
+        background(maps.bring_back, "the check map's return after a restart")
+    map_nudged = [0.0]
+
+    def map_due() -> None:
+        """Map and token requests do not run the sweep. So when no whole map of this epoch is held, they ask the
+        map service to catch up in the background, while the registry is open and the service is not already at
+        work, at most once every five seconds (0.7)."""
+        if maps.held_current() or maps.busy() or time.monotonic() - map_nudged[0] < 5 or resting_until() is not None \
+                or not maps.may_catch_up():
+            return
+        map_nudged[0] = time.monotonic()
+        background(maps.refresh, "the check map's refresh")
 
     def sweep() -> list[dict[str, Any]]:
         lapsed = store.lapse_overdue_notices()
@@ -388,6 +416,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             background(maps.refresh, "the check map's refresh")
         if beacons.enabled:   # new Bitcoin headers, and a beacon once an hour
             cached("beacons", 600, lambda: background(beacons.tick, "the beacon"))
+        if s.map_enabled:     # the token key the registry signed, in the log before any map made with it
+            cached("token key", 3600, maps.key_entry)
         # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
         cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
         cached("seal", 600, store.keep_less)   # what an older registry wrote during a deploy gets sealed too
@@ -506,9 +536,60 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     break
         raise HTTPException(401, f"signature rejected: {last}")
 
+    def _make_room(kept: dict[str, tuple], ttl: float, most: int = 10_000) -> None:
+        """Room for one more entry: first drop what is older than ttl, then the oldest tenth. Never all at once,
+        so a flood of new keys cannot push out every caller kept (0.7)."""
+        if len(kept) < most:
+            return
+        cutoff = time.monotonic() - ttl
+        for k in [k for k, v in kept.items() if v[0] < cutoff]:
+            kept.pop(k, None)
+        if len(kept) >= most:
+            for k in sorted(kept, key=lambda k: kept[k][0])[:most // 10]:
+                kept.pop(k, None)
+
+    def anonymous(request: Request) -> Principal:
+        return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
+
+    # Signed callers of the token service, by key id: when their key was last read, the key, and who they are.
+    token_callers: dict[str, tuple[float, Any, Principal]] = {}
+    TOKEN_CALLER_TTL = 600
+    app.state.token_callers, app.state.agent_limits = token_callers, agent_limits
+
+    async def token_caller(request: Request, body: bytes) -> Principal:
+        """Who calls the token service (0.7). A signed caller's key is kept in memory for ten minutes from when
+        the database last confirmed it, so a key revoked since counts for ten minutes at most. While kept, it
+        checks the signature and its nonce, so a replay is caught, with no read. A key not kept, or kept too long,
+        is read again while the registry is open, and counts as anonymous while it rests: a request that cannot
+        be checked is never charged to someone else."""
+        if "signature-input" not in request.headers:
+            return anonymous(request)
+
+        def kept(kid: str):
+            hit = token_callers.get(kid)
+            return hit[1] if hit and time.monotonic() - hit[0] < TOKEN_CALLER_TTL else None
+
+        try:
+            return token_callers[_verify(request, body, kept)][2]
+        except HTTPException as exc:
+            if "unknown key" not in str(exc.detail):
+                raise                          # a key it knows, and a signature or nonce that does not hold
+            if resting_until() is not None:
+                return anonymous(request)
+        try:
+            p = await principal(request, body)     # open, and not kept or kept too long: read it, and keep it
+        except HTTPException:
+            for kid in [k for k, hit in token_callers.items() if time.monotonic() - hit[0] >= TOKEN_CALLER_TTL]:
+                token_callers.pop(kid, None)       # what the database no longer confirms is not kept
+            raise
+        if p.kid:
+            _make_room(token_callers, TOKEN_CALLER_TTL)
+            token_callers[p.kid] = (time.monotonic(), await run_in_threadpool(store.public_key, p.kid), p)
+        return p
+
     async def principal(request: Request, body: bytes) -> Principal:
         if "signature-input" not in request.headers:
-            return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
+            return anonymous(request)
 
         def resolve(kid: str):
             return store.public_key(kid)
@@ -552,11 +633,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if p.ptype != "agent" or not p.pid:
             return None
         hit = agent_limits.get(p.pid)
-        if hit and time.monotonic() - hit[0] < 60:
-            return hit[1]
+        if hit and (time.monotonic() - hit[0] < 60 or resting_until() is not None):
+            return hit[1]   # while the registry rests, the last limit known (0.7)
+        if resting_until() is not None:
+            return None     # never looked up, and the database rests: the general limit for its class
         row = store.agent(p.pid) or {}
-        if len(agent_limits) > 10_000:
-            agent_limits.clear()
+        _make_room(agent_limits, 60)
         agent_limits[p.pid] = (time.monotonic(), row.get("rate_limit") or None)
         return agent_limits[p.pid][1]
 
@@ -1062,6 +1144,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                             for r in rows],
                 "bitcoin": beacons.describe() if beacons.enabled else None}
 
+    @app.get("/v1/log/commits")
+    def log_commits(after: int = 0, limit: int = 50):
+        """The entries that hold uploads' commitments, oldest first, with their payloads (0.7): each names its root,
+        its count of parts and its upload's entry. A "stamp.roots" entry is its own upload. The digest of each
+        payload is the one in the log entry, so a mirror keeps only exact copies, and an order proof reads them
+        from mirrors."""
+        rows = store.db.query("SELECT l.seq, l.kind, l.subject, l.digest, o.payload FROM log l "
+                              "JOIN log_openings o ON o.seq = l.seq WHERE l.kind IN (?, ?) AND l.seq > ? "
+                              "AND NOT (l.kind = 'stamp.roots' AND l.subject LIKE ?) "   # unlisted, before 0.7:
+                              "ORDER BY l.seq LIMIT ?",
+                              (*COMMIT_KINDS, max(0, after), "sha256:%", max(1, min(limit, 200))))
+        # its count of parts was never public, and was not padded
+        return {"commits": [{"seq": r["seq"], "kind": r["kind"], "subject": r["subject"], "digest": r["digest"],
+                             "payload": json.loads(r["payload"])} for r in rows]}
+
+    @app.get("/v1/log/first-maps")
+    def log_first_maps(after: int = 0, limit: int = 50):
+        """Each map generation's entry, oldest first, with its first-map evidence (0.7): sealed so that only someone
+        who holds a file and asks the token service for its hash can find and open what concerns it. The commitment
+        entries it covers are named. Mirrors copy them, and an order proof reads them from mirrors."""
+        return {"first_maps": store.first_map_docs(max(0, after), max(1, min(limit, 50)))}
+
     # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
     immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}
 
@@ -1104,46 +1208,104 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {"stored": stored}
 
     # ---------------------------------------------------------------- the check map (experimental)
+    # ---------------------------------------------------------------- the token key (0.7)
+    if s.token_key_generation < 1:
+        raise ValueError("GRANTSTAMP_TOKEN_KEY_GENERATION must be a whole number from 1")
+    token_slots = asyncio.Semaphore(TOKEN_SLOTS)   # token work is all CPU: one call at a time, the rest wait their turn
+
+    def token_key_said() -> dict[str, Any]:
+        """The current token key, with the statement and the log entry that hold it."""
+        e = maps.key_entry()
+        return {"suite": maptokens.SUITE, "key": e["key"], "key_id": e["key_id"], "generation": e["generation"],
+                "jws": e["jws"], "seq": e["seq"]}
+
+    @app.get("/v1/tokens/key")
+    def tokens_key():
+        """The token key of 0.7's blinded tokens, signed with the registry key, and where the log holds it."""
+        if not s.map_enabled:
+            raise HTTPException(404, "this registry does not publish a check map")
+        return token_key_said()
+
     @app.post("/v1/tokens")
     async def tokens(request: Request):
-        """Blinded tokens for fingerprint features, for checking against the map on any host.
+        """Tokens for fingerprint features, for checking against the map on any host. From 0.7 a client sends
+        its features blinded, under "blinded", and the service never sees them. Each layer's answer comes with a
+        proof that the registry's token key made it. Features sent as they are still get tokens, as before.
 
         The rate limit counts features, not calls: every feature is a question to the registry.
         """
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
         body = await request.body()
-        p = await principal(request, body)
+        p = await token_caller(request, body)
         data = parse_json(body)
-        def count(layer: str) -> int:
-            v = data.get(layer)
-            return len(v) if isinstance(v, list) else 0
-        exact = count("exact")
-        other = sum(count(layer) for layer in ("chunks", "strings", "winnow", "symbols"))
-        # an exact hash costs what a file costs in /v1/check; a typical file's other features cost about 3 checks
-        ratelimit(request, p, cost=1 + exact / 50 + other / 1000)
+        blinded = data.get("blinded")
+        asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k not in ("epoch", "key_generation")}
         current = epoch_of()
         epoch = data.get("epoch", current)
+        generation = data.get("key_generation", maps.key.generation)
+        if not all(isinstance(x, int) and not isinstance(x, bool) for x in (epoch, generation)):
+            raise HTTPException(400, "epoch and key_generation must be whole numbers")
         late = epoch == current - 1 and time.time() < current * EPOCH_SECONDS + GRACE_SECONDS
-        if not isinstance(epoch, int) or not (epoch == current or late):
-            raise HTTPException(400, f"epoch must be {current}" + (f" or {current - 1}" if late else ""))
+        earlier = not (epoch == current or late) or generation != maps.key.generation
+        if earlier:
+            # An earlier week or key (0.7): an order proof dates an upload from the first map that held it, so it
+            # needs tokens for that map's week and key. Blinded only, a few at a time, and each costs more. A host
+            # that kept an old map still opens what it holds for whoever asks, as the design says.
+            if blinded is None:
+                raise HTTPException(400, "tokens for an earlier week or key are given for blinded features only")
+            if not 0 <= epoch <= current or not 1 <= generation <= maps.key.generation:
+                raise HTTPException(400, f"epoch must be at most {current}, and key_generation from 1 to "
+                                         f"{maps.key.generation}")
+            if not isinstance(blinded, dict) or sum(len(v) for v in blinded.values() if isinstance(v, list)) > MAX_EARLIER:
+                raise HTTPException(400, f"at most {MAX_EARLIER} features for an earlier week or key, padding included")
+        key = maps.key if generation == maps.key.generation else TokenKey(store, generation)
+        map_due()
+        # what may still need the database comes before the charge: a caller turned away while the registry
+        # rests pays nothing
+        held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can refuse a
+        said = await run_in_threadpool(token_key_said) if blinded is not None and not earlier else None   # host serving an old one
+        if earlier:
+            said = {"suite": maptokens.SUITE, "key": key.public.hex(), "key_id": key.key_id(), "generation": generation,
+                    "jws": key.statement}
+        ratelimit(request, p, cost=price(asked) * (PRICE_EARLIER if earlier else 1))   # every feature counts
+
+        def work() -> dict[str, Any]:
+            if blinded is not None:
+                return {**blinded_for(key, epoch, blinded), "token_key": said}
+            return {"tokens": tokens_for(key, epoch, data)}
         try:
-            out = await run_in_threadpool(tokens_for, maps.key, epoch, data)
-        except ValueError as exc:
+            await asyncio.wait_for(token_slots.acquire(), TOKEN_WAIT)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, "the token service is busy: try again shortly",
+                                headers={"Retry-After": "15"}) from None
+        try:
+            out = await run_in_threadpool(work)
+        except ValueError as exc:   # an element that is not one, or a proof that cannot be made, included
             raise HTTPException(400, str(exc)) from None
-        current = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can
-        return {"epoch": epoch, "key_id": maps.key.key_id(), "tokens": out,  # refuse a host serving an old one
-                "generation": current.get("generation"), "made": current.get("made")}
+        finally:
+            token_slots.release()
+        return {"epoch": epoch, "key_id": key.key_id(), "key_generation": generation, **out,
+                "generation": held.get("generation"), "made": held.get("made")}
 
     @app.get("/map/latest.json")
     def map_latest():
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
+        map_due()
         latest = maps.latest()
         if not latest or not latest["notice"]:
             raise HTTPException(503, "the first map is still being built")
         return JSONResponse({"generation": latest["notice"]["generation"], "seq": latest["seq"], "digest": latest["digest"]},
                             headers={"cache-control": "public, max-age=30", "access-control-allow-origin": "*"})
+
+    @app.get("/map/open/{epoch}/{name}")
+    def map_open_file(epoch: int, name: str):
+        """A file of opening data: a head or a page, sealed, the same in every generation of the week (0.7)."""
+        f = maps.open_file(epoch, name) if s.map_enabled else None
+        if f is None:
+            raise HTTPException(404, "no such opening file")
+        return FileResponse(f, headers=immutable)
 
     @app.get("/map/{generation}/{path:path}")
     def map_file(generation: int, path: str):
@@ -1151,6 +1313,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if f is None:
             raise HTTPException(404, "no such map file")
         return FileResponse(f, headers=immutable)
+
+    @app.get("/registries/{name}")
+    def registries_file(name: str):
+        """A root or a list of registries that the log holds, named by the hash of its signed part:
+        registries/sha256-<hex>.json. Mirrors copy them, so a client reads them where the registry is blocked."""
+        m = re.fullmatch(r"sha256-([0-9a-f]{64})\.json", name)
+        data = store.registries_file("sha256:" + m.group(1)) if m else None
+        if data is None:
+            raise HTTPException(404, "no such root or list in this log")
+        return Response(data, media_type="application/json", headers=immutable)
 
     @app.get("/v1/log/proof/{seq}")
     def log_proof(seq: int, size: int | None = None):
@@ -1646,7 +1818,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
                 "policy": policy, "claim": first["opening"]["claim"], "origin": origin,
                 "commit": {"root": root.hex(), "parts": nparts}})
-            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids, moved=True)   # an import
             for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
                 store.add_claim(sid, "files", u["kid"], u["claim"])
                 store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
@@ -1962,7 +2134,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "register", *claim)
             entry = store.log_append("stamp.registered", sid, logged)
-            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         for x in co_owners:
             store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         for x in outranked:  # the publisher came: the earlier stamp's owner is told, and agents follow the publisher
@@ -2014,7 +2186,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
                 store.add_claim(sid, "files", *claim)
             entry = store.log_append("stamp.files", sid, logged)
-            store.keep_commitment(entry["seq"], sid, seed, root, nparts, ids)
+            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         return {"stored": counts, "conflicts": []}
 
     @app.put("/v1/stamps/{sid}/policy")
@@ -2217,7 +2389,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/s/{sid}/badge.svg", include_in_schema=False)
     def stamp_badge(sid: str):
-        d = _stamp_or_404(sid)
+        check_id(sid)
+        d = store.badge_view(sid)   # three reads, not the whole stamp page's
+        if not d:
+            raise HTTPException(404, "no such stamp")
         return Response(badge_svg(d), media_type="image/svg+xml", headers={"cache-control": "public, max-age=300"})
 
     @app.get("/v1/stamps/{sid}/snippet")
@@ -2378,25 +2553,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # do the signatures on the caller's files that matched this stamp name a publisher its owner has
             # proven to be? A third-party file elsewhere in the caller's folder does not count.
             matched_pubs = {signer[i] for i in r["evidence"].get("query_idx", []) if i in signer}
-            proof = {fp: store.publisher_proof(stamp["owner_id"], fp) for fp in matched_pubs}
+            names = store.proven_names(stamp["owner_id"]) if matched_pubs else []   # once, not once per publisher
+            proof = {fp: store.publisher_proof(stamp["owner_id"], fp, names) for fp in matched_pubs}
             proven_any = any(proof.values())
             unproven = sorted(fp for fp, how in proof.items() if not how) if not proven_any else []
             provenance = store.stamp_publishers(stamp["id"], stamp["owner_id"]) if unproven else {}
-            if RANK[r["band"]] >= RANK["medium"]:
-                decision = evaluate(stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses)
-                if is_owner_self:
-                    decision = {k: v for k, v in decision.items() if k != "purpose_covers_use"}
-                    decision = {**decision, "action": "allow", "via": "owner"}
-                elif unproven and not provenance.get("signed_by_owner") and decision["action"] != "none":
-                    # someone else's signed file: the stamp's owner may not be entitled to allow or forbid anything
-                    decision = {**decision, "action": "ask", "via": "publisher", "owner_action": decision["action"]}
-                elif case and case["status"] == "under_review" and decision["action"] == "deny":
-                    decision = {**decision, "action": "ask", "via": "case", "owner_action": "deny"}
-                elif r["band"] == "medium" and decision["action"] == "deny":
-                    # evidence-proportional: only high/exact matches can produce a hard deny
-                    decision = {**decision, "action": "ask", "via": "evidence", "owner_action": "deny"}
-            else:
-                decision = {"action": "none", "via": "evidence", "use": use}
+            decision = rules.decide(r["band"], stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses,
+                                    owner_self=is_owner_self, unproven=unproven,
+                                    signed_by_owner=bool(provenance.get("signed_by_owner")),
+                                    under_review=bool(case and case["status"] == "under_review"))
             ident = owner.get("identity")
             item: dict[str, Any] = {
                 "band": r["band"],
@@ -2438,11 +2603,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      ri[0]["created"]))
         # the verdict is the strictest decision among the real matches, so one allowed file cannot hide a denied one
         strong = [(i, it) for i, (_r, it) in enumerate(matches) if RANK[it["band"]] >= RANK["medium"]]
-        # a stamp held by the proven publisher outranks a stamp whose owner has not proven those same signatures;
-        # a softened match about some other publisher's files still counts
-        strong = [(i, it) for i, it in strong if not (
-            it["decision"].get("via") == "publisher"
-            and set((it.get("publisher_mismatch") or {}).get("file_signed_by") or ["?"]) <= proven_signers)]
+        # a stamp held by the proven publisher outranks a stamp whose owner has not proven those same signatures
+        strong = [(i, it) for i, it in strong if not rules.outranked(it, proven_signers)]
         if strong:
             top_i = max(strong, key=lambda x: (STRICT.get(x[1]["decision"]["action"], 0), RANK[x[1]["band"]], -x[0]))[0]
         else:

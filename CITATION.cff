@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/grantstamp/grantstamp"
 url: "https://grantstamp.io"
 license: Apache-2.0
-version: 0.6.10
-date-released: 2026-12-06
+version: 0.7.0
+date-released: 2026-12-07
 keywords:
   - AI agents
   - ownership

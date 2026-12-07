@@ -1,6 +1,7 @@
 """The website: every local link resolves, the generated parts are current, the registry serves it."""
 import importlib.util
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -61,11 +62,11 @@ def test_docs_are_versioned():
     import json
 
     versions = json.loads((SITE / "docs" / "versions.json").read_text())
-    assert [v["version"] for v in versions][:6] == ["0.6", "0.5", "0.4", "0.3", "0.2", "0.1"] and versions[0]["latest"] is True
+    assert [v["version"] for v in versions][:7] == ["0.7", "0.6", "0.5", "0.4", "0.3", "0.2", "0.1"] and versions[0]["latest"] is True
     for v in versions:
         assert (SITE / "docs" / v["version"] / "index.html").exists()
     docs = SITE / "docs"
-    newest, prev, new, old, oldest = ((docs / v / "cli.html").read_text() for v in ("0.6", "0.4", "0.3", "0.2", "0.1"))
+    newest, prev, new, old, oldest = ((docs / v / "cli.html").read_text() for v in ("0.7", "0.4", "0.3", "0.2", "0.1"))
     assert "grantstamp audit" in old and "grantstamp audit" not in oldest     # each version documents its own CLI
     assert "grantstamp recipe" in new and "grantstamp recipe" not in old
     assert "grantstamp witness" in prev and "grantstamp witness" not in new
@@ -73,7 +74,10 @@ def test_docs_are_versioned():
     assert "This is the documentation for version 0.4" in prev and "old-version" not in newest
     assert "grantstamp owner move" in newest or "owner move" in (docs / "0.6" / "owners.html").read_text()
     assert (docs / "0.5" / "how-a-check-works.html").exists() and not (docs / "0.5" / "moves-anchors-arbiters.html").exists()
-    assert "0.6/index.html" in (docs / "index.html").read_text()
+    assert "--registries" in newest and "--registries" not in (docs / "0.6" / "cli.html").read_text()   # as 0.6.10 released
+    assert (docs / "0.7" / "order-proofs.html").exists() and not (docs / "0.6" / "order-proofs.html").exists()
+    assert "This is the documentation for version 0.6" in (docs / "0.6" / "index.html").read_text()
+    assert "0.7/index.html" in (docs / "index.html").read_text()
     assert (docs / "0.3" / "accountability.html").exists() and (docs / "0.3" / "attestation.html").exists()
 
 
@@ -154,3 +158,26 @@ def test_the_readme_asks_for_the_same_addresses_as_the_site():
     for coin, addr in mod.GIFT.items():
         if addr.strip():
             assert addr.strip() in readme and f"gift-{coin.lower()}.svg" in readme, coin
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_the_status_page_reads_a_mirrors_size_and_newest_cosignature(tmp_path):
+    """The status page says how far behind each mirror is, from the copy's own checkpoint (0.7)."""
+    import base64
+    import json
+    import re
+    import subprocess
+
+    src = (ROOT / "src" / "grantstamp" / "site" / "assets" / "status.js").read_text()
+    fn = re.search(r"\n  function readCheckpoint\(t\) \{.*?\n  \}\n", src, re.S).group(0)
+    lines = ["registry.grantstamp.io/log", "140", base64.b64encode(bytes(32)).decode(), ""]
+    lines.append("— registry.grantstamp.io/log " + base64.b64encode(bytes(68)).decode())   # no time in it
+    for t in (1796324682, 1796326000):
+        lines.append("— github.com/w " + base64.b64encode(bytes(4) + t.to_bytes(8, "big") + bytes(64)).decode())
+    lines.append("— broken.example/w not-base64!")
+    (tmp_path / "checkpoint").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    script = tmp_path / "read.mjs"
+    script.write_text(fn + '\nimport { readFileSync } from "node:fs";\n'
+                      'console.log(JSON.stringify(readCheckpoint(readFileSync(process.argv[2], "utf8"))));\n')
+    out = subprocess.run(["node", str(script), str(tmp_path / "checkpoint")], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == {"size": 140, "newest": 1796326000}

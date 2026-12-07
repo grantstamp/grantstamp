@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who can stamp, and conflicts | Grantstamp 0.7 docs</title>
+<meta name="description" content="Who can stamp, and conflicts: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/accountability.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/accountability.html">0.6</a></li><li><a href="../0.5/accountability.html">0.5</a></li><li><a href="../0.4/accountability.html">0.4</a></li><li><a href="../0.3/accountability.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability" aria-current="page">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="accountability" --><!-- /chrome:banner -->
+<h1 id="who-can-stamp-and-what-happens-in-a-conflict">Who can stamp, and what happens in a conflict<a class="anchor" href="#who-can-stamp-and-what-happens-in-a-conflict" title="Link to this section">#</a></h1>
+<p>Nobody can prove ownership of a file to a registry. Grantstamp does not try. It makes sure that every claim has a reachable party behind it who answers for it, and that it never holds two claims that disagree. It accepts claims by default. The party who makes a claim answers for it.</p>
+<h2 id="accountability-comes-before-ownership">Accountability comes before ownership<a class="anchor" href="#accountability-comes-before-ownership" title="Link to this section">#</a></h2>
+<p>An owner account can stamp only when it has an identity on record, a public contact, and has accepted the registry's <a href="terms.html">Terms</a>.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Level</th>
+<th>The stamp page says</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Publisher</td>
+<td>"Publisher proven with a code-signing certificate from ..."</td>
+<td>The owner signed a challenge with a code-signing certificate, so a certificate authority has vetted the organisation</td>
+</tr>
+<tr>
+<td>Identity</td>
+<td>"Identity verified through LinkedIn"</td>
+<td>LinkedIn's own identity verification, where a registry has access to it</td>
+</tr>
+<tr>
+<td>Operator</td>
+<td>"Identity checked by the registry operator"</td>
+<td>A person at the registry checked who the owner is</td>
+</tr>
+<tr>
+<td>Account</td>
+<td>"A LinkedIn sign-in stands behind this account. Identity not checked."</td>
+<td>A one-time LinkedIn sign-in</td>
+</tr>
+</tbody>
+</table>
+<p>Any level is enough to stamp. The label says what was checked and no more. The owner signs in or signs a challenge once. Afterwards the owner's key is all that is needed, and the record stays valid if the outside service changes.</p>
+<p><strong>What is published.</strong> The stamp page shows the level. It shows a name only when the name itself was checked: the organisation named in the code-signing certificate, or the name the operator checked.</p>
+<p>The name from a LinkedIn sign-in is held by the registry operator and is not published. Someone answers for the account, without the registry announcing who they are.</p>
+<p>The owner name at the top of every stamp is chosen by the account and is shown as "name chosen by the account". It cannot contain line breaks or look like a registry label.</p>
+<p>Stamps registered before version 0.3 remain valid and are labelled "Not on record".</p>
+<h2 id="domains">Domains<a class="anchor" href="#domains" title="Link to this section">#</a></h2>
+<p>Control of a domain is shown on the stamp, with the date the domain was registered. A domain less than 90 days old is shown as new and does not yet count. Free subdomains are not accepted. A domain's age survives a sale, and some registries publish no date, so treat it as one signal among several.</p>
+<h2 id="publisher-signatures">Publisher signatures<a class="anchor" href="#publisher-signatures" title="Link to this section">#</a></h2>
+<p>A signed Windows executable names its publisher. The registry verifies those signatures itself, including whether the certificate was revoked, and shows "Files signed by" on the stamp page. Anyone who has a file has its signature, so this shows who published the files, not who registered the stamp.</p>
+<p>The registry compares the publisher with the names this owner has proven: by the publisher challenge, or the name the operator checked. The comparison is exact, ignoring case, punctuation and company suffixes such as "Inc." or "Ltd". An account named after a publisher proves nothing. When they differ:</p>
+<ul>
+<li>the stamp page shows "Includes files signed by another publisher"</li>
+<li>an agent that checks such a file is told to ask the user rather than follow the stamp's policy, unless the stamp also holds files signed with the owner's own proven certificate</li>
+<li>those files never block another owner from registering them. A runtime or library you ship but did not write therefore cannot lock others out, and you can leave it out of your stamp with <code>--exclude</code></li>
+<li>an owner who later proves they are that publisher can register the files. The earlier stamp no longer blocks them, its owner is told, and agents follow the publisher's stamp.</li>
+</ul>
+<h2 id="no-conflicting-stamps">No conflicting stamps<a class="anchor" href="#no-conflicting-stamps" title="Link to this section">#</a></h2>
+<p>A stamp is exclusive, or shared with other owners who use the same policy. Before anything is stored, the registry looks for live stamps of other owners that match the new content exactly or closely.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Earlier stamp</th>
+<th>New stamp</th>
+<th>Policies</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>exclusive</td>
+<td>any</td>
+<td>any</td>
+<td>refused</td>
+</tr>
+<tr>
+<td>shared</td>
+<td>exclusive</td>
+<td>any</td>
+<td>refused</td>
+</tr>
+<tr>
+<td>shared</td>
+<td>shared</td>
+<td>differ for any use</td>
+<td>refused</td>
+</tr>
+<tr>
+<td>shared</td>
+<td>shared</td>
+<td>the same for every use</td>
+<td>accepted as co-owner</td>
+</tr>
+</tbody>
+</table>
+<p>A refusal lists every earlier stamp, its owner, the public contact, which of your files matched, and the reason. Nothing is stored. Order of entry decides. The same check runs when files are added to a stamp.</p>
+<p>Co-owners change their shared policy together. When one of them asks for a new policy, the others are told, and the change takes effect once every co-owner has asked for the same one. Until then the old policy stays in force for all of them.</p>
+<p>An owner whose stamp was suspended after a case cannot register the same content again. They can write to the operator.</p>
+<p>This means a party who stamps first holds the content until a case is decided. That is the cost of having no conflicting states, and the reason for the levels above and for the case process below.</p>
+<h2 id="cases-notices-and-suspension">Cases, notices and suspension<a class="anchor" href="#cases-notices-and-suspension" title="Link to this section">#</a></h2>
+<figure class="diagram scroll-x" tabindex="0" role="region" aria-label="What happens to a case: anyone opens it, a person reads it, a notice gives the owner 14 days, and the stamp stays or is suspended. (scrolls sideways on a small screen)">
+<svg viewBox="0 0 720 300" role="img" aria-label="What happens to a case. Anyone opens a case. No clock starts. A person at the registry reads it. Without merit it is rejected and nothing changes. With merit the registry issues a notice and the owner has 14 days to answer. While the notice is open, agents ask instead of refusing. With no answer by the date, the stamp is suspended. With an answer, a person reads both sides: the stamp stays, or it is suspended. Every outcome is logged.">
+<rect class="bg" width="720" height="300" rx="10"/>
+<text class="tx" x="14" y="26">What happens to a case</text>
+<rect class="fl-paper2 ln-ink" x="14" y="52" width="128" height="78" rx="4"/>
+<text class="tx" x="26" y="73">1. A case is opened</text>
+<text class="tx-2" x="26" y="90">by anyone.</text>
+<text class="tx-2" x="26" y="104">No clock starts.</text>
+<path class="ln-ink" d="M144 91L172 91M165.0 87.2L172 91L165.0 94.8"/>
+<rect class="fl-sheet ln-ink" x="176" y="52" width="128" height="78" rx="4"/>
+<text class="tx" x="188" y="73">2. A person reads it</text>
+<text class="tx-2" x="188" y="90">and the proof</text>
+<text class="tx-2" x="188" y="104">that was offered</text>
+<path class="ln-ink" d="M306 91L334 91M327.0 87.2L334 91L327.0 94.8"/>
+<text class="tx-2" x="320" y="81" text-anchor="middle">merit</text>
+<rect class="fl-sheet ln-ink" x="338" y="52" width="150" height="78" rx="4"/>
+<text class="tx" x="350" y="73">3. Notice to the owner</text>
+<text class="tx-2" x="350" y="90">14 days to answer.</text>
+<text class="tx-2" x="350" y="104">Agents ask, not refuse.</text>
+<path class="ln-ink" d="M490 91L544 91M537.0 87.2L544 91L537.0 94.8"/>
+<text class="tx-2" x="517" y="81" text-anchor="middle">answer</text>
+<rect class="fl-sheet ln-ink" x="548" y="52" width="158" height="78" rx="4"/>
+<text class="tx" x="560" y="73">4. A person reads</text>
+<text class="tx-2" x="560" y="90">both sides</text>
+<text class="tx-2" x="560" y="104">and decides</text>
+<path class="ln-ink" d="M240 132L240 188M243.8 181.0L240 188L236.2 181.0"/>
+<text class="tx-2" x="248" y="164">no merit</text>
+<rect class="fl-sheet ln-allow" x="176" y="192" width="128" height="52" rx="4"/>
+<text class="tx" x="188" y="213">Rejected</text>
+<text class="tx-2" x="188" y="229">Nothing changes</text>
+<path class="ln-ink" d="M400 132L400 188M403.8 181.0L400 188L396.2 181.0"/>
+<text class="tx-2" x="392" y="158" text-anchor="end">no answer</text>
+<text class="tx-2" x="392" y="170" text-anchor="end">by the date</text>
+<rect class="fl-sheet ln-deny" x="338" y="192" width="150" height="52" rx="4"/>
+<text class="tx" x="350" y="213">The stamp is suspended</text>
+<text class="tx-2" x="350" y="229">It stops matching</text>
+<path class="ln-ink" d="M580 132L492 196M499.9 195.0L492 196L495.4 188.8"/>
+<text class="tx-2" x="530" y="150" text-anchor="end">only the</text>
+<text class="tx-2" x="520" y="162" text-anchor="end">claimant</text>
+<text class="tx-2" x="508" y="174" text-anchor="end">showed proof</text>
+<path class="ln-ink" d="M650 132L650 188M653.8 181.0L650 188L646.2 181.0"/>
+<text class="tx-2" x="658" y="164">otherwise</text>
+<rect class="fl-sheet ln-allow" x="548" y="192" width="158" height="52" rx="4"/>
+<text class="tx" x="560" y="213">The stamp stays</text>
+<text class="tx-2" x="560" y="229">The case is rejected</text>
+<text class="tx-2" x="14" y="276">The case and its outcome are entries in the public log. The claimant&#x27;s name and contact are never published.</text>
+</svg>
+</figure>
+<p>Anyone can open a case against a stamp. Opening one obliges the owner to nothing and starts no clock: a report may be an honest complaint or an attempt to pressure an owner with a deadline. The full process is in the <a href="case-policy.html">case policy</a>. In short:</p>
+<ol>
+<li>A person at the registry reads the case and the proof offered.</li>
+<li>If it has merit, the registry issues a notice to the stamp's owner, by email to the contacts the owner gave, with a date to answer by (14 days unless stated otherwise). The owner can then read the claim with <code>grantstamp case &lt;case&gt;</code>.</li>
+<li>While the notice is open the stamp shows "Under review", and agents are told to ask the user instead of refusing.</li>
+<li>The owner answers with <code>grantstamp respond &lt;case&gt; --statement "..." --evidence &lt;link&gt;</code>.</li>
+<li>No answer by the date: the stamp is suspended, and the owner is told.</li>
+<li>An answer: a person decides on the proof. If only the claimant has shown proof, the stamp is suspended. Otherwise it stays.</li>
+</ol>
+<p>A suspended stamp stops matching and no longer blocks other owners. Every step is written to the public log, without the claimant's name.</p>
+<h2 id="who-answers-for-what">Who answers for what<a class="anchor" href="#who-answers-for-what" title="Link to this section">#</a></h2>
+<p>The owner answers for the truth of their claim and their policy. A person who relies on a stamp answers for how they use it. The registry records, checks the form of what it is given, and applies the rules on this page. It does not decide ownership.</p>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="owners.html"><span>Previous</span>Register your first stamp</a><a class="next" href="agents.html"><span>Next</span>Connect an AI tool</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/accountability.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>
