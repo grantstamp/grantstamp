@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-07)
 
 More than one registry, to read. Protocol 0.2. The check against every registry and order proofs are experimental until a second registry runs. The designs, and how independent reviews changed them, are in docs/design/0.7-more-than-one-registry.md, docs/design/0.7-sealed-map.md and docs/design/0.7-order-proofs.md. Update mirrors with the registry: a mirror or client before 0.7 cannot read a sealed map. A check or an audit by an older client still works.
 
