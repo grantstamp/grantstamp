@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planning for quantum computers | Grantstamp 0.7 docs</title>
+<meta name="description" content="Planning for quantum computers: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11.4">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css">
+<script src="../../assets/config.js"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#15102e">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><a href="../.././#why">Why</a><a href="../.././#how">How it works</a><a href="../.././#cases">Use cases</a><a href="../../stamps.html">Stamps</a><a href="../../docs/" aria-current="page">Docs</a><a href="../../security.html">Security</a><a href="../../status.html">Status</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/post-quantum.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/index.html">0.6</a></li><li><a href="../0.5/index.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="post-quantum.html" data-slug="post-quantum" aria-current="page">Planning for quantum computers</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <main id="main" class="prose">
+<!-- chrome:banner slug="post-quantum" --><!-- /chrome:banner -->
+<h1 id="planning-for-quantum-computers">Planning for quantum computers<a class="anchor" href="#planning-for-quantum-computers" title="Link to this section">#</a></h1>
+<p>Status: draft plan, written on 7 December 2026, and revised after an independent review the same day. The first step, hybrid root and list keys, is built on staging. Decisions still open are marked "Open".</p>
+<p>A quantum computer large enough to run Shor's algorithm would break the public-key cryptography that Grantstamp uses today. None exists yet, and no one knows when one will. NIST plans to deprecate these algorithms after 2030 and to disallow them after 2035 (NIST IR 8547). This plan says what such a computer would break, what it would not, and what Grantstamp changes first.</p>
+<h2 id="what-would-break">What would break<a class="anchor" href="#what-would-break" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Every signature.</strong> Grantstamp signs with Ed25519: the registry's checkpoints, its witnesses' cosignatures, the list of registries and its root, refusals, map notices, owners' and publishers' statements, and arbiters' decisions. From a public key alone, such a computer could sign as that key.</li>
+<li><strong>The token key.</strong> Blinded tokens use ristretto255. The token service publishes its public key, so that clients can check its answers. From that key, such a computer could work out the private key, and compute tokens without the service.</li>
+</ul>
+<h2 id="what-would-not">What would not<a class="anchor" href="#what-would-not" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Hashes and the log.</strong> SHA-256, Merkle trees, tiles and the proofs that a log only grows rest on hashes alone. A quantum computer gains too little against them to matter.</li>
+<li><strong>Bitcoin anchors and beacons.</strong> An anchor's OpenTimestamps proof is a chain of hashes into a Bitcoin block header, and a header's place rests on proof of work. A beacon is a block hash. Neither rests on a signature.</li>
+<li><strong>Each upload's commitment to its files.</strong> It is made of hashes too.</li>
+<li><strong>Shamir's scheme.</strong> It splits each file's record key in the sealed map. Fewer shares than the threshold say nothing about the key, whatever the computer. But the shares are sealed under tokens, which fall with the token key (below). And a token key split among registries in 0.9 would still fall through its public key.</li>
+<li><strong>Encryption at rest.</strong> Private data is encrypted with AES-256-GCM, under keys derived from the seed of the registry's key. From the public key, a quantum computer would find the private scalar, not the seed. So keys derived from the seed stay secret. That is why no secret may ever be derived from the scalar, or from a Diffie-Hellman result.</li>
+</ul>
+<h2 id="what-stays-true-after-that-day">What stays true after that day<a class="anchor" href="#what-stays-true-after-that-day" title="Link to this section">#</a></h2>
+<p>The past stays provable. Every hour the registry anchors its log to Bitcoin. Changing what an anchored log said would take a hash collision or a rewrite of Bitcoin's chain. So who was first, for every upload logged before that day, still holds after it.</p>
+<p>The log also keeps old signatures useful. A statement that was logged and anchored before that day was signed before anyone could forge it. After that day, a signature that no anchor dates shows nothing, because anyone could have made it.</p>
+<p>So the plan has two parts. Every key becomes a hybrid pair before that day: Ed25519 and a post-quantum signature, where both must verify. And an audit learns to rest on anchors alone for what came before that day.</p>
+<h2 id="what-the-sealed-map-promises">What the sealed map promises<a class="anchor" href="#what-the-sealed-map-promises" title="Link to this section">#</a></h2>
+<p>The sealed map stays sealed against today's computers. Against a quantum computer the token key falls, as above. This is what that changes.</p>
+<ul>
+<li><strong>Still true.</strong> A file's record opens only for someone who holds, or can guess, enough of the file's features. Tokens and seals come from those features. The token key adds a step that the token service does today, and nothing more.</li>
+<li><strong>Lost.</strong> The token service's rate limit, and with it the protection of content that can be guessed. Someone who holds the key can test many guesses offline, such as a list of known files, and see which are registered. Each map generation's token key can be worked out from the public key logged with it. So an old map that someone kept can be tested offline too, with the files withdrawn since.</li>
+<li><strong>Still private.</strong> What a client sent to the token service. Blinding multiplies by a random number, so a blinded request says nothing about its features, whatever the computer.</li>
+<li><strong>Which parts a check reads.</strong> A check reads a map of up to 64 bundles, or 16,384 tokens, whole. A larger map is read only in the parts that a check needs. Once the token key falls, a host that noted which parts a check read could test guesses against them. The live registry's map is close to that size. Open: how a check reads a large map without showing that.</li>
+<li><strong>Mirrors change nothing.</strong> A map is served to every check, so a map that mirrors did not copy would still be public.</li>
+</ul>
+<p>So the docs say this plainly, and tokens are derived so that a post-quantum OPRF can be added beside the current one later. A token then comes from both outputs together, and holds while either function holds. No post-quantum OPRF is standardized yet. Open: which one, once there is one.</p>
+<h2 id="the-plan-by-version">The plan, by version<a class="anchor" href="#the-plan-by-version" title="Link to this section">#</a></h2>
+<h3 id="07-hybrid-root-and-list-keys-before-the-first-root">0.7: hybrid root and list keys, before the first root<a class="anchor" href="#07-hybrid-root-and-list-keys-before-the-first-root" title="Link to this section">#</a></h3>
+<p>The project's owner has not made the first root and list keys yet. They are the trust anchor that each release ships. If a release ships an Ed25519 root, moving to another algorithm later takes a new root signed by the old one. After that day, anyone could forge that signature for a root of their own, and every client that had not moved yet would follow it. So the first root is hybrid from the start, and so is every list key. The owner makes the keys once this ships, not before.</p>
+<ul>
+<li><strong>Each key is a pair.</strong> An Ed25519 key and an ML-DSA-65 key (FIPS 204), in one entry of the root, with one key id over both. The ML-DSA key is a JSON Web Key of type AKP, as RFC 9964 defines.</li>
+<li><strong>Each signature is a pair.</strong> Both halves sign the same document, with a label that says what it is for. The ML-DSA half passes the label as its context. A key counts toward its threshold only when both halves verify. An Ed25519 key alone does not count, in a root or for a list.</li>
+<li><strong>Why ML-DSA-65.</strong> The cryptography library that the client already uses has it, from version 48. A signature is 3,309 bytes and a public key 1,952 bytes. That costs nothing in a document signed a few times a year. Its security level 3 gives margin for keys meant to last decades. SLH-DSA (FIPS 205) rests on hashes alone, which is safer still, but that library does not offer it yet. Open: SLH-DSA instead, once it does.</li>
+<li><strong>Older copies of the library.</strong> A copy older than version 48, or one built on an OpenSSL without ML-DSA, cannot check a pair. Such a client says so and accepts no root and no list. Everything else it does works as before, so the client's lowest version of the library stays where it is.</li>
+<li><strong>Making the keys.</strong> <code>grantstamp registries keygen</code> makes both halves at once, offline, in one file that names the pair. <code>grantstamp registries sign</code> signs with both, and refuses a file whose halves are not the pair it names.</li>
+<li><strong>Keys that would weaken a pair.</strong> A root may not name an Ed25519 key of small order, under which anyone can sign, or a key with its private part.</li>
+</ul>
+<h3 id="08-checkpoints-and-owners-keys">0.8: checkpoints and owners' keys<a class="anchor" href="#08-checkpoints-and-owners-keys" title="Link to this section">#</a></h3>
+<ul>
+<li><strong>Checkpoints signed twice.</strong> The registry adds an ML-DSA-44 signature line to each checkpoint. It uses the C2SP format for ML-DSA-44 cosignatures, which commits to the signer's name. A client from before 0.8 ignores a line from a key it does not know. But it refuses a checkpoint over 64 KiB, and each ML-DSA-44 line takes about 3.3 KB. So about 18 such lines fit, which is room for a registry and its witnesses. The list names each registry's ML-DSA-44 key. Open: the exact line, which follows C2SP.</li>
+<li><strong>Owners may commit to a post-quantum key.</strong> An owner's record can hold the hash of a post-quantum public key they will use later, and the log anchors it within the hour. After that day, a key whose hash an anchor dates from before it can be trusted, where a new Ed25519 signature cannot. 0.8 already lets a stamp move after its owner replaced a key, so this joins that work.</li>
+<li><strong>Tokens from more than one function.</strong> Registering without being read sends owners through the blinded function too. Both kinds of token are derived with room for a second function, as above.</li>
+</ul>
+<h3 id="09-witnesses">0.9: witnesses<a class="anchor" href="#09-witnesses" title="Link to this section">#</a></h3>
+<ul>
+<li><strong>Witnesses cosign twice.</strong> The witness kit cosigns each checkpoint with Ed25519 and with ML-DSA-44, in the C2SP format. Clients require both kinds from the outside witnesses that the list names.</li>
+<li><strong>The split token key.</strong> The threshold OPRF of 0.9 is designed with the second function in mind.</li>
+</ul>
+<h3 id="10-before-the-protocol-freezes">1.0: before the protocol freezes<a class="anchor" href="#10-before-the-protocol-freezes" title="Link to this section">#</a></h3>
+<ul>
+<li><strong>Every signed format names its algorithm,</strong> so that a later change needs no new format. Where a format allows more than one signature, as signed notes do, a client ignores lines it does not know and requires the ones its policy names.</li>
+<li><strong>An audit that rests on anchors.</strong> For history before a given day, an audit can rest on Bitcoin anchors alone and set signatures aside. That is how the past is checked after that day.</li>
+<li><strong>Owners' and arbiters' keys</strong> become hybrid pairs too.</li>
+<li><strong>The outside security review</strong> covers this plan.</li>
+</ul>
+<h2 id="the-connection">The connection<a class="anchor" href="#the-connection" title="Link to this section">#</a></h2>
+<p>The registry and the website are served straight from Render and GitHub Pages. Whether a visitor's connection uses post-quantum key exchange depends on them. Render serves through Cloudflare, which offers it by default to clients that support it. What a check sends to the token service is blinded either way. What the user's own registry is sent, such as image hashes, is protected only by the connection. Someone who records that traffic today could read it once the key exchange falls. Open: confirm that both hosts offer X25519MLKEM768, and what to do if one does not.</p>
+<h2 id="not-planned">Not planned<a class="anchor" href="#not-planned" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Keeping the sealed map from mirrors.</strong> As above, a map is served to every check anyway.</li>
+<li><strong>Post-quantum signatures alone.</strong> A hybrid pair holds while either half holds. ML-DSA is young next to Ed25519, so Ed25519 stays.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="order-proofs.html"><span>Previous</span>Order proofs</a><a class="next" href="threat-model.html"><span>Next</span>Threat model</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/post-quantum.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js" defer></script>
+</body>
+</html>

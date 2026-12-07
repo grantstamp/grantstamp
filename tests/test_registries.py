@@ -3,19 +3,22 @@
 """The signed list of registries: k of n keys, roots that rotate only with old and new keys, and lists that never
 go backwards."""
 
+import copy
+
 import pytest
 
+from grantstamp import hybrid
 from grantstamp.crypto import generate_key, public_jwk
 from grantstamp.registries import (LIST_TYPE, ROOT_TYPE, ListError, Registry, RegistryList, Root, accept, closed, digest,
                                    effective, first_root, sign, walk_roots)
 
-ROOT_KEYS = [generate_key() for _ in range(3)]
-LIST_KEYS = [generate_key() for _ in range(3)]
+ROOT_KEYS = [hybrid.generate() for _ in range(3)]
+LIST_KEYS = [hybrid.generate() for _ in range(3)]
 
 
 def root_doc(version, root_keys, list_keys, root_threshold=2, list_threshold=2):
-    return {"_type": ROOT_TYPE, "version": version, "root_keys": [public_jwk(k) for k in root_keys],
-            "root_threshold": root_threshold, "list_keys": [public_jwk(k) for k in list_keys],
+    return {"_type": ROOT_TYPE, "version": version, "root_keys": [hybrid.public(k) for k in root_keys],
+            "root_threshold": root_threshold, "list_keys": [hybrid.public(k) for k in list_keys],
             "list_threshold": list_threshold}
 
 
@@ -42,14 +45,15 @@ ROOT1 = sign(root_doc(1, ROOT_KEYS, LIST_KEYS), ROOT_KEYS[:2])
 REGS = [entry("registry.example"), entry("second.example")]
 
 
+_CHAIN: list = []
+
+
 def lists(n):
-    """A chain of n lists, each naming the one before."""
-    out, prev = [], None
-    for v in range(1, n + 1):
-        env = sign(list_doc(v, prev, REGS), LIST_KEYS[:2])
-        out.append(env)
-        prev = digest(env)
-    return out
+    """A chain of n lists, each naming the one before. ML-DSA signs with fresh randomness each time, so the chain is
+    signed once and kept, and every call sees the same lists."""
+    while len(_CHAIN) < n:
+        _CHAIN.append(sign(list_doc(len(_CHAIN) + 1, digest(_CHAIN[-1]) if _CHAIN else None, REGS), LIST_KEYS[:2]))
+    return copy.deepcopy(_CHAIN[:n])
 
 
 def test_a_root_needs_enough_of_its_own_keys():
@@ -67,10 +71,10 @@ def test_a_root_needs_enough_of_its_own_keys():
 
 def test_a_new_root_needs_the_old_keys_and_its_own():
     root1 = first_root(ROOT1)
-    new_keys = [generate_key() for _ in range(3)]
+    new_keys = [hybrid.generate() for _ in range(3)]
     doc2 = root_doc(2, new_keys, LIST_KEYS)
     root2 = walk_roots(root1, [sign(doc2, ROOT_KEYS[:2] + new_keys[:2])], logged=ANY)
-    assert root2.version == 2 and root2.root_keys == [public_jwk(k) for k in new_keys]
+    assert root2.version == 2 and root2.root_keys == [hybrid.public(k) for k in new_keys]
     with pytest.raises(ListError, match="by root 1"):
         walk_roots(root1, [sign(doc2, new_keys)], logged=ANY)    # the new keys alone: a thief's root
     with pytest.raises(ListError, match="by itself"):
@@ -132,7 +136,7 @@ def test_the_users_own_changes_sit_on_top_of_the_signed_list():
 def test_a_root_or_a_list_must_be_in_the_projects_witnessed_log():
     """Signatures alone would let the project show one list to some users and another to the rest."""
     root1 = first_root(ROOT1)
-    new_keys = [generate_key() for _ in range(3)]
+    new_keys = [hybrid.generate() for _ in range(3)]
     root2 = sign(root_doc(2, new_keys, LIST_KEYS), ROOT_KEYS[:2] + new_keys[:2])
     with pytest.raises(ListError, match="root 2 is not in the project's witnessed log"):
         walk_roots(root1, [root2], logged=logged())
@@ -241,11 +245,11 @@ def test_the_log_takes_roots_and_lists_only_in_order(tmp_path):
         admin.log_registries(store, chain[2])                       # list 2 is missing
     with pytest.raises(SystemExit, match="in the log already"):
         admin.log_registries(store, chain[0])
-    forged = sign(list_doc(2, digest(chain[0]), REGS), [LIST_KEYS[0], generate_key()])
+    forged = sign(list_doc(2, digest(chain[0]), REGS), [LIST_KEYS[0], hybrid.generate()])
     with pytest.raises(SystemExit, match="list 2"):                 # one list key is not enough
         admin.log_registries(store, forged)
     assert admin.log_registries(store, chain[1])["version"] == 2
-    new_keys = [generate_key() for _ in range(3)]
+    new_keys = [hybrid.generate() for _ in range(3)]
     with pytest.raises(SystemExit, match="root 2"):                 # a new root needs the old root's keys too
         admin.log_registries(store, sign(root_doc(2, new_keys, LIST_KEYS), new_keys[:2]))
     assert admin.log_registries(store, sign(root_doc(2, new_keys, LIST_KEYS), ROOT_KEYS[:2] + new_keys[:2]))["version"] == 2
@@ -344,7 +348,7 @@ def test_a_client_walks_the_logged_roots_and_lists_from_the_root_its_release_shi
     assert later["list"] == chain[4]                                # through lists 3 and 4, each in the log
 
     # a new root, signed by the old keys and its own, with new list keys: the next list must use them
-    new_root, new_list = [generate_key() for _ in range(3)], [generate_key() for _ in range(3)]
+    new_root, new_list = [hybrid.generate() for _ in range(3)], [hybrid.generate() for _ in range(3)]
     root2 = sign({**root_doc(2, new_root, new_list), "log": log}, ROOT_KEYS[:2] + new_root[:2])
     admin.log_registries(store, root2)
     list6 = sign(list_doc(6, digest(chain[4]), REGS), new_list[:2])
@@ -573,7 +577,7 @@ def test_a_newer_root_names_the_policy_the_log_is_read_with(tmp_path):
     app, http, log, root1 = _with_root(tmp_path)
     w = note.Signer("witness.example", note.SIG_COSIGNATURE, generate_key()).verifier.vkey
     strict = {"policy": log["policy"].split("\n")[0] + f"\nwitness w {w}\nquorum w\n", "urls": ["https://new.example"]}
-    new_keys = [generate_key() for _ in range(3)]
+    new_keys = [hybrid.generate() for _ in range(3)]
     root2 = sign({**root_doc(2, new_keys, LIST_KEYS), "log": strict}, ROOT_KEYS[:2] + new_keys[:2])
     for env in (root1, root2, lists(1)[0]):
         admin.log_registries(app.state.store, env)
@@ -589,7 +593,7 @@ def test_a_root_with_new_list_keys_leaves_the_list_logged_before_it_good(tmp_pat
     chain = lists(1)
     for env in (root1, chain[0]):
         admin.log_registries(app.state.store, env)
-    new_keys, new_lists = [generate_key() for _ in range(3)], [generate_key() for _ in range(3)]
+    new_keys, new_lists = [hybrid.generate() for _ in range(3)], [hybrid.generate() for _ in range(3)]
     root2 = sign({**root_doc(2, new_keys, new_lists), "log": log}, ROOT_KEYS[:2] + new_keys[:2])
     admin.log_registries(app.state.store, root2)
     got = registries.update(root1, {}, places=["http://testserver/log"], http=http)
@@ -642,7 +646,7 @@ def test_a_root_can_refuse_lists_from_before_a_theft_of_list_keys(tmp_path):
     chain = lists(1)
     for env in (root1, chain[0]):
         admin.log_registries(app.state.store, env)
-    new_keys, new_lists = [generate_key() for _ in range(3)], [generate_key() for _ in range(3)]
+    new_keys, new_lists = [hybrid.generate() for _ in range(3)], [hybrid.generate() for _ in range(3)]
     root2 = sign({**root_doc(2, new_keys, new_lists), "log": log, "min_list": 2}, ROOT_KEYS[:2] + new_keys[:2])
     admin.log_registries(app.state.store, root2)
     with pytest.raises(ListError, match="accepts lists from 2 on"):

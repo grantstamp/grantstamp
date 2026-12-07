@@ -12,6 +12,10 @@ Fixes from a ninth independent review, of what 0.7.0 fixed in order proofs, mirr
 - **First-map documents one at a time.** When a page of them is longer than a page can be read, a mirror and a proof ask for one document at a time. A page of commitments is read no further than commitments can be.
 - **Proof file names have no colons.** A registry address with a port or a user name gave a file name with a colon or an at sign. Each such character is now an underscore.
 
+Keys for after quantum computers, before the project makes its first root. The plan for the rest is docs/design/post-quantum.md.
+
+- **Root and list keys are pairs.** Each key of a root, and each key that signs a list, is now a pair of an Ed25519 key and an ML-DSA-65 key (FIPS 204). A signature counts only when both halves verify. A quantum computer would let anyone sign as an Ed25519 key, and the root is the trust anchor that every release ships, so it is hybrid from the start. `grantstamp registries keygen` makes both halves in one file that names the pair, and `grantstamp registries sign` signs with both. It refuses a file whose halves are not the pair it names, and notes a key that the root it signs does not name. A root may not name an Ed25519 key of small order, under which anyone can sign, or a key with its private part. Checking a root or a list needs the cryptography library from version 48, on an OpenSSL that has ML-DSA. An older copy says so, and accepts no root and no list. Nothing else needs it. No root has been made yet.
+
 ## 0.7.0 (2026-12-07)
 
 More than one registry, to read. Protocol 0.2. The check against every registry and order proofs are experimental until a second registry runs. The designs, and how independent reviews changed them, are in docs/design/0.7-more-than-one-registry.md, docs/design/0.7-sealed-map.md and docs/design/0.7-order-proofs.md. Update mirrors with the registry: a mirror or client before 0.7 cannot read a sealed map. A check or an audit by an older client still works.
