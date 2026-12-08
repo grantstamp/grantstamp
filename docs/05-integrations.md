@@ -94,6 +94,27 @@ For always-on with no cold starts, move to a paid instance (about $7 a month).
 
 - *Cheap and always on:* a small VPS (about $4-6 a month). Run `git clone ...`, edit `Caddyfile`, then `docker compose up -d`. Caddy gets HTTPS certificates automatically, and SQLite lives on a Docker volume.
 
+### A cache in front (recommended)
+
+A free host often bills for outbound traffic past a monthly amount, or stops the service. A cache in front of the registry, such as a CDN, carries what is read most, so the host sends each file about once. The registry is ready for it. Tiles, checkpoints and map files say how long a cache may keep them. They refuse a query, so a cache keeps one copy of each. First-map evidence may be kept for a day.
+
+What to set at the cache, whichever one you use:
+
+- Cache the paths that start with `/log/` or `/map/`, and `/v1/log/first-maps`, for as long as the registry's `Cache-Control` says.
+- Cache nothing else. The rest of the API answers each caller.
+- Pass on the caller's address, and set `GRANTSTAMP_IP_HEADER` to the header that holds it. The registry's rate limits count callers by it.
+- Do not challenge callers with pages or puzzles. Witnesses, mirrors and agents are programs, and a challenge stops them.
+- Keep the registry reachable only through the cache, where your host allows it.
+
+With Cloudflare's free plan, for `registry.grantstamp.io` on Render:
+
+1. Add the custom domain in Render. Keep its DNS record at DNS only until Render issues the certificate.
+2. Set SSL/TLS to Full (strict). Turn on Smart Tiered Cache, so each file travels from the registry through one Cloudflare data center.
+3. Add a cache rule. When the hostname is the registry's, and the path starts with `/log/` or `/map/` or is `/v1/log/first-maps`, the response is eligible for cache. Its edge and browser TTLs follow the origin.
+4. Add the plan's one rate limiting rule, for paths that start with `/v1/`. Then 100 requests in 10 seconds from one address block it for 10 seconds.
+5. Set the record to Proxied. Render runs on Cloudflare too, so every request for the name passes through your zone first, even one sent straight to Render's own address. Leave `GRANTSTAMP_IP_HEADER` unset. On Render it is `CF-Connecting-IP`, which still holds the caller's address.
+6. In Render, under Settings and Custom Domains, set Render Subdomain to Disabled. Then the onrender.com address answers 404, and the cache is the only way in. Do this only when `GRANTSTAMP_PUBLIC_URL` is the custom domain, since the log's name comes from it.
+
 ## 5.6 PyPI (10 minutes)
 
 1. Create an account at pypi.org and turn on two-factor authentication.
