@@ -97,6 +97,10 @@ def test_stamp_pages_tell_a_cache_how_long_to_keep_them(registry, owner, builds)
                  f"/v1/stamps/{sid}/proof", f"/v1/stamps/{sid}/snippet", "/s/not-an-id"):
         assert http.get(path).headers["cache-control"] == "no-store", path   # nothing else under these paths is kept
     assert http.get(f"/s/{sid}/qr.svg").headers["cache-control"] == "public, max-age=86400"   # a QR code never changes
+    for path in (f"/s/%73{sid[1:]}", f"/v1/stamps/%73{sid[1:]}", f"/s/{sid}%2Fbadge.svg"):
+        r = http.get(path)                                                # the same stamp, at an address spelt another way
+        assert r.headers["cache-control"] == "no-store" and "cdn-cache-control" not in r.headers, (path, r.status_code)
+    assert http.get(f"/s/{sid}/", follow_redirects=False).headers["cache-control"] == "no-store"
 
 
 def test_an_answer_the_registry_turns_away_is_not_kept(tmp_path):
@@ -144,7 +148,14 @@ def test_a_registry_served_under_two_names_purges_both():
     assert len(edge.everything()) == 4
     for name, kept in (("one.example", 3600), ("TWO.example:443", 3600), ("three.example", 60)):
         assert edge.headers({"host": name})["cdn-cache-control"] == f"max-age={kept}", name
-    assert edge.headers({"host": "one.example", "x-forwarded-host": "three.example"})["cdn-cache-control"] == "max-age=60"
+    for asked in ({"host": "one.example", "x-forwarded-host": "three.example"},
+                  {"host": "one.example", "x-forwarded-host": "one.example, three.example"},
+                  {"host": "one.example, three.example"}, {"host": ""}, {}):
+        assert edge.headers(asked)["cdn-cache-control"] == "max-age=60", asked   # every name must be one it purges
+    assert edge.headers({"host": "one.example", "x-forwarded-host": "two.example, one.example"})["cdn-cache-control"] \
+        == "max-age=3600"
+    odd = EdgeCache("https://one.example", "zone", "token", "https://Two.example/x, , [bad")
+    assert odd.hosts == ["two.example"]                                  # a URL is read for its host, the rest left out
     assert edge.headers()["cdn-cache-control"] == "max-age=60"           # no request, no name: a minute
     assert EdgeCache("https://one.example:8443/x", "zone", "token").hosts == ["one.example"]
 
@@ -197,6 +208,59 @@ def test_an_unlisted_stamp_is_dropped_by_the_name_the_log_gives_it(purging, buil
     run(purging, 600)
     purging["owner"]["client"].set_listed(sid, True)
     assert run(purging) == copies(sid)
+
+
+def test_a_stamp_is_followed_into_and_out_of_the_listing(purging, builds):
+    owner, edge = purging["owner"], purging["edge"]
+    sid = register(owner, builds)
+    run(purging, 600)
+    run(purging, 600)
+    owner["client"].set_listed(sid, False)                                   # a listed stamp is unlisted
+    assert run(purging) == copies(sid)
+    run(purging, 600)
+    owner["client"].set_policy(sid, {**POLICY, "contact": "rights@starfall.example"})   # changed while unlisted
+    assert run(purging) == copies(sid)
+    run(purging, 600)
+    owner["client"].set_policy(sid, POLICY)                                  # changed again, under its hashed name
+    owner["client"].set_listed(sid, True)                                    # then listed, before the log is read
+    assert run(purging) == copies(sid)                                       # the listing names it: no need for more
+    run(purging, 600)
+    purging["app"].state.store.log_append("stamp.policy", private_subject("stamp_0000000000000000"), {})
+    assert run(purging) == set() and edge.pending() == 0                     # a hash of no unlisted stamp drops nothing
+
+
+def test_entries_that_change_no_page_drop_nothing(purging, builds):
+    store, oid = purging["app"].state.store, purging["owner"]["id"]
+    register(purging["owner"], builds)
+    run(purging, 600)
+    run(purging, 600)
+    for kind in ("token.revoked", "recipe.published", "owner.recovery_requested"):
+        store.log_append(kind, oid, {})
+    assert run(purging) == set()
+    assert int(store.meta_get("edge_seen")) == store.db.one("SELECT MAX(seq) AS m FROM log")["m"]
+
+
+def test_many_stamps_changed_in_one_read_drop_every_copy(purging, builds, monkeypatch):
+    monkeypatch.setattr(EdgeCache, "ALL", 3)
+    store = purging["app"].state.store
+    one, two = register(purging["owner"], builds), register(purging["owner"], builds, title="Starfall Courier II")
+    run(purging, 600)
+    run(purging, 600)
+    first = store.log_append("stamp.policy", one, {})["seq"]
+    store.log_append("stamp.policy", two, {})                               # four prefixes, more than three
+    edge = purging["edge"]
+    edge.send = lambda zone, token, prefixes: (False, "failed")
+    assert run(purging) == set() and set(edge._first) == EVERYTHING
+    assert int(store.meta_get("edge_seen")) == first - 1                    # the position waits for the purge
+
+
+def test_the_names_come_from_the_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRANTSTAMP_CLOUDFLARE_HOSTS", "a.example, b.example")
+    monkeypatch.setenv("GRANTSTAMP_DB", f"sqlite:///{tmp_path}/r.db")
+    monkeypatch.setenv("GRANTSTAMP_DEV", "1")
+    settings = Settings.from_env()
+    assert settings.cloudflare_hosts == "a.example, b.example"
+    assert create_app(settings).state.edge.hosts == ["a.example", "b.example"]
 
 
 def test_with_too_many_unlisted_stamps_to_read_every_copy_goes(purging, builds, monkeypatch):

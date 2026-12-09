@@ -33,6 +33,9 @@ logger = logging.getLogger("grantstamp")
 
 API = "https://api.cloudflare.com/client/v4/zones/{zone}/purge_cache"
 SEEN = "edge_seen"   # meta: the log entry the cache has caught up to, so a restart goes on from there
+# entries about an owner that change nothing a stamp's page, record or badge shows
+QUIET = frozenset({"token.revoked", "recipe.published", "owner.recovery_requested", "owner.recovery_approved",
+                   "owner.recovery_cancelled"})
 PATHS = ("/s/", "/v1/stamps/")   # where the responses a cache may keep are
 
 Send = Callable[[str, str, list], tuple]
@@ -57,7 +60,9 @@ class EdgeCache:
         # The names the cache serves the registry under. A copy is kept under the name it was asked for, so a purge
         # must name it too. Empty: the public URL's host.
         named = [_name(h) for h in hosts.split(",") if h.strip()]
-        self.hosts = list(dict.fromkeys(named)) or [(urlsplit(public_url).hostname or "registry").lower()]
+        if "" in named:
+            logger.warning("a name in GRANTSTAMP_CLOUDFLARE_HOSTS is not a host name, and is left out")
+        self.hosts = list(dict.fromkeys(n for n in named if n)) or [_name(public_url) or "registry"]
         self.zone, self.token = zone.strip(), token.strip()
         self.purges = bool(self.zone and self.token)
         self.send = send or post_purge
@@ -93,7 +98,8 @@ class EdgeCache:
     def headers(self, asked: Any = None) -> dict[str, str]:
         """What a stamp's page, record or badge says about caching. ``asked`` is the request's headers. A copy asked
         for under a name the registry does not purge is kept a minute, whatever else holds."""
-        names = [_name(v) for v in (asked.get("x-forwarded-host"), asked.get("host")) if v] if asked is not None else []
+        said = [asked.get("x-forwarded-host"), asked.get("host")] if asked is not None else []
+        names = [_name(n) for v in said if v for n in v.split(",")]
         ours = bool(names) and all(n in self.hosts for n in names)   # every name it came under, or a minute
         return {"cache-control": "no-cache",
                 "cdn-cache-control": f"max-age={self.ttl if ours else self.SHORT}",
@@ -150,7 +156,8 @@ class EdgeCache:
                 if kind == brand.ID_STAMP:
                     stamps.setdefault(subject, seq)
                 elif kind == brand.ID_OWNER:
-                    owners.setdefault(subject, seq)       # all their stamps show the owner
+                    if r["kind"] not in QUIET:
+                        owners.setdefault(subject, seq)   # all their stamps show the owner
                 elif kind == brand.ID_DISPUTE:
                     cases.setdefault(subject, seq)        # the stamp it is about shows the case
                 elif subject.startswith("sha256:") and str(r["kind"]).startswith("stamp."):
@@ -224,8 +231,9 @@ class EdgeCache:
                     self._again[prefix] = [now + self.AGAIN, now]
             if len(self._first) > self.ALL:
                 oldest = min([e[2] for e in self._first.values() if e[2]], default=0)
-                self._first = {p: [now, now, oldest] for p in self.everything()}
-                self._again = {p: [now + self.AGAIN, now] for p in self.everything()}
+                when = now + self._backoff if self._failing is not None else now   # no sooner than those it replaces
+                self._first = {p: [when, now, oldest] for p in self.everything()}
+                self._again = {p: [when + self.AGAIN, now] for p in self.everything()}
             self._cv.notify()
 
     def check(self) -> None:
@@ -342,10 +350,12 @@ class EdgeCache:
 
 
 def _name(value: str) -> str:
-    """The host a request named, without its port."""
-    v = value.split(",")[0].strip().lower()
-    host, _, port = v.rpartition(":")
-    return host if host and port.isdigit() else v
+    """A host name, from a Host header, a URL or a setting: lower case, with no port. Empty if it is not one."""
+    v = value.strip()
+    try:
+        return (urlsplit(v if "://" in v else "//" + v).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def _top(store: Any) -> int:
@@ -393,6 +403,7 @@ class CacheHeaders:
             await self.app(scope, receive, send)
             return
         started = False
+        plain = scope["path"].encode()
 
         async def sending(message: Any) -> None:
             nonlocal started
@@ -402,6 +413,10 @@ class CacheHeaders:
                 headers = MutableHeaders(scope=message)
                 if "cache-control" not in headers:
                     headers["cache-control"] = "no-store"
+                elif "cdn-cache-control" in headers and scope.get("raw_path", plain) != plain:
+                    # asked for with an encoded character: a purge by address might not reach a copy kept under it
+                    headers["cache-control"] = "no-store"
+                    del headers["cdn-cache-control"]
                 elif "cdn-cache-control" in headers:
                     headers["access-control-allow-origin"] = "*"
                     del headers["access-control-allow-credentials"]
