@@ -47,6 +47,7 @@ from .atrest import SealError
 from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
+from .edge import EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
@@ -193,6 +194,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
+    edge = EdgeCache(s.public_url, s.cloudflare_zone, s.cloudflare_purge_token)   # stamp pages in the cache in front
+    if edge.purges:
+        edge.attach(store)
+        store.after_append = edge.nudge
+        edge.start()
     limiter = RateLimiter(s.limits)
     agent_limits: dict[str, tuple[float, int | None]] = {}
     nonces = NonceCache()
@@ -236,18 +242,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.log_tree = tree
     app.state.maps = maps
     app.state.beacons = beacons
+    app.state.edge = edge
     # Which request a use of the database belongs to, and whether that request has used it yet (see may_use).
     db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
 
     @app.middleware("http")
-    async def static_paths_take_no_query(request: Request, call_next):
+    async def what_a_cache_may_keep(request: Request, call_next):
         """The log's tiles and checkpoint and the map's files are static: a query changes nothing in them. So one is
         refused, and a cache in front of the registry keeps one copy of each file. Otherwise anyone could make every
-        request a new one by adding a query, and each would reach the registry (docs: Run a registry)."""
-        if request.url.query and request.url.path.startswith(("/log/", "/map/")):
+        request a new one by adding a query, and each would reach the registry (docs: Run a registry).
+
+        A cache may also keep stamp pages, records and badges, as their headers say (edge.py). Anything else under
+        their paths that says nothing, such as an error, says no-store. So a cache rule for those paths keeps only
+        what the registry meant it to keep."""
+        path = request.url.path
+        if request.url.query and path.startswith(("/log/", "/map/")):
             return JSONResponse({"detail": "this path takes no query"}, status_code=400,
                                 headers={"cache-control": "no-store"})
-        return await call_next(request)
+        response = await call_next(request)
+        if path.startswith(("/s/", "/v1/stamps/")) and "cache-control" not in response.headers:
+            response.headers["cache-control"] = "no-store"
+        return response
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -418,6 +433,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         background(maps.refresh, "the check map's refresh")
 
     def sweep() -> list[dict[str, Any]]:
+        edge.nudge()   # what `grantstamp admin` wrote to the log reaches the cache too
         lapsed = store.lapse_overdue_notices()
         store.apply_due_recoveries()
         cached("purge", 3600, lambda: store.purge_old(s.retention_days))
@@ -2378,11 +2394,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         }
 
     @app.get("/v1/stamps/{sid}")
-    def get_stamp(sid: str):
+    def get_stamp(sid: str, response: Response):
         check_id(sid)
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
+        response.headers.update(edge.headers(sid, (d.get("owner") or {}).get("id")))
         return d
 
     @app.get("/s/{sid}", response_class=HTMLResponse)
@@ -2391,7 +2408,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)))
+        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)),
+                            headers=edge.headers(sid, (d.get("owner") or {}).get("id")))
 
     def _stamp_or_404(sid: str) -> dict[str, Any]:
         check_id(sid)
@@ -2419,7 +2437,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.badge_view(sid)   # three reads, not the whole stamp page's
         if not d:
             raise HTTPException(404, "no such stamp")
-        return Response(badge_svg(d), media_type="image/svg+xml", headers={"cache-control": "public, max-age=300"})
+        return Response(badge_svg(d), media_type="image/svg+xml", headers=edge.headers(sid, d.get("owner_id")))
 
     @app.get("/v1/stamps/{sid}/snippet")
     def stamp_snippet(sid: str, lang: str = "c"):
