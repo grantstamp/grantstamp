@@ -257,7 +257,11 @@ button.btn { font-family: var(--sans); }
 .hero .quiet { color: var(--ink); font-weight: 620; margin-left: 0.4rem; text-underline-offset: 0.25em; }
 .hero .quiet:hover { color: #fff; }
 .hero-art { position: relative; aspect-ratio: 1; margin: -3rem -14% -4rem 0; }
-.rosette { width: 100%; height: 100%; display: block; overflow: visible; color: #fff; }
+.rosette { position: relative; width: 100%; height: 100%; color: #fff; }
+/* five discs stacked on one centre, each a drawing of its own: the lettering, the three inks and the seal. Each turns
+   and beats as a whole box, so the browser moves finished pictures and never redraws the line work. */
+.rosette .disc { position: absolute; inset: 0; }
+.rosette .disc > svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .rosette .ink { fill: none; stroke-width: 0.75; }
 .rosette .ink-outer { stroke: var(--owner); stroke-opacity: 0.5; }
 .rosette .ink-middle { stroke: var(--agent); stroke-opacity: 0.45; }
@@ -265,26 +269,44 @@ button.btn { font-family: var(--sans); }
 .rosette .ring { fill: none; stroke: var(--ledger); stroke-width: 0.8; stroke-opacity: 0.6; }
 .rosette .micro { fill: var(--ink-2); font: 600 7.2px var(--sans); font-stretch: 112%; letter-spacing: 0.08em; }
 .rosette .seal-mark { color: var(--owner); filter: none; }
-/* with transform-box: view-box the reference box starts at the user-space origin, which is the rosette's centre */
-.rosette .layer, .rosette .ink, .rosette .seal-mark { transform-box: view-box; transform-origin: 0 0; }
-/* the one orchestrated moment: the inks turn into register, then the seal is pressed */
+/* the opening: the inks turn into register, the lettering turns in after them, and the seal is pressed. Then the
+   rosette keeps going, slowly. Each disc turns on the way it came in, the inks and the lettering in turn against one
+   another, and the seal and the rings beat at a resting heart's pace, 72 beats a minute. Each beat starts at the seal
+   and spreads out, a little weaker at every ring. site.js rests the rosette while it is off screen, and its button
+   pauses it. */
 @media (prefers-reduced-motion: no-preference) {
-  .js .rosette .ink { animation: turn-in 1.9s cubic-bezier(.2, .8, .2, 1) backwards; }
-  .js .rosette .ink-outer { --from: -28deg; }
-  .js .rosette .ink-middle { --from: 34deg; animation-delay: 0.12s; }
-  .js .rosette .ink-inner { --from: -46deg; animation-delay: 0.24s; }
-  .js .rosette .micro, .js .rosette .ring { animation: fade 1.4s ease 0.8s both; }
-  .js .rosette .seal-mark { animation: press 900ms cubic-bezier(.2, .9, .25, 1.25) 1.25s both; }
-  /* parallax (site.js sets --py): the rosette sinks more slowly than the page scrolls, and its three inks
-     turn at different speeds and in different directions, so the ribbons slide over one another while
-     staying centred on the seal */
-  .js .rosette .layer-1 { transform: rotate(calc(var(--py, 0) * 0.02deg)); }
-  .js .rosette .layer-2 { transform: rotate(calc(var(--py, 0) * -0.04deg)); }
-  .js .rosette .layer-3 { transform: rotate(calc(var(--py, 0) * 0.07deg)); }
+  .js .rosette .disc { will-change: transform; }
+  .js .rosette .disc-text { --from: 16deg; --lub: 1.008; --dub: 1.004;
+    animation: turn-in 2.2s cubic-bezier(.2, .8, .2, 1) 0.5s backwards, turn-ccw 300s linear infinite, heartbeat 833ms 2.4s infinite; }
+  .js .rosette .disc-outer { --from: -28deg; --lub: 1.012; --dub: 1.006;
+    animation: turn-in 1.9s cubic-bezier(.2, .8, .2, 1) backwards, turn-cw 240s linear infinite, heartbeat 833ms 2.35s infinite; }
+  .js .rosette .disc-middle { --from: 34deg; --lub: 1.016; --dub: 1.008;
+    animation: turn-in 1.9s cubic-bezier(.2, .8, .2, 1) 0.12s backwards, turn-ccw 200s linear infinite, heartbeat 833ms 2.3s infinite; }
+  .js .rosette .disc-inner { --from: -46deg; --lub: 1.022; --dub: 1.011;
+    animation: turn-in 1.9s cubic-bezier(.2, .8, .2, 1) 0.24s backwards, turn-cw 150s linear infinite, heartbeat 833ms 2.25s infinite; }
+  .js .rosette .disc-seal { --lub: 1.06; --dub: 1.03;
+    animation: press 900ms cubic-bezier(.2, .9, .25, 1.25) 1.25s both, heartbeat 833ms 2.2s infinite; }
+  .js .rosette.rest .disc { animation-play-state: paused; }
 }
-@media (prefers-reduced-motion: no-preference) and (min-width: 861px) {
-  .js .hero-art .rosette { transform: translate3d(0, calc(var(--py, 0) * 0.22px), 0); will-change: transform; }
+@keyframes turn-cw { to { rotate: 360deg; } }
+@keyframes turn-ccw { to { rotate: -360deg; } }
+@keyframes heartbeat { 0%, 22%, 48%, 100% { scale: 1; } 10% { scale: var(--lub); } 32% { scale: var(--dub); } }   /* lub, dub, rest */
+/* the rosette's pause button, in its lower left corner outside the rings. It shows only where the rosette moves. */
+.hero-art .motion { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .js .hero-art .motion { position: absolute; left: 3%; bottom: 3%; z-index: 1; display: grid; place-items: center;
+    width: 2.1rem; height: 2.1rem; padding: 0; border: 1px solid var(--rule); border-radius: 50%; background: transparent;
+    color: var(--ink-2); cursor: pointer; opacity: 0.75; transition: opacity 160ms, color 160ms, border-color 160ms; }
+  .js .hero-art .motion:hover, .js .hero-art .motion:focus-visible { opacity: 1; color: var(--ink); border-color: var(--ink); }
 }
+@media (prefers-reduced-motion: no-preference) and (max-width: 860px) {
+  .js .hero-art .motion { left: 0; bottom: 0; width: 1.8rem; height: 1.8rem; }
+}
+.hero-art .motion svg { width: 0.85rem; height: 0.85rem; fill: none; stroke: currentColor; stroke-width: 1.8;
+                        stroke-linecap: round; stroke-linejoin: round; }
+.hero-art .motion .play { display: none; fill: currentColor; }
+.hero-art .motion.held .play { display: inline; }
+.hero-art .motion.held .pause { display: none; }
 @keyframes turn-in { from { opacity: 0; transform: rotate(var(--from, -30deg)) scale(0.9); } to { opacity: 1; transform: none; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes press { 0% { opacity: 0; transform: scale(1.6) rotate(-18deg); } 70% { opacity: 1; transform: scale(0.96) rotate(2deg); } 100% { opacity: 1; transform: scale(1) rotate(0); } }
@@ -960,15 +982,18 @@ pre { background: var(--void); color: #e8e4f6; border: 1px solid var(--void-rule
 /* ---------------------------------------------------------------- the footer: black, under an engraved line */
 footer { background: #000; }
 footer::before { display: none; }
-footer .engrave { position: absolute; inset: 0 0 auto 0; height: 24px; opacity: 0.92;
-                  background: url("guilloche-rule.svg") 0 0 / 120px 24px repeat-x;
+footer .engrave { position: absolute; inset: 0 0 auto 0; height: 24px; opacity: 0.92; overflow: hidden;
                   clip-path: inset(0 100% 0 0); transition: clip-path 2.4s cubic-bezier(.6, .05, .2, 1); }
+/* the line work sits one tile wider than the line, and drifts by moving that strip, which the browser can do
+   without repainting it */
+footer .engrave::before { content: ""; position: absolute; inset: 0 0 0 -120px;
+                          background: url("guilloche-rule.svg") 0 0 / 120px 24px repeat-x; }
 footer .engrave.drawn, :root:not(.js) footer .engrave { clip-path: inset(0 0 0 0); }
 footer .gift { background: var(--void-2); border-color: var(--void-rule); }
 @media (prefers-reduced-motion: no-preference) {
-  footer .engrave { animation: drift 40s linear infinite; }
+  footer .engrave::before { animation: engrave-drift 40s linear infinite; will-change: transform; }
 }
-@keyframes drift { to { background-position: 120px 0; } }
+@keyframes engrave-drift { to { transform: translateX(120px); } }
 
 /* ---------------------------------------------------------------- the documentation: three levels of index */
 .docs { grid-template-columns: 15.5rem minmax(0, 1fr); grid-template-areas: "nav toc" "nav main"; grid-template-rows: auto 1fr; }

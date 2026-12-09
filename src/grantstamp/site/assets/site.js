@@ -29,19 +29,30 @@
   }
   window.Grantstamp = { api: api, getJSON: getJSON, day: day, witnessUrl: WITNESS, root: root };
 
-  // ---- parallax: the hero rosette's three inks drift at different speeds as the page scrolls (style.css)
-  var hero = document.querySelector(".hero-sec");
+  // ---- the rosette: after its opening it turns and beats without end (style.css). It rests while it is off
+  // screen, so a reader who lands further down sees the opening when they come up. Its button pauses it.
   var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (hero && !still) {
-    var ticking = false;
-    var paint = function () {
-      ticking = false;
-      hero.style.setProperty("--py", Math.min(window.scrollY, 1600).toFixed(1));
-    };
-    window.addEventListener("scroll", function () {
-      if (!ticking) { ticking = true; window.requestAnimationFrame(paint); }
-    }, { passive: true });
-    paint();
+  var rosette = document.querySelector(".rosette");
+  if (rosette && !still) {
+    var held = false, away = false;
+    var hold = document.querySelector("[data-motion]");
+    var rest = function () { rosette.classList.toggle("rest", held || away); };
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(function (entries) {
+        away = !entries[entries.length - 1].isIntersecting;
+        rest();
+      }).observe(rosette);
+    }
+    if (hold) {
+      hold.addEventListener("click", function () {
+        held = !held;
+        var label = held ? "Play the animation" : "Pause the animation";
+        hold.classList.toggle("held", held);
+        hold.setAttribute("aria-label", label);
+        hold.title = label;
+        rest();
+      });
+    }
   }
 
   // ---- the header's height, kept in --bar-h: the home page's first screen fills the window under it, and a jump

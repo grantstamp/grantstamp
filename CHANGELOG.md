@@ -10,7 +10,7 @@ The website: easier to find your way around, and easier on the eyes.
 - **A header for moving between pages.** The header links the documentation, stamps, status and security. It has a solid colour of its own, off-white or off-black, so it never blends into the page under it. The Docs menu groups the documentation by topic. The phone menu has the same groups.
 - **Three levels of documentation index.** Each page lists its sections beside the text and marks the one being read. A breadcrumb shows where the page sits. A page called "All pages" lists every page by topic, with its sections.
 - **A copy button on every code box.** It shows on hover, and always on touch screens.
-- **Motion with a purpose.** The headline is pressed like a stamp. A new theme spreads from the switch like ink. Drawings and the footer's guilloche are engraved as they come into view. A thin line under the header shows how far down a document you are. Reduced motion turns all of it off.
+- **Motion with a purpose.** The headline is pressed like a stamp. The rosette on the home page turns into register, then keeps turning slowly the way it came in, and its seal and rings beat at a resting heart's pace. It rests while out of view, and a button beside it pauses it. It no longer moves as the page scrolls. A new theme spreads from the switch like ink. Drawings and the footer's guilloche are engraved as they come into view. A thin line under the header shows how far down a document you are. Reduced motion turns all of it off.
 - **Fixes.** The live strip on the home page shows the current release until the registry answers, not 0.4. The trust drawing spans the width of the text above it. The note beside the history stays in view while the history is read.
 
 ## 0.7.1 (2026-12-09)
