@@ -9,7 +9,7 @@ The original idea has six parts:
 - owners sign in with LinkedIn
 - pricing is per identity.
 
-Each part was tested against how it would fail. Where it holds, it stays. Where it breaks, it is replaced with something that holds. Everything below is implemented in this repository.
+Each part was tested against how it would fail. Where it holds, it stays. Where it breaks, it is replaced with something that holds. Everything below is implemented in this repository, except what is marked as planned.
 
 ## 2.1 "One fingerprint that can never be changed"
 
@@ -49,7 +49,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 - *Anonymous* callers get coarse answers and low rate limits.
 - *Registered agents* sign every request with Ed25519 (RFC 9421 HTTP Message Signatures, compatible with Web Bot Auth) and get higher limits.
 - *Trusted providers*, approved by the operator, see full evidence.
-- **Your puzzle idea survives as proof-of-work quota relief.** An anonymous caller who hits the limit can solve a short hashcash challenge (about a second) for extra quota. Bulk probing becomes expensive while occasional users are not blocked. Challenges are stateless, HMAC-signed and single-use.
+- **The puzzle idea survives as proof-of-work quota relief.** An anonymous caller who hits the limit can solve a short hashcash challenge (about a second) for extra quota. Bulk probing becomes expensive while occasional users are not blocked. Challenges are stateless, HMAC-signed and single-use.
 
 ## 2.4 "Answer every lookup in full detail"
 
@@ -96,13 +96,13 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 - No LLM in the registry path. Storage, scoring, policy decisions and keys are deterministic code.
 - Fingerprints are never served back.
 - Every answer carries a **receipt signed by the registry**, so agents can keep evidence of diligence.
-- A **hash-chained transparency log** covers every registration, policy change, revocation and dispute, with a signed head. A daily GitHub Action commits the head to the public repository, so history cannot be quietly rewritten.
+- A **hash-chained transparency log** covers every registration, policy change, revocation and case, with a signed head. A daily GitHub Action commits the head to the public repository, so history cannot be quietly rewritten.
 
 ## 2.8 "Price per identity"
 
 **What breaks.** A price puts one company between owners and their own claims. People trust a record they own, not one they rent. Prices per file would also punish the largest releases.
 
-**What holds.** There are no prices. Registering and checking are free. A **stamp** covers a whole title or release, with all its files (uploads are split automatically). Owners sign their own stamps, and anyone can check and copy the public log. Volunteers run witnesses and mirrors at their own cost. The project looks after the protocol and the code. It steps into the data only to admit owners the automatic checks cannot, and to settle conflicts that need a human decision, under the [case policy](DISPUTES.md).
+**What holds.** There are no prices. Registering and checking are free. A **stamp** covers a whole title or release, with all its files (uploads are split automatically). Owners sign their own stamps, and anyone can check and copy the public log. Volunteers can run witnesses and mirrors at their own cost. The project looks after the protocol and the code. It steps into the data only to admit owners the automatic checks cannot, and to settle conflicts that need a human decision, under the [case policy](DISPUTES.md).
 
 ## 2.9 Privacy of the people checking
 

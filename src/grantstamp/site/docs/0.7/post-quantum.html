@@ -41,7 +41,7 @@
 <p>A quantum computer large enough to run Shor's algorithm would break the public-key cryptography that Grantstamp uses today. None exists yet, and no one knows when one will. NIST plans to deprecate these algorithms after 2030 and to disallow them after 2035 (NIST IR 8547). This plan says what such a computer would break, what it would not, and what Grantstamp changes first.</p>
 <h2 id="what-would-break">What would break<a class="anchor" href="#what-would-break" title="Link to this section">#</a></h2>
 <ul>
-<li><strong>Every signature.</strong> Grantstamp signs with Ed25519: the registry's checkpoints, its witnesses' cosignatures, the list of registries and its root, refusals, map notices, owners' and publishers' statements, and arbiters' decisions. From a public key alone, such a computer could sign as that key.</li>
+<li><strong>Every signature.</strong> Grantstamp signs with Ed25519: the registry's checkpoints, its witnesses' cosignatures, refusals, map notices, owners' and publishers' statements, and arbiters' decisions. From a public key alone, such a computer could sign as that key. The list of registries and its root are signed with pairs of keys since 0.7.1.</li>
 <li><strong>The token key.</strong> Blinded tokens use ristretto255. The token service publishes its public key, so that clients can check its answers. From that key, such a computer could work out the private key, and compute tokens without the service.</li>
 </ul>
 <h2 id="what-would-not">What would not<a class="anchor" href="#what-would-not" title="Link to this section">#</a></h2>
@@ -96,7 +96,7 @@
 <li><strong>The outside security review</strong> covers this plan.</li>
 </ul>
 <h2 id="the-connection">The connection<a class="anchor" href="#the-connection" title="Link to this section">#</a></h2>
-<p>The registry and the website are served straight from Render and GitHub Pages. Whether a visitor's connection uses post-quantum key exchange depends on them. Render serves through Cloudflare, which offers it by default to clients that support it. What a check sends to the token service is blinded either way. What the user's own registry is sent, such as image hashes, is protected only by the connection. Someone who records that traffic today could read it once the key exchange falls. Open: confirm that both hosts offer X25519MLKEM768, and what to do if one does not.</p>
+<p>The registry is served through Cloudflare, which has been in front of Render since 8 December 2026. The website is served from GitHub Pages. Whether a visitor's connection uses post-quantum key exchange depends on them. Cloudflare offers it by default to clients that support it. What a check sends to the token service is blinded either way. What the user's own registry is sent, such as image hashes, is protected only by the connection. Someone who records that traffic today could read it once the key exchange falls. Open: confirm that both hosts offer X25519MLKEM768, and what to do if one does not.</p>
 <h2 id="not-planned">Not planned<a class="anchor" href="#not-planned" title="Link to this section">#</a></h2>
 <ul>
 <li><strong>Keeping the sealed map from mirrors.</strong> As above, a map is served to every check anyway.</li>

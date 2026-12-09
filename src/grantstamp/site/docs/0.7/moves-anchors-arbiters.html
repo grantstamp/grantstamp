@@ -38,7 +38,7 @@
 <!-- chrome:banner slug="moves-anchors-arbiters" --><!-- /chrome:banner -->
 <h1 id="06-owners-keep-their-place-in-line">0.6: owners keep their place in line<a class="anchor" href="#06-owners-keep-their-place-in-line" title="Link to this section">#</a></h1>
 <p>Status: design for version 0.6, revised after an independent security review of the design and another of the code. Parts marked "0.7" are described so that the formats do not change later.</p>
-<p>Later: the plans this design names for 0.7 changed. In the 0.7 design, clients work out order across registries, not registries. Refusing conflicts across registries, and moving a stamp signed with a replaced key, wait for 0.8. See 0.7-more-than-one-registry.md.</p>
+<p>Later: the plans this design names for 0.7 changed. In the 0.7 design, clients work out order across registries, not registries. Refusing conflicts across registries, and moving a stamp signed with a replaced key, wait for 0.8. See <a href="more-than-one-registry.html">More than one registry</a>.</p>
 <p>An owner should not depend on one registry to prove that they were first. In 0.6 the proof travels with the owner. A stamp can leave a registry with everything needed to show when it was logged. Another registry checks that proof by rule. Where the proof meets a conflict, a person decides with the proof in hand.</p>
 <h2 id="1-what-first-means">1. What "first" means<a class="anchor" href="#1-what-first-means" title="Link to this section">#</a></h2>
 <p>Clocks can be wrong, and a registry could lie about its own clock. So "first" is defined by order in a log, and by clocks that the registry does not control.</p>
@@ -49,6 +49,7 @@
 <li>from below, by the last Bitcoin block that commits to an anchored checkpoint without it.</li>
 </ul>
 <p>Entry A is first over entry B when A's upper bound comes before B's lower bound. When the windows overlap, a case decides.</p>
+<p>Erratum (0.6.1): the lower bound does not hold. An anchor proves that a checkpoint existed before a block, not that a later entry did not exist yet. Version 0.7 takes the lower bound from beacons, which every registry must log. See <a href="order-proofs.html">Order proofs</a>.</p>
 <p>In 0.6 these bounds are recorded and carried with every stamp that moves, but registries do not yet order stamps by them. A conflict across registries goes to a case. Ordering by Bitcoin, checked by the registry itself, comes in 0.7.</p>
 <p><strong>When a stamp moves.</strong> Its record keeps where and when it was first logged. In 0.6 a stamp moves once: a stamp that was moved cannot move again with its first place in line.</p>
 <h2 id="2-an-anchor-every-hour">2. An anchor every hour<a class="anchor" href="#2-an-anchor-every-hour" title="Link to this section">#</a></h2>
@@ -80,10 +81,14 @@
 </ol>
 <p>Then the content is checked against the destination's stamps, as in a registration.</p>
 <ul>
-<li>With no conflict, the stamp is stored as it is now, with its origin: the registry, the entry's position and hash, when the witnesses cosigned it, and whether an anchor came with it. Each later upload keeps its own position and time. Its log entry names the origin. The destination does not check the OpenTimestamps proof in 0.6, so it records no block number.</li>
+<li>
+<p>With no conflict, the stamp is stored as it is now, with its origin: the registry, the entry's position and hash, when the witnesses cosigned it, and whether an anchor came with it. Each later upload keeps its own position and time. Its log entry names the origin. The destination does not check the OpenTimestamps proof in 0.6, so it records no block number.</p>
+</li>
+<li>
+<p>With a conflict, the import is refused with a signed refusal, and a case is opened against the conflicting stamp with the verified proof attached. The case names the uploads that hold the matching files, and when their witnesses vouched for them. An arbiter decides.</p>
+</li>
 </ul>
-<p>The owner's own keys at the destination are the ones that count: the current ones, and ones the destination itself saw replaced. A peer's word is never enough, or a peer could give an owner's stamp to another account. So a stamp signed with a key the owner has since replaced moves only to a registry that knew that key as the owner's.
-- With a conflict, the import is refused with a signed refusal, and a case is opened against the conflicting stamp with the verified proof attached. The case names the uploads that hold the matching files, and when their witnesses vouched for them. An arbiter decides.</p>
+<p>The owner's own keys at the destination are the ones that count: the current ones, and ones the destination itself saw replaced. A peer's word is never enough, or a peer could give an owner's stamp to another account. So a stamp signed with a key the owner has since replaced moves only to a registry that knew that key as the owner's.</p>
 <h2 id="5-identity-that-travels">5. Identity that travels<a class="anchor" href="#5-identity-that-travels" title="Link to this section">#</a></h2>
 <p>A registry signs what it checked about an owner (<code>typ: grantstamp-identity+jws</code>): the owner's key, the identity level, the name only where the name itself was checked, and an expiry 90 days later. It never includes a LinkedIn name, subject or profile. It does not attest identities that came from another registry.</p>
 <p>Another registry accepts it when a listed peer signed it, for a key the owner holds there, before it expires. It is shown as "attested by" that peer, it stops counting when it expires, and it never counts as proof of being a publisher.</p>
@@ -109,7 +114,7 @@
 <li>The first fix also stopped a move while any case was open or any recovery requested. Since anyone can open one, that let anyone hold an owner's stamps in place. Now only a case an arbiter is acting on, or a proven recovery, stops a move. A proven recovery that the current key cancels stops moves for 7 days, since that key may be a thief's.</li>
 <li>The jobs that hold a key, a token or a publishing credential installed tools unpinned. They now install only tools pinned by hash, and only the steps that push get the token. The release builds in a job with no credential.</li>
 </ul>
-<p>Two smaller points wait for a later version: the registry's container image installs its dependencies unpinned, and the website's build job holds more permissions than it needs.</p>
+<p>Two smaller points wait for a later version: the registry's container image installs its dependencies unpinned, and the website's build job holds more permissions than it needs. Both were fixed in 0.7.0.</p>
 <h2 id="8-outside-06">8. Outside 0.6<a class="anchor" href="#8-outside-06" title="Link to this section">#</a></h2>
 <ul>
 <li>Moving a stamp signed with a key the owner has since replaced to a registry that never knew that key: it needs proof the destination can check itself (0.7).</li>

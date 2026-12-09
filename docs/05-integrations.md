@@ -1,6 +1,8 @@
-# 5. Integrations you need, with instructions
+# 5. Run a registry
 
 Everything needed to go live is free, except a domain. Paid services are listed separately and are not needed until you charge money or file for a trademark.
+
+The sections on GitHub, PyPI, the MCP Registry, Zenodo, social posts and releasing are the project's own launch checklist. To run another registry you need the domain, the database, the web service, the cache in front, alerts and the operating notes.
 
 ## 5.1 What you need
 
@@ -36,7 +38,7 @@ Sources for the free plans: [Render free web services](https://render.com/docs/f
 
 ## 5.3 Domain and DNS (20 minutes plus propagation)
 
-Buy `grantstamp.io` from any registrar (Cloudflare Registrar sells at cost, and Porkbun and Namecheap also work). `.dev` sites must use HTTPS. GitHub Pages and Render handle certificates for you. Then add these records:
+Buy `grantstamp.io` from any registrar (Cloudflare Registrar sells at cost, and Porkbun and Namecheap also work). GitHub Pages and Render handle certificates for you. Then add these records:
 
 | Record | Name | Value | Purpose |
 | --- | --- | --- | --- |
@@ -58,7 +60,7 @@ In GitHub, add the custom domain under Settings > Pages *before* you create the 
 
 The registry creates its tables on first start, and adds new columns itself when you upgrade.
 
-Storage is what fills first. It was measured at about 76 KB of database per registered executable, and about 16 MB per GB of art or data files ([bench/LOAD.md](../bench/LOAD.md)). Neon's free plan gives 1 GB per project, which holds about 12,000 executables or about 60 GB of game assets.
+Storage is what fills first. It was measured at about 76 KB of database per registered executable ([bench/LOAD.md](../bench/LOAD.md)). Art or data files are estimated at about 16 MB per GB. Neon's free plan gives 1 GB per project, which holds about 12,000 executables or about 60 GB of game assets.
 
 `GET /v1/status` reports the database size, and the fair-use ceilings in 5.12 stop one owner from filling it.
 
@@ -77,7 +79,13 @@ Storage is what fills first. It was measured at about 76 KB of database per regi
 3. Deploy, then open `https://<service>.onrender.com/healthz` and check that it shows `"ok": true` and the version you expect. `GET /v1/whoami` shows how the registry sees you. The `caller` value must stay the same when you add a made-up `X-Forwarded-For` header. On Render the registry reads `CF-Connecting-IP` for this without any setting.
 4. Settings > Custom Domains > add `registry.grantstamp.io`, then create the CNAME from 5.3.
 
-**Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours. Neon's free plan counts the database's compute by the hour, and suspends a project that uses up its monthly allowance. So the registry lets the database sleep when there is no real work. Real work is an API, log or stamp page request. Health checks and the website's pages and files do not touch the database, except a search on the Stamps page. Status and stats read the database only within a minute of real work. Otherwise they answer from the last snapshot, up to 45 minutes old. If there is no healthy snapshot, they read it, and run the sweep. The registry also keeps to a budget. It counts how long its database has been awake, from the start and the end of each use, and spends the month's allowance evenly over the days left. When today's share is spent, it rests. Then requests are let in only in the 3 minutes after each half hour, when the project's jobs run. A request turned away is turned away before its body is read. One let in must send all of its body first, and is asked again once it has. A request let in may begin to use the database for 30 seconds more, and one that has begun may finish. Every other use is refused at the database itself: a request that waits before its first use, the sweep, and work left running in the background. Calls to servers that callers name, such as an agent's key directory, must answer in full within 10 seconds. Other requests are told when it opens again. While it rests, status and stats answer from the last snapshot, however old. A backup run of the project's jobs waits for the next opening, and a job step that finds the registry closed leaves its work to the next one. So a flood of requests like the one in the tests cannot stop the database for the rest of the month. It can still use up a day's share within a few hours of midnight UTC, and then the registry is open only those few minutes each half hour until the next day. The count is only as good as what the registry can see. Set the Neon compute's autoscaling maximum to `GRANTSTAMP_DB_CU`, because a bigger compute uses CU-hours faster than the registry counts. Neon also wakes the database now and then for its own work, so the budget stays well below the allowance. When the registry first starts with a budget, it cannot know what the month has used, so it assumes an even share so far. If the allowance runs out anyway, upgrading the Neon organization to Launch brings the database back at once. Launch bills by use, with no monthly minimum, and Neon does not collect invoices under $0.50.
+**Free-plan behaviour:** the service sleeps after 15 minutes without traffic and takes about a minute to wake. That is fine for a prototype. An UptimeRobot check every 5 minutes keeps it awake. One service running all month stays within Render's 750 free hours. Neon's free plan counts the database's compute by the hour, and suspends a project that uses up its monthly allowance.
+
+So the registry lets the database sleep when there is no real work. Real work is an API, log or stamp page request. Health checks and the website's pages and files do not touch the database, except a search on the Stamps page. Status and stats read the database only within a minute of real work. Otherwise they answer from the last snapshot, up to 45 minutes old. If there is no healthy snapshot, they read it, and run the sweep.
+
+The registry also keeps to a budget. It counts how long its database has been awake, from the start and the end of each use, and spends the month's allowance evenly over the days left. When today's share is spent, it rests. Then requests are let in only in the 3 minutes after each half hour, when the project's jobs run. A request turned away is turned away before its body is read. One let in must send all of its body first, and is asked again once it has. A request let in may begin to use the database for 30 seconds more, and one that has begun may finish. Every other use is refused at the database itself: a request that waits before its first use, the sweep, and work left running in the background. Other requests are told when it opens again. While it rests, status and stats answer from the last snapshot, however old. A backup run of the project's jobs waits for the next opening, and a job step that finds the registry closed leaves its work to the next one. So a flood of requests like the one in the tests cannot stop the database for the rest of the month. It can still use up a day's share within a few hours of midnight UTC, and then the registry is open only those few minutes each half hour until the next day.
+
+The count is only as good as what the registry can see. Set the Neon compute's autoscaling maximum to `GRANTSTAMP_DB_CU`, because a bigger compute uses CU-hours faster than the registry counts. Neon also wakes the database now and then for its own work, so the budget stays well below the allowance. When the registry first starts with a budget, it cannot know what the month has used, so it assumes an even share so far. If the allowance runs out anyway, upgrading the Neon organization to Launch brings the database back at once. Launch bills by use, with no monthly minimum, and Neon does not collect invoices under $0.50.
 
 For always-on with no cold starts, move to a paid instance (about $7 a month).
 
@@ -114,6 +122,7 @@ With Cloudflare's free plan, for `registry.grantstamp.io` on Render:
 4. Add the plan's one rate limiting rule, for paths that start with `/v1/`. Then 100 requests in 10 seconds from one address block it for 10 seconds.
 5. Set the record to Proxied. Render runs on Cloudflare too, so every request for the name passes through your zone first, even one sent straight to Render's own address. Leave `GRANTSTAMP_IP_HEADER` unset. On Render it is `CF-Connecting-IP`, which still holds the caller's address.
 6. In Render, under Settings and Custom Domains, set Render Subdomain to Disabled. Then the onrender.com address answers 404, and the cache is the only way in. Do this only when `GRANTSTAMP_PUBLIC_URL` is the custom domain, since the log's name comes from it.
+7. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor shares one rate-limit bucket: set the record back to DNS only and check `GRANTSTAMP_IP_HEADER`.
 
 ## 5.6 PyPI (10 minutes)
 
@@ -138,7 +147,7 @@ The release workflow runs `mcp-publisher login github-oidc` and `mcp-publisher p
 
 To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/registry/quickstart) and run `mcp-publisher validate`. Then submit the GitHub URL to community directories: Smithery, Glama, PulseMCP and mcp.so (free forms).
 
-## 5.8 Zenodo and Software Heritage (5 minutes; recommended for priority evidence)
+## 5.8 Zenodo and Software Heritage (5 minutes, recommended for priority evidence)
 
 - **Zenodo:** log in with GitHub, open the GitHub tab, and switch on the `grantstamp` repository. Every GitHub release is then archived with a DOI and a date stamp. Add the DOI badge to the README.
 - **Software Heritage:** submit the repository URL at softwareheritage.org > "Save code now". It archives the history with permanent identifiers (SWHIDs).
@@ -153,7 +162,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
 <a id="witnesses-and-mirrors"></a>
 **Witnesses and mirrors (0.4).** The registry serves its log as tiles at `/log/` and signs checkpoints with its own key. Its origin is the public URL's host and path plus `/log`, unless `GRANTSTAMP_LOG_ORIGIN` says otherwise.
 
-1. **Pin the log key.** After deploying, run `curl -s https://registry.grantstamp.io/v1/log/policy > src/grantstamp/logs/registry.grantstamp.io_log.policy`. In the Render shell, run `grantstamp admin log-key` and check that it prints the same key as the `log` line. Then commit the file. Every client then trusts that key, and the Pages mirror below switches on.
+1. **Pin the log key.** After deploying, run `curl -s https://registry.grantstamp.io/v1/log/policy > src/grantstamp/logs/registry.grantstamp.io_log.policy`. On your own machine, with the registry's settings, run `grantstamp admin log-key` and check that it prints the same key as the `log` line. Then commit the file. Every client then trusts that key, and the Pages mirror below switches on.
 2. **The GitHub witness.** Follow the setup at the top of `.github/workflows/cosign.yml`. It cosigns from a key the registry's host never sees. Start it with a timer: see [Pick a timer](join.md#pick-a-timer). It saves its state to the `witness-state` branch before it hands a cosignature in, with `grantstamp witness cosign --no-submit`, then `grantstamp witness submit`. Then set `GRANTSTAMP_WITNESS_POLICY` on Render to `witness github <its key>; quorum github`. From then on `/log/checkpoint` serves only checkpoints the witness has cosigned.
 3. **Independent witnesses.** Ask operators of [C2SP witnesses](https://c2sp.org/tlog-witness) to witness the log, or ask someone you trust to run `grantstamp witness serve`. Add each one as `witness NAME KEY URL`. The registry pushes new checkpoints to every witness with a URL. Raise the quorum as they join, for example `group two 2 github w1 w2; quorum two`. A witness must never also run a host. A registry on the list of registries (0.7) must require a witness its operator does not run, so that every checkpoint it serves is one that witness cosigned: an order proof counts only those.
 4. **Checks through hosts (experimental).** Set `GRANTSTAMP_MAP=1` to publish the check map and run the token service.
@@ -161,7 +170,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
     - A new generation is built when stamps change, at most every 10 minutes, and logged. A Bitcoin beacon is no change (0.6.8).
     - The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).
     - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).
-    - The token key comes from the registry key and `GRANTSTAMP_TOKEN_KEY_GENERATION` (1 by default). To make every older copy useless, raise that number and restart. A new generation is then built and logged under the new key.
+    - The token key comes from the registry key and `GRANTSTAMP_TOKEN_KEY_GENERATION` (1 by default). To stop new checks from using older copies, raise that number and restart. A new generation is then built and logged under the new key.
     - The web server builds maps of up to 400,000 features. For a bigger one, run `grantstamp admin build-map` on a machine with more memory.
     - A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (`--max-age`).
 
@@ -185,7 +194,9 @@ See [../integrations/README.md](../integrations/README.md): Claude Code (MCP and
 
 ## 5.12 Operating the registry
 
-Operator commands need the same `GRANTSTAMP_REGISTRY_KEY` as the registry, since they open what it sealed. The Render shell already has it. Without it, or with another key, they stop before they change anything. They also stop until the registry has started once with 0.6.7.
+The registry gives a server that a caller names, such as an agent's key directory, 10 seconds to answer in full.
+
+Operator commands need the same `GRANTSTAMP_REGISTRY_KEY` as the registry, since they open what it sealed. Run them on your own machine with the registry's settings, because a free web service on Render has no shell. Without it, or with another key, they stop before they change anything. They also stop until the registry has started once with 0.6.7.
 
 | Task | Command |
 | --- | --- |
@@ -236,13 +247,6 @@ Run these from your own machine with the Neon connection string. Each one is wri
 | `GRANTSTAMP_ANCHORS_URL` | empty | Where this log's Bitcoin anchors are published (see 5.9). |
 | `GRANTSTAMP_BITCOIN_SOURCES` | mempool.space and blockstream.info | Where the registry reads Bitcoin's blocks for its beacons: Esplora servers, separated by commas. It checks every header itself, from a block pinned in each release. `off` turns beacons off. |
 
-**Before you announce the registry**, put a shield in front of it. A single small server has no other defence against a flood. With the domain on Cloudflare and the custom domain already verified on Render:
-
-1. In Cloudflare, set SSL/TLS > Overview to **Full** (Render's guide for Cloudflare asks for this mode).
-2. Switch the `registry` DNS record from "DNS only" to "Proxied".
-3. Add one rate-limiting rule for paths starting with `/v1/` (the free plan includes one).
-4. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor is sharing one rate-limit bucket: switch the record back to "DNS only" and check `GRANTSTAMP_IP_HEADER`.
-
 ### Owners and cases
 
 ```bash
@@ -274,5 +278,5 @@ The rules are in [Who can stamp, and conflicts](accountability.md) and the [case
 
 1. Merge the release branch into `main`. Render redeploys the registry. The image installs only the files pinned in `server/image-requirements.txt`, by hash, and then the two packages from the checkout. After a change to either package's dependencies, run `python scripts/pin_image.py` with CPython 3.13 on x86_64 Linux. A test fails until you do.
 2. Wait until `GET https://registry.grantstamp.io/v1/status` reports the new version, and check the stamp page and a check.
-3. Then tag it: `git tag v0.3.1 && git push origin v0.3.1`. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it. It builds both packages with the tools pinned in `.github/build-requirements.txt`, in a job that holds no credential, then publishes them from another job.
-4. Once the new version is on PyPI, run `python scripts/pin_kit.py 0.3.1` with CPython 3.13 on x86_64 Linux. Copy `integrations/join/requirements.txt` to the repositories `grantstamp-witness` and `grantstamp-mirror` as `requirements.txt`. Forks keep the version they have until their owners take the new one.
+3. Then tag it: `git tag -a v0.7.1 -m "Grantstamp 0.7.1" && git push origin v0.7.1`. The release workflow publishes the client and server to PyPI. Tagging last means nobody installs a client that needs a registry feature before the registry has it. It builds both packages with the tools pinned in `.github/build-requirements.txt`, in a job that holds no credential, then publishes them from another job.
+4. Once the new version is on PyPI, run `python scripts/pin_kit.py 0.7.1` with CPython 3.13 on x86_64 Linux. Copy `integrations/join/requirements.txt` to the repositories `grantstamp-witness` and `grantstamp-mirror` as `requirements.txt`. Forks keep the version they have until their owners take the new one.

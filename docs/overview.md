@@ -49,7 +49,25 @@ Files never leave the machine they are on. Only hashes travel.
 
 ![From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim.](img/decision.svg)
 
-## What is new in 0.4
+## What is new in 0.7
+
+- A tool can check against every registry on a signed list, with `grantstamp check --registries`. It reads each registry through its map, so no registry but the user's own is sent the fingerprints. This is experimental while one registry runs. See [More than one registry](design/0.7-more-than-one-registry.md).
+- Blinded tokens: a token service learns nothing about the features it is sent. The check map is sealed, so a copy of it shows only tokens and sealed entries. See [The sealed map](design/0.7-sealed-map.md).
+- Order proofs for exact copies: when two registries hold the same file, anyone can check from Bitcoin which upload came first, once the earlier registry's log has an outside witness. See [Order proofs](design/0.7-order-proofs.md).
+- From 0.7.1, root and list keys are pairs of an Ed25519 key and an ML-DSA-65 key. See [Planning for quantum computers](design/post-quantum.md).
+
+## What was new in 0.6
+
+- A stamp can move to another registry with proof of when it was first logged. See [Moves, anchors and arbiters](design/0.6-place-in-line.md).
+- The log is anchored in Bitcoin every hour.
+- Arbiters sign every notice and decision with keys of their own. The side that lost a case can appeal once.
+
+## What was new in 0.5
+
+- The site says plainly what runs today and what does not.
+- The rules for running the project are written down. See [How the project is run](../GOVERNANCE.md).
+
+## What was new in 0.4
 
 - The log is now a Merkle tree that anyone can copy and serve. See [Mirrors and witnesses](design/0.4-untrusted-nodes.md).
 - Witnesses cosign the log. The registry then serves only log heads that a witness has cosigned.

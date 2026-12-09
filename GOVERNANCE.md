@@ -6,7 +6,7 @@ Grantstamp is an open protocol, open code and a public record. This page says wh
 
 - **The protocol.** How stamps, checks, the log, witnesses and mirrors work.
 - **The reference code** in this repository.
-- **The default trust list.** Which registry and which witnesses the client trusts out of the box. Anyone can change it on their own machine.
+- **The default trust list.** Which registries, through the signed list, and which witnesses the client trusts out of the box. Anyone can change it on their own machine.
 - **The name.** See the [trademark policy](TRADEMARK.md).
 
 ## What the project does not decide
@@ -17,12 +17,12 @@ Grantstamp is an open protocol, open code and a public record. This page says wh
 
 ## When the project steps in
 
-The registry steps into the record in two kinds of case.
+The registry steps into the record in two situations.
 
 1. **To admit an owner the automatic checks cannot.** The owner makes a case. The decision is logged.
 2. **To settle a conflict that needs a person**, under the [case policy](docs/DISPUTES.md). Every decision is a public log entry with its reason. A decision can mark or suspend a stamp. It never erases history.
 
-The registry's operator also keeps these manual powers: verifying a domain or an identity by hand, approving a key recovery, setting an AI tool's limit or trust, suspending or editing an owner, and withdrawing or purging a stamp. Each use is recorded in the public log.
+The registry's operator also keeps these manual powers: verifying a domain or an identity by hand, approving a key recovery, setting an AI tool's limit or trust, suspending or editing an owner, withdrawing or purging a stamp, and logging a root or a list of registries. Each use is recorded in the public log. The project's owner will hold the root and list keys that sign the list, offline. None has been made yet.
 
 Cases are decided by arbiters. An arbiter signs each notice and decision with a key of their own. The registry holds only their public keys and refuses a notice or decision no arbiter signed. The side that lost can appeal once.
 

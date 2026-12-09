@@ -105,7 +105,7 @@
 </thead>
 <tbody>
 <tr>
-<td>The job, every few minutes</td>
+<td>The job, every 30 minutes</td>
 <td>Copy the public log, the listed stamps and the check map. Check every file. Serve the copy.</td>
 <td>Fetch the newest log head. Check that it extends the last one you signed. Sign it. Hand it back.</td>
 </tr>
@@ -144,8 +144,8 @@
 </tr>
 <tr>
 <td>Runs on time</td>
-<td>Every 10 minutes or so. A stale mirror is skipped.</td>
-<td>Every 5 minutes or so. A check through mirrors refuses a cosignature older than 2 hours.</td>
+<td>Every 30 minutes is enough. A stale mirror is skipped.</td>
+<td>Every 30 minutes is enough. A check through mirrors refuses a cosignature older than 2 hours.</td>
 </tr>
 <tr>
 <td>Disk and network</td>
@@ -268,10 +268,10 @@ grantstamp witness keygen github.com/&lt;you&gt;/grantstamp-witness --out witnes
 <li>Permissions: Actions, set to Read and write.</li>
 <li>Note the expiry date. When the token expires, the timer stops.</li>
 </ul>
-<p><strong>Your machine's cron.</strong> This starts the workflow once, then every 5 minutes.</p>
+<p><strong>Your machine's cron.</strong> This starts the workflow once, then every 5 minutes unless you give <code>--every</code>. Every 30 minutes is enough: <code>--every 1800</code>.</p>
 <pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --install
 </code></pre>
-<p>It asks for the token once, without showing it, and keeps it in a file only you can read. The token is never written into cron. Use <code>--every 600</code> for a mirror. Remove the schedule with <code>--uninstall</code>.</p>
+<p>It asks for the token once, without showing it, and keeps it in a file only you can read. The token is never written into cron. A mirror needs no more often than that either. Remove the schedule with <code>--uninstall</code>.</p>
 <p>No cron on your machine? Leave this running in a terminal instead:</p>
 <pre><code>grantstamp trigger &lt;you&gt;/grantstamp-witness --every 300
 </code></pre>
@@ -290,21 +290,21 @@ grantstamp witness run https://registry.grantstamp.io --key witness.key --log "&
 </code></pre>
 <ul>
 <li>The log key is the <code>log</code> line at <a href="https://registry.grantstamp.io/v1/log/policy">registry.grantstamp.io/v1/log/policy</a>.</li>
-<li>The program makes one pass every 5 minutes until you stop it. Change that with <code>--every</code>.</li>
+<li>The program makes one pass every 5 minutes until you stop it. Every 30 minutes is enough: add <code>--every 1800</code>.</li>
 <li>It writes <code>witness-state.json</code> beside the key. Back up both. A witness that loses its state can no longer prove it never signed a fork.</li>
 </ul>
 <h3 id="a-mirror_1">A mirror<a class="anchor" href="#a-mirror_1" title="Link to this section">#</a></h3>
 <pre><code>pip install grantstamp
 grantstamp mirror https://registry.grantstamp.io/log ./mirror --serve 8080
 </code></pre>
-<p>The program updates the folder every 10 minutes and serves it on port 8080.</p>
+<p>The program updates the folder every 10 minutes and serves it on port 8080. Every 30 minutes is enough: add <code>--every 1800</code>.</p>
 <p>That is not yet a mirror anyone can use. Agents must be able to reach it. You need all of these:</p>
 <ul>
 <li><strong>A public address.</strong> Forward a port on your router to this machine, or use a tunnel service.</li>
 <li><strong>A stable name.</strong> A domain name, or an address that does not change.</li>
 <li><strong>HTTPS.</strong> Put a web server or a tunnel in front that holds a certificate.</li>
 </ul>
-<p>Already have a web server? Leave out <code>--serve</code>, use <code>--every 600</code>, and point the server at the folder.</p>
+<p>Already have a web server? Leave out <code>--serve</code>, use <code>--every 1800</code>, and point the server at the folder.</p>
 <h3 id="keep-it-running">Keep it running<a class="anchor" href="#keep-it-running" title="Link to this section">#</a></h3>
 <p>The program stops when you close the terminal or restart the machine. On Linux, a service keeps it up. Save this as <code>~/.config/systemd/user/grantstamp-witness.service</code>, with your own paths:</p>
 <pre><code>[Unit]
@@ -340,7 +340,7 @@ loginctl enable-linger $USER
 <li><strong>A trigger fails with "refused the token".</strong> The token has expired. Make a new one and run <code>grantstamp trigger --set-token</code>.</li>
 </ul>
 <h2 id="for-the-registrys-operator">For the registry's operator<a class="anchor" href="#for-the-registrys-operator" title="Link to this section">#</a></h2>
-<p>The project follows this page too. Its own witness and mirrors are workflows on GitHub, started by a hosted timer, with GitHub's scheduler as a backup.</p>
+<p>The project follows this page too. Its own witnesses and mirrors are workflows on GitHub, started by a hosted timer, with GitHub's scheduler as a backup.</p>
 <p>When someone sends you a mirror or a witness:</p>
 <ul>
 <li><strong>A mirror.</strong> Check it with <code>grantstamp audit --from &lt;address&gt;</code>. Then add the address to <code>GRANTSTAMP_LOG_MIRRORS</code>, separated from the others by commas.</li>

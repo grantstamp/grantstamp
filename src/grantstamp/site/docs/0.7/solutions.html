@@ -46,7 +46,7 @@
 <li>owners sign in with LinkedIn</li>
 <li>pricing is per identity.</li>
 </ul>
-<p>Each part was tested against how it would fail. Where it holds, it stays. Where it breaks, it is replaced with something that holds. Everything below is implemented in this repository.</p>
+<p>Each part was tested against how it would fail. Where it holds, it stays. Where it breaks, it is replaced with something that holds. Everything below is implemented in this repository, except what is marked as planned.</p>
 <h2 id="one-fingerprint-that-can-never-be-changed">"One fingerprint that can never be changed"<a class="anchor" href="#one-fingerprint-that-can-never-be-changed" title="Link to this section">#</a></h2>
 <p><strong>What breaks.</strong> No such fingerprint exists. Recompiling, porting to another platform, stripping symbols or patching changes the bytes. Embedded watermarks can be removed. Published research shows fuzzy hashes and ML binary-similarity models are attackable or generalise poorly.</p>
 <p><strong>What holds: a layered identity with graded evidence.</strong> Each file gets several independent fingerprints, each surviving a different kind of change:</p>
@@ -113,7 +113,7 @@
 <li><em>Anonymous</em> callers get coarse answers and low rate limits.</li>
 <li><em>Registered agents</em> sign every request with Ed25519 (RFC 9421 HTTP Message Signatures, compatible with Web Bot Auth) and get higher limits.</li>
 <li><em>Trusted providers</em>, approved by the operator, see full evidence.</li>
-<li><strong>Your puzzle idea survives as proof-of-work quota relief.</strong> An anonymous caller who hits the limit can solve a short hashcash challenge (about a second) for extra quota. Bulk probing becomes expensive while occasional users are not blocked. Challenges are stateless, HMAC-signed and single-use.</li>
+<li><strong>The puzzle idea survives as proof-of-work quota relief.</strong> An anonymous caller who hits the limit can solve a short hashcash challenge (about a second) for extra quota. Bulk probing becomes expensive while occasional users are not blocked. Challenges are stateless, HMAC-signed and single-use.</li>
 </ul>
 <h2 id="answer-every-lookup-in-full-detail">"Answer every lookup in full detail"<a class="anchor" href="#answer-every-lookup-in-full-detail" title="Link to this section">#</a></h2>
 <p><strong>What breaks.</strong> A detailed answer turns the registry into an oracle. An attacker edits a file and re-checks until it stops matching.</p>
@@ -153,11 +153,11 @@
 <li>No LLM in the registry path. Storage, scoring, policy decisions and keys are deterministic code.</li>
 <li>Fingerprints are never served back.</li>
 <li>Every answer carries a <strong>receipt signed by the registry</strong>, so agents can keep evidence of diligence.</li>
-<li>A <strong>hash-chained transparency log</strong> covers every registration, policy change, revocation and dispute, with a signed head. A daily GitHub Action commits the head to the public repository, so history cannot be quietly rewritten.</li>
+<li>A <strong>hash-chained transparency log</strong> covers every registration, policy change, revocation and case, with a signed head. A daily GitHub Action commits the head to the public repository, so history cannot be quietly rewritten.</li>
 </ul>
 <h2 id="price-per-identity">"Price per identity"<a class="anchor" href="#price-per-identity" title="Link to this section">#</a></h2>
 <p><strong>What breaks.</strong> A price puts one company between owners and their own claims. People trust a record they own, not one they rent. Prices per file would also punish the largest releases.</p>
-<p><strong>What holds.</strong> There are no prices. Registering and checking are free. A <strong>stamp</strong> covers a whole title or release, with all its files (uploads are split automatically). Owners sign their own stamps, and anyone can check and copy the public log. Volunteers run witnesses and mirrors at their own cost. The project looks after the protocol and the code. It steps into the data only to admit owners the automatic checks cannot, and to settle conflicts that need a human decision, under the <a href="case-policy.html">case policy</a>.</p>
+<p><strong>What holds.</strong> There are no prices. Registering and checking are free. A <strong>stamp</strong> covers a whole title or release, with all its files (uploads are split automatically). Owners sign their own stamps, and anyone can check and copy the public log. Volunteers can run witnesses and mirrors at their own cost. The project looks after the protocol and the code. It steps into the data only to admit owners the automatic checks cannot, and to settle conflicts that need a human decision, under the <a href="case-policy.html">case policy</a>.</p>
 <h2 id="privacy-of-the-people-checking">Privacy of the people checking<a class="anchor" href="#privacy-of-the-people-checking" title="Link to this section">#</a></h2>
 <ul>
 <li>Clients send only digests computed locally. Content is never uploaded, and the website's check runs in the browser.</li>

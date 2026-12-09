@@ -1,6 +1,6 @@
 # Privacy notice
 
-*Effective 3 December 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
+*Effective 9 December 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.*
 
 **What we never receive:** your files. All fingerprinting happens on your machine or in your browser.
 
@@ -61,7 +61,7 @@ IP addresses are used in memory for rate limiting. They are not written to the d
 
 These also appear in the public log as digests. Fingerprints, private contacts and names from LinkedIn are never published.
 
-**Mirrors:** anyone may copy the public log and the public records of listed stamps, and the website and a second mirror do so every few minutes. A copy cannot change a record without failing the checks every client runs.
+**Mirrors:** anyone may copy the public log and the public records of listed stamps, and the website and a second mirror do so every 30 minutes. A copy cannot change a record without failing the checks every client runs.
 
 A mirror that keeps an old copy after you change or withdraw a stamp shows an old view, and checks that ask for a recent one refuse it. We cannot make third parties delete copies they made.
 
@@ -77,7 +77,13 @@ If the registry publishes a check map, mirrors copy that too. It holds keyed tok
 
 **Retention:** events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.
 
-**Processors and outside services:** hosting (Render, whose network edge is run by Cloudflare and sees every request and its IP address), database (Neon), LinkedIn (sign-in), the DNS resolvers used for domain checks (Cloudflare and Google DNS-over-HTTPS), domain registration data services (RDAP and WHOIS), and certificate authorities' revocation servers.
+**Processors and outside services:**
+
+- a cache in front of the registry: Cloudflare, since 8 December 2026. It sees every request and its IP address, and keeps copies of public files such as the log.
+- hosting: Render, whose own network edge is also run by Cloudflare
+- the database: Neon
+- sign-in: LinkedIn
+- domain checks: DNS resolvers (Cloudflare and Google DNS-over-HTTPS), domain registration data services (RDAP and WHOIS), and certificate authorities' revocation servers
 
 **Your rights:** write to privacy@grantstamp.io to get a copy of what we hold about your owner account, to correct your chosen name, website or private contact, or to delete your identity record.
 

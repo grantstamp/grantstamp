@@ -6,7 +6,7 @@ A quantum computer large enough to run Shor's algorithm would break the public-k
 
 ## What would break
 
-- **Every signature.** Grantstamp signs with Ed25519: the registry's checkpoints, its witnesses' cosignatures, the list of registries and its root, refusals, map notices, owners' and publishers' statements, and arbiters' decisions. From a public key alone, such a computer could sign as that key.
+- **Every signature.** Grantstamp signs with Ed25519: the registry's checkpoints, its witnesses' cosignatures, refusals, map notices, owners' and publishers' statements, and arbiters' decisions. From a public key alone, such a computer could sign as that key. The list of registries and its root are signed with pairs of keys since 0.7.1.
 - **The token key.** Blinded tokens use ristretto255. The token service publishes its public key, so that clients can check its answers. From that key, such a computer could work out the private key, and compute tokens without the service.
 
 ## What would not
@@ -70,7 +70,7 @@ The project's owner has not made the first root and list keys yet. They are the 
 
 ## The connection
 
-The registry and the website are served straight from Render and GitHub Pages. Whether a visitor's connection uses post-quantum key exchange depends on them. Render serves through Cloudflare, which offers it by default to clients that support it. What a check sends to the token service is blinded either way. What the user's own registry is sent, such as image hashes, is protected only by the connection. Someone who records that traffic today could read it once the key exchange falls. Open: confirm that both hosts offer X25519MLKEM768, and what to do if one does not.
+The registry is served through Cloudflare, which has been in front of Render since 8 December 2026. The website is served from GitHub Pages. Whether a visitor's connection uses post-quantum key exchange depends on them. Cloudflare offers it by default to clients that support it. What a check sends to the token service is blinded either way. What the user's own registry is sent, such as image hashes, is protected only by the connection. Someone who records that traffic today could read it once the key exchange falls. Open: confirm that both hosts offer X25519MLKEM768, and what to do if one does not.
 
 ## Not planned
 

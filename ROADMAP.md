@@ -6,6 +6,8 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 ## 0.5: the story, and the rules for running the project
 
+Released on 29 November 2026.
+
 - A website that tells the story plainly: the problem, what others have done, the idea, how it works, and what is still missing.
 - Documentation grouped by the reader's task.
 - [How the project is run](GOVERNANCE.md), and this roadmap.
@@ -13,6 +15,8 @@ Each version is proven by tests before it ships, including tests on real infrast
 - No protocol changes.
 
 ## 0.6: owners keep their place in line
+
+Released on 29 November 2026. Releases up to 0.6.10 added to it.
 
 - A declared purpose unlocks only reading and decompiling, plus changes for accessibility. No purpose unlocks extracting, porting, redistributing or training.
 - A refusal is signed, with its reason and the earlier stamps it cites.
@@ -31,12 +35,12 @@ Released in parts. 0.7.0 holds the list, the check against every registry, blind
 - When the order cannot be shown, a check that would deny asks instead, and names both owners. Registries never open cases by themselves.
 - Blinded tokens: a token service learns nothing about the features it is sent, and cannot make one match a map entry it does not match.
 - A sealed map: every entry is filed under a token and sealed with that token's key. A host, a mirror or a crawler without the content sees only tokens and sealed entries. A file's owner and policy open only for someone who holds enough of the file to match it.
-- The registry keeps less: no file paths, and private contacts, webhook addresses and identity records encrypted at rest. A check fetches the whole map while it is small, so a host cannot tell which parts it needed.
+- The registry keeps less: no file paths, and private contacts, webhook addresses and identity records encrypted at rest. A check fetches the whole map while it is small, so a host cannot tell which parts it needed. Released in 0.6.7.
 - The pinned witness policy requires a witness the project does not run.
-- Token, map and tile reads, and order proofs, leave the registry's database asleep.
-- Every public request reads the database a fixed number of times, however much the registry holds. A test holds each one to a budget.
-- A mirror that falls behind says so, and fails once its copy is six hours old. The status page shows how far each mirror is behind.
-- A registry that cannot be reached is named in every check, and the check cannot allow. One that closed in good standing stays readable while its token service answers, and a match there leads to "ask". One retired for misbehaviour is skipped, and named.
+- Token, map and tile reads, and order proofs, leave the registry's database asleep. Released in 0.7.0.
+- Every public request reads the database a fixed number of times, however much the registry holds. A test holds each one to a budget. Released in 0.7.0.
+- A mirror that falls behind says so, and fails once its copy is six hours old. The status page shows how far each mirror is behind. Released in 0.7.0.
+- A registry that cannot be reached is named in every check, and the check cannot allow. One that closed in good standing stays readable while its token service answers, and a match there leads to "ask". One retired for misbehaviour is skipped, and named. Released in 0.7.0.
 - Keys for after quantum computers, starting with the root. Before the project makes its first root, every root and list key becomes a pair of an Ed25519 key and an ML-DSA key. Released in 0.7.1. A signature counts only when both halves verify. The [plan](docs/design/post-quantum.md) says what a quantum computer would break, what it would not, and the steps after this one.
 
 ## 0.8: more than one registry, to register

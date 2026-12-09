@@ -76,7 +76,7 @@
 <tr>
 <td>Claiming third-party components</td>
 <td>register a game that bundles common runtimes</td>
-<td>default excludes<br>SHA-256 registered by two or more owners counts only as low<br>features held by three or more owners ignored<br>background lists</td>
+<td>default excludes<br>SHA-256 registered by two owners counts only as low when either claims it exclusively, and by three or more for nothing<br>features held by three or more owners ignored<br>background lists</td>
 <td>engine and runtime background packs<br>NSRL-style known-file sets</td>
 </tr>
 <tr>
@@ -106,7 +106,7 @@
 <tr>
 <td>History rewrite</td>
 <td>operator edits past registrations</td>
-<td>hash-chained log<br>signed heads<br>daily copy of the log head in Git, timestamped with OpenTimestamps<br><code>grantstamp audit</code> compares the log with the witness<br>from 0.4, a Merkle tree log that witnesses cosign only when it extends what they saw</td>
+<td>hash-chained log<br>signed heads<br>daily copy of the log head in Git, timestamped with OpenTimestamps<br><code>grantstamp audit</code> compares the log with the witness<br>from 0.4, a Merkle tree log that witnesses cosign only when it extends what they saw<br>from 0.6, the newest cosigned checkpoint anchored in Bitcoin every hour</td>
 <td>witnesses run by other parties, with a quorum</td>
 </tr>
 <tr>
@@ -119,7 +119,7 @@
 <td>Storage exhaustion</td>
 <td>fill the database with junk stamps</td>
 <td>ceilings on stamps and stored features per owner, far lower before a domain is verified<br>one shared pool for all unverified owners, so many throwaway accounts gain nothing<br>a ceiling for the whole registry<br>withdrawing deletes fingerprints<br>the operator can purge a stamp</td>
-<td>paid tiers<br>per-registry capacity alarms</td>
+<td>per-registry capacity alarms</td>
 </tr>
 <tr>
 <td>SSRF via webhooks or verification</td>
@@ -130,14 +130,14 @@
 <tr>
 <td>Query privacy</td>
 <td>learn what a user is working on</td>
-<td>digests, sizes and file types only, never file or folder names<br>callers shown to owners under an id that differs per owner and changes daily, from a key deleted after two days<br>query bundles not stored<br>events deleted after 12 months<br>licence tokens sent only to the stamps they cover<br>k-anonymity exact lookup</td>
+<td>digests, sizes and file types only, never file or folder names<br>callers shown to owners under an id that differs per owner and changes daily, from a key deleted after two days<br>query bundles not stored<br>events deleted after 12 months<br>licence tokens sent only to the stamps they cover<br>k-anonymity exact lookup<br>from 0.7, blinded tokens: the token service learns nothing about the features it is sent</td>
 <td>private set intersection for exact hashes</td>
 </tr>
 <tr>
 <td>Denial of service</td>
 <td>flood checks</td>
-<td>per-caller token buckets keyed on an address the caller cannot forge (the edge's own header, or the right-hand end of <code>X-Forwarded-For</code>)<br>body size limit<br>proof-of-work<br>cached status and statistics</td>
-<td>CDN and WAF in front<br>more than one instance<br>signed-agent priority lanes</td>
+<td>per-caller token buckets keyed on an address the caller cannot forge (the edge's own header, or the right-hand end of <code>X-Forwarded-For</code>)<br>body size limit<br>proof-of-work<br>cached status and statistics<br>since 8 December 2026, a cache in front that serves the log and the map and limits API calls per address</td>
+<td>more rules at the edge<br>more than one instance<br>signed-agent priority lanes</td>
 </tr>
 <tr>
 <td>Abuse of guidance</td>

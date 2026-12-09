@@ -81,7 +81,7 @@ The command prints the stamp id and its public page, and saves the registry's re
 
 Add `--unlisted` to keep the stamp out of search, for example before a release. An unlisted stamp still matches checks and still has a page for anyone with the link.
 
-From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. The check map, where the registry publishes one, lists each unlisted stamp under an alias that changes with the map's key, with its owner, policy and date.
+From version 0.4, the public log names an unlisted stamp by a hash of its id, so the log cannot be used to find it. Mirrors do not copy unlisted stamps. The check map, where the registry publishes one, holds each unlisted stamp under an alias that changes with the map's key. Its owner, policy and date are sealed, and open only for someone who holds the file.
 
 Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
@@ -182,9 +182,16 @@ You are alerted when:
 
 If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.
 
+## 9. Share and embed
+
+- **Link and QR code.** Every stamp has a page at `https://registry.grantstamp.io/s/<id>`, with a QR code. `grantstamp qr stamp_... --out stamp.png` saves the code for a box, a store page or a slide.
+- **Badge.** `https://registry.grantstamp.io/s/<id>/badge.svg` is a small image for a README.
+- **Notice in the build.** `grantstamp marker stamp_... --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
+- **Signed manifest.** `--manifest` writes `grantstamp.json` into the build folder for you to ship with it.
+
 ## If someone opens a case
 
-A case alone asks nothing of you. If the registry finds that it has merit, it emails you a notice with a date:
+A case alone asks nothing of you. If an arbiter finds that it has merit, the arbiter emails you a notice with a date:
 
 ```bash
 grantstamp case <case>                                   # the claim and the proof offered
@@ -200,13 +207,6 @@ grantstamp appeal <case> --statement "..." --evidence https://...
 ```
 
 The decision stays in effect until the appeal is decided. See the [case policy](DISPUTES.md).
-
-## 9. Share and embed
-
-- **Link and QR code.** Every stamp has a page at `https://registry.grantstamp.io/s/<id>`, with a QR code. `grantstamp qr stamp_... --out stamp.png` saves the code for a box, a store page or a slide.
-- **Badge.** `https://registry.grantstamp.io/s/<id>/badge.svg` is a small image for a README.
-- **Notice in the build.** `grantstamp marker stamp_... --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
-- **Signed manifest.** `--manifest` writes `grantstamp.json` into the build folder for you to ship with it.
 
 ## Take your stamps elsewhere
 

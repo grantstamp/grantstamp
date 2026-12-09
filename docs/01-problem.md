@@ -4,7 +4,9 @@ AI coding agents compress the engineering work of reverse engineering and portin
 
 ## What happened with GTA VI (as of November 29, 2026)
 
-Dates and details are as reported by the sources linked in each row. Some reports date the leak to launch day. The table follows Take-Two's notice. Grantstamp is an open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.
+Dates and details are as reported by the sources linked in each row. Some reports date the leak to launch day. The table follows Take-Two's notice.
+
+Grantstamp is an open-source project. It is not affiliated with, endorsed by or speaking for Take-Two Interactive, Rockstar Games, Anthropic, GitHub or any other company named on this page.
 
 | Date (2026) | Event |
 | --- | --- |

@@ -87,7 +87,7 @@ One limit remains. The token service runs at the registry, so a check through mi
 - **identities**: who stands behind an owner, the level at which it was checked, and when.
 - **agents**: name, URL, trust (registered, trusted or blocked).
 - **stamps**: title, version, kind, policy (JSON), status, whether the stamp is exclusive or shared, file count and bundle digest. Status is active, suspended or withdrawn. Stamps from before 0.3 may be in conflict.
-- **files**: path, size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the verified publisher of a signed executable.
+- **files**: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the verified publisher of a signed executable.
 - **recipes**: fingerprint procedures that owners published.
 - **feats**: an inverted index `(layer, h, file_id)`, with hashes stored as signed 64-bit integers.
 - **events**: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.
@@ -104,7 +104,7 @@ One limit remains. The token service runs at the registry, so a check through mi
 - **Fingerprints are write-only from outside.** No endpoint returns them. Exact hashes can be range-queried by prefix, which reveals only that some registered file has that hash.
 - **Every write is signed.** Owners sign with their key. The registry verifies the signature, the timestamp window, the nonce (replay protection) and the body digest.
 - **Every stamp carries its owner's claim.** The client signs a claim over the title, version, policy and file hashes. The registry stores and publishes it. So the registry cannot create or change a stamp on its own, and anyone can check that with `grantstamp audit`.
-- **Mirrors hold no names, contacts or fingerprints.** They hold the log, the public records of listed stamps, and keyed tokens.
+- **Mirrors hold no private data and no fingerprints.** They hold the log, the public records of listed stamps, and keyed tokens.
 - **Outbound requests are SSRF-guarded.** Webhooks, domain checks and agent key directories must be https and resolve to public addresses. Dev mode relaxes this.
 - **Registry key.** It signs receipts, log heads and webhooks, and from 0.6.7 it seals private data at rest. It is generated on first start and stored in the database, or provided as `GRANTSTAMP_REGISTRY_KEY` (PEM) so it survives database resets. Only the second keeps it out of the database, so that a copy of the database cannot open what is sealed. A registry that keeps it in the database, or holds a copy of it there, says so in its log at every start. `grantstamp admin drop-stored-key` removes the copy.
 
@@ -112,9 +112,9 @@ One limit remains. The token service runs at the registry, so a check through mi
 
 | Stage | Change |
 | --- | --- |
-| Prototype (now) | 1 registry instance, SQLite or PostgreSQL, in-memory rate limits. The log is a Merkle tree served as static tiles, so reads can already move to mirrors. Measured with 3,000 registered files on a 2-CPU machine: 12 ms median check, about 65 checks a second, about 76 KB of database per executable ([bench/LOAD.md](../bench/LOAD.md)). |
+| Prototype (now) | 1 registry instance, SQLite or PostgreSQL, in-memory rate limits, and a cache in front. The log is a Merkle tree served as static tiles, so reads can already move to mirrors. Measured with 3,000 registered files on a 2-CPU machine: 12 ms median check, about 65 checks a second, about 76 KB of database per executable ([bench/LOAD.md](../bench/LOAD.md)). |
 | More readers | More mirrors on static hosts and CDNs. The token service on an always-on host, apart from the registry. |
-| Thousands of stamps | PostgreSQL, a connection pool, Redis rate limits, a CDN in front of the API |
+| Thousands of stamps | PostgreSQL, a connection pool, Redis rate limits |
 | Millions of files | Fixed-size sketches per file in place of one index row per feature. Tables partitioned by hash. Batch upload via object storage. Check maps built incrementally. |
 | Billions of files | Move the `feats` index to a key-value store such as ScyllaDB or RocksDB, sharded by hash prefix |
 | Function-level similarity | Add an approximate-nearest-neighbour index such as pgvector or FAISS for code embeddings |

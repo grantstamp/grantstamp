@@ -1,6 +1,6 @@
 # Grantstamp protocol, version 0.2 (draft)
 
-Status: working draft, 2026-11-30. Version 0.2 adds purpose scopes, signed refusals, anchors, moving a stamp between registries, identity attestations, and arbiters with appeals (Sections 5, 9 and 13 to 17). This document is licensed under CC BY 4.0. The reference implementation is in this repository (Apache-2.0).
+Status: working draft, 2026-12-09. Version 0.2 adds purpose scopes, signed refusals, anchors, moving a stamp between registries, identity attestations, and arbiters with appeals (Sections 5, 9 and 13 to 17). This document is licensed under CC BY 4.0. The reference implementation is in this repository (Apache-2.0).
 
 The key words MUST, SHOULD and MAY are to be read as described in RFC 2119 and RFC 8174.
 
@@ -225,14 +225,14 @@ While what an entry covers is public, the registry returns its `salt` with the e
 
 Entries about people carry no more than is published: an `owner.identity` entry for a LinkedIn sign-in covers the provider and level, not the name, and `dispute.opened` covers the stamp, not the claimant.
 
-### 11.1 Owner claims (added in release 0.2; optional in protocol 0.1)
+### 11.1 Owner claims (added in release 0.2, optional in protocol 0.1)
 
 An owner MAY attach a **claim** to each management request, and clients SHOULD. A claim is a compact JWS (EdDSA, `typ: grantstamp-claim+jws`, `kid` = the owner key's thumbprint) whose payload is `{"act", ..., "iat"}`:
 
 | `act` | Sent with | Other payload fields |
 | --- | --- | --- |
-| `register` | `POST /v1/stamps` | `title`, `version`, `policy`, `files`, `n`, `listed` |
-| `files` | `POST /v1/stamps/{id}/files` | `stamp`, `files`, `n` |
+| `register` | `POST /v1/stamps` | `title`, `version`, `policy`, `files`, `n`, `listed`, `exclusive`, `sent` |
+| `files` | `POST /v1/stamps/{id}/files` | `stamp`, `files`, `n`, `sent` |
 | `policy` | `PUT /v1/stamps/{id}/policy` | `stamp`, `policy` |
 | `listing` | `PUT /v1/stamps/{id}/listing` | `stamp`, `listed` |
 | `withdraw` | `POST /v1/stamps/{id}/withdraw` | `stamp` |
@@ -252,11 +252,11 @@ A stamp is listed unless it is registered with `"listed": false`. `GET /v1/stamp
 
 Unlisted stamps MUST still match checks and MUST still be served at `GET /v1/stamps/{id}`.
 
-### 11.3 Accountability and attestation (added in release 0.3; optional in protocol 0.1)
+### 11.3 Accountability and attestation (added in release 0.3, optional in protocol 0.1)
 
 These additions keep older clients working. A registry MAY require them.
 
-- **Registry.** `GET /v1/status` and the descriptor list `features` (for example `dry-run`, `terms`, `shared-policy-changes`, `cases`, `publisher-signatures`) and `terms_version`. Clients MUST NOT rely on a feature the registry does not list. A 0.2 registry lists none.
+- **Registry.** `GET /v1/status` and the descriptor list `features` (for example `dry-run`, `terms`, `shared-policy-changes`, `cases`, `publisher-signatures`) and `terms_version`. Clients MUST NOT rely on a feature the registry does not list. A registry of release 0.2 lists none.
 - **Owner.** `public_contact` (an email address or https link), `terms` (the version of the Terms the owner accepted) and `identity` (`provider`, `level`, `label`, `verified_at`, and `name` only when the name itself was checked: levels `publisher` and `operator`) appear in the public owner object.
 
     `level` is `publisher`, `identity`, `operator` or `account`. `domains` lists each proven domain with `registered_at` and `new`. `PUT /v1/owners/{id}/terms` with `{"version"}` records acceptance of the current Terms.
@@ -282,7 +282,7 @@ These additions keep older clients working. A registry MAY require them.
     A proven recovery takes effect after a waiting period (`effective`): the owner's keys are revoked, the new key is added, and `owner.key_replaced` is logged with `{"jwk"}`. Auditors accept a key logged in `owner.created` or `owner.key_replaced`.
 
 - **Agents.** An operator MAY give an agent its own rate limit. `GET /v1/whoami` reports the limit that applies.
-- **Cases.** `POST /v1/disputes/{id}/response` records the owner's answer to a notice. `GET /v1/disputes/{id}` returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's `case` is `{"status":"under_review",...}` while a notice is open, and then a deny is returned as `ask` via `case`. Case statuses are `open`, `noticed`, `answered`, `lapsed`, `upheld`, `rejected` and `withdrawn`.
+- **Cases.** `POST /v1/disputes/{id}/response` records the owner's answer to a notice. `GET /v1/disputes/{id}` returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's `case` is `{"status":"under_review",...}` while a notice is open, and then a deny is returned as `ask` via `case`. Case statuses are `open`, `noticed`, `answered`, `appealed`, `lapsed`, `upheld`, `rejected` and `withdrawn`.
 
 Recipes, publisher signatures and the evidence they give are defined in the [attestation protocol](attestation.md).
 

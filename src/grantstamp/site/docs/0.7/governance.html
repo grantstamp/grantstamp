@@ -42,7 +42,7 @@
 <ul>
 <li><strong>The protocol.</strong> How stamps, checks, the log, witnesses and mirrors work.</li>
 <li><strong>The reference code</strong> in this repository.</li>
-<li><strong>The default trust list.</strong> Which registry and which witnesses the client trusts out of the box. Anyone can change it on their own machine.</li>
+<li><strong>The default trust list.</strong> Which registries, through the signed list, and which witnesses the client trusts out of the box. Anyone can change it on their own machine.</li>
 <li><strong>The name.</strong> See the <a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">trademark policy</a>.</li>
 </ul>
 <h2 id="what-the-project-does-not-decide">What the project does not decide<a class="anchor" href="#what-the-project-does-not-decide" title="Link to this section">#</a></h2>
@@ -52,12 +52,12 @@
 <li><strong>The record.</strong> The log is public, cosigned by witnesses and copied by mirrors. Once someone else runs a witness, nobody can rewrite it quietly, the project included. Today the project runs both witnesses.</li>
 </ul>
 <h2 id="when-the-project-steps-in">When the project steps in<a class="anchor" href="#when-the-project-steps-in" title="Link to this section">#</a></h2>
-<p>The registry steps into the record in two kinds of case.</p>
+<p>The registry steps into the record in two situations.</p>
 <ol>
 <li><strong>To admit an owner the automatic checks cannot.</strong> The owner makes a case. The decision is logged.</li>
 <li><strong>To settle a conflict that needs a person</strong>, under the <a href="case-policy.html">case policy</a>. Every decision is a public log entry with its reason. A decision can mark or suspend a stamp. It never erases history.</li>
 </ol>
-<p>The registry's operator also keeps these manual powers: verifying a domain or an identity by hand, approving a key recovery, setting an AI tool's limit or trust, suspending or editing an owner, and withdrawing or purging a stamp. Each use is recorded in the public log.</p>
+<p>The registry's operator also keeps these manual powers: verifying a domain or an identity by hand, approving a key recovery, setting an AI tool's limit or trust, suspending or editing an owner, withdrawing or purging a stamp, and logging a root or a list of registries. Each use is recorded in the public log. The project's owner will hold the root and list keys that sign the list, offline. None has been made yet.</p>
 <p>Cases are decided by arbiters. An arbiter signs each notice and decision with a key of their own. The registry holds only their public keys and refuses a notice or decision no arbiter signed. The side that lost can appeal once.</p>
 <p>Today the maintainer is the only arbiter and holds the operator's powers too. That is temporary. The goal is a panel of people who do not write the code.</p>
 <h2 id="how-changes-are-made">How changes are made<a class="anchor" href="#how-changes-are-made" title="Link to this section">#</a></h2>

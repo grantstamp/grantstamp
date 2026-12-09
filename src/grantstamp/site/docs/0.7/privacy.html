@@ -36,7 +36,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Docs 0.7</a></li><li><a href="contents.html#policies">Policies</a></li><li><span aria-current="page">Privacy</span></li></ol></nav>
 <!-- chrome:banner slug="privacy" --><!-- /chrome:banner -->
 <h1 id="privacy-notice">Privacy notice<a class="anchor" href="#privacy-notice" title="Link to this section">#</a></h1>
-<p><em>Effective 3 December 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.</em></p>
+<p><em>Effective 9 December 2026, for the hosted registry at registry.grantstamp.io. "We" means the operator of that registry.</em></p>
 <p><strong>What we never receive:</strong> your files. All fingerprinting happens on your machine or in your browser.</p>
 <p><strong>When you check a file</strong>, we receive:</p>
 <ul>
@@ -85,7 +85,7 @@
 <li>the publishers named in the signatures of stamped files</li>
 </ul>
 <p>These also appear in the public log as digests. Fingerprints, private contacts and names from LinkedIn are never published.</p>
-<p><strong>Mirrors:</strong> anyone may copy the public log and the public records of listed stamps, and the website and a second mirror do so every few minutes. A copy cannot change a record without failing the checks every client runs.</p>
+<p><strong>Mirrors:</strong> anyone may copy the public log and the public records of listed stamps, and the website and a second mirror do so every 30 minutes. A copy cannot change a record without failing the checks every client runs.</p>
 <p>A mirror that keeps an old copy after you change or withdraw a stamp shows an old view, and checks that ask for a recent one refuse it. We cannot make third parties delete copies they made.</p>
 <p>Unlisted stamps are not copied, and from version 0.4 the log names them only by a hash of their id.</p>
 <p>If the registry publishes a check map, mirrors copy that too. It holds keyed tokens of fingerprints, which cannot be made without asking us. From version 0.7 everything else in it is sealed: each stamp's owner id, status and policy open only for someone who holds enough of a registered file to match it. It holds no names or contacts, and no titles of unlisted stamps. The names an owner has proven, such as a software publisher's, appear in it only as digests, so someone who opens a record can test a guess at one.</p>
@@ -96,7 +96,14 @@
 <li>we see the database.</li>
 </ul>
 <p><strong>Retention:</strong> events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.</p>
-<p><strong>Processors and outside services:</strong> hosting (Render, whose network edge is run by Cloudflare and sees every request and its IP address), database (Neon), LinkedIn (sign-in), the DNS resolvers used for domain checks (Cloudflare and Google DNS-over-HTTPS), domain registration data services (RDAP and WHOIS), and certificate authorities' revocation servers.</p>
+<p><strong>Processors and outside services:</strong></p>
+<ul>
+<li>a cache in front of the registry: Cloudflare, since 8 December 2026. It sees every request and its IP address, and keeps copies of public files such as the log.</li>
+<li>hosting: Render, whose own network edge is also run by Cloudflare</li>
+<li>the database: Neon</li>
+<li>sign-in: LinkedIn</li>
+<li>domain checks: DNS resolvers (Cloudflare and Google DNS-over-HTTPS), domain registration data services (RDAP and WHOIS), and certificate authorities' revocation servers</li>
+</ul>
 <p><strong>Your rights:</strong> write to privacy@grantstamp.io to get a copy of what we hold about your owner account, to correct your chosen name, website or private contact, or to delete your identity record.</p>
 <p>You can change your public contact yourself (<code>grantstamp owner contact</code>) and withdraw stamps (<code>grantstamp withdraw</code>), which deletes their fingerprints.</p>
 <p>If your identity record is deleted, your account can no longer register stamps until it goes on record again, and your live stamps say "Not on record".</p>

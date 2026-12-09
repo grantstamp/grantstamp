@@ -8,7 +8,7 @@ Grantstamp gets stronger with every mirror and witness that the project does not
 
 | | Mirror | Witness |
 | --- | --- | --- |
-| The job, every few minutes | Copy the public log, the listed stamps and the check map. Check every file. Serve the copy. | Fetch the newest log head. Check that it extends the last one you signed. Sign it. Hand it back. |
+| The job, every 30 minutes | Copy the public log, the listed stamps and the check map. Check every file. Serve the copy. | Fetch the newest log head. Check that it extends the last one you signed. Sign it. Hand it back. |
 | What it protects | Availability. Checks keep working when the registry is slow or asleep. | Integrity. The registry cannot show two histories. |
 | Holds a secret | No. Every file is public. | Yes. A signing key that only you hold. |
 | Trusted for | Nothing. Every reader checks the copy. | Not agreeing with the registry to sign a fork. |
@@ -20,7 +20,7 @@ Run one or the other, not both from the same account. A witness that is also a h
 | | Mirror | Witness |
 | --- | --- | --- |
 | Reachable from the internet | **Yes.** Agents fetch its files. | No. It only makes outgoing calls. |
-| Runs on time | Every 10 minutes or so. A stale mirror is skipped. | Every 5 minutes or so. A check through mirrors refuses a cosignature older than 2 hours. |
+| Runs on time | Every 30 minutes is enough. A stale mirror is skipped. | Every 30 minutes is enough. A check through mirrors refuses a cosignature older than 2 hours. |
 | Disk and network | Small. It grows with the log. | Tiny. |
 | Must never lose | Nothing. It can be rebuilt. | Its key and its state file. |
 
@@ -88,11 +88,11 @@ All but the last need a GitHub token that can start the workflow and do nothing 
 - Permissions: Actions, set to Read and write.
 - Note the expiry date. When the token expires, the timer stops.
 
-**Your machine's cron.** This starts the workflow once, then every 5 minutes.
+**Your machine's cron.** This starts the workflow once, then every 5 minutes unless you give `--every`. Every 30 minutes is enough: `--every 1800`.
 
     grantstamp trigger <you>/grantstamp-witness --install
 
-It asks for the token once, without showing it, and keeps it in a file only you can read. The token is never written into cron. Use `--every 600` for a mirror. Remove the schedule with `--uninstall`.
+It asks for the token once, without showing it, and keeps it in a file only you can read. The token is never written into cron. A mirror needs no more often than that either. Remove the schedule with `--uninstall`.
 
 No cron on your machine? Leave this running in a terminal instead:
 
@@ -118,7 +118,7 @@ No GitHub account and no token. You keep the program running, and for a mirror y
     grantstamp witness run https://registry.grantstamp.io --key witness.key --log "<the log key>"
 
 - The log key is the `log` line at [registry.grantstamp.io/v1/log/policy](https://registry.grantstamp.io/v1/log/policy).
-- The program makes one pass every 5 minutes until you stop it. Change that with `--every`.
+- The program makes one pass every 5 minutes until you stop it. Every 30 minutes is enough: add `--every 1800`.
 - It writes `witness-state.json` beside the key. Back up both. A witness that loses its state can no longer prove it never signed a fork.
 
 ### A mirror
@@ -126,7 +126,7 @@ No GitHub account and no token. You keep the program running, and for a mirror y
     pip install grantstamp
     grantstamp mirror https://registry.grantstamp.io/log ./mirror --serve 8080
 
-The program updates the folder every 10 minutes and serves it on port 8080.
+The program updates the folder every 10 minutes and serves it on port 8080. Every 30 minutes is enough: add `--every 1800`.
 
 That is not yet a mirror anyone can use. Agents must be able to reach it. You need all of these:
 
@@ -134,7 +134,7 @@ That is not yet a mirror anyone can use. Agents must be able to reach it. You ne
 - **A stable name.** A domain name, or an address that does not change.
 - **HTTPS.** Put a web server or a tunnel in front that holds a certificate.
 
-Already have a web server? Leave out `--serve`, use `--every 600`, and point the server at the folder.
+Already have a web server? Leave out `--serve`, use `--every 1800`, and point the server at the folder.
 
 ### Keep it running
 
@@ -179,7 +179,7 @@ It never cosigns a log that drops or changes anything it cosigned before. It sav
 
 ## For the registry's operator
 
-The project follows this page too. Its own witness and mirrors are workflows on GitHub, started by a hosted timer, with GitHub's scheduler as a backup.
+The project follows this page too. Its own witnesses and mirrors are workflows on GitHub, started by a hosted timer, with GitHub's scheduler as a backup.
 
 When someone sends you a mirror or a witness:
 

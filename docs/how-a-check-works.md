@@ -10,7 +10,7 @@ Starfall Studio fingerprints its game, Starfall Courier 0.9.4, on its own machin
 - It denies decompiling, changing, extracting, porting, redistributing and training.
 - It lets a caller through who declares one of two purposes, interoperability or security research, but only for reading and decompiling. No purpose unlocks porting. The registry does not check a declared purpose. It records it in the receipt.
 
-Only fingerprints and a few file details, such as names and sizes, reach the registry. The files never do. The registry adds the stamp to its public log.
+Only fingerprints and a few file details, such as sizes, reach the registry. The files never do. The registry adds the stamp to its public log.
 
 ## 2. The AI tool fingerprints the file it was asked to touch
 
@@ -37,7 +37,7 @@ The registry compares each kind of fingerprint with the stamps it holds, and giv
 | medium | A lot in common |
 | low | A little in common. Only signed callers see these |
 
-Similarity fingerprints that three or more owners share are ignored, so common runtime code matches nobody. A file that two or more owners registered counts only as low. Three or more files at medium make the whole stamp high.
+Similarity fingerprints that three or more owners share are ignored, so common runtime code matches nobody. A file that two owners registered counts only as low when either claims it exclusively. One that three or more owners registered counts for nothing. Three or more files at medium make the whole stamp high.
 
 Here the copy was recompiled and stripped, but its strings and chunks still match. The band is high.
 
@@ -61,7 +61,7 @@ The tool tells the user that it will not port the file, why, and how to reach th
 
 ## 6. When another registry holds it too
 
-From 0.7 a tool can check against every registry on a list that the project signs, with `grantstamp check --registries`. It reads each registry through its map, so no registry but the user's own is sent the fingerprints. This is experimental while one registry runs.
+From 0.7 a tool can check against every registry on a list that the project signs, with `grantstamp check --registries`. It reads each registry through its map, so no registry but the user's own is sent the fingerprints. This is experimental while one registry runs. The project has not made its first root yet, so there is no list to follow yet.
 
 Say a stranger registered the same build at a second registry, months after Starfall. Both registries now match the file byte for byte. Which owner does the check believe?
 
