@@ -47,7 +47,7 @@ from .atrest import SealError
 from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
-from .edge import EdgeCache
+from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
@@ -247,22 +247,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
 
     @app.middleware("http")
-    async def what_a_cache_may_keep(request: Request, call_next):
+    async def static_paths_take_no_query(request: Request, call_next):
         """The log's tiles and checkpoint and the map's files are static: a query changes nothing in them. So one is
         refused, and a cache in front of the registry keeps one copy of each file. Otherwise anyone could make every
-        request a new one by adding a query, and each would reach the registry (docs: Run a registry).
-
-        A cache may also keep stamp pages, records and badges, as their headers say (edge.py). Anything else under
-        their paths that says nothing, such as an error, says no-store. So a cache rule for those paths keeps only
-        what the registry meant it to keep."""
-        path = request.url.path
-        if request.url.query and path.startswith(("/log/", "/map/")):
+        request a new one by adding a query, and each would reach the registry (docs: Run a registry)."""
+        if request.url.query and request.url.path.startswith(("/log/", "/map/")):
             return JSONResponse({"detail": "this path takes no query"}, status_code=400,
                                 headers={"cache-control": "no-store"})
-        response = await call_next(request)
-        if path.startswith(("/s/", "/v1/stamps/")) and "cache-control" not in response.headers:
-            response.headers["cache-control"] = "no-store"
-        return response
+        return await call_next(request)
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -322,6 +314,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                        brand.HEADER_POW.lower()],
         expose_headers=["ratelimit-remaining", "retry-after"],
     )
+    # Outside the rest: what a cache in front may keep of the stamp paths is settled last (edge.py)
+    app.add_middleware(CacheHeaders)
 
     def resting_response(request: Request, until: float) -> Response:
         """A request turned away while the registry rests: when it opens again, in the form the caller reads."""
