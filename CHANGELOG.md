@@ -14,6 +14,7 @@ The website: easier to find your way around, and easier on the eyes.
 - **Stamp pages.** A stamp's history is a timeline, and its policy fits the narrowest phones. Stamp pages link the same fresh copy of the styles as the rest of the site.
 - **Motion with a purpose.** The headline is pressed like a stamp. The rosette on the home page turns into register, then keeps turning slowly the way it came in, and its seal and rings beat at a resting heart's pace. It rests while out of view, and a button beside it pauses it. It no longer moves as the page scrolls. A new theme spreads from the switch like ink. Drawings and the footer's guilloche are engraved as they come into view. A thin line under the header shows how far down a document you are. Reduced motion turns all of it off.
 - **Fixes.** The live strip on the home page shows the current release until the registry answers, not 0.4. The trust drawing spans the width of the text above it. The note beside the history stays in view while the history is read.
+- **The copy at grantstamp.io/registry has its checkpoint again.** Since 0.7.0, the job that publishes it stopped after the records, before the checkpoint. So `grantstamp audit --from https://grantstamp.io/registry` failed, and the status page showed the mirrors as behind. In 0.7 the mirror copies the check map, whose blinding needs `rbcl`. The job's pinned tools did not include it. They do now, and a test checks that they cover everything the mirror imports.
 
 ## 0.7.1 (2026-12-09)
 
