@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.1 (2026-12-08)
+
+Fixes from a ninth independent review, of what 0.7.0 fixed in order proofs, mirrors and token answers. No answer of a check changes.
+
+- **An audit reads no entry past a proof's checkpoint.** It read one entry past each. So a proof whose checkpoint ended an entry bundle needed the next bundle too, and an entry logged right after a checkpoint could stop an audit.
+- **An audit reads what a mirror ahead withholds from a smaller place.** While a registry rests, a mirror ahead of the others could stop audits by not serving its last entry bundle. Now the entries a proof needs are read from any place whose log holds them, each checked against the largest log's tree.
+- **One size, two roots is two histories, the proof's checkpoint included.** A proof's checkpoint larger than any log that opens, beside another checkpoint of its size with another root, was reported as a second history that could not be ruled out. Now it is reported as two histories.
+- **A registry that rests is known to rest, however it is read.** An error from a place read as it comes had a body nobody could read, so `grantstamp registries update` stopped when a place it read was resting. Now an error's body is read, up to 64 KB.
+- **A mirror run passes over a record that does not read.** A mirror that copies another mirror stopped on a record that held a number no digest takes, was nested too deeply, or had the wrong shape. `grantstamp audit` against a mirror stopped on a record of the wrong shape. Both now report that record and go on.
+- **First-map documents one at a time.** When a page of them is longer than a page can be read, a mirror and a proof ask for one document at a time. A page of commitments is read no further than commitments can be.
+- **Proof file names have no colons.** A registry address with a port or a user name gave a file name with a colon or an at sign. Each such character is now an underscore.
+
+Keys for after quantum computers, before the project makes its first root. The plan for the rest is docs/design/post-quantum.md.
+
+- **Root and list keys are pairs.** Each key of a root, and each key that signs a list, is now a pair of an Ed25519 key and an ML-DSA-65 key (FIPS 204). A signature counts only when both halves verify. A quantum computer would let anyone sign as an Ed25519 key, and the root is the trust anchor that every release ships, so it is hybrid from the start. `grantstamp registries keygen` makes both halves in one file that names the pair, and `grantstamp registries sign` signs with both. It refuses a file whose halves are not the pair it names, and notes a key that the root it signs does not name. A root may not name an Ed25519 key of small order, under which anyone can sign, or a key with its private part. Checking a root or a list needs the cryptography library from version 48, on an OpenSSL that has ML-DSA. An older copy says so, and accepts no root and no list. Nothing else needs it. No root has been made yet.
+
+A registry ready to sit behind a cache, such as a CDN, so that the cache rather than the registry's host carries what is read most.
+
+- **Static paths refuse a query.** The log's tiles and checkpoint and the map's files answer a request with a query with 400. A query changes nothing in them, so a cache keeps one copy of each, and nobody can make every request a new one by adding a query.
+- **First-map evidence may be cached for a day.** It is the largest answer a registry gives. Its pages now answer only for the values clients send: after is 0, a map generation's entry or the entry before it, and limit is 1 or 50. A page stops before it passes 1 MB, after its first document, and mirrors page through as before. A withdrawal takes a stamp's evidence out of these pages, so a cache can lag behind one by a day at most.
+
 ## 0.7.0 (2026-12-07)
 
 More than one registry, to read. Protocol 0.2. The check against every registry and order proofs are experimental until a second registry runs. The designs, and how independent reviews changed them, are in docs/design/0.7-more-than-one-registry.md, docs/design/0.7-sealed-map.md and docs/design/0.7-order-proofs.md. Update mirrors with the registry: a mirror or client before 0.7 cannot read a sealed map. A check or an audit by an older client still works.

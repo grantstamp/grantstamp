@@ -27,46 +27,56 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from . import note
-from .crypto import jwk_to_public_key, sign_bytes, thumbprint, verify_bytes
-from .util import b64url, b64url_decode, canonical_json, digest_json, home_dir
+from . import hybrid, note
+from .crypto import jwk_to_public_key, thumbprint
+from .util import canonical_json, digest_json, home_dir
 
 ROOT_TYPE = "grantstamp-root"
 LIST_TYPE = "grantstamp-registries"
 NEWEST_LIST = 0               # the newest list this release knows: a client never accepts an older one
 STALE_AFTER = 30 * 86400      # with no cosigned checkpoint of the project's log this new, the list may be out of date
 KINDS = ("registries.root", "registries.list")   # how the project's log holds them (0.7)
+LABEL = b"grantstamp registries v1"   # what root and list signatures are for: both halves of a pair sign under it
 
 
 class ListError(ValueError):
     pass
 
 
-def sign(doc: dict[str, Any], keys: list) -> dict[str, Any]:
-    """Sign a root or a list with each of the given private keys."""
+def sign(doc: dict[str, Any], keys: list[hybrid.Pair]) -> dict[str, Any]:
+    """Sign a root or a list with each of the given private key pairs (docs/design/post-quantum.md)."""
     data = canonical_json(doc)
-    return {"signed": doc, "signatures": [{"keyid": thumbprint(k), "sig": b64url(sign_bytes(k, data))} for k in keys]}
+    return {"signed": doc, "signatures": [hybrid.sign(k, data, LABEL) for k in keys]}
+
+
+def _good(envelope: Any, keys: list[dict[str, Any]], what: str) -> list[dict[str, Any]] | None:
+    """The signatures on an envelope that these public pairs made, each pair once, in the order given, or None when
+    it is not a signed document. Both halves of each must verify. Where this copy of the library cannot check
+    ML-DSA, ListError: never a bad signature."""
+    try:
+        data = canonical_json(envelope["signed"])
+        sigs = list(envelope.get("signatures") or [])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    by_id = {hybrid.key_id(k): k for k in keys}
+    out, seen = [], set()
+    for s in sigs:
+        kid = s.get("keyid") if isinstance(s, dict) else None
+        if not isinstance(kid, str) or kid not in by_id or kid in seen:
+            continue
+        try:
+            good = hybrid.verify(by_id[kid], s, data, LABEL)
+        except hybrid.Unsupported as exc:
+            raise ListError(f"{what}: {exc}") from None
+        if good:
+            out.append({"keyid": kid, hybrid.ED: s[hybrid.ED], hybrid.PQ: s[hybrid.PQ]})
+            seen.add(kid)
+    return out
 
 
 def good_signatures(envelope: dict[str, Any], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The signatures on an envelope that these keys made, each key once, in the order given."""
-    try:
-        data = canonical_json(envelope["signed"])
-    except (KeyError, TypeError, ValueError):
-        return []
-    by_id = {thumbprint(k): k for k in keys}
-    out, seen = [], set()
-    for s in envelope.get("signatures") or []:
-        kid = s.get("keyid") if isinstance(s, dict) else None
-        if kid not in by_id or kid in seen:
-            continue
-        try:
-            if verify_bytes(jwk_to_public_key(by_id[kid]), b64url_decode(str(s.get("sig", ""))), data):
-                out.append({"keyid": kid, "sig": s["sig"]})
-                seen.add(kid)
-        except (ValueError, TypeError):
-            continue
-    return out
+    """The signatures on an envelope that these public pairs made, each pair once, in the order given."""
+    return _good(envelope, keys, "signatures") or []
 
 
 def digest(envelope: dict[str, Any]) -> str:
@@ -76,21 +86,9 @@ def digest(envelope: dict[str, Any]) -> str:
 
 def _signed_by(envelope: dict[str, Any], keys: list[dict[str, Any]], threshold: int, what: str) -> None:
     """At least threshold different keys among these signed it."""
-    try:
-        data = canonical_json(envelope["signed"])
-        sigs = list(envelope.get("signatures") or [])
-    except (KeyError, TypeError, ValueError) as e:
-        raise ListError(f"{what}: not a signed document ({e})") from None
-    by_id = {thumbprint(k): k for k in keys}
-    good: set[str] = set()
-    for s in sigs:
-        kid = s.get("keyid") if isinstance(s, dict) else None
-        if kid in by_id and kid not in good:
-            try:
-                if verify_bytes(jwk_to_public_key(by_id[kid]), b64url_decode(str(s.get("sig", ""))), data):
-                    good.add(kid)
-            except (ValueError, TypeError):
-                pass
+    good = _good(envelope, keys, what)
+    if good is None:
+        raise ListError(f"{what}: not a signed document")
     if len(good) < threshold:
         raise ListError(f"{what}: signed by {len(good)} of the keys it needs, not {threshold}")
 
@@ -109,6 +107,24 @@ def _keys(value: Any, what: str) -> list[dict[str, Any]]:
         out.append({"kty": "OKP", "crv": "Ed25519", "x": k["x"]})
     if len({thumbprint(k) for k in out}) != len(out):
         raise ListError(f"{what}: the same key twice")
+    return out
+
+
+def _pairs(value: Any, what: str) -> list[dict[str, Any]]:
+    """Root and list keys: pairs of an Ed25519 key and an ML-DSA-65 key, none twice, and no half in two pairs."""
+    if not isinstance(value, list) or not value:
+        raise ListError(f"{what}: a list of keys is needed")
+    out = []
+    for k in value:
+        try:
+            out.append(hybrid.normal(k))
+        except hybrid.Unsupported as exc:
+            raise ListError(f"{what}: {exc}") from None
+        except ValueError as exc:
+            raise ListError(f"{what}: {exc}") from None
+    for half, field in ((hybrid.ED, "x"), (hybrid.PQ, "pub")):
+        if len({k[half][field] for k in out}) != len(out):
+            raise ListError(f"{what}: the same key twice")
     return out
 
 
@@ -140,7 +156,7 @@ class Root:
         d = envelope.get("signed") if isinstance(envelope, dict) else None
         if not isinstance(d, dict) or d.get("_type") != ROOT_TYPE:
             raise ListError("not a root")
-        root_keys, list_keys = _keys(d.get("root_keys"), "root"), _keys(d.get("list_keys"), "root")
+        root_keys, list_keys = _pairs(d.get("root_keys"), "root"), _pairs(d.get("list_keys"), "root")
         policy, urls = None, ()
         log = d.get("log")
         if log is not None:

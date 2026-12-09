@@ -25,6 +25,7 @@ witnesses.
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import re
 import time
@@ -40,8 +41,8 @@ from .checkmap import (FIRST_MAPS_FORMAT, TILE_LIMIT, UPLOAD_KINDS, MapError, Ma
                        canonical_subject, check_first_map, check_held, copies, entry_evidence, first_map_copies,
                        latest_entry, logged_commitment, open_entries, open_leaves, open_map, same_stamp, token_in,
                        with_records)
-from .mirror import (BEACON_LIMIT, CHECKPOINT_LIMIT, LogError, OpenedLog, Source, open_log, read_entry,
-                     route_page)
+from .mirror import (BEACON_LIMIT, BUNDLE_LIMIT, CHECKPOINT_LIMIT, LogError, OpenedLog, Source, open_log,
+                     read_entry, route_page)
 from .util import digest_json, loads
 
 PAYLOADS_LIMIT = 64 << 20
@@ -79,21 +80,52 @@ class OnceLog(OpenedLog):
             log.tiles.each = lambda p: (data for _base, data in copies(every, p, TILE_LIMIT))
         return log
 
-    def bundle(self, index: int) -> list[bytes]:
-        if index not in self.held:
+    def bundle(self, index: int, need: int | None = None) -> list[bytes]:
+        """The entries of one bundle, each checked against this log's tree. need: how many of its first entries are
+        wanted. Then a copy that holds fewer than the checkpoint's width may do, from a place whose log is smaller
+        than this one and still holds them: an audit reads no entry past the proof's checkpoint."""
+        width = tlog.tile_width(0, index, self.checkpoint.size)
+        want = width if need is None else min(need, width)
+        got = self.held.get(index)
+        if got is not None and len(got) >= want:
+            return got
+        try:
+            self.held[index] = super().bundle(index)
+            return self.held[index]
+        except Exception as first:  # noqa: BLE001  (a place can fail in any way: another may serve it)
+            for base in self.also:
+                try:
+                    copy = self._copy_at(base, index, width)
+                except Exception:  # noqa: BLE001
+                    continue
+                if len(copy) >= want:
+                    if len(copy) > len(self.held.get(index) or []):
+                        self.held[index] = copy
+                    return copy
+            raise first
+
+    def _copy_at(self, base: str, index: int, width: int) -> list[bytes]:
+        """A bundle as another place serves it, as much of it as this log's tree holds, each entry checked against
+        that tree: at this checkpoint's width, or at the width the place's own checkpoint gives it, wider or
+        narrower. That checkpoint only names the copy to try."""
+        place = Source(base, http=self.source.http)
+        widths = [width]
+        try:
+            text = place.get("checkpoint", first_only=True, limit=CHECKPOINT_LIMIT).decode("utf-8")
+            theirs = tlog.tile_width(0, index, int(text.split("\n")[1]))
+            if theirs and theirs != width:
+                widths.append(theirs)
+        except Exception:  # noqa: BLE001  (no size from there: its copy at this width may still do)
+            pass
+        for w in widths:
             try:
-                self.held[index] = super().bundle(index)
-            except Exception as first:  # noqa: BLE001  (a place can fail in any way: another may serve it)
-                for base in self.also:
-                    try:
-                        self.held[index] = OpenedLog(Source(base, http=self.source.http), self.policy, self.note,
-                                                     self.verified, self.tiles).bundle(index)
-                        break
-                    except Exception:  # noqa: BLE001
-                        continue
-                else:
-                    raise first
-        return self.held[index]
+                got = tlog.decode_bundle(place.get(tlog.tile_path("entries", index, w), limit=BUNDLE_LIMIT))
+            except Exception:  # noqa: BLE001
+                continue
+            if len(got) == w and all(tlog.leaf_hash(e) == self.tiles.subtree(0, index * tlog.TILE_WIDTH + j)
+                                     for j, e in enumerate(got[:width])):
+                return got[:width]
+        raise LogError(f"{base} serves no copy of entry bundle {index} that this log's tree holds")
 
     def entry(self, seq: int) -> dict[str, Any]:
         """One entry, parsed once, and no other entry of its bundle parsed for it."""
@@ -101,7 +133,7 @@ class OnceLog(OpenedLog):
             if not 1 <= seq <= self.checkpoint.size:
                 raise LogError(f"the log is read at {self.checkpoint.size} entries: no entry {seq}")
             index, j = divmod(seq - 1, tlog.TILE_WIDTH)
-            e = read_entry(self.bundle(index)[j], seq)
+            e = read_entry(self.bundle(index, need=j + 1)[j], seq)
             if e.get("seq") != seq:
                 raise LogError(f"entry at position {seq} says it is entry {e.get('seq')}")
             self.parsed[seq] = e
@@ -263,12 +295,12 @@ def one_history(shown: list[Shown], text: str, registry: str, policy: note.Polic
         cp = note.verify_checkpoint(str(text), policy).checkpoint
     except ValueError:
         cp = None   # check_proof says why the proof's checkpoint does not verify
-    if cp is not None and cp.origin == big.checkpoint.origin and cp.size <= big.checkpoint.size:
-        points.append((cp.size, cp.root, "the proof"))   # one of more entries: check_proof says to read it fresher
+    proof = [(cp.size, cp.root, "the proof")] if cp is not None and cp.origin == big.checkpoint.origin else []
     roots: dict[int, bytes] = {}
-    for size, root, _where in points:   # one size, two roots: two histories, whatever the tiles show
+    for size, root, _where in points + proof:   # one size, two roots: two histories, whatever the tiles show
         if roots.setdefault(size, root) != root:
             raise TwoHistories(registry, size)
+    points += [p for p in proof if p[0] <= big.checkpoint.size]   # one of more entries: check_proof says read fresher
     unknown = []
     for size, root, where in sorted(points):
         if size > big.checkpoint.size:
@@ -386,10 +418,8 @@ def _next_change(opened: OpenedLog, m: int, until: int | None = None) -> int:
     or a new token key, whichever comes first, or past the last entry read. until: read no further than that
     entry, as an audit reads nothing past a proof's checkpoint. By default, the end of the log as read."""
     last = opened.checkpoint.size if until is None else min(until, opened.checkpoint.size)
-    for e in opened.entries(m):
-        if e["seq"] > last:
-            break
-        if e["seq"] > m and e.get("kind") in ("map.generation", "token.key"):
+    for e in itertools.islice(opened.entries(m), max(0, last - m)):   # entries m + 1 to last, and no further
+        if e.get("kind") in ("map.generation", "token.key"):
             return int(e["seq"])
     return last + 1
 

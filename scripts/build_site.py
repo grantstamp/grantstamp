@@ -104,6 +104,7 @@ DOCS = [  # grouped by what the reader came to do; the pager follows this order
     ("Check our work", "more-than-one-registry", "More than one registry", "docs/design/0.7-more-than-one-registry.md"),
     ("Check our work", "sealed-map", "The sealed map", "docs/design/0.7-sealed-map.md"),
     ("Check our work", "order-proofs", "Order proofs", "docs/design/0.7-order-proofs.md"),
+    ("Check our work", "post-quantum", "Planning for quantum computers", "docs/design/post-quantum.md"),
     ("Check our work", "threat-model", "Threat model", "docs/threat-model.md"),
     ("Check our work", "solutions", "Design decisions", "docs/02-solutions.md"),
     ("Help run the network", "join", "Run a mirror or a witness", "docs/join.md"),

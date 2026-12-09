@@ -664,15 +664,109 @@ def test_a_registry_page_too_long_or_that_does_not_read_stops_the_copy_and_nothi
     assert asked and set(asked) <= {"/v1/bitcoin/beacons", "/v1/log/first-maps"}
 
 
+def test_first_map_documents_come_one_at_a_time_when_a_page_is_too_long(tmp_path, monkeypatch):
+    """A page of first-map documents may hold large ones. When a page is longer than a page can be read, the copy
+    asks for one document at a time, and stops only at one that is itself too long."""
+    import httpx
+
+    docs = {5: {"format": "grantstamp.first-maps/1", "map_entry": 5, "uploads": [], "pad": "a" * 600},
+            6: {"format": "grantstamp.first-maps/1", "map_entry": 6, "uploads": [], "pad": "b" * 600}}
+    asked = []
+
+    def handler(request):
+        after, limit = int(request.url.params["after"]), int(request.url.params["limit"])
+        asked.append(limit)
+        page = [{"seq": n, "doc": docs[n]} for n in sorted(docs) if n > after][:limit]
+        return httpx.Response(200, json={"first_maps": page})
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    entries = [{"seq": 5, "kind": "map.generation", "digest": "ab" * 32},
+               {"seq": 6, "kind": "map.generation", "digest": "cd" * 32}]
+    monkeypatch.setattr(mirror, "PAYLOADS_LIMIT", 1_000)   # two documents are longer: one is not
+    assert mirror.first_maps_copy(entries, dest, [str(dest)], "https://registry.test", http) == (2, 0)
+    assert asked[0] == mirror.FIRST_MAPS_PAGE and set(asked[1:]) == {1}, asked
+    monkeypatch.setattr(mirror, "PAYLOADS_LIMIT", 500)      # each document is longer: none is copied, and no crash
+    (dest / "first-maps" / "0.json").unlink()
+    assert mirror.first_maps_copy(entries, dest, [str(dest)], "https://registry.test", http) == (0, 2)
+
+
+def test_an_error_read_as_it_comes_can_be_read_by_whoever_catches_it(tmp_path):
+    """A place read as it comes, with a limit, that answers an error: what it says is read, up to a limit, so a
+    registry that rests is known to rest, and until when. An error's body longer than that says nothing."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from grantstamp.client import RegistryError
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            pad = "x" * (100 << 10) if self.path.endswith("/long") else ""
+            body = json.dumps({"detail": "resting", "resting": {"until": 1_999_999_999}, "pad": pad}).encode()
+            self.send_response(503)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        place = mirror.Source(f"http://127.0.0.1:{server.server_address[1]}/log", http=httpx.Client(timeout=10))
+        with pytest.raises(RegistryError) as rests:
+            place.get("checkpoint", limit=mirror.CHECKPOINT_LIMIT)
+        assert rests.value.resting == 1_999_999_999
+        with pytest.raises(FileNotFoundError):              # longer than an error's body is read: it says nothing
+            place.get("long", limit=mirror.CHECKPOINT_LIMIT)
+        with pytest.raises(httpx.HTTPStatusError) as refused:
+            mirror.route_page(place.http, f"http://127.0.0.1:{server.server_address[1]}/v1/log/commits", {}, 1 << 20)
+        assert refused.value.response.json()["resting"]["until"] == 1_999_999_999
+    finally:
+        server.shutdown()
+
+
 def test_a_record_a_mirror_serves_that_does_not_read_is_a_problem_of_its_stamp(registry, owner, builds, tmp_path):
-    """An audit from a mirror whose copy of a record is not JSON, JSON no digest takes, or not an object, names
-    that stamp's record as one that cannot be read, and goes on."""
+    """An audit from a mirror whose copy of a record is not JSON, holds a number no digest takes, or is not shaped
+    as a record, names that stamp's record as one that cannot be read, and raises nothing."""
     sid = register(owner, builds)["id"]
     dest = tmp_path / "mirror"
     policy = policy_of(registry)
     mirror.pull(source(registry), dest, policy, registry="http://testserver", audit_record=mirror.record_problems)
-    for text in ("not json", '{"stamp": {"x": 1.5}}', "[]"):
+    good = (dest / "records" / f"{sid}.json").read_text()
+    assert mirror.audit(mirror.Source(str(dest)), policy, [sid], use_last_seen=False)["ok"]
+    rec = json.loads(good)
+    rec["stamp"]["kept_for"] = 1.5                       # a field no check reads, with a number no digest takes
+    for text in ("not json", json.dumps(rec), "[]", '{"stamp": [1], "proof": {}}',
+                 json.dumps({"stamp": {"id": sid}, "proof": {"stamp": {"id": sid}, "log": [1]}})):
         (dest / "records" / f"{sid}.json").write_text(text)
         rep = mirror.audit(mirror.Source(str(dest)), policy, [sid], use_last_seen=False)
         (st,) = rep["stamps"]
-        assert not rep["ok"] and any("cannot be read" in p for p in st["problems"]), st
+        assert not rep["ok"] and any("cannot be read" in p for p in st["problems"]), (text[:40], st)
+        assert mirror.record_problems(sid, json.loads(text) if text != "not json" else None, []), text[:40]
+
+
+@pytest.mark.parametrize("bad", ["1.5", DEEP, "shape"], ids=["float", "deep", "shape"])
+def test_a_mirror_copying_a_mirror_passes_a_record_that_does_not_read_over(registry, owner, builds, tmp_path, bad):
+    """A mirror run that copies from another mirror reads its records too. One whose opening holds a number no
+    digest takes, or JSON nested too deep, or whose stamp is not an object, is reported and not copied: the run
+    goes on. (An opening of the wrong shape that still reads is no problem: it counts only if it is the logged one.)"""
+    sid = register(owner, builds)["id"]
+    first, second = tmp_path / "first", tmp_path / "second"
+    policy = policy_of(registry)
+    mirror.pull(source(registry), first, policy, registry="http://testserver", audit_record=mirror.record_problems)
+    rec = json.loads((first / "records" / f"{sid}.json").read_text())
+    if bad == "shape":
+        rec["stamp"] = [rec["stamp"]]
+        text = json.dumps(rec)
+    else:
+        seq = next(e["seq"] for e in rec["proof"]["log"] if e["kind"] == "stamp.registered")
+        rec["proof"]["openings"][str(seq)] = "__BAD__"
+        text = json.dumps(rec).replace('"__BAD__"', bad, 1)
+    (first / "records" / f"{sid}.json").write_text(text)
+    rep = mirror.pull(mirror.Source(str(first)), second, policy, audit_record=mirror.record_problems)
+    assert any(sid in p for p in rep["problems"]) and not (second / "records" / f"{sid}.json").exists(), rep
+    if bad == "shape":   # with no check of records at all, one that is not shaped as a record is still no copy
+        rep = mirror.pull(mirror.Source(str(first)), tmp_path / "third", policy)
+        assert any(sid in p for p in rep["problems"]) and not (tmp_path / "third" / "records" / f"{sid}.json").exists()

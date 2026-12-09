@@ -65,6 +65,8 @@ from .store import COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIP
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 TOKEN_BODY = 8 * 1024 * 1024   # the most a call to the token service may send
+FIRST_MAPS_PAGE = 50   # the page size clients ask for (grantstamp.mirror.FIRST_MAPS_PAGE)
+FIRST_MAPS_BYTES = 1 << 20   # a page of first-map evidence stops before this, after its first document
 MAX_RECIPES_PER_STAMP = 4
 MAX_RECIPES_PER_OWNER = 12
 MAX_FILES_PER_UPLOAD = 5000
@@ -236,6 +238,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.beacons = beacons
     # Which request a use of the database belongs to, and whether that request has used it yet (see may_use).
     db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
+
+    @app.middleware("http")
+    async def static_paths_take_no_query(request: Request, call_next):
+        """The log's tiles and checkpoint and the map's files are static: a query changes nothing in them. So one is
+        refused, and a cache in front of the registry keeps one copy of each file. Otherwise anyone could make every
+        request a new one by adding a query, and each would reach the registry (docs: Run a registry)."""
+        if request.url.query and request.url.path.startswith(("/log/", "/map/")):
+            return JSONResponse({"detail": "this path takes no query"}, status_code=400,
+                                headers={"cache-control": "no-store"})
+        return await call_next(request)
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -1160,11 +1172,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                              "payload": json.loads(r["payload"])} for r in rows]}
 
     @app.get("/v1/log/first-maps")
-    def log_first_maps(after: int = 0, limit: int = 50):
+    def log_first_maps(request: Request, after: int = 0, limit: int = FIRST_MAPS_PAGE):
         """Each map generation's entry, oldest first, with its first-map evidence (0.7): sealed so that only someone
         who holds a file and asks the token service for its hash can find and open what concerns it. The commitment
-        entries it covers are named. Mirrors copy them, and an order proof reads them from mirrors."""
-        return {"first_maps": store.first_map_docs(max(0, after), max(1, min(limit, 50)))}
+        entries it covers are named. Mirrors copy them, and an order proof reads them from mirrors.
+
+        The documents are large, so a cache in front of the registry may keep each page for a day. A withdrawal
+        takes a stamp's evidence out of them, so a day is how long a cache can lag behind one. Only the pages that
+        clients ask for are answered: after is 0, a generation's entry or the entry before it, and limit is 1 or
+        the page size. So a cache holds a few pages for each generation, and a request cannot be made new by
+        changing a number. A page also stops before it passes FIRST_MAPS_BYTES, after its first document."""
+        if set(request.query_params) - {"after", "limit"}:
+            raise HTTPException(400, "this route takes only after and limit")
+        if limit not in (1, FIRST_MAPS_PAGE):
+            raise HTTPException(400, f"limit is 1 or {FIRST_MAPS_PAGE}")
+        if after != 0 and not store.map_generation_at(after, after + 1):
+            raise HTTPException(400, "after is 0, or the seq of a map generation's entry or of the entry before it")
+        docs = store.first_map_docs(after, limit, max_bytes=FIRST_MAPS_BYTES)
+        cache = "public, max-age=86400" if docs else "public, max-age=600"
+        return JSONResponse({"first_maps": docs}, headers={"cache-control": cache, "access-control-allow-origin": "*"})
 
     # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
     immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}

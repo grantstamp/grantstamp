@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
 import os
@@ -108,8 +109,8 @@ def cmd_keygen(args):
 def cmd_registries(args):
     """The project's signed list of registries (0.7): update it from the project's log, show it, and keep your own
     changes on top. keygen and sign are for whoever holds the project's list and root keys, offline."""
+    from . import hybrid
     from . import registries as reg
-    from .crypto import generate_key, load_private_key, public_jwk
 
     def read(path: str) -> Any:
         try:
@@ -120,28 +121,37 @@ def cmd_registries(args):
     if args.registries_cmd == "keygen":
         import os
 
-        from .crypto import private_key_to_pem
-
         target = Path(args.out).expanduser()
-        key = generate_key()
+        try:   # both halves, Ed25519 and ML-DSA-65 (docs/design/post-quantum.md)
+            pair = hybrid.generate()
+        except hybrid.Unsupported as exc:
+            sys.exit(str(exc))
         try:   # a new file only: never over another, and never through a link
             fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         except FileExistsError:
             sys.exit(f"{target} already exists: pick another file")
         with os.fdopen(fd, "wb") as fh:
-            fh.write(private_key_to_pem(key))
-        print(json.dumps(public_jwk(key)))
-        print(f"wrote {target}. Keep it offline. The line above is its public key, for a root.", file=sys.stderr)
+            fh.write(hybrid.to_pem(pair))
+        print(json.dumps(hybrid.public(pair)))
+        print(f"wrote {target}. Keep it offline. It holds both halves of the key, Ed25519 and ML-DSA-65, and a "
+              f"signature counts only with both. The line above is its public half, for a root.", file=sys.stderr)
         return
     if args.registries_cmd == "sign":
         doc = read(args.file)
         envelope = doc if isinstance(doc, dict) and "signed" in doc else {"signed": doc, "signatures": []}
         try:   # a root or a list that reads, before anyone signs it
-            (reg.Root if (envelope.get("signed") or {}).get("_type") == reg.ROOT_TYPE else reg.RegistryList).parse(envelope)
+            parsed = (reg.Root if (envelope.get("signed") or {}).get("_type") == reg.ROOT_TYPE
+                      else reg.RegistryList).parse(envelope)
         except (reg.ListError, AttributeError) as exc:
             sys.exit(f"not signed: {exc}")
-        key = load_private_key(args.key)
+        try:
+            key = hybrid.load(args.key)
+        except (OSError, ValueError, hybrid.Unsupported) as exc:
+            sys.exit(f"cannot use the key in {args.key}: {exc}")
         fresh = reg.sign(envelope["signed"], [key])["signatures"][0]
+        if isinstance(parsed, reg.Root) and fresh["keyid"] not in {hybrid.key_id(k) for k in parsed.root_keys}:
+            print(f"note: {fresh['keyid']} is not one of this root's own keys. Its signature counts only as a key "
+                  f"of the root before this one, when this root replaces it.", file=sys.stderr)
         envelope["signatures"] = [x for x in envelope.get("signatures") or [] if x.get("keyid") != fresh["keyid"]] + [fresh]
         Path(args.out or args.file).write_text(json.dumps(envelope, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         print(f"signed with {fresh['keyid']}: {len(envelope['signatures'])} signatures. Hash of the signed part: "
@@ -176,7 +186,11 @@ def cmd_registries(args):
             sys.exit(f"the list of registries was not updated: {exc}")
         reg.save_state(state)
     lst = reg.RegistryList.parse(state["list"]) if state.get("list") else None
-    shown = {"list": lst.version if lst else None, "root": reg.Root.parse(state["root"]).version if state.get("root") else None,
+    try:   # a root's keys are pairs, which this copy of the cryptography library may not read
+        root_version = reg.Root.parse(state["root"]).version if state.get("root") else None
+    except reg.ListError as exc:
+        sys.exit(f"the root this machine accepted does not read: {exc}")
+    shown = {"list": lst.version if lst else None, "root": root_version,
              "stale": reg.stale(state), "registries": [r.url for r in reg.effective(lst, local)] if lst else [],
              "closed": [r.url for r in reg.closed(lst, local)] if lst else [], "local": local}
     if args.json:
@@ -352,7 +366,8 @@ def cmd_check_registries(args):
                 # registries, and two earlier registries may each come before one later one
                 first = str((pr["proof"].get("a") or {}).get("registry") or "").rstrip("/")
                 then = str(pr["registry"]).rstrip("/")
-                hosts = "-".join(urlparse(u).netloc or x for u, x in ((first, "a"), (then, "b")))
+                hosts = "-".join(re.sub(r"[^A-Za-z0-9.]", "_", urlparse(u).netloc) or x   # no ":" or "@" in a name
+                                 for u, x in ((first, "a"), (then, "b")))
                 tag = hashlib.sha256(f"{first}\n{then}".encode()).hexdigest()[:8]
                 name = folder / f"order-{pr['proof']['sha256'][:16]}-{hosts}-{tag}.json"
                 name.write_text(json.dumps(pr["proof"], indent=1, sort_keys=True) + "\n")
@@ -1914,11 +1929,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("file", help="the registry's entry, as JSON, in the list's form")
     x = rsub.add_parser("drop", help="drop a registry on this machine only")
     x.add_argument("url")
-    x = rsub.add_parser("keygen", help="make a key for a root or a list (keep it offline)")
+    x = rsub.add_parser("keygen", help="make a key pair, Ed25519 and ML-DSA-65, for a root or a list (keep it offline)")
     x.add_argument("out", help="file for the private key")
     x = rsub.add_parser("sign", help="add your signature to a root or a list")
     x.add_argument("file", help="the document, or a document already signed by others")
-    x.add_argument("--key", required=True, help="your private key file")
+    x.add_argument("--key", required=True, help="your key pair file, from keygen")
     x.add_argument("--out", help="write here instead of over the file")
     rg.set_defaults(func=cmd_registries)
     mi = sub.add_parser("mirror", help="copy the log and the listed stamps into a folder any web host can serve")
