@@ -51,9 +51,13 @@ class EdgeCache:
     BURST = 20         # requests that may go at once, below the free plan's 25
     SCAN = 500         # log entries read at a time
 
-    def __init__(self, public_url: str, zone: str = "", token: str = "", *, send: Send | None = None,
-                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time):
-        self.host = (urlsplit(public_url).hostname or "registry").lower()
+    def __init__(self, public_url: str, zone: str = "", token: str = "", hosts: str = "", *,
+                 send: Send | None = None, clock: Callable[[], float] = time.monotonic,
+                 wall: Callable[[], float] = time.time):
+        # The names the cache serves the registry under. A copy is kept under the name it was asked for, so a purge
+        # must name it too. Empty: the public URL's host.
+        named = [_name(h) for h in hosts.split(",") if h.strip()]
+        self.hosts = list(dict.fromkeys(named)) or [(urlsplit(public_url).hostname or "registry").lower()]
         self.zone, self.token = zone.strip(), token.strip()
         self.purges = bool(self.zone and self.token)
         self.send = send or post_purge
@@ -80,15 +84,19 @@ class EdgeCache:
 
     def prefixes(self, sid: str) -> list[str]:
         """Where a stamp's copies are: its page, badge and QR codes under the first, its record at the second."""
-        return [f"{self.host}/s/{sid}", f"{self.host}/v1/stamps/{sid}"]
+        return [p for h in self.hosts for p in (f"{h}/s/{sid}", f"{h}/v1/stamps/{sid}")]
 
     def everything(self) -> list[str]:
         """Where every stamp's copies are."""
-        return [f"{self.host}/s", f"{self.host}/v1/stamps"]
+        return [p for h in self.hosts for p in (f"{h}/s", f"{h}/v1/stamps")]
 
-    def headers(self) -> dict[str, str]:
+    def headers(self, asked: Any = None) -> dict[str, str]:
+        """What a stamp's page, record or badge says about caching. ``asked`` is the request's headers. A copy asked
+        for under a name the registry does not purge is kept a minute, whatever else holds."""
+        names = [_name(v) for v in (asked.get("x-forwarded-host"), asked.get("host")) if v] if asked is not None else []
+        ours = bool(names) and all(n in self.hosts for n in names)   # every name it came under, or a minute
         return {"cache-control": "no-cache",
-                "cdn-cache-control": f"max-age={self.ttl}",
+                "cdn-cache-control": f"max-age={self.ttl if ours else self.SHORT}",
                 # the same for every caller, so the copy a cache keeps works for a page on another site too
                 "access-control-allow-origin": "*"}
 
@@ -223,7 +231,7 @@ class EdgeCache:
     def check(self) -> None:
         """Purge a prefix that no copy has, to learn whether Cloudflare takes this token's purges for this host.
         Until it does, copies are kept for a minute only."""
-        self.queue({f"{self.host}/s/check": 0}, again=False)
+        self.queue({f"{h}/s/check": 0 for h in self.hosts}, again=False)
 
     def _refill(self, now: float) -> None:
         self._tokens = min(float(self.BURST), self._tokens + max(0.0, now - self._filled) / self.PACE)
@@ -331,6 +339,13 @@ class EdgeCache:
             except Exception:  # noqa: BLE001  (the next change or sweep tries again)
                 logger.exception("the purge of cached stamp pages failed")
                 time.sleep(5)
+
+
+def _name(value: str) -> str:
+    """The host a request named, without its port."""
+    v = value.split(",")[0].strip().lower()
+    host, _, port = v.rpartition(":")
+    return host if host and port.isdigit() else v
 
 
 def _top(store: Any) -> int:

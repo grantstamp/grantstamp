@@ -124,8 +124,29 @@ def test_copies_are_kept_an_hour_once_cloudflare_takes_the_token(purging, builds
     for path in (f"/s/{sid}", f"/v1/stamps/{sid}", f"/s/{sid}/badge.svg"):
         r = purging["http"].get(path)
         assert r.headers["cdn-cache-control"] == "max-age=3600" and r.headers["cache-control"] == "no-cache", path
+        other = purging["http"].get(path, headers={"host": "other.example"})
+        assert other.headers["cdn-cache-control"] == "max-age=60", path      # a name the registry does not purge
+        forged = purging["http"].get(path, headers={"x-forwarded-host": "other.example"})
+        assert forged.headers["cdn-cache-control"] == "max-age=60", path
     edge = EdgeCache("http://testserver", "zone", "token")
     assert edge.purges and edge.ttl == EdgeCache.SHORT       # a token not yet tried keeps copies a minute
+
+
+def test_a_registry_served_under_two_names_purges_both():
+    sent = []
+    edge = EdgeCache("https://one.example", "zone", "token", " Two.example:443 , one.example",
+                     send=lambda z, t, prefixes: (sent.append(sorted(prefixes)), (True, ""))[1])
+    assert edge.hosts == ["two.example", "one.example"]
+    edge.check()
+    assert edge.flush() is True and sent == [["one.example/s/check", "two.example/s/check"]]
+    assert edge.prefixes("stamp_abc") == ["two.example/s/stamp_abc", "two.example/v1/stamps/stamp_abc",
+                                          "one.example/s/stamp_abc", "one.example/v1/stamps/stamp_abc"]
+    assert len(edge.everything()) == 4
+    for name, kept in (("one.example", 3600), ("TWO.example:443", 3600), ("three.example", 60)):
+        assert edge.headers({"host": name})["cdn-cache-control"] == f"max-age={kept}", name
+    assert edge.headers({"host": "one.example", "x-forwarded-host": "three.example"})["cdn-cache-control"] == "max-age=60"
+    assert edge.headers()["cdn-cache-control"] == "max-age=60"           # no request, no name: a minute
+    assert EdgeCache("https://one.example:8443/x", "zone", "token").hosts == ["one.example"]
 
 
 # ---------------------------------------------------------------- what a change drops
@@ -375,7 +396,7 @@ def test_purges_keep_to_the_plan_and_wait_after_a_failure():
     edge.queue({"d": 4})
     answers.append((False, "refused"))
     assert edge.flush() is False and edge.ttl == EdgeCache.SHORT       # a refused token: a copy is kept a minute
-    assert edge.headers()["cdn-cache-control"] == "max-age=60"
+    assert edge.headers({"host": "registry.example"})["cdn-cache-control"] == "max-age=60"
     t[0] += 30
     assert edge.flush() is True and edge.ttl == EdgeCache.LONG          # until a purge goes through again
 

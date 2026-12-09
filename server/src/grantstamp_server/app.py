@@ -194,7 +194,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
-    edge = EdgeCache(s.public_url, s.cloudflare_zone, s.cloudflare_purge_token)   # stamp pages in the cache in front
+    # stamp pages in the cache in front
+    edge = EdgeCache(s.public_url, s.cloudflare_zone, s.cloudflare_purge_token, s.cloudflare_hosts)
     if edge.purges:
         edge.attach(store)
         store.after_append = edge.nudge
@@ -2388,21 +2389,21 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         }
 
     @app.get("/v1/stamps/{sid}")
-    def get_stamp(sid: str, response: Response):
+    def get_stamp(sid: str, request: Request, response: Response):
         check_id(sid)
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        response.headers.update(edge.headers())
+        response.headers.update(edge.headers(request.headers))
         return d
 
     @app.get("/s/{sid}", response_class=HTMLResponse)
-    def stamp_html(sid: str):
+    def stamp_html(sid: str, request: Request):
         check_id(sid)
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)), headers=edge.headers())
+        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)), headers=edge.headers(request.headers))
 
     def _stamp_or_404(sid: str) -> dict[str, Any]:
         check_id(sid)
@@ -2425,12 +2426,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                  "content-disposition": f'inline; filename="{sid}.png"'})
 
     @app.get("/s/{sid}/badge.svg", include_in_schema=False)
-    def stamp_badge(sid: str):
+    def stamp_badge(sid: str, request: Request):
         check_id(sid)
         d = store.badge_view(sid)   # three reads, not the whole stamp page's
         if not d:
             raise HTTPException(404, "no such stamp")
-        return Response(badge_svg(d), media_type="image/svg+xml", headers=edge.headers())
+        return Response(badge_svg(d), media_type="image/svg+xml", headers=edge.headers(request.headers))
 
     @app.get("/v1/stamps/{sid}/snippet")
     def stamp_snippet(sid: str, lang: str = "c"):
