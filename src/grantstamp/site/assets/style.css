@@ -6,7 +6,7 @@
 :root {
   /* paper */
   --paper: #fbfbf8;          /* vellum: the page */
-  --paper-2: #eef1f4;        /* mist: tinted bands, quiet fills */
+  --paper-2: #e8ecf0;        /* mist: tinted bands, quiet fills */
   --sheet: #ffffff;          /* documents */
   /* ink */
   --ink: #1a2130;
@@ -1156,9 +1156,24 @@ section.chapter { padding: 0; }
 /* Take part has no heading of its own: the chapter's opening is its heading, and the opening's rule tops the list */
 #start { padding-top: 0; }
 #start .doors { border-top: 0; margin-top: 0; max-width: none; }
-/* a jump to a chapter puts its band right under the header (4.125rem tall, under a 5rem scroll padding), so no strip of
+/* a jump to a chapter puts its band right under the header (--bar-h tall, under a 5rem scroll padding), so no strip of
    the band before it shows. An old link to Take part lands on the chapter's opening, not on its bare list. */
-section.chapter { scroll-margin-top: -0.875rem; }
+section.chapter { scroll-margin-top: calc(var(--bar-h) - 5rem); }
 #start { scroll-margin-top: 6rem; }
 .sub + .titleblock { margin-top: 0; }
 @media (max-width: 560px) { .case :is(h3, h4) { font-size: 1.3rem; } }
+
+/* ================================================================ the header, and the first screen
+   The header has a solid colour of its own, off-white in the light theme and off-black in the dark one. Every band
+   under it is a different colour: white paper and mist, or black and lifted black. So the header never blends into
+   what scrolls beneath it. The phone menu drops from the header in the same colour.
+   The home page opens on the hero alone. It fills the window under the header at any size, and keeps doing so after a
+   resize from anywhere on the page, so the contents band waits just below the fold. When the hero's content is taller
+   than the window, as on most phones, the hero grows to fit it. svh keeps the hero steady while a phone's toolbars come
+   and go. site.js keeps --bar-h equal to the header's real height. */
+:root { --bar: #f3f3ef; --bar-h: 4.1rem; }
+:root[data-theme="dark"] { --bar: #1a1c21; }
+.bar, [data-theme="dark"] .bar { background: var(--bar); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.menu nav, [data-theme="dark"] .menu nav { background: var(--bar); }
+.hero-sec { display: grid; align-content: center;
+            min-height: calc(100vh - var(--bar-h) + 1px); min-height: calc(100svh - var(--bar-h) + 1px); }

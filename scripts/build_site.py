@@ -46,7 +46,7 @@ SITE_URL = "https://grantstamp.io"
 HEAD_EXTRAS = ('<meta property="og:image" content="https://grantstamp.io/assets/og.png">\n'
                '<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">\n'
                '<meta name="twitter:card" content="summary_large_image">\n'
-               '<meta name="theme-color" content="#fbfbf8">\n')
+               '<meta name="theme-color" content="#f3f3ef">\n')
 
 # (key, label, href relative to the site root)
 NAV = [   # plain links in the header, after the Docs menu
@@ -327,7 +327,7 @@ def stamp_chrome() -> int:
         text = re.sub(r'(<!-- chrome:footer -->).*?(<!-- /chrome:footer -->)',
                       lambda g: f"{g.group(1)}\n{footer(root)}\n{g.group(2)}", text, flags=re.S)
         # one colour for the browser's toolbar: the light theme's paper. site.js follows the theme the reader picks.
-        text = re.sub(r'(<meta name="theme-color"[^>]*>\n)+', '<meta name="theme-color" content="#fbfbf8">\n', text)
+        text = re.sub(r'(<meta name="theme-color"[^>]*>\n)+', '<meta name="theme-color" content="#f3f3ef">\n', text)
         if rel.as_posix() == "index.html":   # what the live strip shows until the registry answers
             text = re.sub(r'(data-live="version">)[^<]*<', lambda g: f"{g.group(1)}{release()}<", text)
         if "og:image" not in text and "</head>" in text:

@@ -44,6 +44,15 @@
     paint();
   }
 
+  // ---- the header's height, kept in --bar-h: the home page's first screen fills the window under it, and a jump
+  // to a chapter lands right under it. It changes when the header wraps or the text is zoomed.
+  var bar = document.querySelector(".bar");
+  if (bar && "ResizeObserver" in window) {
+    new ResizeObserver(function () {
+      document.documentElement.style.setProperty("--bar-h", bar.getBoundingClientRect().height + "px");
+    }).observe(bar);
+  }
+
   // ---- theme: light by default, dark when the reader picks it (config.js applies the choice before paint).
   // The new theme spreads from the switch like ink, where the browser can show it and motion is welcome.
   var THEME = "grantstamp-theme";
@@ -51,7 +60,7 @@
   function theme() { return doc.getAttribute("data-theme") === "dark" ? "dark" : "light"; }
   function showTheme(t) {
     document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
-      m.setAttribute("content", t === "dark" ? "#000000" : "#fbfbf8");
+      m.setAttribute("content", t === "dark" ? "#1a1c21" : "#f3f3ef");   // the header's colour
     });
     document.querySelectorAll("[data-theme-toggle]").forEach(function (b) {
       b.setAttribute("aria-label", t === "dark" ? "Use the light theme" : "Use the dark theme");
