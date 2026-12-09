@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Grantstamp Authors
-// Shared behaviour for every page: live registry facts, tabs, copy buttons, footer build line.
+// Shared behaviour for every page: the theme switch, the menus, live registry facts, tabs, copy buttons,
+// drawings that engrave themselves into view, and the footer's build line.
 (function () {
   "use strict";
   var api = (window.GRANTSTAMP_API || "").replace(/\/$/, "");
@@ -41,6 +42,82 @@
       if (!ticking) { ticking = true; window.requestAnimationFrame(paint); }
     }, { passive: true });
     paint();
+  }
+
+  // ---- theme: light by default, dark when the reader picks it (config.js applies the choice before paint).
+  // The new theme spreads from the switch like ink, where the browser can show it and motion is welcome.
+  var THEME = "grantstamp-theme";
+  var doc = document.documentElement;
+  function theme() { return doc.getAttribute("data-theme") === "dark" ? "dark" : "light"; }
+  function showTheme(t) {
+    document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
+      m.setAttribute("content", t === "dark" ? "#000000" : "#fbfbf8");
+    });
+    document.querySelectorAll("[data-theme-toggle]").forEach(function (b) {
+      b.setAttribute("aria-label", t === "dark" ? "Use the light theme" : "Use the dark theme");
+      b.title = t === "dark" ? "Light theme" : "Dark theme";
+    });
+  }
+  function setTheme(t) {
+    doc.setAttribute("data-theme", t);
+    try { localStorage.setItem(THEME, t); } catch (e) { /* kept for this page only */ }
+    showTheme(t);
+  }
+  showTheme(theme());
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-theme-toggle]");
+    if (!b) return;
+    var next = theme() === "dark" ? "light" : "dark";
+    if (still || !document.startViewTransition) { setTheme(next); return; }
+    var r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    doc.style.setProperty("--ink-x", x + "px");
+    doc.style.setProperty("--ink-y", y + "px");
+    doc.style.setProperty("--ink-r", Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + "px");
+    doc.classList.add("inking");
+    document.startViewTransition(function () { setTheme(next); }).finished.finally(function () {
+      doc.classList.remove("inking");
+    });
+  });
+  window.addEventListener("storage", function (e) {   // a choice made in another tab follows here
+    if (e.key === THEME && (e.newValue === "dark" || e.newValue === "light")) setTheme(e.newValue);
+  });
+
+  // ---- the header lifts off the page once the page moves under it
+  var bar = document.querySelector(".bar");
+  if (bar) {
+    var lift = function () { bar.classList.toggle("lifted", window.scrollY > 8); };
+    window.addEventListener("scroll", lift, { passive: true });
+    lift();
+  }
+
+  // ---- engraving: lines and drawings marked [data-draw], and the footer's guilloche, draw themselves
+  // once they come into view. With reduced motion, or no observer, they are simply there.
+  document.querySelectorAll("[data-draw] svg path").forEach(function (p) {
+    var cls = p.getAttribute("class") || "";
+    if (/\bln-dash\b/.test(cls) || p.getAttribute("stroke-dasharray")) return;
+    p.setAttribute("pathLength", "1");
+    p.classList.add("drw");
+  });
+  var drawn = document.querySelectorAll(".engrave, [data-draw]");
+  if (still || !("IntersectionObserver" in window)) {
+    drawn.forEach(function (el) { el.classList.add("drawn"); });
+  } else {
+    var reveal = function (entries, io) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        (en.target.gsDraws || [en.target]).forEach(function (el) { el.classList.add("drawn"); });
+        io.unobserve(en.target);
+      });
+    };
+    var figures = new IntersectionObserver(reveal, { threshold: 0.25 });
+    // a line that is still clipped away has no area to see, so its box is watched instead
+    var edges = new IntersectionObserver(reveal, { rootMargin: "0px 0px -40px 0px" });
+    drawn.forEach(function (el) {
+      if (!el.classList.contains("engrave")) { figures.observe(el); return; }
+      var box = el.parentElement;
+      box.gsDraws = (box.gsDraws || []).concat(el);
+      edges.observe(box);
+    });
   }
 
   // ---- live facts (home page title block, footer line)
@@ -128,29 +205,68 @@
     show(want >= 0 ? want : 0);
   });
 
-  // ---- the phone menu closes when a link in it is used (in-page links do not reload), on Escape,
-  // when keyboard focus moves out of it, and on a click elsewhere, so it never covers what has focus
-  document.querySelectorAll("details.menu").forEach(function (m) {
+  // ---- menus: the header's Learn and Docs menus, and the phone menu. One is open at a time. Each closes when a
+  // link in it is used (in-page links do not reload), on Escape, when keyboard focus moves out of it, and on a
+  // click elsewhere, so it never covers what has focus.
+  var menus = Array.prototype.slice.call(document.querySelectorAll("details.menu, details.pop"));
+  menus.forEach(function (m) {
+    m.addEventListener("toggle", function () {
+      if (m.open) menus.forEach(function (o) { if (o !== m) o.open = false; });
+    });
     m.addEventListener("click", function (e) { if (e.target.closest("a")) m.open = false; });
     m.addEventListener("focusout", function (e) { if (m.open && e.relatedTarget && !m.contains(e.relatedTarget)) m.open = false; });
-    document.addEventListener("click", function (e) { if (m.open && !m.contains(e.target)) m.open = false; });
-    document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && m.open) { m.open = false; m.querySelector("summary").focus(); }
-    });
+  });
+  document.addEventListener("click", function (e) {
+    menus.forEach(function (m) { if (m.open && !m.contains(e.target)) m.open = false; });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    menus.forEach(function (m) { if (m.open) { m.open = false; m.querySelector("summary").focus(); } });
   });
 
-  // ---- copy buttons: <button data-copy="text">
+  // ---- copying. Every code box gets a copy button, shown on hover or focus and always on touch screens.
+  // <button data-copy="text"> copies the text it names.
   var said = document.createElement("p");
   said.className = "vh"; said.setAttribute("role", "status");
   document.body.appendChild(said);
+  var ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8.5" rx="1.6"/>' +
+             '<path d="M10.5 5.5V3.6c0-.9-.7-1.6-1.6-1.6H4.1c-.9 0-1.6.7-1.6 1.6v5.3c0 .9.7 1.6 1.6 1.6h1.4"/></svg>' +
+             '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+  document.querySelectorAll("pre").forEach(function (pre) {
+    if (pre.closest(".code, .no-copy")) return;
+    var box = document.createElement("div");
+    box.className = "code";
+    pre.parentNode.insertBefore(box, pre);
+    box.appendChild(pre);
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "copy-code";
+    b.setAttribute("aria-label", "Copy this code");
+    b.innerHTML = ICON + '<span aria-hidden="true">Copy</span>';
+    box.appendChild(b);
+  });
+  function copied(b, restore) {
+    said.textContent = "Copied to the clipboard";
+    setTimeout(function () { restore(); said.textContent = ""; }, 1600);
+  }
   document.addEventListener("click", function (e) {
+    if (!navigator.clipboard) return;
+    var c = e.target.closest(".copy-code");
+    if (c) {
+      navigator.clipboard.writeText(c.parentNode.querySelector("pre").innerText.replace(/\n+$/, "")).then(function () {
+        var label = c.querySelector("span");
+        c.classList.add("done");
+        label.textContent = "Copied";
+        copied(c, function () { c.classList.remove("done"); label.textContent = "Copy"; });
+      });
+      return;
+    }
     var b = e.target.closest("[data-copy]");
-    if (!b || !navigator.clipboard) return;
+    if (!b) return;
     navigator.clipboard.writeText(b.dataset.copy).then(function () {
       var old = b.textContent;
       b.textContent = "Copied";
-      said.textContent = "Copied to the clipboard";
-      setTimeout(function () { b.textContent = old; said.textContent = ""; }, 1600);
+      copied(b, function () { b.textContent = old; });
     });
   });
 })();

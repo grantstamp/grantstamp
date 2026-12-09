@@ -97,7 +97,20 @@ def edge() -> str:
             'stroke-width="0.7">' + "".join(strands) + "</svg>\n")
 
 
+def rule() -> str:
+    """The footer's engraved line: the three inks of the rosette, braided. It sits on black in both themes,
+    so it carries the light inks. The tile repeats without a seam, so it can drift along the line."""
+    strands = []
+    for k, ink in enumerate(("#a77ef0", "#25a9b0", "#cf8a2e")):
+        pts = "L".join(f"{x / 2:g} {12 + 6.2 * math.sin((x / 240 + k / 3) * 2 * math.pi) + 2.4 * math.sin((x / 80 + k / 6) * 2 * math.pi):.2f}"
+                       for x in range(0, 241))
+        strands.append(f'<path d="M{pts}" stroke="{ink}"/>')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 24" width="120" height="24" fill="none" '
+            'stroke-width="0.9" stroke-linecap="round">' + "".join(strands) + "</svg>\n")
+
+
 def write_all(site: Path = SITE) -> None:
+    (site / "assets" / "guilloche-rule.svg").write_text(rule())
     (site / "assets" / "guilloche-band.svg").write_text(band())
     (site / "assets" / "guilloche-edge.svg").write_text(edge())
     index = site / "index.html"

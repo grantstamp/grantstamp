@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+The website: easier to find your way around, and easier on the eyes.
+
+- **Light by default, with a switch.** The site opens light. A switch in the header turns it dark, and the choice stays on that device. Dark is true black, which suits OLED screens. Code boxes and the footer are black in both themes.
+- **Selected text stands out.** A selection is violet in both themes. In dark mode it used to match the page.
+- **Menus with depth.** The header groups the home page's chapters under Learn, and the documentation under Docs by topic. The phone menu has the same groups.
+- **Three levels of documentation index.** Each page lists its sections beside the text and marks the one being read. A breadcrumb shows where the page sits. All pages lists every page by topic, with its sections.
+- **A copy button on every code box.** It shows on hover, and always on touch screens.
+- **Motion with a purpose.** The headline is pressed like a stamp. A new theme spreads from the switch like ink. Drawings and the footer's guilloche are engraved as they come into view. A thin line under the header shows how far down a document you are. Reduced motion turns all of it off.
+- **Fixes.** The live strip on the home page shows the current release until the registry answers, not 0.4. The trust drawing spans the width of the text above it. The note beside the history stays in view while the history is read.
+
 ## 0.7.1 (2026-12-09)
 
 Fixes from a ninth independent review, of what 0.7.0 fixed in order proofs, mirrors and token answers. No answer of a check changes.
