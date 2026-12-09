@@ -149,7 +149,7 @@ class Store:
         self._daily: tuple[str, bytes] | None = None
         self.domain_min_age = 90 * 86400  # seconds; set from Settings.domain_min_age_days
         self.before_upload: Callable[[], None] | None = None   # logs a beacon (beacons.py), when it is on
-        self.after_append: Callable[[], None] | None = None   # tells the cache to read the log (edge.py), when it can purge
+        self.after_append: Callable[[], None] | None = None   # told once a new entry is committed (edge.py reads it)
 
     # ------------------------------------------------------------ meta / keys
     def meta_get(self, k: str) -> str | None:
@@ -377,8 +377,8 @@ class Store:
                 "INSERT INTO log (seq, ts, kind, subject, digest, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (entry["seq"], entry["ts"], kind, subject, entry["digest"], prev, entry["hash"]),
             )
-        if self.after_append is not None:
-            self.after_append()
+            if self.after_append is not None:
+                self.db.after_commit(self.after_append)
         return entry
 
     def registries_logged(self, kind: str) -> list[dict[str, Any]]:

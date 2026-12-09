@@ -13,6 +13,7 @@ try:
     from grantstamp_server import admin
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
+    from grantstamp_server.db import Database
     from grantstamp_server.edge import EdgeCache
     from grantstamp_server.store import private_subject
 except ImportError:  # pragma: no cover
@@ -156,6 +157,37 @@ def test_the_log_is_followed_across_restarts_and_old_entries_are_left(purging, b
     assert again.scan() == set()                     # two hours on, every copy it could drop has run out anyway
 
 
+def test_the_log_is_read_once_a_change_is_committed(purging, builds):
+    store, edge = purging["app"].state.store, purging["edge"]
+    sid = register(purging["owner"], builds)
+    run(purging, 600)
+    with store.db.transaction():
+        store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
+        assert edge._soon is None                   # nothing to read before the commit
+    assert edge._soon == purging["clock"][0] + EdgeCache.SETTLE
+    assert run(purging) == {f"testserver/{sid}"}
+    with pytest.raises(RuntimeError), store.db.transaction():
+        store.set_stamp_status(sid, "active", cause={"by": "operator"})
+        raise RuntimeError
+    assert edge._soon is None                       # rolled back: there is nothing to drop
+
+
+def test_a_database_tells_after_its_outermost_commit(tmp_path):
+    db = Database(f"sqlite:///{tmp_path}/r.db")
+    told = []
+    with db.transaction():
+        db.after_commit(lambda: told.append("one"))
+        with db.transaction():
+            db.after_commit(lambda: told.append("two"))
+        assert told == []
+    assert told == ["one", "two"]
+    with pytest.raises(RuntimeError), db.transaction():
+        db.after_commit(lambda: told.append("gone"))
+        raise RuntimeError
+    db.after_commit(lambda: told.append("now"))     # outside a transaction: at once
+    assert told == ["one", "two", "now"]
+
+
 # ---------------------------------------------------------------- pace, retries and failures
 def test_purges_keep_to_the_plan_and_wait_after_a_failure():
     t = [1000.0]
@@ -220,4 +252,4 @@ def test_without_a_zone_and_token_nothing_is_purged():
     edge = EdgeCache("https://registry.example", "zone", "")
     assert not edge.purges and edge.ttl == EdgeCache.SHORT
     edge.nudge()
-    assert edge._soon is None and edge._later is None
+    assert edge._soon is None

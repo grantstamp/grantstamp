@@ -40,7 +40,7 @@ class EdgeCache:
     STALE = 300        # seconds a copy past its time may still go out while the cache fetches a new one
     ON_ERROR = 86400   # seconds a copy may stand in while the registry fails or rests
     SETTLE = 2.0       # seconds from a change to its purge, so a page read just before the change is cached first
-    AGAIN = 30.0       # the same purge once more then, for a read that took longer, and the log read once more
+    AGAIN = 30.0       # the same purge once more then, for a read that took longer
     BATCH = 100        # tags in one purge request, the most Cloudflare takes
     PACE = 15.0        # seconds each request costs. Cloudflare's free plan allows 5 a minute
     BURST = 20         # requests that may go at once, below the free plan's 25
@@ -58,7 +58,6 @@ class EdgeCache:
         self.seen = 0             # the last log entry read
         self._due: list[list[Any]] = []   # [when, tag, since]: purges waiting to go
         self._soon: float | None = None   # when to read the log next
-        self._later: float | None = None  # and once more, a while after the last change
         self._tokens = float(self.BURST)
         self._filled = clock()
         self._backoff = 0.0
@@ -95,15 +94,14 @@ class EdgeCache:
             store.meta_set(SEEN, str(self.seen))
 
     def nudge(self) -> None:
-        """A log entry was written. Read the log soon, and once more a little later, in case its transaction had
-        not committed yet."""
+        """A new log entry is committed, or the sweep runs. Read the log soon. Not at once, so a page read just
+        before the change reaches the cache before the purge does."""
         if not self.purges:
             return
         now = self.clock()
         with self._cv:
             if self._soon is None or self._soon > now + self.SETTLE:
                 self._soon = now + self.SETTLE
-            self._later = now + self.AGAIN
             self._cv.notify()
 
     def scan(self) -> set[str]:
@@ -201,7 +199,7 @@ class EdgeCache:
     def _next(self) -> float:
         """When there is something to do next."""
         now = self.clock()
-        times = [t for t in (self._soon, self._later) if t is not None]
+        times = [self._soon] if self._soon is not None else []
         live = [e[0] for e in self._due if e[2] >= now - (self.LONG + self.STALE)]
         if live:
             self._refill(now)
@@ -212,11 +210,9 @@ class EdgeCache:
     def step(self) -> None:
         now = self.clock()
         with self._cv:
-            due = [t for t in (self._soon, self._later) if t is not None and t <= now]
-            if self._soon is not None and self._soon <= now:
+            due = self._soon is not None and self._soon <= now
+            if due:
                 self._soon = None
-            if self._later is not None and self._later <= now:
-                self._later = None
         if due:
             try:
                 self.scan()
