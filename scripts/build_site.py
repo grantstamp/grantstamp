@@ -157,7 +157,8 @@ def header(root: str, active: str) -> str:
     all_pages = (f'<p class="all"><a href="{doc("contents")}">All pages and their sections</a>'
                  f'<a href="{href(root, "docs/")}">Documentation home</a></p>')
     here = ' class="here"' if active == "docs" else ""
-    plain = "".join(f'<a href="{href(root, t)}"{" aria-current=\"page\"" if k == active else ""}>{label}</a>'
+    current = ' aria-current="page"'
+    plain = "".join(f'<a href="{href(root, t)}"{current if k == active else ""}>{label}</a>'
                     for k, label, t in NAV)
     cta_cur = ' aria-current="page"' if active == "check" else ""
     cta = f'<a class="btn primary" href="{href(root, "check.html")}"{cta_cur}>Check a file</a>'
