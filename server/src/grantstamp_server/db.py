@@ -516,8 +516,8 @@ class Database:
                             logger.exception("a call after a commit failed")
 
     def after_commit(self, tell: Callable[[], None]) -> None:
-        """Call ``tell`` once what this transaction wrote is committed. Outside a transaction, at once. If the
-        transaction rolls back, never."""
+        """Call ``tell`` once what this transaction wrote is committed. Outside a transaction, at once. If the whole
+        transaction rolls back, never. Work that a savepoint undid still tells, which costs only a needless read."""
         with self.lock:
             if self._in_tx == 0:
                 tell()

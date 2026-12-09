@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover
 
 POLICY = {"preset": "standard", "contact": "legal@starfall.example"}
 MISSING = "stamp_0000000000000000"
+START = EdgeCache.start   # the fixture below stops the app's worker from starting, not this one
 
 
 def register(owner, builds, title="Starfall Courier", **kw):
@@ -84,6 +85,8 @@ def test_stamp_pages_tell_a_cache_how_long_to_keep_them(registry, owner, builds)
         assert set(r.headers["cache-tag"].split(",")) == tagged(sid, owner["id"]), path
         assert r.headers.get_list("access-control-allow-origin") == ["*"], path   # one copy serves every site
         assert "access-control-allow-credentials" not in r.headers, path
+        assert "access-control-expose-headers" not in r.headers, path          # nothing said to one caller only
+        assert "origin" not in r.headers.get("vary", "").lower(), path
     plain = http.get(f"/v1/stamps/{sid}")
     assert plain.headers["access-control-allow-origin"] == "*"           # without an Origin too, so a kept copy has it
     for path in (f"/s/{MISSING}", f"/v1/stamps/{MISSING}", f"/s/{MISSING}/badge.svg", f"/s/{MISSING}/qr.svg",
@@ -97,6 +100,19 @@ def test_an_answer_the_registry_turns_away_is_not_kept(tmp_path):
                               require_identity=False, max_body=10))
     r = TestClient(app).request("GET", f"/s/{MISSING}", content=b"x" * 100)   # a body too large, refused by middleware
     assert r.status_code == 413 and r.headers["cache-control"] == "no-store"
+
+
+def test_a_request_that_fails_is_not_kept(registry, owner, builds, monkeypatch):
+    sid = register(owner, builds)
+
+    def fails(*a, **kw):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(registry["app"].state.store, "stamp_public", fails)
+    http = TestClient(registry["app"], raise_server_exceptions=False)
+    for path in (f"/s/{sid}", f"/v1/stamps/{sid}"):
+        r = http.get(path)
+        assert r.status_code == 500 and r.headers["cache-control"] == "no-store", path
 
 
 def test_copies_are_kept_an_hour_once_cloudflare_takes_the_token(purging, builds):
@@ -197,9 +213,34 @@ def test_a_purge_still_waiting_is_not_lost_with_a_restart(purging, builds):
     store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
     run(purging)
     assert edge.pending() == 1
-    later = EdgeCache("http://testserver", "zone", "token")                 # the process restarts
+    sent = []
+    later = EdgeCache("http://testserver", "zone", "token",                 # the process restarts
+                      send=lambda z, t, tags: (sent.append(list(tags)), (True, ""))[1])
     later.attach(store)
-    assert later.scan() == {f"testserver/{sid}"}                            # and reads that entry again
+    START(later)                                                            # and, with no change since, goes on
+    deadline = time.monotonic() + 10
+    while f"testserver/{sid}" not in {t for s in sent for t in s} and time.monotonic() < deadline:
+        time.sleep(0.02)
+    later.stop()
+    assert f"testserver/{sid}" in {t for s in sent for t in s}
+    assert int(store.meta_get("edge_seen")) == store.db.one("SELECT MAX(seq) AS m FROM log")["m"]   # caught up
+
+
+def test_the_saved_position_moves_on_once_a_late_purge_goes(purging, builds):
+    store, edge = purging["app"].state.store, purging["edge"]
+    sid = register(purging["owner"], builds)
+    run(purging, 600)
+    run(purging, 600)
+    top = lambda: store.db.one("SELECT MAX(seq) AS m FROM log")["m"]      # noqa: E731
+    edge.send = lambda zone, token, tags: (False, "failed")
+    store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
+    run(purging)
+    assert int(store.meta_get("edge_seen")) == top() - 1                    # held back before the waiting entry
+    edge.send = lambda zone, token, tags: (purging["sent"].append((zone, token, sorted(tags))), (True, ""))[1]
+    assert f"testserver/{sid}" in run(purging, 60)                          # it goes, late
+    purging["app"].state.sweep()
+    run(purging)
+    assert int(store.meta_get("edge_seen")) == top()                        # and the next read saves the position
 
 
 def test_after_a_long_stop_the_log_is_read_only_as_far_back_as_a_copy_lives(purging, builds):
@@ -228,15 +269,19 @@ def test_the_worker_checks_the_token_then_purges_on_its_own(registry, owner, bui
     edge = EdgeCache("http://testserver", "zone", "token", send=lambda z, t, tags: (sent.append(list(tags)), (True, ""))[1])
     edge.attach(store)
     store.after_append = edge.nudge
+    assert edge.ttl == EdgeCache.SHORT
     edge.start()
-    deadline = time.monotonic() + 10
-    while not sent and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert sent[0] == ["testserver/check"] and edge.ttl == EdgeCache.LONG   # it takes the token: an hour
-    store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
-    while len(sent) < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert sent[1] == [f"testserver/{sid}"]
+    try:
+        deadline = time.monotonic() + 10
+        while not edge.working and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert sent[0] == ["testserver/check"] and edge.ttl == EdgeCache.LONG   # it takes the token: an hour
+        store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
+        while len(sent) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert sent[1] == [f"testserver/{sid}"]
+    finally:
+        edge.stop()
 
 
 def test_a_resting_registry_stops_the_read_not_the_worker():
@@ -304,6 +349,25 @@ def test_purges_keep_to_the_plan_and_wait_after_a_failure():
     assert edge.flush() is True and edge.ttl == EdgeCache.LONG          # until a purge goes through again
 
     t[0] += 600
+    edge.queue({"f": 6})
+    answers += [(False, "failed")] * 2
+    assert edge.flush() is False and edge.ttl == EdgeCache.LONG         # one failure: Cloudflare may be slow
+    t[0] += 30
+    assert edge.flush() is False and edge.ttl == EdgeCache.LONG
+    t[0] += 60
+    assert edge.flush() is True and edge.ttl == EdgeCache.LONG          # it went in the end
+    t[0] += 600
+    edge.queue({"g": 7})
+    answers += [(False, "failed")] * 3
+    edge.flush()
+    t[0] += 30
+    edge.flush()
+    t[0] += 60
+    assert edge.flush() is False and edge.ttl == EdgeCache.SHORT        # failing for over a minute: a minute too
+    t[0] += 120
+    assert edge.flush() is True and edge.ttl == EdgeCache.LONG
+
+    t[0] += 600
     edge.queue({"e": 5})
     answers += [(False, "failed")] * 20
     start = t[0]
@@ -331,6 +395,18 @@ def test_how_cloudflare_answers_is_read(monkeypatch):
     assert answer(502) == (False, "failed")
     assert answer(0, raises=httpx.ConnectError("down")) == (False, "failed")
     assert answer(0, raises=UnicodeEncodeError("ascii", "\u00e9", 0, 1, "bad")) == (False, "failed")
+
+
+def test_a_later_change_keeps_a_waiting_purge_alive():
+    t = [1000.0]
+    edge = EdgeCache("https://registry.example", "zone", "token", send=lambda *a: (False, "failed"), clock=lambda: t[0])
+    edge.queue({"tag": 5})
+    edge.flush()
+    t[0] += EdgeCache.HORIZON - 10
+    edge.queue({"tag": 9})                                              # the same stamp changes again, still unpurged
+    t[0] += 20
+    edge.flush()
+    assert edge.pending() == 1 and edge._first["tag"][2] == 5           # kept for the newer change's copies
 
 
 def test_without_a_zone_and_token_nothing_is_purged():

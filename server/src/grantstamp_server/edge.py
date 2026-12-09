@@ -65,6 +65,8 @@ class EdgeCache:
         self._tokens = float(self.BURST)
         self._filled = clock()
         self._backoff = 0.0
+        self._failing: float | None = None       # since when purges have failed, if they do
+        self._stopped = False
         self._cv = threading.Condition()
         self._thread: threading.Thread | None = None
 
@@ -168,8 +170,9 @@ class EdgeCache:
         with self._cv:
             for tag, seq in tags.items():
                 first = self._first.get(tag)
-                if first:   # still to go: it covers this entry too. 0 is no entry, as for check()
-                    first[2] = min([s for s in (first[2], seq) if s], default=0)
+                if first:   # still to go: it covers this entry too, and lives as long as this entry's copies
+                    first[1] = now
+                    first[2] = min([s for s in (first[2], seq) if s], default=0)   # 0 is no entry, as for check()
                 else:
                     self._first[tag] = [now, now, seq]
                 if again:
@@ -206,19 +209,22 @@ class EdgeCache:
         ok, why = self.send(self.zone, self.token, tags)
         with self._cv:
             if ok:
-                self._backoff, self.working = 0.0, True
+                self._backoff, self._failing, self.working = 0.0, None, True
+                for t in tags:
+                    if t in self._first and self._first[t][1] <= now:
+                        del self._first[t]   # done, even one that waited longer: this purge covers it
+                    if t in self._again and self._again[t][0] <= now:
+                        del self._again[t]
             else:
                 self._backoff = min(600.0, max(30.0, self._backoff * 2))
+                self._failing = now if self._failing is None else self._failing
                 if why == "busy":
                     self._tokens = 0.0
-                if why == "refused":
-                    self.working = False
-            for d in (self._first, self._again):
-                for t in tags:
-                    if t in d and d[t][0] <= now:
-                        if ok:
-                            del d[t]
-                        else:
+                if why == "refused" or now - self._failing > self.SHORT:
+                    self.working = False   # new copies are kept a minute until a purge goes through again
+                for d in (self._first, self._again):
+                    for t in tags:
+                        if t in d and d[t][0] <= now:
                             d[t][0] = now + self._backoff
         return ok
 
@@ -228,10 +234,20 @@ class EdgeCache:
 
     # ------------------------------------------------------------ the worker
     def start(self) -> None:
+        """Check the token, read what was written while the registry was not running, then follow the log."""
         if self.purges and self.store is not None and self._thread is None:
             self.check()
+            with self._cv:
+                self._soon = self.clock()
             self._thread = threading.Thread(target=self._run, name="edge-purge", daemon=True)
             self._thread.start()
+
+    def stop(self) -> None:
+        with self._cv:
+            self._stopped = True
+            self._cv.notify()
+        if self._thread is not None:
+            self._thread.join(5)
 
     def _next(self) -> float:
         """When there is something to do next. Called with the lock held."""
@@ -261,8 +277,10 @@ class EdgeCache:
             self.keep()   # right after the read, while the database is still awake
 
     def _run(self) -> None:
-        while True:
+        while not self._stopped:
             with self._cv:
+                if self._stopped:
+                    return
                 wait = self._next() - self.clock()
                 if wait > 0:
                     self._cv.wait(min(wait, 600))
@@ -307,8 +325,9 @@ def post_purge(zone: str, token: str, tags: list[str]) -> tuple[bool, str]:
 class CacheHeaders:
     """The last word on what a cache may keep under the stamp paths. It sits outside the other middleware, so it sees
     each answer as it leaves, a refused body and a resting registry's answer included. An answer that says nothing
-    about caching gets no-store. An answer a cache may keep says the same to every caller: its CORS header is *,
-    whatever the request carried, and it allows no credentials."""
+    about caching gets no-store, and so does the error sent when a request fails. An answer a cache may keep is the
+    same for every caller: its CORS header is *, whatever the request carried, with no credentials, no headers
+    exposed for one caller, and no Vary on Origin."""
 
     def __init__(self, app: Any):
         self.app = app
@@ -317,9 +336,12 @@ class CacheHeaders:
         if scope["type"] != "http" or not scope["path"].startswith(PATHS):
             await self.app(scope, receive, send)
             return
+        started = False
 
         async def sending(message: Any) -> None:
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 message.setdefault("headers", [])
                 headers = MutableHeaders(scope=message)
                 if "cache-control" not in headers:
@@ -327,6 +349,19 @@ class CacheHeaders:
                 elif "cache-tag" in headers:
                     headers["access-control-allow-origin"] = "*"
                     del headers["access-control-allow-credentials"]
+                    del headers["access-control-expose-headers"]
+                    vary = [v.strip() for h in headers.getlist("vary") for v in h.split(",")
+                            if v.strip() and v.strip().lower() != "origin"]
+                    del headers["vary"]
+                    if vary:
+                        headers["vary"] = ", ".join(vary)
             await send(message)
 
-        await self.app(scope, receive, sending)
+        try:
+            await self.app(scope, receive, sending)
+        except Exception:
+            if not started:   # the error page Starlette would send has no Cache-Control: send one that has
+                await send({"type": "http.response.start", "status": 500,
+                            "headers": [(b"content-type", b"text/plain; charset=utf-8"), (b"cache-control", b"no-store")]})
+                await send({"type": "http.response.body", "body": b"Internal Server Error"})
+            raise

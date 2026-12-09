@@ -528,7 +528,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_CLOUDFLARE_ZONE</code> / <code>_PURGE_TOKEN</code></td>
 <td>empty</td>
-<td>The Cloudflare zone in front of the registry, and an API token that may only purge its cache. With both, Cloudflare keeps stamp pages, records and badges for an hour, and the registry drops a stamp's copies when the stamp, its owner or a case about it changes. Without them, the cache keeps them for a minute. So it does after each start until Cloudflare takes a first purge, and whenever Cloudflare refuses one. The registry says so in its service log.</td>
+<td>The Cloudflare zone in front of the registry, and an API token that may only purge its cache. With both, Cloudflare keeps stamp pages, records and badges for an hour, and the registry drops a stamp's copies when the stamp, its owner or a case about it changes. Without them, the cache keeps them for a minute. It also keeps them a minute after each start until Cloudflare takes a first purge, and whenever purges are refused or keep failing. The registry says so in its service log.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_BITCOIN_SOURCES</code></td>
