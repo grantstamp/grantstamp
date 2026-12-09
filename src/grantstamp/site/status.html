@@ -6,7 +6,7 @@
 <title>Status | Grantstamp</title>
 <meta name="description" content="Live status of the public Grantstamp registry: API, database, transparency log, witness and releases.">
 <link rel="icon" href="assets/favicon.svg">
-<link rel="stylesheet" href="assets/style.css?v=839c955ed7">
+<link rel="stylesheet" href="assets/style.css?v=c99fdb4f85">
 <script src="assets/config.js?v=322ef52dd6"></script>
 <meta property="og:image" content="https://grantstamp.io/assets/og.png">
 <meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
@@ -26,14 +26,17 @@
 <!-- /chrome:header -->
 <main id="main" class="plain">
 <div class="wrap">
-  <div class="page-head">
+  <div class="page-head flush">
     <p class="overall" id="overall" role="status" aria-live="polite"><span class="dot"></span><span>Checking the registry</span></p>
     <h1 class="vh">Status</h1>
     <p class="lead">What runs right now, who runs it, and what is not done yet. Other pages take their status from this one. The checks run from your browser against the public registry and repeat every minute. <span id="checked"></span></p>
   </div>
-
-  <h2>Services</h2>
-  <ul class="board" id="services">
+</div>
+<section class="chapter band-c" id="right-now" aria-labelledby="now-title">
+  <div class="wrap"><div class="chapter-head" data-draw><span class="folio" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 2.5a21.5 21.5 0 1 1 0 43a21.5 21.5 0 1 1 0-43"/><path class="thin" d="M24 7.5a16.5 16.5 0 1 1 0 33a16.5 16.5 0 1 1 0-33"/></svg><b>1</b></span><div><h2 id="now-title">Right now</h2><p>Each service, checked from your browser every minute.</p></div></div></div>
+  <section class="part"><div class="wrap">
+<h3 class="part-title" id="services-title">Services</h3>
+    <ul class="board" id="services">
     <li data-check="api"><span class="name">Registry API</span><span class="detail">registry.grantstamp.io</span><span class="state">Checking</span></li>
     <li data-check="db"><span class="name">Database</span><span class="detail">&nbsp;</span><span class="state">Checking</span></li>
     <li data-check="log"><span class="name">Transparency log</span><span class="detail">&nbsp;</span><span class="state">Checking</span></li>
@@ -41,9 +44,9 @@
     <li data-check="mirrors"><span class="name">Mirrors</span><span class="detail">Copies of the log that anyone can check</span><span class="state">Checking</span></li>
     <li data-check="site"><span class="name">Website</span><span class="detail">grantstamp.io</span><span class="state up">Operational</span></li>
   </ul>
-
-  <section aria-labelledby="ver-title">
-    <h2 id="ver-title">Versions and builds</h2>
+  </div></section>
+  <section class="part"><div class="wrap">
+<h3 class="part-title" id="ver-title">Versions and builds</h3>
     <ul class="board">
       <li><span class="name">Registry running</span><span class="detail" id="v-registry">&nbsp;</span><span class="state" id="v-registry-since"></span></li>
       <li><span class="name">Protocol</span><span class="detail" id="v-protocol">&nbsp;</span><span class="state"></span></li>
@@ -52,10 +55,9 @@
       <li><span class="name">This website</span><span class="detail" id="v-site">&nbsp;</span><span class="state"></span></li>
       <li><span class="name">Tests on the main branch</span><span class="detail"><a href="https://github.com/grantstamp/grantstamp/actions/workflows/ci.yml"><img src="https://github.com/grantstamp/grantstamp/actions/workflows/ci.yml/badge.svg" alt="Result of the latest test run" height="20" loading="lazy"></a></span><span class="state"></span></li>
     </ul>
-  </section>
-
-  <section aria-labelledby="num-title">
-    <h2 id="num-title">The registry in numbers</h2>
+  </div></section>
+  <section class="part"><div class="wrap">
+<h3 class="part-title" id="num-title">The registry in numbers</h3>
     <dl class="notes">
       <div><dt>Stamps registered</dt><dd id="n-stamps">&nbsp;</dd></div>
       <div><dt>Owners on record</dt><dd id="n-owners">&nbsp;</dd></div>
@@ -65,54 +67,85 @@
       <div><dt>Database size</dt><dd id="n-db">&nbsp;</dd></div>
       <div><dt>Fingerprint storage in use</dt><dd id="n-store">&nbsp;</dd></div>
     </dl>
-  </section>
-
-  <section aria-labelledby="who-title">
-    <h2 id="who-title">Who runs it today</h2>
-    <p>The design lets anyone run a witness or a mirror. Today the project runs every part itself. So anyone can check the record, but the network is not yet independent.</p>
+  </div></section>
+</section>
+<section class="chapter band-d" id="who-runs-it" aria-labelledby="who-title">
+  <div class="wrap"><div class="chapter-head" data-draw><span class="folio" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 2.5a21.5 21.5 0 1 1 0 43a21.5 21.5 0 1 1 0-43"/><path class="thin" d="M24 7.5a16.5 16.5 0 1 1 0 33a16.5 16.5 0 1 1 0-33"/></svg><b>2</b></span><div><h2 id="who-title">Who runs it</h2><p>Every part of the system, and who runs it today.</p></div></div></div>
+  <section class="part"><div class="wrap">
+    <p class="lead">The design lets anyone run a witness or a mirror. Today the project runs every part itself. So anyone can check the record, but the network is not yet independent.</p>
+    <div class="runbar" data-draw>
+      <div class="cells" aria-hidden="true"><i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i><i style="--i:7"></i><i style="--i:8"></i><i class="x" style="--i:9"></i><i class="n" style="--i:10"></i></div>
+      <ul class="legend-row"><li><b>9</b> the project's own</li><li class="x"><b>1</b> experimental</li><li class="n"><b>1</b> none yet</li></ul>
+    </div>
+    <h3 class="sub-h">The record</h3>
     <ul class="board">
       <li><span class="name">Registry</span><span class="detail">One, at registry.grantstamp.io. The software allows one per log.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Witnesses that cosign the log</span><span class="detail">Two, each cosigning every 30 minutes. <code>github</code> runs in the main repository and the quorum requires it. <code>second</code> runs in grantstamp/grantstamp-witness and is not required.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Daily witness</span><span class="detail">A daily copy of the log head in the main repository, timestamped in Bitcoin.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Bitcoin anchors</span><span class="detail">Every hour while the log grows, the newest cosigned checkpoint is timestamped in Bitcoin. They are copied to grantstamp.io/registry/anchors.</span><span class="state own">The project's own job</span></li>
+    </ul>
+    <h3 class="sub-h">Copies and the cache</h3>
+    <ul class="board">
       <li><span class="name">Mirrors</span><span class="detail">Two: grantstamp.io/registry and grantstamp.github.io/grantstamp-mirror. Each is refreshed every 30 minutes.</span><span class="state own">The project's own</span></li>
-      <li><span class="name">Timer</span><span class="detail">A Cloudflare Worker starts the witness and mirror jobs. GitHub's own scheduler is a backup.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Checks through mirrors</span><span class="detail">Experimental and off by default. The registry publishes the check map. Clients use it only with <code>--via-hosts</code> or <code>--registries</code>.</span><span class="state warn">Experimental</span></li>
       <li><span class="name">Cache in front</span><span class="detail">Cloudflare's free plan, in front of the registry since 8 December 2026. It serves the log's tiles, the map and first-map evidence from its cache, and slows down an address that calls too often.</span><span class="state own">The project's own</span></li>
+    </ul>
+    <h3 class="sub-h">Running the project</h3>
+    <ul class="board">
+      <li><span class="name">Timer</span><span class="detail">A Cloudflare Worker starts the witness and mirror jobs. GitHub's own scheduler is a backup.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Test registries</span><span class="detail">Two, test-a and test-b, since 7 December 2026. Each release runs on them before it runs here. No client reads them unless it is told to.</span><span class="state own">The project's own</span></li>
       <li><span class="name">Cases</span><span class="detail">Conflicts that need a person are settled under the <a href="docs/latest/case-policy.html">case policy</a>, by arbiters who sign each decision with their own key. Today the maintainer is the only arbiter.</span><span class="state own">The project's own</span></li>
+    </ul>
+    <h3 class="sub-h">Other registries</h3>
+    <ul class="board">
       <li><span class="name">Peer registries</span><span class="detail">Registries that accept stamps moved from this one, and its identity attestations. There are none yet.</span><span class="state warn">None yet</span></li>
     </ul>
-  </section>
-
-  <section aria-labelledby="gap-title">
-    <h2 id="gap-title">Not done yet</h2>
-    <ul class="limits">
-      <li>Two witnesses run by the project prove no more than one. Whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. The software is ready for one.</li>
-      <li>The project has not made its first root yet, so there is no signed list of registries. A check against every registry needs a root given by hand until then.</li>
-      <li>A check through mirrors still needs the registry's token service. Since 0.7 the service answers while the registry rests, but the registry's server must be up. Auditing a mirror does not need it.</li>
-      <li>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</li>
-      <li>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</li>
-      <li>An owner who loses their key waits a week to replace it. Several keys per owner are planned.</li>
-      <li>A stamp can move to another registry with proof of when it was first logged. But stamps are not yet ordered across registries: a conflict there goes to a case. In 0.7 a client can work out from Bitcoin which of two uploads of the same file came first, when they are about ten hours apart, once the earlier registry's log is cosigned by a witness its operator does not run. Registries refusing such conflicts themselves comes in 0.8.</li>
-      <li>An anchor bounds an entry's time to about an hour, plus the time Bitcoin takes to confirm.</li>
-      <li>A tool asks only if its maker or its user added the check. The Claude Code hook lets a call through when the registry cannot be reached, unless it is set to block.</li>
-      <li>A declared purpose is taken on the caller's word. It unlocks only reading and decompiling, plus changes for accessibility. Under the <code>standard</code> policy, a declared purpose still unlocks decompiling. The receipt records the purpose.</li>
-      <li>Answers to checks are not recorded in the public log. You trust the registry that an answer was right.</li>
-      <li>The protocol can still change before 1.0.</li>
-    </ul>
-    <p>What comes next, version by version, is in the <a href="docs/latest/roadmap.html">roadmap</a>.</p>
-  </section>
-
-  <section aria-labelledby="how-title">
-    <h2 id="how-title">What this page can and cannot tell you</h2>
-    <div class="cols">
-      <div><p>It shows what your browser sees at this moment. The database line is the registry's last look at its database. That way this page does not keep the database awake. The look is at most 45 minutes old, except while the registry rests. It rests when a day's share of the database's free plan is spent. Then it opens only for a few minutes each half hour, while the project's jobs run. The page keeps no history, so it cannot show past outages. The registry is also watched from outside every five minutes, and incidents are noted in the <a href="docs/latest/changelog.html">changelog</a>.</p></div>
-      <div><p>The public registry runs on a small hosted server. After a restart or a quiet spell, the first request can take up to a minute. That shows here as a slow response, not an outage.</p></div>
-      <div><p>To check the registry's records, not only its uptime, run <code>grantstamp audit</code>. <a href="docs/latest/verification.html">How verification works</a>.</p></div>
+  </div></section>
+</section>
+<section class="chapter band-c" id="not-done-yet" aria-labelledby="gap-title">
+  <div class="wrap"><div class="chapter-head" data-draw><span class="folio" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 2.5a21.5 21.5 0 1 1 0 43a21.5 21.5 0 1 1 0-43"/><path class="thin" d="M24 7.5a16.5 16.5 0 1 1 0 33a16.5 16.5 0 1 1 0-33"/></svg><b>3</b></span><div><h2 id="gap-title">Not done yet</h2><p>Twelve limits that remain, grouped by what they touch.</p></div></div></div>
+  <section class="part"><div class="wrap">
+    <div class="gaps">
+    <h3 class="sub-h">Trust in the record <small>5 limits</small></h3>
+    <ol class="gap-list" start="1">
+      <li><span class="no" aria-hidden="true">1</span><b>No outside witness yet</b><p>Two witnesses run by the project prove no more than one. Whoever controls the project's GitHub organisation could make both sign a rewritten history. A witness run by someone else, and required by the quorum, closes that gap. The software is ready for one.</p></li>
+      <li><span class="no" aria-hidden="true">2</span><b>No root yet</b><p>The project has not made its first root yet, so there is no signed list of registries. A check against every registry needs a root given by hand until then.</p></li>
+      <li><span class="no" aria-hidden="true">3</span><b>Fingerprints are not public</b><p>Fingerprints are never published, so nobody outside can confirm that none were removed. An owner can check their own stamp at any time by checking their own build.</p></li>
+      <li><span class="no" aria-hidden="true">4</span><b>Answers are not logged</b><p>Answers to checks are not recorded in the public log. You trust the registry that an answer was right.</p></li>
+      <li><span class="no" aria-hidden="true">5</span><b>Times to about an hour</b><p>An anchor bounds an entry's time to about an hour, plus the time Bitcoin takes to confirm.</p></li>
+    </ol>
+    <h3 class="sub-h">Owners and stamps <small>3 limits</small></h3>
+    <ol class="gap-list" start="6">
+      <li><span class="no" aria-hidden="true">6</span><b>Unsigned early stamps</b><p>Stamps registered with version 0.1 carry no owner signature until their owner adds one with <code>grantstamp attest</code>.</p></li>
+      <li><span class="no" aria-hidden="true">7</span><b>A lost key takes a week</b><p>An owner who loses their key waits a week to replace it. Several keys per owner are planned.</p><span class="when">Several keys planned</span></li>
+      <li><span class="no" aria-hidden="true">8</span><b>No order across registries yet</b><p>A stamp can move to another registry with proof of when it was first logged. But stamps are not yet ordered across registries: a conflict there goes to a case. In 0.7 a client can work out from Bitcoin which of two uploads of the same file came first, when they are about ten hours apart, once the earlier registry's log is cosigned by a witness its operator does not run. Registries refusing such conflicts themselves comes in 0.8.</p><span class="when">Comes in 0.8</span></li>
+    </ol>
+    <h3 class="sub-h">Checks <small>3 limits</small></h3>
+    <ol class="gap-list" start="9">
+      <li><span class="no" aria-hidden="true">9</span><b>Checks are opt-in</b><p>A tool asks only if its maker or its user added the check. The Claude Code hook lets a call through when the registry cannot be reached, unless it is set to block.</p></li>
+      <li><span class="no" aria-hidden="true">10</span><b>Purposes on trust</b><p>A declared purpose is taken on the caller's word. It unlocks only reading and decompiling, plus changes for accessibility. Under the <code>standard</code> policy, a declared purpose still unlocks decompiling. The receipt records the purpose.</p></li>
+      <li><span class="no" aria-hidden="true">11</span><b>Mirror checks need the registry</b><p>A check through mirrors still needs the registry's token service. Since 0.7 the service answers while the registry rests, but the registry's server must be up. Auditing a mirror does not need it.</p></li>
+    </ol>
+    <h3 class="sub-h">The protocol <small>1 limit</small></h3>
+    <ol class="gap-list" start="12">
+      <li><span class="no" aria-hidden="true">12</span><b>The protocol is not frozen</b><p>The protocol can still change before 1.0.</p><span class="when">Until 1.0</span></li>
+    </ol>
     </div>
-  </section>
-</div>
+    <p>What comes next, version by version, is in the <a href="docs/latest/roadmap.html">roadmap</a>.</p>
+  </div></section>
+</section>
+<section class="chapter band-d" id="about-this-page" aria-labelledby="how-title">
+  <div class="wrap"><div class="chapter-head" data-draw><span class="folio" aria-hidden="true"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 2.5a21.5 21.5 0 1 1 0 43a21.5 21.5 0 1 1 0-43"/><path class="thin" d="M24 7.5a16.5 16.5 0 1 1 0 33a16.5 16.5 0 1 1 0-33"/></svg><b>4</b></span><div><h2 id="how-title">About this page</h2><p>What these checks can see, and what they cannot.</p></div></div></div>
+  <section class="part"><div class="wrap">
+    <div class="about4">
+      <div><h3 class="sub-h">What it shows</h3><p>What your browser sees at this moment. The database line is the registry's last look at its database. That way this page does not keep the database awake. The look is at most 45 minutes old, except while the registry rests.</p></div>
+      <div><h3 class="sub-h">When the registry rests</h3><p>It rests when a day's share of the database's free plan is spent. Then it opens only for a few minutes each half hour, while the project's jobs run.</p></div>
+      <div><h3 class="sub-h">Slow is not down</h3><p>The public registry runs on a small hosted server. After a restart or a quiet spell, the first request can take up to a minute. That shows here as a slow response, not an outage.</p></div>
+      <div><h3 class="sub-h">No history</h3><p>The page keeps no history, so it cannot show past outages. The registry is also watched from outside every five minutes, and incidents are noted in the <a href="docs/latest/changelog.html">changelog</a>.</p></div>
+    </div>
+    <p class="callout">To check the registry's records, not only its uptime, run <code>grantstamp audit</code>. <a href="docs/latest/verification.html">How verification works</a>.</p>
+  </div></section>
+</section>
 </main>
 
 <!-- chrome:footer -->
@@ -124,7 +157,7 @@
     <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
   </div>
 </footer>
-<script src="assets/site.js?v=213274b488" defer></script>
+<script src="assets/site.js?v=53a1eec2c7" defer></script>
 <!-- /chrome:footer -->
 <script src="assets/status.js?v=8af19b4640" defer></script>
 </body>

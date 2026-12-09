@@ -55,6 +55,46 @@
     }
   }
 
+  // ---- the security page's tally: each kind of attack, with a mark for every defence, in place or planned.
+  // It is built from the cards below it, so the two always agree.
+  var WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+  document.querySelectorAll("[data-tally]").forEach(function (list) {
+    var live = 0, planned = 0, kinds = 0;
+    document.querySelectorAll(".threat[id]").forEach(function (card) {
+      var l = card.querySelectorAll(".defences > li.live").length, p = card.querySelectorAll(".defences > li.planned").length;
+      var marks = "";
+      for (var i = 0; i < l + p; i++) marks += "<i" + (i >= l ? ' class="p"' : "") + ' style="--i:' + i + '"></i>';
+      var li = document.createElement("li");
+      li.innerHTML = '<a href="#' + card.id + '"><span class="ty-name"></span><span class="ty-bar" aria-hidden="true">' + marks +
+                     '</span><span class="ty-n">' + l + " in place" + (p ? ", " + p + " planned" : "") + "</span></a>";
+      li.querySelector(".ty-name").textContent = card.querySelector("h4, h3").textContent;
+      list.appendChild(li);
+      live += l; planned += p; kinds += 1;
+    });
+    var sum = document.querySelector("[data-tally-sum]");
+    if (sum && kinds) {
+      sum.textContent = (live + planned) + " defences against " + (WORDS[kinds] || kinds) + " kinds of attack: " +
+                        live + " in place, " + planned + " planned.";
+    }
+  });
+
+  // ---- a button that opens, or closes, every expandable part inside its target, such as every defence
+  document.querySelectorAll("[data-open-all]").forEach(function (b) {
+    var box = document.querySelector(b.getAttribute("data-open-all"));
+    if (!box) return;
+    var opening = b.textContent, closing = opening.replace(/^Open/, "Close");
+    var shut = function () {
+      return Array.prototype.some.call(box.querySelectorAll("details"), function (d) { return !d.open; });
+    };
+    var label = function () { b.textContent = shut() ? opening : closing; };
+    b.addEventListener("click", function () {
+      var open = shut();
+      box.querySelectorAll("details").forEach(function (d) { d.open = open; });
+      label();
+    });
+    box.addEventListener("toggle", label, true);
+  });
+
   // ---- the header's height, kept in --bar-h: the home page's first screen fills the window under it, and a jump
   // to a chapter lands right under it. It changes when the header wraps or the text is zoomed.
   var bar = document.querySelector(".bar");
@@ -258,6 +298,10 @@
     box.className = "code";
     pre.parentNode.insertBefore(box, pre);
     box.appendChild(pre);
+    // a box's own width and spacing move to its wrapper, so the button sits inside the box, at its corner
+    ["maxWidth", "width", "marginTop", "marginBottom", "marginLeft", "marginRight"].forEach(function (k) {
+      if (pre.style[k]) { box.style[k] = pre.style[k]; pre.style[k] = ""; }
+    });
     var b = document.createElement("button");
     b.type = "button";
     b.className = "copy-code";

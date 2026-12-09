@@ -70,6 +70,22 @@ def badge_svg(stamp: dict[str, Any]) -> str:
 
 
 @lru_cache(maxsize=1)
+def _asset_versions() -> dict[str, str]:
+    """The content hashes the website links its styles and scripts by. Registry pages link the same ones, so a
+    cache or a browser never pairs a new page with an old stylesheet."""
+    try:
+        text = resources.files("grantstamp").joinpath("site", "index.html").read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001  (site not packaged)
+        return {}
+    return dict(re.findall(r"assets/([a-z0-9-]+\.(?:css|js))\?v=([0-9a-f]+)", text))
+
+
+def _asset(name: str) -> str:
+    v = _asset_versions().get(name)
+    return f"/assets/{name}?v={v}" if v else f"/assets/{name}"
+
+
+@lru_cache(maxsize=1)
 def site_chrome() -> tuple[str, str]:
     """The website's header and footer, with links made absolute, so registry pages match the site."""
     try:
@@ -251,8 +267,8 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
 
     entries = "".join(
         f'<li><span class="name">{_e(LOG_WORDS.get(e["kind"], e["kind"]))}</span>'
-        f'<span class="detail">Entry {int(e["seq"])}, {_e(str(e["hash"])[:16])}...</span>'
-        f'<span class="state">{_e(_day(e["ts"]))}</span></li>' for e in (log or []))
+        f'<span class="state">{_e(_day(e["ts"]))}</span>'
+        f'<span class="detail">Entry {int(e["seq"])}, {_e(str(e["hash"])[:16])}...</span></li>' for e in (log or []))
     signed = ("The owner signed this stamp with their own key, so the registry could not have created or changed it."
               if stamp.get("owner_signed") else
               "This stamp was registered before owner signatures existed (version 0.1). Its owner can add one "
@@ -267,10 +283,10 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
 <meta property="og:title" content="{_e(stamp.get("title"))} | {brand.BRAND} stamp">
 <meta property="og:description" content="{_e(desc)}"><meta property="og:url" content="{url}">
 <meta property="og:image" content="{_e(public_url)}/assets/og.png"><meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#15102e"><link rel="apple-touch-icon" href="/assets/touch-icon.png">
+<meta name="theme-color" content="#f3f3ef"><link rel="apple-touch-icon" href="/assets/touch-icon.png">
 <link rel="canonical" href="{url}">{robots}
-<link rel="stylesheet" href="/assets/style.css"><link rel="icon" href="/assets/favicon.svg">
-<script src="/assets/config.js"></script></head><body class="page">
+<link rel="stylesheet" href="{_asset("style.css")}"><link rel="icon" href="/assets/favicon.svg">
+<script src="{_asset("config.js")}"></script></head><body class="page">
 {head}
 <main id="main" class="plain"><div class="wrap" style="padding-top:2rem;padding-bottom:3rem">
 <article class="cert">
@@ -304,7 +320,7 @@ check it with the {brand.BRAND} API (<code>POST {_e(public_url)}/v1/check</code>
 <div class="copy" style="max-width:38rem"><code>grantstamp audit {sid}</code><button type="button" data-copy="grantstamp audit {sid}" aria-label="Copy the audit command">Copy</button></div>
 <p class="fine" style="margin-top:0.6rem">The command verifies the public log, its witness, the owner's signature and the owner's DNS record.
 <a href="/docs/latest/verification.html">How verification works</a>. The raw evidence is at <a href="/v1/stamps/{sid}/proof">/v1/stamps/{sid}/proof</a>.</p>
-<ul class="board">{entries}</ul>
+<ol class="timeline">{entries}</ol>
 </section>
 
 <section aria-labelledby="share-title">
@@ -325,8 +341,8 @@ def notice_page(title: str, text: str) -> str:
     head, foot = site_chrome()
     return f"""<!doctype html><html lang="en" class="js-off"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_e(title)} | {brand.BRAND}</title>
-<meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css">
-<link rel="icon" href="/assets/favicon.svg"><script src="/assets/config.js"></script></head><body class="page">
+<meta name="robots" content="noindex"><link rel="stylesheet" href="{_asset("style.css")}">
+<link rel="icon" href="/assets/favicon.svg"><script src="{_asset("config.js")}"></script></head><body class="page">
 {head}<main id="main" class="task"><h1>{_e(title)}</h1><p class="lead">{_e(text)}</p></main>{foot}</body></html>"""
 
 
@@ -342,8 +358,8 @@ def confirm_identity_page(name: str, owner: dict[str, Any], pending: str, tag: s
              if verified_mode else "")
     return f"""<!doctype html><html lang="en" class="js-off"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm | {brand.BRAND}</title>
-<meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css">
-<link rel="icon" href="/assets/favicon.svg"><script src="/assets/config.js"></script></head><body class="page">
+<meta name="robots" content="noindex"><link rel="stylesheet" href="{_asset("style.css")}">
+<link rel="icon" href="/assets/favicon.svg"><script src="{_asset("config.js")}"></script></head><body class="page">
 {head}<main id="main" class="task">
 <h1>Is this owner account yours?</h1>
 <p class="lead">You signed in to LinkedIn as <strong>{_e(name)}</strong>. Confirm the account below to go on record
@@ -378,8 +394,8 @@ def dispute_form(stamp_id: str, policy_url: str = "/docs/latest/case-policy.html
              else f'stamp <a href="/s/{_e(stamp_id)}"><code>{_e(stamp_id)}</code></a>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Open a case about a stamp | {brand.BRAND}</title>
-<meta name="robots" content="noindex"><link rel="stylesheet" href="/assets/style.css"><link rel="icon" href="/assets/favicon.svg">
-<script src="/assets/config.js"></script></head><body class="page">
+<meta name="robots" content="noindex"><link rel="stylesheet" href="{_asset("style.css")}"><link rel="icon" href="/assets/favicon.svg">
+<script src="{_asset("config.js")}"></script></head><body class="page">
 {site_chrome()[0]}<main id="main" class="task">
 <h1>Open a case about a stamp</h1>
 <p class="lead">Use this if the content of {which} is yours, or if its claim blocks lawful use.</p>
