@@ -205,7 +205,7 @@
     show(want >= 0 ? want : 0);
   });
 
-  // ---- menus: the header's Learn and Docs menus, and the phone menu. One is open at a time. Each closes when a
+  // ---- menus: the header's Docs menu, and the phone menu. One is open at a time. Each closes when a
   // link in it is used (in-page links do not reload), on Escape, when keyboard focus moves out of it, and on a
   // click elsewhere, so it never covers what has focus.
   var menus = Array.prototype.slice.call(document.querySelectorAll("details.menu, details.pop"));

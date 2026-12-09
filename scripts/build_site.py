@@ -49,19 +49,10 @@ HEAD_EXTRAS = ('<meta property="og:image" content="https://grantstamp.io/assets/
                '<meta name="theme-color" content="#fbfbf8">\n')
 
 # (key, label, href relative to the site root)
-NAV = [   # plain links in the header, after the Learn and Docs menus
+NAV = [   # plain links in the header, after the Docs menu
     ("stamps", "Stamps", "stamps.html"),
     ("status", "Status", "status.html"),
     ("security", "Security", "security.html"),
-]
-# The Learn menu: the home page's chapters, each with a line that says what it holds.
-LEARN = [
-    ("Why it matters", "AI works in hours. Owners still work in days.", "./#why"),
-    ("How it works", "Three steps. Your files never travel.", "./#how"),
-    ("What a tool gets back", "The answer, the band and a signed receipt.", "./#answer"),
-    ("Use cases", "Six situations it was built for.", "./#cases"),
-    ("What you can check", "What you trust, and what anyone can check.", "./#trust"),
-    ("Where it is going", "Where it came from, and the road ahead.", "./#story"),
 ]
 # The Docs menu: the documentation's groups in four columns, so the menu reads like its contents page.
 DOCS_MENU = [["Start here", "Protect your work"], ["For AI tools", "Help run the network", "Project"],
@@ -155,8 +146,6 @@ def header(root: str, active: str) -> str:
     newest = newest_docs()
     pages = docs_pages()
     doc = lambda slug: href(root, f"docs/{newest}/{slug}.html" if newest else "docs/")
-    learn = "".join(f'<li><a href="{href(root, t)}"><b>{html.escape(label)}</b><span>{html.escape(line)}</span></a></li>'
-                    for label, line, t in LEARN)
     cols = []
     for col in DOCS_MENU:
         part = []
@@ -173,14 +162,11 @@ def header(root: str, active: str) -> str:
     cta_cur = ' aria-current="page"' if active == "check" else ""
     cta = f'<a class="btn primary" href="{href(root, "check.html")}"{cta_cur}>Check a file</a>'
     desktop = (f'<nav class="primary" aria-label="Main">'
-               f'<details class="pop" name="hdr"><summary>Learn{CARET}</summary><div class="panel learn"><ul>{learn}</ul></div></details>'
                f'<details class="pop mega" name="hdr"><summary{here}>Docs{CARET}</summary>'
                f'<div class="panel docs-menu"><div class="cols">{"".join(cols)}</div>{all_pages}</div></details>'
                f'{plain}<a href="{REPO}">GitHub</a>{cta}</nav>')
     short = "".join(f'<a href="{doc(slug)}">{html.escape(pages[slug][1])}</a>' for slug in DOCS_SHORT if slug in pages)
-    learn_short = "".join(f'<a href="{href(root, t)}">{html.escape(label)}</a>' for label, _l, t in LEARN)
     phone = (f'<details class="menu"><summary>Menu</summary><nav aria-label="Main">'
-             f'<div class="grp" role="group" aria-label="Learn"><p class="grp-h" aria-hidden="true">Learn</p>{learn_short}</div>'
              f'<div class="grp" role="group" aria-label="Docs"><p class="grp-h" aria-hidden="true">Docs</p>{short}'
              f'<a href="{doc("contents")}">All pages</a></div>'
              f'<div class="grp" role="group" aria-label="More"><p class="grp-h" aria-hidden="true">More</p>{plain}'

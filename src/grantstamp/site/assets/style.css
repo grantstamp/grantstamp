@@ -364,10 +364,10 @@ ol.steps li::before { content: counter(s); font: 800 1.7rem/1 var(--sans); font-
                    transition: transform 250ms cubic-bezier(.2, .9, .3, 1.2); }
 .traverse li:hover figure { transform: translateY(-4px); }
 .traverse svg { display: block; width: 100%; height: auto; }
-.traverse h3 { display: flex; gap: 0.7rem; align-items: center; font-size: 1.16rem; }
-.traverse h3::before { content: counter(st); display: inline-grid; place-items: center; width: 2rem; height: 2rem; flex: none; border-radius: 50%;
+.traverse :is(h3, h4) { display: flex; gap: 0.7rem; align-items: center; font-size: 1.16rem; }
+.traverse :is(h3, h4)::before { content: counter(st); display: inline-grid; place-items: center; width: 2rem; height: 2rem; flex: none; border-radius: 50%;
                        background: var(--stamp); color: #fff; font: 800 1rem/1 var(--sans); font-stretch: 120%; }
-[data-theme="dark"] .traverse h3::before { color: #15102e; }
+[data-theme="dark"] .traverse :is(h3, h4)::before { color: #15102e; }
 .traverse p { font-size: 1rem; color: var(--ink-2); }
 .traverse li + li::after {
   content: "";
@@ -397,7 +397,7 @@ ol.steps li::before { content: counter(s); font: 800 1.7rem/1 var(--sans); font-
 .cases [role=tab]:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 .cases [role=tabpanel]:focus-visible, .titleblock > a:focus-visible { outline-offset: -3px; }   /* inside boxes that clip */
 .case { padding: clamp(1.4rem, 3vw, 2.2rem); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(1.2rem, 3vw, 2.4rem); align-items: start; }
-.case h3 { font: 760 1.5rem/1.15 var(--sans); font-stretch: 115%; margin-bottom: 0.55em; }
+.case :is(h3, h4) { font: 760 1.5rem/1.15 var(--sans); font-stretch: 115%; margin-bottom: 0.55em; }
 .case pre { font-size: 0.82rem; margin: 0.9rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }   /* never hide the flag that matters */
 .case[hidden] { display: none; }
 .js-off .case + .case { border-top: 1px solid var(--rule); }
@@ -798,8 +798,8 @@ pre, .copy code { background: var(--paper-2); color: var(--ink); border: 1px sol
 /* no lifting cards, no soft shadows */
 .card, .card:hover { transform: none; box-shadow: none; }
 .card:hover, .pager a:hover { border-color: var(--ink); }
-.traverse h3::before { color: var(--paper); }
-[data-theme="dark"] .traverse h3::before { color: var(--paper); }
+.traverse :is(h3, h4)::before { color: var(--paper); }
+[data-theme="dark"] .traverse :is(h3, h4)::before { color: var(--paper); }
 .cases [role=tab][aria-selected=true] { box-shadow: inset 3px 0 0 var(--ink); }
 
 /* the footer: a band of ink, plain */
@@ -822,10 +822,10 @@ pre, .copy code { background: var(--paper-2); color: var(--ink); border: 1px sol
 .principles dt { margin: 0; }
 .story { align-items: start; gap: clamp(1.6rem, 4vw, 3.5rem); }
 .note { border: 1px solid var(--ledger); background: var(--sheet); padding: 1.3rem 1.5rem 1.4rem; }
-.note h3 { margin-bottom: 0.7rem; }
+.note :is(h3, h4) { margin-bottom: 0.7rem; }
 .note .sig { font-weight: 700; margin: 1.1rem 0 0; }
 .note .sig::before { content: ""; display: block; width: 9rem; border-top: 1px solid var(--ink); margin-bottom: 0.45rem; }
-h3.sub { margin: 2.6rem 0 0.9rem; }
+:is(h3, h4).sub { margin: 2.6rem 0 0.9rem; }
 .honest { border-left: 3px dashed var(--ink); padding-left: 1rem; max-width: 46rem; margin-top: 1.6rem; }
 .doors { max-width: 58rem; }
 .doors a { display: grid; grid-template-columns: minmax(12rem, 18rem) 1fr; gap: 0.3rem 2rem; padding: 1.05rem 0; border-bottom: 1px solid var(--ledger);
@@ -837,7 +837,7 @@ h3.sub { margin: 2.6rem 0 0.9rem; }
   .ledger-days li, .chapters li, .principles > div, .doors a { grid-template-columns: 1fr; }
 }
 /* fixes found in the first look */
-.traverse h3::before { background: var(--ink); font-stretch: 100%; }
+.traverse :is(h3, h4)::before { background: var(--ink); font-stretch: 100%; }
  .gift code { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.2); color: #ecede8; }
 /* the roles in drawings: one colour each, everywhere */
 .ln-witness, .ln-mirror, .ln-agent { stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
@@ -886,7 +886,7 @@ pre ::selection, pre::selection, footer ::selection, footer::selection { backgro
 .bar { gap: 0.9rem; transition: box-shadow 200ms, border-color 200ms; }
 .bar.lifted { box-shadow: 0 12px 30px -24px rgba(8, 10, 18, 0.55); }
 [data-theme="dark"] .bar { background: color-mix(in srgb, #000 88%, transparent); border-bottom-color: var(--void-rule); }
-.bar .primary { display: flex; align-items: center; gap: clamp(0.15rem, 0.8vw, 0.75rem); }
+.bar > nav.primary { display: flex; align-items: center; gap: clamp(0.15rem, 0.8vw, 0.75rem); }
 .pop { position: relative; }
 .pop > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 0.28rem; color: var(--ink);
                   font-weight: 560; font-size: 0.95rem; padding: 0.45rem 0.35rem; border-bottom: 2px solid transparent; opacity: 0.86;
@@ -904,12 +904,6 @@ pre ::selection, pre::selection, footer ::selection, footer::selection { backgro
 @keyframes unfold { from { opacity: 0; transform: translateX(-50%) translateY(-6px); } }
 .bar .panel ul { list-style: none; margin: 0; padding: 0; }
 .bar .panel a { opacity: 1; border-bottom: 0; }
-.panel.learn { width: 23rem; }
-.panel.learn ul { display: grid; gap: 0.1rem; }
-.panel.learn a { display: grid; gap: 0.12rem; padding: 0.6rem 0.75rem; border-radius: 8px; color: var(--ink); text-decoration: none; }
-.panel.learn a b { font-weight: 660; font-size: 0.95rem; }
-.panel.learn a span { color: var(--ink-2); font-weight: 400; font-size: 0.86rem; line-height: 1.35; }
-.panel.learn a:hover, .panel.learn a:focus-visible { background: var(--paper-2); }
 /* the docs menu reads like the contents page: four columns of topics, under the header, across the page */
 .pop.mega > .panel { position: fixed; top: 4.55rem; left: 50%; width: min(62rem, calc(100vw - 2rem)); max-height: calc(100vh - 6rem);
                       overflow-y: auto; padding: 1.1rem 1.4rem 0.9rem; }
@@ -1068,7 +1062,7 @@ footer .gift { background: var(--void-2); border-color: var(--void-rule); }
    even for a box inside a list or a table */
 .prose pre code, pre code { background: none; border: 0; padding: 0; border-radius: 0; color: inherit; }
 /* on narrower screens the menu button replaces the header's menus and links; the theme switch stays */
-@media (max-width: 1060px) { .bar .primary { display: none; } }
+@media (max-width: 1060px) { .bar > nav.primary { display: none; } }
 /* folded menus on narrower screens: the label centred in its row, and one chevron that turns as it opens */
 @media (max-width: 860px) {
   .docs-nav details > summary { display: flex; }
@@ -1095,7 +1089,7 @@ footer .gift { background: var(--void-2); border-color: var(--void-rule); }
 .copy-code:hover { background: #262a33; }
 @media (hover: none), (pointer: coarse) { .code > pre { padding-right: 1.25rem; padding-top: 2.6rem; } }
 /* hover shows on black */
-[data-theme="dark"] :is(.panel.learn a:hover, .panel.learn a:focus-visible, .theme:hover, .titleblock a:hover) { background: #1a1e26; }
+[data-theme="dark"] :is(.theme:hover, .titleblock a:hover) { background: #1a1e26; }
 /* the current page's bar and focus rings in the sidebar are not cut off on the left */
 @media (min-width: 861px) { .docs-nav { padding-left: 1.1rem; margin-left: -1.1rem; } }
 /* topics on the contents page sit close, as one index */
@@ -1104,3 +1098,67 @@ footer .gift { background: var(--void-2); border-color: var(--void-rule); }
 @media (min-width: 861px) and (max-width: 1239px) { .docs > .toc { display: none; } }
 /* the phone menu fits above a browser's own toolbar */
 @media (max-width: 1060px) { .menu nav { max-height: calc(100dvh - 4.1rem); } }
+
+/* ================================================================ the home page in chapters
+   Six chapters hold every section, in the order the story runs. Each chapter has one background, shared by the
+   sections inside it, and the chapters alternate, so two neighbours never match and nothing inside a chapter
+   needs a line. A contents band under the hero names the chapters, and each chapter opens with the same number
+   and name: a seal that is pressed as the chapter comes into view.
+   Light: hero paper, contents black, then mist and paper by turns, and the black footer.
+   Dark: hero black, contents lifted, then black and lifted by turns, and the black footer. */
+.hero-sec { border-bottom: 0; }
+:where(.chapter) h4 { font: 680 1.14rem/1.3 var(--sans); font-stretch: 105%; margin: 0 0 0.4em; text-wrap: balance; }
+section.chapter { padding: 0; }
+.chapter.band-a { background: var(--paper-2); }
+.chapter.band-b { background: var(--paper); }
+[data-theme="dark"] .chapter.band-a { background: #000; }
+[data-theme="dark"] .chapter.band-b { background: #121418; }
+.chapter > .part { padding: clamp(2.4rem, 5vw, 3.8rem) 0; }
+.chapter > .part:last-child { padding-bottom: clamp(3.8rem, 8vw, 6rem); }
+.part-title { font-family: var(--sans); font-stretch: var(--wide); font-weight: 720; line-height: 1.04;
+              font-size: clamp(1.75rem, 3.4vw, 2.5rem); margin: 0 0 0.55em; text-wrap: balance; }
+/* the chapter's opening: its seal, its name, and what it holds, over a ruled line */
+.chapter-head { display: flex; align-items: center; gap: clamp(0.9rem, 2vw, 1.4rem);
+                padding: clamp(3.2rem, 7vw, 5.2rem) 0 1.1rem; border-bottom: 2px solid var(--ink); }
+.chapter-head h2 { font-size: clamp(1.5rem, 2.4vw, 1.75rem); font-stretch: 112%; font-weight: 740; line-height: 1.15; margin: 0; }
+.chapter-head p { margin: 0.25rem 0 0; color: var(--ink-2); max-width: none; }
+.chapter-head + .part, .wrap:has(> .chapter-head) + .part { padding-top: clamp(1.8rem, 4vw, 2.8rem); }
+/* the seal: two rings and a number, in the owner's violet */
+.folio { position: relative; display: inline-grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; color: var(--stamp); }
+.folio svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.2; }
+.folio svg .thin { stroke-width: 1.1; }
+.folio b { font: 780 1.05rem/1 var(--sans); font-stretch: 88%; color: var(--ink); font-variant-numeric: tabular-nums; }
+.chapter-head .folio { width: 3.5rem; height: 3.5rem; }
+.chapter-head .folio b { font-size: 1.45rem; }
+/* the contents band: what the page holds, in the chapters' own numbers and names */
+.contents-band { background: #000; color: #ecebe6; }
+[data-theme="dark"] .contents-band { background: #121418; }
+.contents-band ol { list-style: none; margin: 0; padding: clamp(1.6rem, 3.4vw, 2.4rem) 0;
+                    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem clamp(1.2rem, 3vw, 2.4rem); }
+.contents-band a { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.85rem; align-items: start;
+                   color: #ecebe6; text-decoration: none; padding: 0.35rem 0.5rem 0.45rem 0.35rem; border-radius: 10px;
+                   transition: background 160ms; }
+.contents-band a:hover { background: rgba(255, 255, 255, 0.07); }
+.contents-band a:focus-visible { --focus: #b896f5; }
+.contents-band .folio { grid-row: 1 / span 2; color: #a77ef0; }
+.contents-band .folio b { color: #fff; }
+.contents-band .cb-t { font-weight: 720; font-stretch: 108%; padding-top: 0.15rem; }
+.contents-band .cb-l { color: #a6acb6; font-size: 0.9rem; line-height: 1.4; }
+.contents-band a:hover .cb-t { text-decoration: underline; text-underline-offset: 0.2em; }
+@media (max-width: 900px) { .contents-band ol { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .contents-band ol { grid-template-columns: 1fr; gap: 0.35rem; } .contents-band .cb-l { font-size: 0.86rem; } }
+/* motion: each chapter's seal is pressed as the chapter arrives (site.js marks it drawn) */
+@media (prefers-reduced-motion: no-preference) {
+  .js .chapter-head:not(.drawn) .folio b { opacity: 0; }
+  .js .chapter-head.drawn .folio b { animation: press 750ms cubic-bezier(.2, .9, .25, 1.25) 0.45s both; }
+  .js .chapter-head .drw { transition-duration: 1.1s; }
+}
+/* Take part has no heading of its own: the chapter's opening is its heading, and the opening's rule tops the list */
+#start { padding-top: 0; }
+#start .doors { border-top: 0; margin-top: 0; max-width: none; }
+/* a jump to a chapter puts its band right under the header (4.125rem tall, under a 5rem scroll padding), so no strip of
+   the band before it shows. An old link to Take part lands on the chapter's opening, not on its bare list. */
+section.chapter { scroll-margin-top: -0.875rem; }
+#start { scroll-margin-top: 6rem; }
+.sub + .titleblock { margin-top: 0; }
+@media (max-width: 560px) { .case :is(h3, h4) { font-size: 1.3rem; } }
