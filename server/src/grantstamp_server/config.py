@@ -135,6 +135,10 @@ class Settings:
     db_cu: float = 0.25          # the database's compute size. On Neon, set its autoscaling maximum to this.
     tick_minutes: int = 30       # the project's jobs run every tick, counted from midnight UTC
     open_minutes: int = 3        # while resting, how long after each tick requests are let in
+    # A Cloudflare zone in front of the registry, and an API token that may only purge its cache (edge.py). With
+    # both, stamp pages are kept there for an hour and dropped when they change. Without, they are kept a minute.
+    cloudflare_zone: str = ""
+    cloudflare_purge_token: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -194,6 +198,8 @@ class Settings:
             domain_min_age_days=max(0, _int("DOMAIN_MIN_AGE_DAYS", 90)),
             notice_days=max(1, _int("NOTICE_DAYS", 14)),
             recovery_days=max(1, _int("RECOVERY_DAYS", 7)),
+            cloudflare_zone=env("CLOUDFLARE_ZONE") or "",
+            cloudflare_purge_token=env("CLOUDFLARE_PURGE_TOKEN") or "",
         )
         for k in list(s.limits):
             s.limits[k] = _int(f"LIMIT_{k.upper()}", s.limits[k])

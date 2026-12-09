@@ -47,6 +47,7 @@ from .atrest import SealError
 from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
+from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
@@ -193,6 +194,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
+    edge = EdgeCache(s.public_url, s.cloudflare_zone, s.cloudflare_purge_token)   # stamp pages in the cache in front
+    if edge.purges:
+        edge.attach(store)
+        store.after_append = edge.nudge
+        edge.start()
     limiter = RateLimiter(s.limits)
     agent_limits: dict[str, tuple[float, int | None]] = {}
     nonces = NonceCache()
@@ -236,6 +242,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.log_tree = tree
     app.state.maps = maps
     app.state.beacons = beacons
+    app.state.edge = edge
     # Which request a use of the database belongs to, and whether that request has used it yet (see may_use).
     db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
 
@@ -307,6 +314,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                        brand.HEADER_POW.lower()],
         expose_headers=["ratelimit-remaining", "retry-after"],
     )
+    # Outside the rest: what a cache in front may keep of the stamp paths is settled last (edge.py)
+    app.add_middleware(CacheHeaders)
 
     def resting_response(request: Request, until: float) -> Response:
         """A request turned away while the registry rests: when it opens again, in the form the caller reads."""
@@ -418,6 +427,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         background(maps.refresh, "the check map's refresh")
 
     def sweep() -> list[dict[str, Any]]:
+        edge.nudge()   # what `grantstamp admin` wrote to the log reaches the cache too
         lapsed = store.lapse_overdue_notices()
         store.apply_due_recoveries()
         cached("purge", 3600, lambda: store.purge_old(s.retention_days))
@@ -2378,11 +2388,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         }
 
     @app.get("/v1/stamps/{sid}")
-    def get_stamp(sid: str):
+    def get_stamp(sid: str, response: Response):
         check_id(sid)
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
+        response.headers.update(edge.headers(sid, (d.get("owner") or {}).get("id")))
         return d
 
     @app.get("/s/{sid}", response_class=HTMLResponse)
@@ -2391,7 +2402,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)))
+        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)),
+                            headers=edge.headers(sid, (d.get("owner") or {}).get("id")))
 
     def _stamp_or_404(sid: str) -> dict[str, Any]:
         check_id(sid)
@@ -2419,7 +2431,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.badge_view(sid)   # three reads, not the whole stamp page's
         if not d:
             raise HTTPException(404, "no such stamp")
-        return Response(badge_svg(d), media_type="image/svg+xml", headers={"cache-control": "public, max-age=300"})
+        return Response(badge_svg(d), media_type="image/svg+xml", headers=edge.headers(sid, d.get("owner_id")))
 
     @app.get("/v1/stamps/{sid}/snippet")
     def stamp_snippet(sid: str, lang: str = "c"):

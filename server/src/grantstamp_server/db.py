@@ -9,12 +9,15 @@ a pool (and Postgres) when traffic grows.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
+
+logger = logging.getLogger("grantstamp")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -358,6 +361,7 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=OFF")
         self._in_tx = 0
+        self._committed: list[Callable[[], None]] = []   # told once the transaction they wrote in commits
         self._last_used = time.monotonic()
         # The wake budget (wake.py) sets these for a database that sleeps when idle, as Postgres on Neon does.
         self.on_use = None   # called with False as each use starts and True as it ends, to count its awake time
@@ -490,6 +494,7 @@ class Database:
             except BaseException:
                 self._in_tx -= 1
                 if outer:
+                    self._committed.clear()   # what they would be told of is gone
                     try:
                         self.conn.rollback()
                     except Exception:  # noqa: BLE001  (connection lost mid-transaction)
@@ -499,10 +504,25 @@ class Database:
             else:
                 self._in_tx -= 1
                 if outer:
+                    told, self._committed = self._committed, []
                     try:
                         self.conn.commit()
                     finally:
                         self._ended()   # a commit that fails still kept the database awake
+                    for tell in told:
+                        try:
+                            tell()
+                        except Exception:  # noqa: BLE001  (what is committed stays committed)
+                            logger.exception("a call after a commit failed")
+
+    def after_commit(self, tell: Callable[[], None]) -> None:
+        """Call ``tell`` once what this transaction wrote is committed. Outside a transaction, at once. If the whole
+        transaction rolls back, never. Work that a savepoint undid still tells, which costs only a needless read."""
+        with self.lock:
+            if self._in_tx == 0:
+                tell()
+            else:
+                self._committed.append(tell)
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:

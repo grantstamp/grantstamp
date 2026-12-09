@@ -104,11 +104,12 @@ For always-on with no cold starts, move to a paid instance (about $7 a month).
 
 ### A cache in front (recommended)
 
-A free host often bills for outbound traffic past a monthly amount, or stops the service. A cache in front of the registry, such as a CDN, carries what is read most, so the host sends each file about once. The registry is ready for it. Tiles, checkpoints and map files say how long a cache may keep them. They refuse a query, so a cache keeps one copy of each. First-map evidence may be kept for a day.
+A free host often bills for outbound traffic past a monthly amount, or stops the service. A cache in front of the registry, such as a CDN, carries what is read most, so the host sends each file about once. The registry is ready for it. Tiles, checkpoints and map files say how long a cache may keep them. They refuse a query, so a cache keeps one copy of each. First-map evidence may be kept for a day. Stamp pages, records and badges may be kept too, so a popular stamp does not keep the database awake.
 
 What to set at the cache, whichever one you use:
 
 - Cache the paths that start with `/log/` or `/map/`, and `/v1/log/first-maps`, for as long as the registry's `Cache-Control` says.
+- Cache the paths that start with `/s/` or `/v1/stamps/`, and ignore their query string. These are stamp pages, records and badges. Cloudflare keeps each for as long as its `Cloudflare-CDN-Cache-Control` says. Any other cache keeps it for as long as its `CDN-Cache-Control` says, which is a minute. Anything else under these paths says `no-store`. Browsers get `Cache-Control: no-cache`, so they ask the cache each time.
 - Cache nothing else. The rest of the API answers each caller.
 - Pass on the caller's address, and set `GRANTSTAMP_IP_HEADER` to the header that holds it. The registry's rate limits count callers by it.
 - Do not challenge callers with pages or puzzles. Witnesses, mirrors and agents are programs, and a challenge stops them.
@@ -119,10 +120,12 @@ With Cloudflare's free plan, for `registry.grantstamp.io` on Render:
 1. Add the custom domain in Render. Keep its DNS record at DNS only until Render issues the certificate.
 2. Set SSL/TLS to Full (strict). Turn on Smart Tiered Cache, so each file travels from the registry through one Cloudflare data center.
 3. Add a cache rule. When the hostname is the registry's, and the path starts with `/log/` or `/map/` or is `/v1/log/first-maps`, the response is eligible for cache. Its edge and browser TTLs follow the origin.
-4. Add the plan's one rate limiting rule, for paths that start with `/v1/`. Then 100 requests in 10 seconds from one address block it for 10 seconds.
-5. Set the record to Proxied. Render runs on Cloudflare too, so every request for the name passes through your zone first, even one sent straight to Render's own address. Leave `GRANTSTAMP_IP_HEADER` unset. On Render it is `CF-Connecting-IP`, which still holds the caller's address.
-6. In Render, under Settings and Custom Domains, set Render Subdomain to Disabled. Then the onrender.com address answers 404, and the cache is the only way in. Do this only when `GRANTSTAMP_PUBLIC_URL` is the custom domain, since the log's name comes from it.
-7. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor shares one rate-limit bucket: set the record back to DNS only and check `GRANTSTAMP_IP_HEADER`.
+4. Add a second cache rule, for stamp pages. When the hostname is the registry's, and the path starts with `/s/` or `/v1/stamps/`, the response is eligible for cache. Its edge and browser TTLs follow the origin, and its cache key ignores the query string. The cache then keeps a stamp's page for a minute.
+5. To keep it for an hour, let the registry drop it as soon as the stamp changes. In Cloudflare, open My Profile, then API Tokens, and create a custom token. Give it a single permission: Zone, then Cache Purge, then Purge. Limit it to the registry's zone. Set the token as `GRANTSTAMP_CLOUDFLARE_PURGE_TOKEN`, and the zone's ID, from its Overview page, as `GRANTSTAMP_CLOUDFLARE_ZONE`. The registry tags each copy with its stamp and its owner, and reads its own log for changes. A change made through the API drops its copies within seconds. One made with `grantstamp admin` drops them at the registry's next sweep, by the next tick at the latest.
+6. Add the plan's one rate limiting rule, for paths that start with `/v1/`. Then 100 requests in 10 seconds from one address block it for 10 seconds.
+7. Set the record to Proxied. Render runs on Cloudflare too, so every request for the name passes through your zone first, even one sent straight to Render's own address. Leave `GRANTSTAMP_IP_HEADER` unset. On Render it is `CF-Connecting-IP`, which still holds the caller's address.
+8. In Render, under Settings and Custom Domains, set Render Subdomain to Disabled. Then the onrender.com address answers 404, and the cache is the only way in. Do this only when `GRANTSTAMP_PUBLIC_URL` is the custom domain, since the log's name comes from it.
+9. Open `https://registry.grantstamp.io/v1/whoami` from two different networks, for example a laptop and a phone on mobile data. The two `caller` values must differ. If they are the same, every visitor shares one rate-limit bucket: set the record back to DNS only and check `GRANTSTAMP_IP_HEADER`.
 
 ## 5.6 PyPI (10 minutes)
 
@@ -245,6 +248,7 @@ Run these from your own machine with the Neon connection string. Each one is wri
 | `GRANTSTAMP_APPEAL_DAYS` | 30 | Days the side that lost has to appeal a decision. |
 | `GRANTSTAMP_PEERS` | empty | Registries this one takes moved stamps and identity attestations from: a JSON list of `{"url", "policy", "jwks"}`, with the text each peer serves at `/v1/log/policy` and the `jwks` from its `/.well-known/grantstamp`. Check both against a copy you trust before you list a peer. |
 | `GRANTSTAMP_ANCHORS_URL` | empty | Where this log's Bitcoin anchors are published (see 5.9). |
+| `GRANTSTAMP_CLOUDFLARE_ZONE` / `_PURGE_TOKEN` | empty | The Cloudflare zone in front of the registry, and an API token that may only purge its cache. With both, Cloudflare keeps stamp pages, records and badges for an hour, and the registry drops a stamp's copies when the stamp, its owner or a case about it changes. Without them, the cache keeps them for a minute. It also keeps them a minute after each start until Cloudflare takes a first purge, and whenever purges are refused or keep failing. The registry says so in its service log. |
 | `GRANTSTAMP_BITCOIN_SOURCES` | mempool.space and blockstream.info | Where the registry reads Bitcoin's blocks for its beacons: Esplora servers, separated by commas. It checks every header itself, from a block pinned in each release. `off` turns beacons off. |
 
 ### Owners and cases

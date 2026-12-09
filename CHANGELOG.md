@@ -16,6 +16,12 @@ The website: easier to find your way around, and easier on the eyes.
 - **Fixes.** The live strip on the home page shows the current release until the registry answers, not 0.4. The trust drawing spans the width of the text above it. The note beside the history stays in view while the history is read.
 - **The copy at grantstamp.io/registry has its checkpoint again.** Since 0.7.0, the job that publishes it stopped after the records, before the checkpoint. So `grantstamp audit --from https://grantstamp.io/registry` failed, and the status page showed the mirrors as behind. In 0.7 the mirror copies the check map, whose blinding needs `rbcl`. The job's pinned tools did not include it. They do now, and a test checks that they cover everything the mirror imports.
 
+A popular stamp's page comes from the cache in front of the registry, and does not keep the database awake.
+
+- **Stamp pages, records and badges may be cached.** Each tells Cloudflare in `Cloudflare-CDN-Cache-Control` how long it may keep it: a minute, or an hour once the registry knows it can drop it on a change. Any other cache gets a minute, in `CDN-Cache-Control`. Browsers get `Cache-Control: no-cache`, so they ask the cache each time and never show an older copy than it holds. Anything else under these paths, such as an error, says `no-store`.
+- **A change drops the copies.** Given a Cloudflare zone and a token that may only purge its cache, the registry reads its own log for changes, whoever made them. It drops the copies of a stamp that changed, of every stamp of an owner who changed, and of the stamp a case is about. It drops them again 30 seconds later, for a page that was being read during the change. Purges keep to the free plan's pace, and wait longer after each failure. A purge still waiting when the registry stops goes out after it starts again.
+- **Badges follow their stamp.** A browser kept a badge for up to four hours. Now it asks the cache each time.
+
 ## 0.7.1 (2026-12-09)
 
 Fixes from a ninth independent review, of what 0.7.0 fixed in order proofs, mirrors and token answers. No answer of a check changes.
