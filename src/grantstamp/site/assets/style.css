@@ -257,6 +257,16 @@ button.btn { font-family: var(--sans); }
 .hero .quiet { color: var(--ink); font-weight: 620; margin-left: 0.4rem; text-underline-offset: 0.25em; }
 .hero .quiet:hover { color: #fff; }
 .hero-art { position: relative; aspect-ratio: 1; margin: -3rem -14% -4rem 0; }
+/* the rosette leans out past the text's column into the side margin, as far as the window allows. It keeps at
+   least half the page's side margin clear at the window's edge, so its lettering is never cut off. */
+@media (min-width: 861px) {
+  .hero-sec { container-type: inline-size; }
+  @supports (width: 1cqw) {
+    .hero-art { --room: calc(clamp(1.1rem, 4vw, 3rem) / 2 + max(0px, (100cqw - 1200px) / 2));
+                margin-right: calc(-1 * min(14%, max(0px, var(--room)))); }
+  }
+  @supports not (width: 1cqw) { .hero-art { margin-right: 0; } }
+}
 .rosette { position: relative; width: 100%; height: 100%; color: #fff; }
 /* five discs stacked on one centre, each a drawing of its own: the lettering, the three inks and the seal. Each turns
    and beats as a whole box, so the browser moves finished pictures and never redraws the line work. */
