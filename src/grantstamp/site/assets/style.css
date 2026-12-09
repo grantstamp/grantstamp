@@ -1081,3 +1081,26 @@ footer .gift { background: var(--void-2); border-color: var(--void-rule); }
   .docs-nav details[open] > summary::after, .toc[open] > summary::after { transform: rotate(225deg); margin-bottom: -0.2rem; }
 }
 @media (min-width: 861px) and (max-width: 1239px) { .docs-nav details > summary { display: none; } }
+
+/* ---------------------------------------------------------------- from the design review */
+/* the wheel scrolls the page over the menus and the list when they have nothing more to scroll */
+.docs-nav { overscroll-behavior: auto; }
+@media (min-width: 1240px) { .toc { overscroll-behavior: auto; } }
+/* the hero's quiet link stays ink on hover (an older rule made it white) */
+.hero .quiet:hover { color: var(--ink); }
+/* the header fits a 320px screen (a 1280px screen at 400% zoom) */
+@media (max-width: 360px) { .bar { gap: 0.4rem; padding-inline: 0.75rem; } .menu summary { padding-inline: 0.6rem; } }
+/* the copy button is solid, and on touch screens the code starts under it */
+.copy-code { background: #1a1d24; }
+.copy-code:hover { background: #262a33; }
+@media (hover: none), (pointer: coarse) { .code > pre { padding-right: 1.25rem; padding-top: 2.6rem; } }
+/* hover shows on black */
+[data-theme="dark"] :is(.panel.learn a:hover, .panel.learn a:focus-visible, .theme:hover, .titleblock a:hover) { background: #1a1e26; }
+/* the current page's bar and focus rings in the sidebar are not cut off on the left */
+@media (min-width: 861px) { .docs-nav { padding-left: 1.1rem; margin-left: -1.1rem; } }
+/* topics on the contents page sit close, as one index */
+.contents-group { padding: 0.9rem 0 0; }
+/* between phone and wide screens the sidebar lists the sections, so the folded list would repeat it */
+@media (min-width: 861px) and (max-width: 1239px) { .docs > .toc { display: none; } }
+/* the phone menu fits above a browser's own toolbar */
+@media (max-width: 1060px) { .menu nav { max-height: calc(100dvh - 4.1rem); } }

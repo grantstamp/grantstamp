@@ -109,7 +109,7 @@
         io.unobserve(en.target);
       });
     };
-    var figures = new IntersectionObserver(reveal, { threshold: 0.25 });
+    var figures = new IntersectionObserver(reveal, { rootMargin: "0px 0px -15% 0px" });   // tall drawings too, at any zoom
     // a line that is still clipped away has no area to see, so its box is watched instead
     var edges = new IntersectionObserver(reveal, { rootMargin: "0px 0px -40px 0px" });
     drawn.forEach(function (el) {

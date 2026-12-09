@@ -172,8 +172,8 @@ def header(root: str, active: str) -> str:
     cta_cur = ' aria-current="page"' if active == "check" else ""
     cta = f'<a class="btn primary" href="{href(root, "check.html")}"{cta_cur}>Check a file</a>'
     desktop = (f'<nav class="primary" aria-label="Main">'
-               f'<details class="pop"><summary>Learn{CARET}</summary><div class="panel learn"><ul>{learn}</ul></div></details>'
-               f'<details class="pop mega"><summary{here}>Docs{CARET}</summary>'
+               f'<details class="pop" name="hdr"><summary>Learn{CARET}</summary><div class="panel learn"><ul>{learn}</ul></div></details>'
+               f'<details class="pop mega" name="hdr"><summary{here}>Docs{CARET}</summary>'
                f'<div class="panel docs-menu"><div class="cols">{"".join(cols)}</div>{all_pages}</div></details>'
                f'{plain}<a href="{REPO}">GitHub</a>{cta}</nav>')
     short = "".join(f'<a href="{doc(slug)}">{html.escape(pages[slug][1])}</a>' for slug in DOCS_SHORT if slug in pages)
