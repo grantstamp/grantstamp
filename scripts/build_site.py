@@ -21,6 +21,7 @@ Needs: pip install markdown
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -45,18 +46,19 @@ SITE_URL = "https://grantstamp.io"
 HEAD_EXTRAS = ('<meta property="og:image" content="https://grantstamp.io/assets/og.png">\n'
                '<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">\n'
                '<meta name="twitter:card" content="summary_large_image">\n'
-               '<meta name="theme-color" content="#15102e">\n')
+               '<meta name="theme-color" content="#f3f3ef">\n')
 
 # (key, label, href relative to the site root)
-NAV = [
-    ("why", "Why", "./#why"),
-    ("how", "How it works", "./#how"),
-    ("cases", "Use cases", "./#cases"),
+NAV = [   # plain links in the header, after the Docs menu
     ("stamps", "Stamps", "stamps.html"),
-    ("docs", "Docs", "docs/"),
-    ("security", "Security", "security.html"),
     ("status", "Status", "status.html"),
+    ("security", "Security", "security.html"),
 ]
+# The Docs menu: the documentation's groups in four columns, so the menu reads like its contents page.
+DOCS_MENU = [["Start here", "Protect your work"], ["For AI tools", "Help run the network", "Project"],
+             ["Check our work"], ["Reference", "Policies"]]
+# The phone menu's short list of documentation pages.
+DOCS_SHORT = ["index", "how-a-check-works", "owners", "agents", "join", "run-a-registry"]
 
 FOOTER = [
     ("Use it", [("Check a file", "check.html"), ("Search stamps", "stamps.html"),
@@ -126,20 +128,54 @@ def href(root: str, target: str) -> str:
     return target if re.match(r"^(https?:|mailto:)", target) else root + target
 
 
+THEME_ICON = ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" '
+              'stroke="currentColor" stroke-width="1.8"/><path d="M12 3.6a8.4 8.4 0 0 0 0 16.8z" fill="currentColor"/></svg>')
+CARET = '<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+
+def newest_docs() -> str:
+    return next((v["version"] for v in versions() if v.get("latest")), "")
+
+
+def docs_pages() -> dict[str, tuple[str, str]]:
+    """slug: (group, title) of the newest documentation, in the order of DOCS."""
+    return {slug: (sec, title) for sec, slug, title, _src in DOCS}
+
+
 def header(root: str, active: str) -> str:
-    links = []
-    for key, label, target in NAV:
-        cur = ' aria-current="page"' if key == active else ""
-        links.append(f'<a href="{href(root, target)}"{cur}>{label}</a>')
-    cur = ' aria-current="page"' if active == "check" else ""
-    links.append(f'<a href="{REPO}">GitHub</a>')
-    links.append(f'<a class="btn primary" href="{href(root, "check.html")}"{cur}>Check a file</a>')
-    nav = "".join(links)
+    newest = newest_docs()
+    pages = docs_pages()
+    doc = lambda slug: href(root, f"docs/{newest}/{slug}.html" if newest else "docs/")
+    cols = []
+    for col in DOCS_MENU:
+        part = []
+        for sec in col:
+            items = "".join(f'<li><a href="{doc(slug)}">{html.escape(title)}</a></li>'
+                            for slug, (g, title) in pages.items() if g == sec)
+            part.append(f'<p class="grp-h">{html.escape(sec)}</p><ul>{items}</ul>')
+        cols.append(f'<div class="col">{"".join(part)}</div>')
+    all_pages = (f'<p class="all"><a href="{doc("contents")}">All pages and their sections</a>'
+                 f'<a href="{href(root, "docs/")}">Documentation home</a></p>')
+    here = ' class="here"' if active == "docs" else ""
+    plain = "".join(f'<a href="{href(root, t)}"{" aria-current=\"page\"" if k == active else ""}>{label}</a>'
+                    for k, label, t in NAV)
+    cta_cur = ' aria-current="page"' if active == "check" else ""
+    cta = f'<a class="btn primary" href="{href(root, "check.html")}"{cta_cur}>Check a file</a>'
+    desktop = (f'<nav class="primary" aria-label="Main">'
+               f'<details class="pop mega" name="hdr"><summary{here}>Docs{CARET}</summary>'
+               f'<div class="panel docs-menu"><div class="cols">{"".join(cols)}</div>{all_pages}</div></details>'
+               f'{plain}<a href="{REPO}">GitHub</a>{cta}</nav>')
+    short = "".join(f'<a href="{doc(slug)}">{html.escape(pages[slug][1])}</a>' for slug in DOCS_SHORT if slug in pages)
+    phone = (f'<details class="menu"><summary>Menu</summary><nav aria-label="Main">'
+             f'<div class="grp" role="group" aria-label="Docs"><p class="grp-h" aria-hidden="true">Docs</p>{short}'
+             f'<a href="{doc("contents")}">All pages</a></div>'
+             f'<div class="grp" role="group" aria-label="More"><p class="grp-h" aria-hidden="true">More</p>{plain}'
+             f'<a href="{REPO}">GitHub</a></div>{cta}</nav></details>')
+    theme = (f'<button class="theme" type="button" data-theme-toggle aria-label="Use the dark theme" '
+             f'title="Dark theme">{THEME_ICON}</button>')
     return (f'<a class="skip" href="#main">Skip to content</a>\n<header class="bar">\n'
             f'  <a class="logo" href="{root}./" aria-label="Grantstamp home">{LOGO}<span>Grantstamp</span></a>\n'
-            f'  <nav aria-label="Main">{nav}</nav>\n'
-            f'  <details class="menu"><summary>Menu</summary><nav aria-label="Main">{nav}</nav></details>\n'
-            f'</header>')
+            f'  {desktop}\n  {theme}\n  {phone}\n</header>')
 
 
 _B32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -231,7 +267,7 @@ def footer(root: str) -> str:
     brand_col = (f'<div class="foot-brand"><a class="logo" href="{root}./" aria-label="Grantstamp home">{LOGO}'
                  '<span>Grantstamp</span></a><p>An open registry that AI tools check before they '
                  'touch a file. Owners say what they allow.</p></div>')
-    return (f'<footer>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
+    return (f'<footer>\n  <div class="engrave" aria-hidden="true"></div>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
             f'aria-label="Site">{"".join(cols)}</nav></div>\n{gift(root)}'
             '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source '
             'project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
@@ -258,9 +294,26 @@ def version_select(current: str, page: str = "index.html") -> str:
             f'<ul>{"".join(links)}</ul></div>')
 
 
+def release() -> str:
+    """The client's version, as this checkout would release it."""
+    return re.search(r'__version__ = "([^"]+)"', (ROOT / "src" / "grantstamp" / "__init__.py").read_text()).group(1)
+
+
+# Styles and scripts are linked with a hash of their contents, so a cache or a browser that kept an older copy
+# fetches the new one as soon as it changes.
+VERSIONED = ("style.css", "config.js", "site.js", "docs.js", "check-page.js", "stamps.js", "status.js")
+ASSET_LINK = re.compile(r'((?:href|src)="(?:\.\./)*/?assets/)([a-z0-9-]+\.(?:css|js))(?:\?v=[0-9a-f]+)?"')
+
+
+def asset_versions() -> dict[str, str]:
+    return {name: hashlib.sha256((SITE / "assets" / name).read_bytes()).hexdigest()[:10]
+            for name in VERSIONED if (SITE / "assets" / name).exists()}
+
+
 def stamp_chrome() -> int:
     """Rewrite the header, footer and version switcher in every page. Returns how many files changed."""
     changed = 0
+    versions_of = asset_versions()
     for page in sorted(SITE.rglob("*.html")):
         rel = page.relative_to(SITE)
         root = "/" if rel.name == "404.html" else "../" * (len(rel.parts) - 1)  # 404 is served at any depth
@@ -273,6 +326,10 @@ def stamp_chrome() -> int:
                       lambda g: f"{g.group(1)}\n{header(root, active)}\n{g.group(2)}", text, flags=re.S)
         text = re.sub(r'(<!-- chrome:footer -->).*?(<!-- /chrome:footer -->)',
                       lambda g: f"{g.group(1)}\n{footer(root)}\n{g.group(2)}", text, flags=re.S)
+        # one colour for the browser's toolbar: the light theme's paper. site.js follows the theme the reader picks.
+        text = re.sub(r'(<meta name="theme-color"[^>]*>\n)+', '<meta name="theme-color" content="#f3f3ef">\n', text)
+        if rel.as_posix() == "index.html":   # what the live strip shows until the registry answers
+            text = re.sub(r'(data-live="version">)[^<]*<', lambda g: f"{g.group(1)}{release()}<", text)
         if "og:image" not in text and "</head>" in text:
             touch = f'<link rel="apple-touch-icon" href="{root}assets/touch-icon.png">\n'
             text = text.replace("</head>", HEAD_EXTRAS + touch + "</head>", 1)
@@ -291,6 +348,8 @@ def stamp_chrome() -> int:
                 f'<a href="../{newest}/index.html">Read the documentation for version {newest}</a>, the latest.</p></div>')
             text = re.sub(r'(<!-- chrome:banner[^>]*-->).*?(<!-- /chrome:banner -->)',
                           lambda g: f"{g.group(1)}{note}{g.group(2)}", text, flags=re.S)
+        text = ASSET_LINK.sub(lambda g: f'{g.group(1)}{g.group(2)}'
+                              + (f'?v={versions_of[g.group(2)]}' if g.group(2) in versions_of else '') + '"', text)
         if text != old:
             page.write_text(text)
             changed += 1
@@ -333,7 +392,8 @@ def markdown_version() -> str:
     return markdown.__version__
 
 
-def render(md_text: str) -> tuple[str, list[tuple[str, str]]]:
+def render(md_text: str) -> tuple[str, list[tuple[str, str, list[tuple[str, str]]]]]:
+    """HTML for a page, and its headings: each second-level heading with the third-level ones under it."""
     import markdown
 
     md = markdown.Markdown(extensions=["tables", "fenced_code", "sane_lists", "toc"],
@@ -341,7 +401,9 @@ def render(md_text: str) -> tuple[str, list[tuple[str, str]]]:
                                                       "permalink_title": "Link to this section",
                                                       "toc_depth": "2-3"}})
     body = md.convert(md_text)
-    heads = [(t["id"], t["name"]) for t in md.toc_tokens[0]["children"]] if md.toc_tokens else []  # type: ignore[attr-defined]
+    # with toc_depth 2-3 the title is left out, so the top of the outline is the page's sections
+    heads = [(t["id"], html.unescape(t["name"]), [(c["id"], html.unescape(c["name"])) for c in t["children"]])
+             for t in md.toc_tokens]  # type: ignore[attr-defined]
     return body, heads
 
 
@@ -368,6 +430,10 @@ def inline_diagrams(body: str, source: Path, current_src: str) -> str:
     return re.sub(r"<p>(<img [^>]*>)</p>", one, body)
 
 
+def slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
 def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
     out = SITE / "docs" / version
     out.mkdir(parents=True, exist_ok=True)
@@ -377,6 +443,8 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
         first = next(p for p in pages if p[1] == "problem")
         pages = [("Start here", "index", "The problem", first[3])] + [p for p in pages if p[1] != "problem"]
     by_source = {src: slug for _s, slug, _t, src in pages}
+    esc = html.escape
+    current_src = ""
 
     def rewrite(m: re.Match) -> str:
         url, frag = m.group(2), m.group(3) or ""
@@ -387,40 +455,64 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
             return f'{m.group(1)}{by_source[target]}.html{frag}"'
         return f'{m.group(1)}{REPO}/blob/{ref}/{target}{frag}"'
 
-    sidebar_sections: list[str] = []
-    for sec in dict.fromkeys(p[0] for p in pages):
-        items = "".join(f'<li><a href="{slug}.html" data-slug="{slug}">{html.escape(title)}</a></li>'
-                        for s, slug, title, _x in pages if s == sec)
-        sidebar_sections.append(f"<h2>{sec}</h2><ul>{items}</ul>")
-    sidebar = "".join(sidebar_sections)
-
-    for i, (sec, slug, title, src) in enumerate(pages):
+    # First every page's HTML and headings, since the contents page lists the sections of all of them.
+    done = []
+    for sec, slug, title, src in pages:
         current_src = "docs/cli.md" if src == "cli:" else src
         text = cli_reference(source) if src == "cli:" else (source / src).read_text()
         text = re.sub(r"\A# \d+\. ", "# ", text)                      # "# 3. Architecture" -> "# Architecture"
         text = re.sub(r"(?m)^(#{2,3}) \d+\.\d+ ", r"\1 ", text)       # "## 5.2 GitHub" -> "## GitHub"
-        body, _heads = render(text)
+        body, heads = render(text)
         body = inline_diagrams(body, source, current_src)
         body = re.sub(r'(<a [^>]*href=")([^"#]*)(#[^"]*)?"', rewrite, body)
         body = body.replace("<table>", '<table tabindex="0">')
-        nav = sidebar.replace(f'data-slug="{slug}"', f'data-slug="{slug}" aria-current="page"')
-        prev_ = pages[i - 1] if i else None
-        next_ = pages[i + 1] if i + 1 < len(pages) else None
-        pager = '<nav class="pager" aria-label="Previous and next page">'
-        if prev_:
-            pager += f'<a class="prev" href="{prev_[1]}.html"><span>Previous</span>{html.escape(prev_[2])}</a>'
-        if next_:
-            pager += f'<a class="next" href="{next_[1]}.html"><span>Next</span>{html.escape(next_[2])}</a>'
-        pager += "</nav>"
+        done.append((sec, slug, title, src, body, heads))
+    groups = list(dict.fromkeys(p[0] for p in pages))
+
+    def sidebar(current: str, heads: list) -> str:
+        """Every page by group. Under the page being read, its sections: the docs' second level."""
+        cur = ' aria-current="page"' if current == "contents" else ""
+        parts = [f'<p class="all-pages"><a href="contents.html"{cur}>All pages and their sections</a></p>']
+        for sec in groups:
+            items = []
+            for s2, slug, title, _x in pages:
+                if s2 != sec:
+                    continue
+                here = slug == current
+                sub = ""
+                if here and len(heads) > 1:
+                    sub = ('<ul class="sections">' + "".join(f'<li><a href="#{hid}">{esc(name)}</a></li>'
+                                                            for hid, name, _k in heads) + "</ul>")
+                mark = ' aria-current="page"' if here else ""
+                items.append(f'<li><a href="{slug}.html" data-slug="{slug}"{mark}>{esc(title)}</a>{sub}</li>')
+            parts.append(f'<h2>{esc(sec)}</h2><ul>{"".join(items)}</ul>')
+        return "".join(parts)
+
+    def toc(heads: list) -> str:
+        """On this page: the sections, and the parts of each section."""
+        if len(heads) < 2:
+            return ""
+        items = []
+        for hid, name, kids in heads:
+            sub = ("<ol>" + "".join(f'<li><a href="#{k}">{esc(n)}</a></li>' for k, n in kids) + "</ol>") if kids else ""
+            items.append(f'<li><a href="#{hid}">{esc(name)}</a>{sub}</li>')
+        return ('\n  <details class="toc" open><summary>On this page</summary>'
+                f'<nav aria-label="On this page"><ol>{"".join(items)}</ol></nav></details>')
+
+    def crumbs(sec: str, title: str) -> str:
+        group = f'<li><a href="contents.html#{slugify(sec)}">{esc(sec)}</a></li>' if sec else ""
+        return (f'<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Docs {version}</a></li>'
+                f'{group}<li><span aria-current="page">{esc(title)}</span></li></ol></nav>\n')
+
+    def write(slug: str, title: str, nav: str, side: str, top: str, body: str, pager: str, edit: str) -> None:
         banner = f'<!-- chrome:banner slug="{slug}" --><!-- /chrome:banner -->\n'
-        edit = "" if src == "cli:" else (f'<a href="{REPO}/blob/{ref}/{src}">Source of this page on GitHub</a>. ')
         page = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(title)} | Grantstamp {version} docs</title>
-<meta name="description" content="{html.escape(title)}: Grantstamp {version} documentation.">
+<title>{esc(title)} | Grantstamp {version} docs</title>
+<meta name="description" content="{esc(title)}: Grantstamp {version} documentation.">
 <meta name="generator" content="scripts/build_site.py, Markdown {markdown_version()}">
 <link rel="icon" href="../../assets/favicon.svg">
 <link rel="stylesheet" href="../../assets/style.css">
@@ -435,9 +527,9 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
     <!-- chrome:versions current="{version}" --><!-- /chrome:versions -->
     {nav}
     </details>
-  </nav>
+  </nav>{side}
   <main id="main" class="prose">
-{banner}{body}
+{top}{banner}{body}
 {pager}
     <p class="docs-foot">{edit}Documentation for Grantstamp {version}, licensed CC BY 4.0.</p>
   </main>
@@ -449,8 +541,37 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
 </html>
 """
         (out / f"{slug}.html").write_text(page)
+
+    for i, (sec, slug, title, src, body, heads) in enumerate(done):
+        prev_ = pages[i - 1] if i else None
+        next_ = pages[i + 1] if i + 1 < len(pages) else None
+        pager = '<nav class="pager" aria-label="Previous and next page">'
+        if prev_:
+            pager += f'<a class="prev" href="{prev_[1]}.html"><span>Previous</span>{esc(prev_[2])}</a>'
+        if next_:
+            pager += f'<a class="next" href="{next_[1]}.html"><span>Next</span>{esc(next_[2])}</a>'
+        pager += "</nav>"
+        edit = "" if src == "cli:" else (f'<a href="{REPO}/blob/{ref}/{src}">Source of this page on GitHub</a>. ')
+        write(slug, title, sidebar(slug, heads), toc(heads), crumbs(sec, title), body, pager, edit)
+
+    # All pages: the documentation's index, three levels deep (topic, page, section).
+    blocks = []
+    for sec in groups:
+        rows = []
+        for s2, slug, title, _src, _body, heads in done:
+            if s2 != sec:
+                continue
+            parts = "".join(f'<li><a href="{slug}.html#{hid}">{esc(name)}</a></li>' for hid, name, _k in heads)
+            rows.append(f'<li><a class="pg" href="{slug}.html">{esc(title)}</a>'
+                        + (f'<ol class="secs">{parts}</ol>' if parts else "") + "</li>")
+        blocks.append(f'<section class="contents-group" aria-labelledby="{slugify(sec)}">'
+                      f'<h2 id="{slugify(sec)}">{esc(sec)}</h2><ol class="pages">{"".join(rows)}</ol></section>')
+    body = ('<h1 id="all-pages">All pages</h1>\n'
+            f'<p>Every page of the documentation for Grantstamp {version}, by topic, with the sections of each page.</p>\n'
+            + "\n".join(blocks))
+    write("contents", "All pages", sidebar("contents", []), "", crumbs("", "All pages"), body, "", "")
     # drop pages that no longer exist in this version
-    keep = {f"{slug}.html" for _s, slug, _t, _x in pages}
+    keep = {f"{slug}.html" for _s, slug, _t, _x in pages} | {"contents.html"}
     for f in out.glob("*.html"):
         if f.name not in keep:
             f.unlink()

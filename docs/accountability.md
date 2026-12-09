@@ -4,7 +4,7 @@ Nobody can prove ownership of a file to a registry. Grantstamp does not try. It 
 
 ## Accountability comes before ownership
 
-An owner account can stamp only when it has an identity on record, a public contact, and has accepted the registry's [Terms](TERMS.md).
+An owner account can stamp only when it has an identity on record and a public contact, and has accepted the registry's [Terms](TERMS.md).
 
 | Level | The stamp page says | How |
 | --- | --- | --- |
@@ -68,9 +68,9 @@ Anyone can open a case against a stamp. Opening one obliges the owner to nothing
 3. While the notice is open the stamp shows "Under review", and agents are told to ask the user instead of refusing.
 4. The owner answers with `grantstamp respond <case> --statement "..." --evidence <link>`.
 5. No answer by the date: the stamp is suspended, and the owner is told.
-6. An answer: a person decides on the proof. If only the claimant has shown proof, the stamp is suspended. Otherwise it stays.
+6. An answer: an arbiter decides on the proof. If only the claimant has shown proof, the stamp is suspended. Otherwise it stays. The side that lost can appeal once.
 
-A suspended stamp stops matching and no longer blocks other owners. Every step is written to the public log, without the claimant's name.
+A suspended stamp stops matching. Once the case is final, it no longer blocks other owners. Every step is written to the public log, without the claimant's name.
 
 ## Who answers for what
 

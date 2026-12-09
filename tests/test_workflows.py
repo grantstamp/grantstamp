@@ -57,6 +57,66 @@ def test_the_pinned_lists_pin_every_line():
                 assert re.match(PINNED, line), (p.name, line)
 
 
+# Where each library a grantstamp module may import comes from, by the name it is imported under
+DISTRIBUTIONS = {"httpx": "httpx", "cryptography": "cryptography", "rbcl": "rbcl", "numpy": "numpy", "mcp": "mcp",
+                 "asn1crypto": "asn1crypto", "mscerts": "mscerts", "PIL": "pillow"}
+
+
+def _imported_on_import(mod):
+    """What a grantstamp module imports as it is itself imported: its top-level imports, leaving out the optional
+    ones in try blocks and those under TYPE_CHECKING. Yields ("own", module) or ("lib", top-level name)."""
+    import ast
+    src = ROOT / "src" / "grantstamp"
+    parts = mod.split(".")
+    path, package = src.joinpath(*parts).with_suffix(".py"), parts[:-1]
+    if not path.exists():
+        path, package = src.joinpath(*parts, "__init__.py"), parts
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                yield ("own", alias.name.split(".", 1)[1]) if top == "grantstamp" else ("lib", top)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                top = node.module.split(".")[0]
+                yield ("own", node.module.split(".", 1)[1]) if top == "grantstamp" else ("lib", top)
+                continue
+            base = package[:len(package) - (node.level - 1)]
+            if node.module:
+                yield ("own", ".".join(base + node.module.split(".")))
+            else:
+                for alias in node.names:
+                    name = ".".join(base + [alias.name])
+                    if src.joinpath(*name.split(".")).with_suffix(".py").exists() or src.joinpath(*name.split(".")).is_dir():
+                        yield ("own", name)
+
+
+def test_the_pinned_tools_cover_what_the_mirror_imports():
+    """The pages job runs grantstamp mirror from the checkout, with only tools-requirements.txt installed. In 0.7 the
+    mirror began copying the check map, whose blinding needs rbcl. The job then failed after writing the records and
+    before the checkpoint, so grantstamp.io/registry lost its checkpoint while every run still passed. Every library
+    that the command, the mirror and the check map import is pinned there."""
+    import sys
+    pinned = {line.split("==")[0].lower() for line in (ROOT / ".github" / "tools-requirements.txt").read_text().splitlines()
+              if line.strip() and not line.startswith("#")}
+    seen, todo, libs = set(), ["__main__", "cli", "mirror", "checkmap"], set()
+    while todo:
+        mod = todo.pop()
+        if mod in seen:
+            continue
+        seen.add(mod)
+        for kind, name in _imported_on_import(mod):
+            if kind == "own":
+                todo.append(name)
+            elif name not in sys.stdlib_module_names:
+                libs.add(name)
+    assert {"checkmap", "oprf"} <= seen                # the check map, and the blinding it reads, are covered
+    for lib in sorted(libs):
+        assert lib in DISTRIBUTIONS, f"{lib}: add where it comes from to DISTRIBUTIONS"
+        assert DISTRIBUTIONS[lib] in pinned, f"the mirror imports {lib}, but .github/tools-requirements.txt does not pin it"
+    assert "barriers" in pinned                        # what rbcl needs, or pip refuses the list
+
+
 def test_every_workflow_file_reads_as_yaml():
     """GitHub refuses a file it cannot read, and then nothing runs. A colon and a space in a plain line is enough."""
     import yaml

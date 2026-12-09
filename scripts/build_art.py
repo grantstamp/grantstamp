@@ -51,22 +51,27 @@ def layer(name: str, radius: float, waves: list[tuple[float, int, float]], copie
     return (f'<g class="ink ink-{name}"><path id="{name}-c" d="{curve(radius, waves)}"/>{uses}</g>')
 
 
+def disc(name: str, body: str) -> str:
+    """One disc of the rosette: a drawing of its own on the shared centre. The page turns and beats the box
+    around each drawing, which the browser moves as a finished picture, without redrawing the line work."""
+    return (f'<div class="disc disc-{name}"><svg viewBox="-330 -330 660 660" focusable="false">{body}</svg></div>')
+
+
 def rosette() -> str:
+    """Five discs stacked on one centre: the lettering, the three inks and the seal."""
     micro = ("GRANTSTAMP / AI TOOLS ASK THE OWNER FIRST / OWNERS ANSWER FOR THEIR CLAIMS / "
              "EVERY ENTRY LOGGED AND WITNESSED / ")
     return (
-        '<svg class="rosette" viewBox="-330 -330 660 660" aria-hidden="true" focusable="false">'
-        '<defs><path id="micro-ring" d="M0 -306A306 306 0 1 1 0 306A306 306 0 1 1 0 -306"/></defs>'
-        '<g class="layer layer-1">'
-        + layer("outer", 250, [(20, 14, 0.0), (6, 42, 0.4)], 15, 360 / 14) +
-        '<circle class="ring" r="292"/><circle class="ring" r="298"/>'
-        '<text class="micro"><textPath href="#micro-ring" textLength="1915" lengthAdjust="spacing">'
-        + micro * 2 + '</textPath></text></g>'
-        '<g class="layer layer-2">' + layer("middle", 176, [(30, 9, 0.0), (7, 27, 1.1)], 13, 360 / 9) + '</g>'
-        '<g class="layer layer-3">' + layer("inner", 112, [(12, 18, 0.0)], 10, 360 / 18) +
-        '<circle class="ring" r="92"/></g>'
-        '<g class="seal-mark">' + seal(74) + '</g>'
-        '</svg>'
+        '<div class="rosette" aria-hidden="true">'
+        + disc("text", '<defs><path id="micro-ring" d="M0 -306A306 306 0 1 1 0 306A306 306 0 1 1 0 -306"/></defs>'
+               '<circle class="ring" r="292"/><circle class="ring" r="298"/>'
+               '<text class="micro"><textPath href="#micro-ring" textLength="1915" lengthAdjust="spacing">'
+               + micro * 2 + '</textPath></text>')
+        + disc("outer", layer("outer", 250, [(20, 14, 0.0), (6, 42, 0.4)], 15, 360 / 14))
+        + disc("middle", layer("middle", 176, [(30, 9, 0.0), (7, 27, 1.1)], 13, 360 / 9))
+        + disc("inner", layer("inner", 112, [(12, 18, 0.0)], 10, 360 / 18) + '<circle class="ring" r="92"/>')
+        + disc("seal", '<g class="seal-mark">' + seal(74) + '</g>')
+        + '</div>'
     )
 
 
@@ -97,7 +102,20 @@ def edge() -> str:
             'stroke-width="0.7">' + "".join(strands) + "</svg>\n")
 
 
+def rule() -> str:
+    """The footer's engraved line: the three inks of the rosette, braided. It sits on black in both themes,
+    so it carries the light inks. The tile repeats without a seam, so it can drift along the line."""
+    strands = []
+    for k, ink in enumerate(("#a77ef0", "#25a9b0", "#cf8a2e")):
+        pts = "L".join(f"{x / 2:g} {12 + 6.2 * math.sin((x / 240 + k / 3) * 2 * math.pi) + 2.4 * math.sin((x / 80 + k / 6) * 2 * math.pi):.2f}"
+                       for x in range(0, 241))
+        strands.append(f'<path d="M{pts}" stroke="{ink}"/>')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 24" width="120" height="24" fill="none" '
+            'stroke-width="0.9" stroke-linecap="round">' + "".join(strands) + "</svg>\n")
+
+
 def write_all(site: Path = SITE) -> None:
+    (site / "assets" / "guilloche-rule.svg").write_text(rule())
     (site / "assets" / "guilloche-band.svg").write_text(band())
     (site / "assets" / "guilloche-edge.svg").write_text(edge())
     index = site / "index.html"

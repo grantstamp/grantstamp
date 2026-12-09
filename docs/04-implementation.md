@@ -6,22 +6,29 @@
 src/grantstamp/     client package `grantstamp` (Apache-2.0)
   fingerprint/      bundle.py (files, folders, zip/tar), cdc.py, strings.py, winnow.py, image.py,
                     sampling.py, background.py (+ background_*_v1.u64), filetypes.py
+  logs/             the log policies a release pins
   site/             the website: home, check, stamps (search), security, status, docs/<version>/,
                     assets/ (CSS, fonts, JS); built by scripts/build_site.py
-  cli.py  client.py  mcp_server.py  hook.py  crypto.py  httpsig.py  policy.py  tokens.py  claims.py
-  manifest.py  markers.py  pow.py  util.py  brand.py
+  cli.py  client.py  mcp_server.py  hook.py  keep.py                  commands, client, agent tools
+  crypto.py  httpsig.py  hybrid.py  claims.py  tokens.py  policy.py     keys, signatures, claims, licences
+  publisher.py  recipes.py  manifest.py  markers.py  pow.py  util.py  brand.py
+  tlog.py  note.py  witness.py  mirror.py  anchor.py  ots.py  bitcoin.py  the log, witnesses, mirrors, anchors
+  checkmap.py  maptokens.py  oprf.py  sealmap.py                        checks through maps, blinded tokens
+  registries.py  commit.py  order.py  orderproof.py  portable.py        the list, order proofs, moves
 server/src/grantstamp_server/
                     registry package `grantstamp-server` (AGPL-3.0-only): app.py (FastAPI),
-                    matching.py, store.py, db.py, net.py, ratelimit.py, pages.py, admin.py,
-                    config.py, cli.py
-tests/              75 tests: crypto, signatures, fingerprints, policies, tokens, server flow, claims and audit,
-                    search, fair use, caller identity, the website,
-                    JS/Python parity, hook, MCP, Postgres
+                    matching.py, rules.py, store.py, db.py, net.py, ratelimit.py, pages.py, admin.py,
+                    config.py, cli.py, logtree.py (the log), nodemap.py and nodecheck.py (the check
+                    map), beacons.py, peers.py, arbiter.py, atrest.py (sealed private data), wake.py
+                    (the database's budget)
+tests/              about 700 tests in 42 files, run on SQLite and again with every registry on Postgres
 bench/              run_bench.py + RESULTS.md (detection); load_bench.py + LOAD.md (speed and size)
 examples/           demo.py (end-to-end story), toygame/ (sample C "game")
-integrations/       Claude Code, Claude Desktop, Cursor, VS Code configs; agent instructions
-scripts/            build_site.py (docs and shared page chrome), build_background.py, rebrand.py, announce.py
-spec/               grantstamp-protocol-v0.2.md
+integrations/       Claude Code, Claude Desktop, Cursor, VS Code configs; agent instructions;
+                    join/ (the witness and mirror kits' pinned requirements)
+scripts/            build_site.py and build_art.py (the website), build_card.py, build_background.py,
+                    pin_image.py and pin_kit.py (installs pinned by hash), rebrand.py, announce.py
+spec/               grantstamp-protocol-v0.2.md, attestation.md
 ```
 
 ## Fingerprinting algorithms
@@ -117,20 +124,36 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `GET /v1/stamps/{id}/proof` | none | owner claims, owner keys and DNS records, and the stamp's log entries |
 | `GET /s/{id}/qr.svg`, `qr.png`, `badge.svg` | none | QR code for the stamp's page, and a badge |
 | `GET /v1/stamps/{id}/snippet?lang=` | none | marker source snippet |
-| `POST /v1/tokens/verify`, `POST /v1/tokens/revoke` | none * owner | licence tokens |
+| `POST /v1/tokens/verify`, `POST /v1/tokens/revoke` | none (verify), owner (revoke) | licence tokens |
 | `POST /v1/tokens` | none | map tokens for features, sent as they are `{epoch, exact, chunks, ...}`, or blinded `{epoch, blinded: {layer: [elements]}}` (0.7). A blinded answer holds the evaluated elements and one proof for each layer. At most 65,536 blinded features a call, or 200,000 as they are. Each costs 1/50 (exact) or 1/250 of a call. For an earlier week, or an earlier key by `key_generation`: blinded only, at most 1,024 a call, at four times the price (0.7). One call at a time: 503 with Retry-After when busy |
 | `GET /v1/tokens/key` | none | the token key of 0.7's blinded map tokens, signed with the registry key, and the log entry that holds it (0.7) |
 | `GET /v1/log/first-maps` | none | each map generation's entry with its first-map evidence, sealed under the outputs of files' hashes. `?after=&limit=` (0.7) |
 | `GET /v1/log/commits` | none | entries that hold uploads' commitments, oldest first, with their public payloads: root, count of parts and the upload's entry. `?after=&limit=` (0.7) |
 | `GET /map/open/{week}/{name}` | none | a file of opening data, sealed: a head or a page of leaf hashes. The generation's `openings.json` lists them (0.7) |
 | `POST /v1/agents` | signed by the new key | register an agent key |
+| `GET /v1/agents/{id}` | none | a registered agent key |
 | `POST /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/disputes/new?stamp=` | none | cases against a stamp (form included) |
-| `POST /v1/disputes/{id}/response` | owner | answer a notice the registry issued<br>`{statement, evidence?}` |
+| `POST /v1/disputes/{id}/response` | owner | answer a notice an arbiter issued<br>`{statement, evidence?}` |
+| `POST /v1/disputes/{id}/appeal` | owner | the stamp's owner appeals a decision, once (0.6) |
+| `POST /v1/disputes/{id}/arbiter` | the arbiter's signature | an arbiter's signed notice, decision or decision on an appeal (0.6) |
 | `PUT /v1/owners/{id}/contact` | owner | set the public contact shown on stamps |
+| `GET /v1/owners/{id}/stamps` | owner | all of the owner's stamps, unlisted ones included |
+| `PUT /v1/owners/{id}/terms` | owner | accept the registry's current Terms |
+| `POST /v1/owners/{id}/move`, `POST /v1/stamps/import` | owner | a ticket to move stamps to another registry, and a stamp moved here from a peer, with its proof (0.6) |
+| `GET`, `POST /v1/owners/{id}/identity/attestation` | owner | an identity attestation to carry to another registry, or one from a peer (0.6) |
+| `POST /v1/owners/{id}/recovery`, `GET /v1/recovery/{rid}`, `POST .../domain`, `POST .../cancel` | the new key, or the current one to cancel | replace a lost owner key after proof and a waiting period |
+| `GET /v1/identity/linkedin/callback`, `POST /v1/identity/linkedin/confirm` | the sign-in | the end of the one-time LinkedIn sign-in |
 | `POST /v1/owners/{id}/identity/linkedin` | owner | start the one-time LinkedIn sign-in<br>returns a link |
 | `POST /v1/owners/{id}/identity/publisher`, `.../publisher/verify` | owner | get a challenge<br>send it back signed with a code-signing certificate |
 | `GET /v1/recipes`, `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log`, `GET /v1/log/head` | none | transparency log |
+| `GET /log/checkpoint`, `GET /log/tile/...` | none | the log as static files (c2sp.org/tlog-tiles): the newest checkpoint the witnesses cosigned, and the tiles |
+| `GET /v1/log/checkpoint/latest` | none | the newest checkpoint before witnesses cosign it. Witnesses start here |
+| `GET /v1/log/policy` | none | which key signs the log, which witnesses cosign it and how many must (c2sp.org/tlog-policy) |
+| `POST /v1/log/cosign` | the witness's signature | a witness that cannot be reached hands in its cosignature |
+| `GET /v1/log/proof/{seq}` | none | an inclusion proof for one entry |
+| `GET /map/latest.json`, `GET /map/{generation}/...` | none | the newest check map's notice, and each generation's files |
+| `GET /registries/{name}` | none | a root or a list of registries that the log holds, named by the hash of its signed part (0.7) |
 | `GET /v1/bitcoin/beacons?after=` | none | the log's beacons, each with the Bitcoin headers since the one before (0.6.4). Also the newest block the registry knows and its pinned block |
 | `POST /v1/bitcoin/headers` | none | Bitcoin headers from anyone, up to 2,016 at a time. Each one is checked against Bitcoin's rules. `grantstamp bitcoin feed` sends them (0.6.5) |
 | `GET /v1/pow`, `GET /healthz` | none | utilities |
@@ -146,7 +169,7 @@ The check response looks like this:
   "registry": "https://registry.grantstamp.io",
   "access": "anonymous",
   "verdict": {"band": "high", "decision": "deny", "stamp": "stamp_...", "guidance": "This content is very likely derived from ..."},
-  "matches": [{"band": "high", "stamp": {"id": "stamp_...", "title": "...", "page": ".../d/stamp_..."},
+  "matches": [{"band": "high", "stamp": {"id": "stamp_...", "title": "...", "page": ".../s/stamp_..."},
                "owner": {"name": "...", "verified": true, "verified_domains": ["..."]},
                "policy": {"default": "ask", "uses": {"port": "deny", "...": "..."}},
                "decision": {"action": "deny", "via": "policy", "use": "port", "contact": "..."}}],
@@ -173,7 +196,6 @@ The check response looks like this:
 | `grantstamp owner contact <email or link>`, `owner sign-in`, `owner publisher`, `owner terms --accept` | put yourself on record |
 | `grantstamp case <case>`, `grantstamp respond <case> --statement ... --evidence ...` | read and answer a notice |
 | `grantstamp recipe list`, `show <name>`, `test <recipe> <file>` | fingerprint procedures you define |
-| `grantstamp respond <case> --statement ...` | answer a notice from the registry |
 | `grantstamp token issue --stamp ... --to ... --uses port,modify [--days]`, `verify`, `revoke` | licence tokens |
 | `grantstamp marker <stamp> --lang cpp`, `manifest <stamp> --dir build/` | embedded notice and signed sidecar |
 | `grantstamp check <path> --use port [--purpose --token --exit-code]` | check before working<br>exits 2 on deny and 3 on ask |
@@ -194,7 +216,7 @@ Environment variables: `GRANTSTAMP_REGISTRY`, `GRANTSTAMP_HOME`, `GRANTSTAMP_DB`
 
 ## Claude Code hook (`grantstamp-hook`)
 
-The hook reads the PreToolUse JSON on stdin and watches Read, Edit, MultiEdit, Write and Bash calls. Bash commands are scanned for file arguments. A file is watched if it has a binary, game-archive or model extension, or if it is binary, and it is at least 512 bytes.
+The hook reads the PreToolUse JSON on stdin and watches Read, Edit, MultiEdit, Write and Bash calls. Bash commands are scanned for file arguments. A file is watched if it has a binary, game-archive or model extension, or if it is binary, and it is at least 512 bytes. Other text files get a private exact-copy lookup first, and a file that carries a Grantstamp notice is checked in full.
 
 It infers the use. Read means analyze. Edit or Write means modify. A Bash command with objdump, r2, ghidra and similar tools means decompile. With recompilers or wine it means port.
 
@@ -214,5 +236,5 @@ Benchmark summary, at prototype scale (see [bench/RESULTS.md](../bench/RESULTS.m
 
 - **Detection.** Recompiled toy-game variants all matched high, and the exact copy matched exact. The variants covered gcc and clang at -O0, -O2, -O3, -Os and -O3 with LTO, plus stripped, 50 bytes flipped and half the strings rewritten. The ported folder matched exact (copied assets) and synthetic decompiler output matched high.
 - **Cross-matches.** 400 Linux executables were checked against 60 others registered under 60 owners, with 0 medium-or-higher matches across different Debian source packages. All 21 medium or high matches were within the same source package (real shared code).
-- **Speed.** About 20 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 12 ms at the median and 66 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 65 checks a second ([bench/LOAD.md](../bench/LOAD.md)).
+- **Speed.** About 23 MiB/s per core for all layers on random data, with parallel workers for large folders. With 3,000 real executables registered on PostgreSQL, a check round trip takes 12 ms at the median and 66 ms at the 95th percentile on a 2-CPU machine, and one server process answers about 65 checks a second ([bench/LOAD.md](../bench/LOAD.md)).
 - **Size.** About 76 KB of database per registered executable (842 features at 92 bytes each, indexes included).

@@ -44,11 +44,11 @@ To keep a copy of your own:
 grantstamp mirror https://registry.grantstamp.io/log ./grantstamp-mirror
 ```
 
-Run it again to update. It fetches only what is new, and checks everything before it writes. Serve the folder with any static host. To run a witness, see [Run a registry](05-integrations.md#witnesses-and-mirrors).
+Run it again to update. It fetches only what is new, and checks everything before it writes. Serve the folder with any static host. To run a witness, see [Run a mirror or a witness](join.md).
 
 ## What it checks, and what each check rules out
 
-**1. The log chains.** Every registration, policy change, withdrawal and dispute decision is an entry in an append-only log. Each entry includes the hash of the one before it, and the registry signs the newest hash (the *head*). The audit downloads the log and recomputes every hash.
+**1. The log chains.** Every registration, policy change, withdrawal and case decision is an entry in an append-only log. Each entry includes the hash of the one before it, and the registry signs the newest hash (the *head*). The audit downloads the log and recomputes every hash.
 
 *Rules out:* an entry edited or removed in the middle, unless everything after it is recomputed too.
 
@@ -73,6 +73,8 @@ grantstamp registries update
 grantstamp check ./build --registries --proofs ./proofs
 ```
 
+Until the project makes its first root, `grantstamp registries update` needs a root given with `--root`.
+
 Anyone can check a proof again later, from the two logs:
 
 ```bash
@@ -80,7 +82,16 @@ pip install grantstamp-server         # an audit grades maps with the code check
 grantstamp audit --order ./proofs/order-<hash>-<earlier host>-<later host>-<tag>.json
 ```
 
-A proof is a JSON document of about 25 KB. It carries what hosts may drop: the evidence that a check could find the first claim in its registry's map, the Bitcoin anchor of a checkpoint in which that map was current, each registry's map entry for the file at the proof's checkpoint, each file opened under its upload's commitment, each later stamp's first upload and the beacon before it, and the Bitcoin headers in between. The audit reads both logs again through their mirrors, under the policies the signed list pins, and checks every rule again. It asks each token service again, blinded. A log that no longer holds the proof's checkpoint showed two histories, and the audit says so. So does a place that shows another history. Where the audit cannot tell, because no place serves the tiles to read a log back to a checkpoint some place shows, it does not pass.
+A proof is a JSON document of about 25 KB. It carries what hosts may drop:
+
+- the evidence that a check could find the first claim in its registry's map
+- the Bitcoin anchor of a checkpoint in which that map was current
+- each registry's map entry for the file at the proof's checkpoint
+- each file, opened under its upload's commitment
+- each later stamp's first upload, and the beacon before it
+- the Bitcoin headers in between
+
+The audit reads both logs again through their mirrors, under the policies the signed list pins, and checks every rule again. It asks each token service again, blinded. A log that no longer holds the proof's checkpoint showed two histories, and the audit says so. So does a place that shows another history. Where the audit cannot tell, because no place serves the tiles to read a log back to a checkpoint some place shows, it does not pass.
 
 *Rules out:* a registry dating its own upload earlier, or hiding an earlier upload of its own. Order rests on Bitcoin blocks and on hash links that anyone can check, not on a registry's clock. The full rules are in [Order proofs](design/0.7-order-proofs.md).
 
@@ -110,8 +121,8 @@ A claim is a compact JWS signed with EdDSA, with the header `{"alg": "EdDSA", "t
 
 | `act` | Fields |
 | --- | --- |
-| `register` | `title`, `version`, `policy`, `files`, `n`, `listed` |
-| `files` | `stamp`, `files`, `n` |
+| `register` | `title`, `version`, `policy`, `files`, `n`, `listed`, `exclusive`, `sent` |
+| `files` | `stamp`, `files`, `n`, `sent` |
 | `policy` | `stamp`, `policy` |
 | `listing` | `stamp`, `listed` |
 | `withdraw` | `stamp` |
