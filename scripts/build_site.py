@@ -21,6 +21,7 @@ Needs: pip install markdown
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -312,9 +313,21 @@ def release() -> str:
     return re.search(r'__version__ = "([^"]+)"', (ROOT / "src" / "grantstamp" / "__init__.py").read_text()).group(1)
 
 
+# Styles and scripts are linked with a hash of their contents, so a cache or a browser that kept an older copy
+# fetches the new one as soon as it changes.
+VERSIONED = ("style.css", "config.js", "site.js", "docs.js", "check-page.js", "stamps.js", "status.js")
+ASSET_LINK = re.compile(r'((?:href|src)="(?:\.\./)*/?assets/)([a-z0-9-]+\.(?:css|js))(?:\?v=[0-9a-f]+)?"')
+
+
+def asset_versions() -> dict[str, str]:
+    return {name: hashlib.sha256((SITE / "assets" / name).read_bytes()).hexdigest()[:10]
+            for name in VERSIONED if (SITE / "assets" / name).exists()}
+
+
 def stamp_chrome() -> int:
     """Rewrite the header, footer and version switcher in every page. Returns how many files changed."""
     changed = 0
+    versions_of = asset_versions()
     for page in sorted(SITE.rglob("*.html")):
         rel = page.relative_to(SITE)
         root = "/" if rel.name == "404.html" else "../" * (len(rel.parts) - 1)  # 404 is served at any depth
@@ -349,6 +362,8 @@ def stamp_chrome() -> int:
                 f'<a href="../{newest}/index.html">Read the documentation for version {newest}</a>, the latest.</p></div>')
             text = re.sub(r'(<!-- chrome:banner[^>]*-->).*?(<!-- /chrome:banner -->)',
                           lambda g: f"{g.group(1)}{note}{g.group(2)}", text, flags=re.S)
+        text = ASSET_LINK.sub(lambda g: f'{g.group(1)}{g.group(2)}'
+                              + (f'?v={versions_of[g.group(2)]}' if g.group(2) in versions_of else '') + '"', text)
         if text != old:
             page.write_text(text)
             changed += 1
