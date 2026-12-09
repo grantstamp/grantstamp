@@ -2393,7 +2393,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        response.headers.update(edge.headers(sid, (d.get("owner") or {}).get("id")))
+        response.headers.update(edge.headers())
         return d
 
     @app.get("/s/{sid}", response_class=HTMLResponse)
@@ -2402,8 +2402,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
-        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)),
-                            headers=edge.headers(sid, (d.get("owner") or {}).get("id")))
+        return HTMLResponse(stamp_page(d, s.public_url, store.log_for(sid)), headers=edge.headers())
 
     def _stamp_or_404(sid: str) -> dict[str, Any]:
         check_id(sid)
@@ -2431,7 +2430,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         d = store.badge_view(sid)   # three reads, not the whole stamp page's
         if not d:
             raise HTTPException(404, "no such stamp")
-        return Response(badge_svg(d), media_type="image/svg+xml", headers=edge.headers(sid, d.get("owner_id")))
+        return Response(badge_svg(d), media_type="image/svg+xml", headers=edge.headers())
 
     @app.get("/v1/stamps/{sid}/snippet")
     def stamp_snippet(sid: str, lang: str = "c"):

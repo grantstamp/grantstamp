@@ -67,8 +67,12 @@ def run(reg, seconds=EdgeCache.SETTLE):
     return {t for _, _, tags in reg["sent"] for t in tags}
 
 
-def tagged(sid, oid=None):
-    return {f"testserver/{i}" for i in (sid, private_subject(sid), oid) if i}
+def copies(*sids):
+    """The prefixes that hold these stamps' copies."""
+    return {p for sid in sids for p in (f"testserver/s/{sid}", f"testserver/v1/stamps/{sid}")}
+
+
+EVERYTHING = {"testserver/s", "testserver/v1/stamps"}
 
 
 # ---------------------------------------------------------------- what the responses say
@@ -80,9 +84,9 @@ def test_stamp_pages_tell_a_cache_how_long_to_keep_them(registry, owner, builds)
         r = http.get(path, headers={"origin": "https://elsewhere.example", "cookie": "theme=dark"})
         assert r.status_code == 200, path
         assert r.headers["cache-control"] == "no-cache", path                    # browsers ask the cache each time
-        assert r.headers["cloudflare-cdn-cache-control"] == "max-age=60", path   # no purge token: a minute
-        assert r.headers["cdn-cache-control"] == "max-age=60", path              # and any other cache, a minute
-        assert set(r.headers["cache-tag"].split(",")) == tagged(sid, owner["id"]), path
+        assert r.headers["cdn-cache-control"] == "max-age=60", path              # no purge token: a minute
+        # headers that a host behind Cloudflare removes before the registry's zone sees them are not relied on
+        assert "cache-tag" not in r.headers and "cloudflare-cdn-cache-control" not in r.headers, path
         assert r.headers.get_list("access-control-allow-origin") == ["*"], path   # one copy serves every site
         assert "access-control-allow-credentials" not in r.headers, path
         assert "access-control-expose-headers" not in r.headers, path          # nothing said to one caller only
@@ -119,23 +123,23 @@ def test_copies_are_kept_an_hour_once_cloudflare_takes_the_token(purging, builds
     sid = register(purging["owner"], builds)
     for path in (f"/s/{sid}", f"/v1/stamps/{sid}", f"/s/{sid}/badge.svg"):
         r = purging["http"].get(path)
-        assert r.headers["cloudflare-cdn-cache-control"] == "max-age=3600", path
-        assert r.headers["cdn-cache-control"] == "max-age=60" and r.headers["cache-control"] == "no-cache", path
+        assert r.headers["cdn-cache-control"] == "max-age=3600" and r.headers["cache-control"] == "no-cache", path
     edge = EdgeCache("http://testserver", "zone", "token")
     assert edge.purges and edge.ttl == EdgeCache.SHORT       # a token not yet tried keeps copies a minute
 
 
 # ---------------------------------------------------------------- what a change drops
 def test_a_change_to_a_stamp_drops_its_copies_soon_and_once_more_later(purging, builds):
-    oid = purging["owner"]["id"]
     sid = register(purging["owner"], builds)
-    assert run(purging) >= {f"testserver/{sid}", f"testserver/{oid}"}
+    assert run(purging) == copies(sid)                                      # its page, badge and record
     assert purging["sent"][0][:2] == ("zone", "token")
-    assert run(purging, EdgeCache.AGAIN) >= {f"testserver/{sid}"}          # the same purge again, for a slow read
+    assert run(purging, EdgeCache.AGAIN) == copies(sid)                     # the same purge again, for a slow read
     assert run(purging, 600) == set()                                       # and then nothing more
+    other = register(purging["owner"], builds, title="Starfall Courier II")
+    run(purging, 600)
     purging["owner"]["client"].set_policy(sid, {**POLICY, "contact": "rights@starfall.example"})
     assert run(purging, 0) == set()                                         # not at once: a read in flight lands first
-    assert run(purging) == {f"testserver/{sid}"}                            # only that stamp's copies go
+    assert run(purging) == copies(sid) and not copies(other) & copies(sid)   # only that stamp's copies go
 
 
 def test_an_owner_change_drops_the_copies_of_all_their_stamps(purging, builds):
@@ -143,24 +147,51 @@ def test_an_owner_change_drops_the_copies_of_all_their_stamps(purging, builds):
     one, two = register(purging["owner"], builds), register(purging["owner"], builds, title="Starfall Courier II")
     run(purging, 600)
     purging["owner"]["client"].set_contact(oid, "press@starfall.example")
-    assert run(purging) == {f"testserver/{oid}"}
-    page_tags = [set(purging["http"].get(f"/s/{sid}").headers["cache-tag"].split(",")) for sid in (one, two)]
-    assert all(f"testserver/{oid}" in t for t in page_tags)                  # one tag reaches every page of theirs
+    assert run(purging) == copies(one, two)                                 # every page of theirs shows the owner
+
+
+def test_an_owner_with_many_stamps_drops_every_copy_in_one_go(purging, builds, monkeypatch):
+    monkeypatch.setattr(EdgeCache, "ALL", 4)
+    oid = purging["owner"]["id"]
+    for n in range(4):
+        register(purging["owner"], builds, title=f"Starfall Courier {n}")
+    run(purging, 600)
+    run(purging, 600)
+    purging["owner"]["client"].set_contact(oid, "press@starfall.example")
+    assert run(purging) == EVERYTHING                                       # two prefixes, not eight
+    assert int(purging["app"].state.store.meta_get("edge_seen")) > 0
+
+
+def test_many_changes_at_once_drop_every_copy_in_one_go():
+    edge = EdgeCache("http://testserver", "zone", "token", send=lambda *a: (True, ""))
+    edge.queue({f"testserver/s/stamp_{n}": n + 1 for n in range(EdgeCache.ALL + 1)})
+    assert set(edge._first) == EVERYTHING == set(edge._again) and edge._first["testserver/s"][2] == 1
 
 
 def test_an_unlisted_stamp_is_dropped_by_the_name_the_log_gives_it(purging, builds):
     sid = register(purging["owner"], builds, listed=False)
-    dropped = run(purging)
-    assert f"testserver/{private_subject(sid)}" in dropped                   # the public log does not name it
-    page = purging["http"].get(f"/s/{sid}").headers["cache-tag"].split(",")
-    assert f"testserver/{private_subject(sid)}" in page
+    log = purging["app"].state.store.db.query("SELECT subject FROM log WHERE kind = 'stamp.registered'")
+    assert [r["subject"] for r in log] == [private_subject(sid)]             # the public log does not name it
+    assert run(purging) == copies(sid)                                       # the registry knows which stamp it is
+    run(purging, 600)
+    purging["owner"]["client"].set_listed(sid, True)
+    assert run(purging) == copies(sid)
+
+
+def test_with_too_many_unlisted_stamps_to_read_every_copy_goes(purging, builds, monkeypatch):
+    monkeypatch.setattr(EdgeCache, "UNLISTED", 1)
+    register(purging["owner"], builds, listed=False)
+    run(purging, 600)
+    run(purging, 600)
+    register(purging["owner"], builds, title="Starfall Courier II", listed=False)
+    assert run(purging) == EVERYTHING                                        # it may be the one that was not read
 
 
 def test_a_case_drops_the_copies_of_the_stamp_it_is_about(purging, builds):
     sid = register(purging["owner"], builds)
     run(purging, 600)
     make_client(purging).dispute(sid, "Someone", "someone@example.org", "This build is mine.")
-    assert f"testserver/{sid}" in run(purging)
+    assert run(purging) == copies(sid)
 
 
 def test_what_an_operator_writes_from_elsewhere_is_dropped_at_the_next_sweep(purging, builds):
@@ -169,7 +200,7 @@ def test_what_an_operator_writes_from_elsewhere_is_dropped_at_the_next_sweep(pur
     admin.set_stamp_status(admin.open_store(purging["settings"].db_url), sid, "suspended")   # `grantstamp admin`
     assert run(purging) == set()                                            # the server did not write it
     purging["app"].state.sweep()                                            # its next sweep reads the log
-    assert f"testserver/{sid}" in run(purging)
+    assert run(purging) == copies(sid)
 
 
 def test_the_log_is_read_once_a_change_is_committed(purging, builds):
@@ -180,7 +211,7 @@ def test_the_log_is_read_once_a_change_is_committed(purging, builds):
         store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
         assert edge._soon is None                   # nothing to read before the commit
     assert edge._soon == purging["clock"][0] + EdgeCache.SETTLE
-    assert run(purging) == {f"testserver/{sid}"}
+    assert run(purging) == copies(sid)
     with pytest.raises(RuntimeError), store.db.transaction():
         store.set_stamp_status(sid, "active", cause={"by": "operator"})
         raise RuntimeError
@@ -212,17 +243,17 @@ def test_a_purge_still_waiting_is_not_lost_with_a_restart(purging, builds):
     edge.send = lambda zone, token, tags: (False, "failed")                 # Cloudflare cannot be reached
     store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
     run(purging)
-    assert edge.pending() == 1
+    assert edge.pending() == 2
     sent = []
     later = EdgeCache("http://testserver", "zone", "token",                 # the process restarts
                       send=lambda z, t, tags: (sent.append(list(tags)), (True, ""))[1])
     later.attach(store)
     START(later)                                                            # and, with no change since, goes on
     deadline = time.monotonic() + 10
-    while f"testserver/{sid}" not in {t for s in sent for t in s} and time.monotonic() < deadline:
+    while not copies(sid) <= {t for s in sent for t in s} and time.monotonic() < deadline:
         time.sleep(0.02)
     later.stop()
-    assert f"testserver/{sid}" in {t for s in sent for t in s}
+    assert copies(sid) <= {t for s in sent for t in s}
     assert int(store.meta_get("edge_seen")) == store.db.one("SELECT MAX(seq) AS m FROM log")["m"]   # caught up
 
 
@@ -237,7 +268,7 @@ def test_the_saved_position_moves_on_once_a_late_purge_goes(purging, builds):
     run(purging)
     assert int(store.meta_get("edge_seen")) == top() - 1                    # held back before the waiting entry
     edge.send = lambda zone, token, tags: (purging["sent"].append((zone, token, sorted(tags))), (True, ""))[1]
-    assert f"testserver/{sid}" in run(purging, 60)                          # it goes, late
+    assert run(purging, 60) >= copies(sid)                                  # it goes, late
     purging["app"].state.sweep()
     run(purging)
     assert int(store.meta_get("edge_seen")) == top()                        # and the next read saves the position
@@ -252,7 +283,7 @@ def test_after_a_long_stop_the_log_is_read_only_as_far_back_as_a_copy_lives(purg
     admin.set_stamp_status(admin.open_store(purging["settings"].db_url), sid, "suspended")   # while no server runs
     later = EdgeCache("http://testserver", "zone", "token")
     later.attach(store)
-    assert later.seen == seen and later.scan() == {f"testserver/{sid}"}
+    assert later.seen == seen and later.scan() == copies(sid)
     store.meta_set("edge_seen", str(seen))
     top = store.db.one("SELECT MAX(seq) AS m FROM log")["m"]
     much_later = EdgeCache("http://testserver", "zone", "token", wall=lambda: time.time() + 2 * 3600)
@@ -275,11 +306,11 @@ def test_the_worker_checks_the_token_then_purges_on_its_own(registry, owner, bui
         deadline = time.monotonic() + 10
         while not edge.working and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert sent[0] == ["testserver/check"] and edge.ttl == EdgeCache.LONG   # it takes the token: an hour
+        assert sent[0] == ["testserver/s/check"] and edge.ttl == EdgeCache.LONG   # it takes the token: an hour
         store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
         while len(sent) < 2 and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert sent[1] == [f"testserver/{sid}"]
+        assert set(sent[1]) == copies(sid)
     finally:
         edge.stop()
 
@@ -308,16 +339,16 @@ def test_purges_keep_to_the_plan_and_wait_after_a_failure():
         return answers.pop(0) if answers else (True, "")
 
     edge = EdgeCache("https://registry.example", "zone", "token", send=send, clock=lambda: t[0])
-    assert edge.tags("stamp_abc", "own_xyz")[0] == "registry.example/stamp_abc"
-    edge.queue({f"tag{i}": i + 1 for i in range(250)})
+    assert edge.prefixes("stamp_abc") == ["registry.example/s/stamp_abc", "registry.example/v1/stamps/stamp_abc"]
+    edge.queue({f"p{i}": i + 1 for i in range(80)})
     while edge.flush():
         pass
-    assert [len(c) for c in calls] == [30] * 8 + [10]                   # at most 30 tags a request
+    assert [len(c) for c in calls] == [30, 30, 20]                      # at most 30 prefixes a request
     t[0] += EdgeCache.AGAIN
     calls.clear()
     while edge.flush():
         pass
-    assert [len(c) for c in calls] == [30] * 8 + [10] and edge.pending() == 0
+    assert [len(c) for c in calls] == [30, 30, 20] and edge.pending() == 0
 
     edge._tokens = 1.0
     edge.queue({"a": 1})
@@ -344,7 +375,7 @@ def test_purges_keep_to_the_plan_and_wait_after_a_failure():
     edge.queue({"d": 4})
     answers.append((False, "refused"))
     assert edge.flush() is False and edge.ttl == EdgeCache.SHORT       # a refused token: a copy is kept a minute
-    assert edge.headers("stamp_abc")["cloudflare-cdn-cache-control"] == "max-age=60"
+    assert edge.headers()["cdn-cache-control"] == "max-age=60"
     t[0] += 30
     assert edge.flush() is True and edge.ttl == EdgeCache.LONG          # until a purge goes through again
 
@@ -381,11 +412,12 @@ def test_purges_keep_to_the_plan_and_wait_after_a_failure():
 def test_how_cloudflare_answers_is_read(monkeypatch):
     def answer(status, body=None, raises=None):
         def post(*a, **kw):
+            assert a[0].endswith("/zones/zone/purge_cache") and kw["json"] == {"prefixes": ["registry.example/s/stamp_abc"]}
             if raises:
                 raise raises
             return httpx.Response(status, json=body if body is not None else {"success": False, "errors": []})
         monkeypatch.setattr(edge_mod.httpx, "post", post)
-        return post_purge("zone", "token", ["registry.example/stamp_abc"])
+        return post_purge("zone", "token", ["registry.example/s/stamp_abc"])
 
     assert answer(200, {"success": True, "result": {"id": "x"}}) == (True, "")
     assert answer(200, {"success": False}) == (False, "failed")
