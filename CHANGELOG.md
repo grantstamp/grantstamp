@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 (2026-12-08)
 
 Fixes from a ninth independent review, of what 0.7.0 fixed in order proofs, mirrors and token answers. No answer of a check changes.
 

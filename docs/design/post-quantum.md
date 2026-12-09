@@ -1,6 +1,6 @@
 # Planning for quantum computers
 
-Status: draft plan, written on 7 December 2026, and revised after an independent review the same day. The first step, hybrid root and list keys, is built on staging. Decisions still open are marked "Open".
+Status: draft plan, written on 7 December 2026, and revised after an independent review the same day. The first step, hybrid root and list keys, is released in 0.7.1. Decisions still open are marked "Open".
 
 A quantum computer large enough to run Shor's algorithm would break the public-key cryptography that Grantstamp uses today. None exists yet, and no one knows when one will. NIST plans to deprecate these algorithms after 2030 and to disallow them after 2035 (NIST IR 8547). This plan says what such a computer would break, what it would not, and what Grantstamp changes first.
 

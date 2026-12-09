@@ -24,7 +24,7 @@ Each version is proven by tests before it ships, including tests on real infrast
 
 ## 0.7: more than one registry, to read
 
-Released in parts. 0.7.0 holds the list, the check against every registry, blinded tokens, the sealed map, and order proofs for exact copies. The check against every registry stays experimental until a second registry runs. Order proofs for near copies, and a witness the project does not run, follow in 0.7 releases after that.
+Released in parts. 0.7.0 holds the list, the check against every registry, blinded tokens, the sealed map, and order proofs for exact copies. 0.7.1 makes root and list keys pairs, for after quantum computers, and readies a registry for a cache in front. The check against every registry stays experimental until a second registry runs. Order proofs for near copies, and a witness the project does not run, follow in 0.7 releases after that.
 
 - Tools check against every registry on a list that the project signs and publishes, reading each one through its map. Maps hold the fingerprint layers for code and text, and what the rules about publishers need. Images, recipes and licences are checked only at the user's own registry, which sees what it is sent, and every answer says which layers it could not check. A check that cannot reach a registry does not allow.
 - When two uploads at two registries are about ten hours apart, and both logs kept their beacons and anchors, anyone can check from Bitcoin which came first, once the earlier registry's log has a witness its operator does not run. Anchors show that an upload existed before a Bitcoin block. Beacons, which every registry must log, show that it did not exist yet. Each upload commits to its own files, and the proof opens them from hosts. A registry's own witnesses do not count as a clock, because a witness chooses the time it signs. An anchor counts only for a log that a witness outside its registry cosigns.
@@ -37,7 +37,7 @@ Released in parts. 0.7.0 holds the list, the check against every registry, blind
 - Every public request reads the database a fixed number of times, however much the registry holds. A test holds each one to a budget.
 - A mirror that falls behind says so, and fails once its copy is six hours old. The status page shows how far each mirror is behind.
 - A registry that cannot be reached is named in every check, and the check cannot allow. One that closed in good standing stays readable while its token service answers, and a match there leads to "ask". One retired for misbehaviour is skipped, and named.
-- Keys for after quantum computers, starting with the root. Before the project makes its first root, every root and list key becomes a pair of an Ed25519 key and an ML-DSA key. A signature counts only when both halves verify. The [plan](docs/design/post-quantum.md) says what a quantum computer would break, what it would not, and the steps after this one.
+- Keys for after quantum computers, starting with the root. Before the project makes its first root, every root and list key becomes a pair of an Ed25519 key and an ML-DSA key. Released in 0.7.1. A signature counts only when both halves verify. The [plan](docs/design/post-quantum.md) says what a quantum computer would break, what it would not, and the steps after this one.
 
 ## 0.8: more than one registry, to register
 

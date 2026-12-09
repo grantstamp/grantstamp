@@ -2,7 +2,7 @@
 # Copyright 2026 The Grantstamp Authors
 """Pin the version of grantstamp that the witness and mirror kits run, with everything it needs.
 
-    python scripts/pin_kit.py 0.6.10
+    python scripts/pin_kit.py 0.7.1
 
 It writes integrations/join/requirements.txt. Each line is one package at one version, with the hash of
 every wheel of that version for CPython 3.13 on x86_64 Linux, so pip finds a listed hash on the runner.
