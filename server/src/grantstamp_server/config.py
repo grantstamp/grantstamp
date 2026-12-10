@@ -139,6 +139,7 @@ class Settings:
     # both, stamp pages are kept there for an hour and dropped when they change. Without, they are kept a minute.
     cloudflare_zone: str = ""
     cloudflare_purge_token: str = ""
+    cloudflare_hosts: str = ""   # the names the cache serves the registry under. Empty = the public URL's host
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -200,6 +201,7 @@ class Settings:
             recovery_days=max(1, _int("RECOVERY_DAYS", 7)),
             cloudflare_zone=env("CLOUDFLARE_ZONE") or "",
             cloudflare_purge_token=env("CLOUDFLARE_PURGE_TOKEN") or "",
+            cloudflare_hosts=env("CLOUDFLARE_HOSTS") or "",
         )
         for k in list(s.limits):
             s.limits[k] = _int(f"LIMIT_{k.upper()}", s.limits[k])

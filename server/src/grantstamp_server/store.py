@@ -847,7 +847,7 @@ class Store:
         row = self.db.one("SELECT status, owner_id FROM stamps WHERE id = ?", (sid,))
         if not row:
             return None
-        return {"status": row["status"], "case": self.case_for_stamp(sid), "owner_id": row["owner_id"],
+        return {"status": row["status"], "case": self.case_for_stamp(sid),
                 "owner": {"identity": self.identity_from(self.identities(row["owner_id"]))}}
 
     def set_pending_policy(self, sid: str, pending: dict[str, Any] | None) -> None:

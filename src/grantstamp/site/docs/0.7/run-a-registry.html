@@ -239,7 +239,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <p>What to set at the cache, whichever one you use:</p>
 <ul>
 <li>Cache the paths that start with <code>/log/</code> or <code>/map/</code>, and <code>/v1/log/first-maps</code>, for as long as the registry's <code>Cache-Control</code> says.</li>
-<li>Cache the paths that start with <code>/s/</code> or <code>/v1/stamps/</code>, and ignore their query string. These are stamp pages, records and badges. Cloudflare keeps each for as long as its <code>Cloudflare-CDN-Cache-Control</code> says. Any other cache keeps it for as long as its <code>CDN-Cache-Control</code> says, which is a minute. Anything else under these paths says <code>no-store</code>. Browsers get <code>Cache-Control: no-cache</code>, so they ask the cache each time.</li>
+<li>Cache the paths that start with <code>/s/</code> or <code>/v1/stamps/</code>, and ignore their query string. These are stamp pages, records and badges. The cache keeps each for as long as its <code>CDN-Cache-Control</code> says: a minute, or an hour once the registry can drop copies itself. Anything else under these paths says <code>no-store</code>. Browsers get <code>Cache-Control: no-cache</code>, so they ask the cache each time.</li>
 <li>Cache nothing else. The rest of the API answers each caller.</li>
 <li>Pass on the caller's address, and set <code>GRANTSTAMP_IP_HEADER</code> to the header that holds it. The registry's rate limits count callers by it.</li>
 <li>Do not challenge callers with pages or puzzles. Witnesses, mirrors and agents are programs, and a challenge stops them.</li>
@@ -251,7 +251,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <li>Set SSL/TLS to Full (strict). Turn on Smart Tiered Cache, so each file travels from the registry through one Cloudflare data center.</li>
 <li>Add a cache rule. When the hostname is the registry's, and the path starts with <code>/log/</code> or <code>/map/</code> or is <code>/v1/log/first-maps</code>, the response is eligible for cache. Its edge and browser TTLs follow the origin.</li>
 <li>Add a second cache rule, for stamp pages. When the hostname is the registry's, and the path starts with <code>/s/</code> or <code>/v1/stamps/</code>, the response is eligible for cache. Its edge and browser TTLs follow the origin, and its cache key ignores the query string. The cache then keeps a stamp's page for a minute.</li>
-<li>To keep it for an hour, let the registry drop it as soon as the stamp changes. In Cloudflare, open My Profile, then API Tokens, and create a custom token. Give it a single permission: Zone, then Cache Purge, then Purge. Limit it to the registry's zone. Set the token as <code>GRANTSTAMP_CLOUDFLARE_PURGE_TOKEN</code>, and the zone's ID, from its Overview page, as <code>GRANTSTAMP_CLOUDFLARE_ZONE</code>. The registry tags each copy with its stamp and its owner, and reads its own log for changes. A change made through the API drops its copies within seconds. One made with <code>grantstamp admin</code> drops them at the registry's next sweep, by the next tick at the latest.</li>
+<li>To keep it for an hour, let the registry drop it as soon as the stamp changes. In Cloudflare, open My Profile, then API Tokens, and create a custom token. Give it a single permission: Zone, then Cache Purge, then Purge. Limit it to the registry's zone. Set the token as <code>GRANTSTAMP_CLOUDFLARE_PURGE_TOKEN</code>, and the zone's ID, from its Overview page, as <code>GRANTSTAMP_CLOUDFLARE_ZONE</code>. The registry reads its own log for changes, and asks Cloudflare to drop the copies whose address starts with the stamp's page or record. It uses neither <code>Cache-Tag</code> nor <code>Cloudflare-CDN-Cache-Control</code>: a host that sits behind Cloudflare itself, as Render does, removes both before your zone sees them. A copy is kept under the name it was asked for. So the registry purges under the host of <code>GRANTSTAMP_PUBLIC_URL</code>, and keeps a copy asked for under any other name for a minute. If the cache serves the registry under another name, list every name in <code>GRANTSTAMP_CLOUDFLARE_HOSTS</code>. Every name must be in the one zone. A change made through the API drops its copies within seconds. One made with <code>grantstamp admin</code> drops them at the registry's next sweep, by the next tick at the latest.</li>
 <li>Add the plan's one rate limiting rule, for paths that start with <code>/v1/</code>. Then 100 requests in 10 seconds from one address block it for 10 seconds.</li>
 <li>Set the record to Proxied. Render runs on Cloudflare too, so every request for the name passes through your zone first, even one sent straight to Render's own address. Leave <code>GRANTSTAMP_IP_HEADER</code> unset. On Render it is <code>CF-Connecting-IP</code>, which still holds the caller's address.</li>
 <li>In Render, under Settings and Custom Domains, set Render Subdomain to Disabled. Then the onrender.com address answers 404, and the cache is the only way in. Do this only when <code>GRANTSTAMP_PUBLIC_URL</code> is the custom domain, since the log's name comes from it.</li>
@@ -524,6 +524,11 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <td><code>GRANTSTAMP_ANCHORS_URL</code></td>
 <td>empty</td>
 <td>Where this log's Bitcoin anchors are published (see 5.9).</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_CLOUDFLARE_HOSTS</code></td>
+<td>the host of <code>GRANTSTAMP_PUBLIC_URL</code></td>
+<td>The names the cache serves the registry under, separated by commas. All must be in the zone. The registry purges copies under each, and gives a copy asked for under any other name a minute.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_CLOUDFLARE_ZONE</code> / <code>_PURGE_TOKEN</code></td>
