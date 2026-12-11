@@ -4,6 +4,7 @@
 registrant or a checker says, a name in a certificate, and how many accounts hold a fingerprint can each take a
 claim away. None of them can make one, or take one from someone else. docs/design/0.7.2-origin.md."""
 import json
+import time
 
 import pytest
 
@@ -117,6 +118,12 @@ def test_a_signature_sent_with_someone_elses_files_sets_no_earlier_stamp_aside(r
     res = c.check(fingerprint(d), use="decompile")
     assert res["verdict"]["stamp"] == first["id"] and res["verdict"]["decision"] == "allow"
     assert res["matches_total"] == 1                       # no copy the squatter's key did not sign matches its stamps
+    # the bytes the squatter sent carry no signature, which this client read: the claim is shown false for them.
+    # A changed copy cannot show that, so there the dispute stands, and agents ask
+    changed = tmp_path / "changed.bin"
+    changed.write_bytes((d / "tool.bin").read_bytes()[:-200])
+    res = c.check(fingerprint(changed), use="decompile")
+    assert res["verdict"]["decision"] == "ask" and res["matches"][0]["decision"]["via"] == "contested"
     q = fingerprint(d)                                     # a checker that names the squatter's key gets the squatter's
     for e in q["files"]:                                   # stamp too, for this bundle alone, and the receipt says so
         e["signed_by"] = {"key": own["signed_by"]["key"]}
@@ -170,6 +177,41 @@ def test_one_signed_file_shows_origin_for_itself_and_for_no_other_file(reg, tmp_
     assert "copies signed" in reg["http"].get(f"/s/{mine['stamp']['id']}").text
 
 
+def test_an_earlier_stamps_allow_asks_on_copies_a_publisher_claims_and_did_not_sign(reg, tmp_path, ca, studio):
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    (build / "notes.txt").unlink()
+    squatter, _ = new_owner(reg, "Squat", identity="Jo Squat")
+    b = fingerprint(build, Options(cap=REF_CAP))
+    for e in b["files"]:                                    # the studio's build, its signature hidden, all allowed
+        e.pop("signed_by", None)
+    early = squatter.register(b, title="Courier (free)", policy=OPEN)["stamp"]["id"]
+    c = make_client(reg)
+    changed = bytearray((build / "game.exe").read_bytes())
+    changed[700] ^= 1
+    (tmp_path / "patched.exe").write_bytes(bytes(changed))
+    assert c.check(fingerprint(tmp_path / "patched.exe"), use="decompile")["verdict"]["decision"] == "allow"
+
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    mine = real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=POLICY)
+    assert mine["signed_only"] == 1
+    assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
+    old = fingerprint(build / "game.exe")                   # a client before 0.7.2 sends the name, and no key
+    old.pop("signers")
+    for e in old["files"]:
+        e["signed_by"] = {"publisher": e["signed_by"]["publisher"]}
+    for q in (old, fingerprint(tmp_path / "patched.exe")):  # copies the studio's key did not sign: in dispute
+        res = c.check(q, use="decompile")
+        assert res["verdict"]["stamp"] == early and res["verdict"]["decision"] == "ask"
+        dec = res["matches"][0]["decision"]
+        assert dec["via"] == "contested" and dec["owner_action"] == "allow"
+        assert "in dispute" in res["verdict"]["guidance"] and receipt(res)["via"] == "contested"
+    other = plain(tmp_path, "other", seed="other")          # the squatter's allow elsewhere is untouched
+    squatter.register(fingerprint(other, Options(cap=REF_CAP)), title="Other", policy=OPEN)
+    assert c.check(fingerprint(other / "tool.bin"), use="decompile")["verdict"]["decision"] == "allow"
+
+
 def test_names_prove_nothing_and_a_file_signed_by_someone_else_carries_no_claim(reg, tmp_path, ca, studio):
     build = game(tmp_path, ca, studio, "build", "courier-engine")             # signed by Starfall Studio, Inc.
     gkey, gcert = ca.issue("Starfall Studio GmbH")                              # another company, nearly one name
@@ -192,7 +234,7 @@ def test_names_prove_nothing_and_a_file_signed_by_someone_else_carries_no_claim(
     mine = real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=POLICY)
     res = c.check(fingerprint(build / "game.exe"), use="decompile")
     assert res["verdict"]["stamp"] == mine["stamp"]["id"] and res["verdict"]["decision"] == "deny"
-    assert res["matches"][0]["origin"] == {"by": "key", "keys": [key_of(build / "game.exe")]}
+    assert res["matches"][0]["origin"] == {"by": "key", "keys": [key_of(build / "game.exe")], "files": 1}
 
 
 def test_a_stamp_whose_owner_proved_the_key_outranks_one_that_did_not(reg, tmp_path, ca, studio):
@@ -229,11 +271,13 @@ def test_a_key_two_accounts_proved_shows_origin_for_neither(reg, tmp_path, ca, s
     assert res["verdict"]["decision"] == "ask" and res["matches"][0]["decision"]["origin"] is None
     assert any(al["kind"] == "key-contested" for al in a.alerts()["alerts"])
     assert any(al["kind"] == "key-contested" for al in b.alerts()["alerts"])
+    standing = lambda: [e for e in reg["store"].log_for(aid) if e["kind"] == "owner.key_standing"]   # noqa: E731
+    assert len(standing()) == 1         # logged under A too, so cached copies of A's stamp pages are dropped
     k = key_of(build / "game.exe")
     assert a.owner(aid)["codesign_keys"][0] == {**a.owner(aid)["codesign_keys"][0], "key": k, "standing": False}
 
     b.withdraw_codesign_key(bid, k)                                             # the account itself settles it
-    assert a.owner(aid)["codesign_keys"][0]["standing"] is True
+    assert a.owner(aid)["codesign_keys"][0]["standing"] is True and len(standing()) == 2
     assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
     assert b.owner(bid)["codesign_keys"] == [] and (b.owner(bid).get("identity") or {}).get("level") != "publisher"
 
@@ -241,10 +285,63 @@ def test_a_key_two_accounts_proved_shows_origin_for_neither(reg, tmp_path, ca, s
     assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "ask"
     with pytest.raises(SystemExit):
         admin.withdraw_key(reg["store"], bid, "not a key", "checked")
-    admin.withdraw_key(reg["store"], bid, k, "the certificate's holder confirmed account A")
+    got = admin.withdraw_key(reg["store"], bid, k, "the certificate's holder confirmed account A")
+    assert got["settled_on"] == aid
     assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
     withdrawn = [e for e in reg["store"].log_for(bid) if e["kind"] == "owner.key_withdrawn"]
     assert len(withdrawn) == 2
+    # the operator's decision holds: the key's thief cannot contest it again from a new account
+    fresh, fid = new_owner(reg, "Starfall Once More", identity="Jo Insider Again")
+    with pytest.raises(RegistryError) as err:
+        prove(fresh, fid, key, cert, ca)
+    assert err.value.status == 409
+    assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
+    assert any(e["kind"] == "owner.key_settled" for e in reg["store"].log_for(aid))
+    a.withdraw_codesign_key(aid, k)                             # the holder gives it up: anyone may prove it
+    assert prove(fresh, fid, key, cert, ca)["standing"] is True
+
+
+def test_an_account_proves_at_most_as_many_keys_as_a_map_carries(reg, tmp_path, ca, studio):
+    from grantstamp.sealmap import MAX_KEYS
+
+    key, cert = studio
+    a, aid = new_owner(reg, "Starfall Studio")
+    for i in range(MAX_KEYS):
+        reg["store"].add_codesign_key(aid, format(i, "064x"), "Some Studio", None)
+    with pytest.raises(RegistryError) as err:
+        prove(a, aid, key, cert, ca)
+    assert err.value.status == 409
+    a.withdraw_codesign_key(aid, format(0, "064x"))
+    assert prove(a, aid, key, cert, ca)["standing"] is True
+
+
+def test_an_upgrade_keeps_the_claims_of_files_registered_before_0_7_2(reg, tmp_path, ca, studio):
+    key, cert = studio
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    real, rid = new_owner(reg, "Starfall Studio")
+    b = fingerprint(build, Options(cap=REF_CAP))
+    for e in b["files"]:                                    # registered as 0.7.1 did: a claim, signature checked
+        e.pop("signed_by", None)
+    sid = real.register(b, title="Courier", policy=POLICY)["stamp"]["id"]
+    store = reg["store"]
+    entry = store.db.one("SELECT seq FROM stamps WHERE id = ?", (sid,))["seq"]
+    assert entry
+    # the database as 0.7.1 left it: its signed files carry the name 0.7.1 checked, and none of the new columns
+    store.db.execute("UPDATE files SET publisher = ? WHERE stamp_id = ?",
+                     (json.dumps({"publisher": "Starfall Studio, Inc.", "verified": True}), sid))
+    for table, column in (("files", "third_party"), ("files", "origin"), ("files", "cond_key"), ("stamps", "seq")):
+        store.db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    settings = reg["app"].state.settings
+    again = create_app(Settings(db_url=settings.db_url, public_url="http://testserver", dev=True,
+                                codesign_roots=settings.codesign_roots, arbiter_keys=settings.arbiter_keys))
+    http = TestClient(again)
+    c = Client("http://testserver", None, http=http, solve_pow=True)
+    res = c.check(fingerprint(build / "game.exe"), use="decompile")
+    assert res["verdict"]["stamp"] == sid and res["verdict"]["decision"] == "ask"     # still a claim, with no origin
+    assert again.state.store.db.one("SELECT seq FROM stamps WHERE id = ?", (sid,))["seq"] == entry
+    owner = Client("http://testserver", real.key, http=http, solve_pow=True)
+    prove(owner, rid, key, cert, ca)                        # proving the key is enough: nothing registered again
+    assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
 
 
 # ---------------------------------------------------------------- checks
@@ -274,6 +371,35 @@ def test_the_checker_reports_its_files_signers_and_the_receipt_says_so(reg, tmp_
     assert res["verdict"]["decision"] == "ask" and res["matches"][0]["decision"]["via"] == "publisher"
     assert receipt(res)["origin"] is None and receipt(res)["reported"] == {"signers": ["ab" * 32]}
     assert res["matches"][0]["publisher_mismatch"]["file_signed_by"] == ["Anybody At All Inc."]
+
+
+def test_a_receipt_names_every_reported_signer_that_could_change_the_answer(reg, tmp_path, ca, studio):
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    squatter, _ = new_owner(reg, "Squat", identity="Jo Squat")
+    b = fingerprint(build / "game.exe", Options(cap=REF_CAP))
+    for e in b["files"]:                                    # a modified client hides the studio's signature
+        e.pop("signed_by", None)
+    early = squatter.register(b, title="Mine", policy=POLICY)["stamp"]["id"]
+    notes, _ = new_owner(reg, "Notes Author", identity="Jo Notes")
+    nid = notes.register(fingerprint(build / "notes.txt", Options(cap=REF_CAP)), title="Notes", policy=OPEN)["stamp"]
+    time.sleep(1.1)                                         # the notes' stamp comes first, so the verdict names it
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    assert real.register(fingerprint(build / "game.exe", Options(cap=REF_CAP, signatures=True)), title="Courier",
+                         policy=OPEN)["signed_only"] == 1
+    c = make_client(reg)
+    # the reported key sets the squatter's stamp aside, so the folder is allowed. The stamp the verdict names is
+    # the notes', which no signature touches: the receipt still names the key that the answer rested on
+    res = c.check(fingerprint(build), use="decompile")
+    assert res["verdict"]["decision"] == "allow" and res["verdict"]["stamp"] == nid["id"]
+    assert receipt(res)["reported"] == {"signers": [key_of(build / "game.exe")]}
+    assert receipt(res)["outranked"] == [early] and {m["stamp"]["id"] for m in res["matches"] if m.get("outranked")} == {early}
+    hidden = fingerprint(build)
+    for e in hidden["files"]:
+        e.pop("signed_by", None)
+    res = c.check(hidden, use="decompile")
+    assert res["verdict"]["decision"] == "ask" and "reported" not in receipt(res) and "outranked" not in receipt(res)
 
 
 def test_a_claim_with_no_origin_asks_where_its_owner_denies_and_still_allows(reg, tmp_path):
@@ -318,8 +444,10 @@ def test_an_arbiter_confirms_the_origin_of_exact_files_and_can_take_it_back(reg,
     (tmp_path / "copy.bin").write_bytes(bytes(changed))
     assert c.check(fingerprint(tmp_path / "copy.bin"), use="decompile")["verdict"]["decision"] == "ask"
 
-    statements = reg["http"].get(f"/v1/stamps/{sid}/origin").json()["statements"]
-    assert [s_["act"] for s_ in statements] == ["confirm-origin"]
+    public = reg["http"].get(f"/v1/stamps/{sid}/origin").json()["statements"]
+    assert [s_["act"] for s_ in public] == ["confirm-origin"] and "jws" not in public[0]    # no exact file in public
+    assert tool not in json.dumps(public) and public[0]["count"] == 1
+    statements = owner._request("GET", f"/v1/stamps/{sid}/origin")["statements"]           # the owner gets them whole
     with pytest.raises(RegistryError) as err:                                   # a statement counts once
         arb._request("POST", f"/v1/stamps/{sid}/origin", {"statement": statements[0]["jws"]}, sign=False)
     assert err.value.status == 409
@@ -393,7 +521,7 @@ def test_accounts_that_took_a_publishers_files_first_cannot_keep_its_signed_copi
                                                                                         studio):
     build = game(tmp_path, ca, studio, "build", "courier-engine")             # the studio's signed build
     (build / "notes.txt").unlink()
-    taken = []
+    taken, squatters = [], []
     for k in range(2):          # two accounts take both first places, with a client that hides the signature
         sq, _ = new_owner(reg, f"Squat {k}", identity=f"Jo Squatter {k}")
         b = fingerprint(build, Options(cap=REF_CAP, signatures=True))
@@ -401,11 +529,15 @@ def test_accounts_that_took_a_publishers_files_first_cannot_keep_its_signed_copi
             e.pop("signature", None)
             e.pop("signed_by", None)
         taken.append(sq.register(b, title=f"My Game {k}", policy=POLICY, exclusive=False)["stamp"]["id"])
+        squatters.append(sq)
     key, cert = studio
     real, rid = new_owner(reg, "Starfall Studio")
     prove(real, rid, key, cert, ca)
     mine = real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=POLICY)
     assert mine["signed_only"] == 1
+    for sq, sid_ in zip(squatters, taken):                  # each earlier owner is told
+        told = [a for a in sq.alerts()["alerts"] if a["kind"] == "signed-only"]
+        assert [(a["stamp_id"], a["detail"]["new_stamp"]) for a in told] == [(sid_, mine["stamp"]["id"])]
     c = make_client(reg)
     res = c.check(fingerprint(build / "game.exe"), use="decompile")             # a copy the studio signed
     assert res["verdict"]["stamp"] == mine["stamp"]["id"] and res["verdict"]["decision"] == "deny"
@@ -416,6 +548,57 @@ def test_accounts_that_took_a_publishers_files_first_cannot_keep_its_signed_copi
     res = c.check(fingerprint(tmp_path / "patched.exe"), use="decompile")
     assert res["verdict"]["stamp"] in taken and res["verdict"]["decision"] == "ask"
     assert mine["stamp"]["id"] not in {m["stamp"]["id"] for m in res["matches"]}
+
+
+def test_a_flood_of_copies_cannot_keep_a_publishers_signed_copies_from_it(reg, tmp_path, ca, studio):
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    (build / "notes.txt").unlink()
+    sq, _ = new_owner(reg, "Squat", identity="Jo Squat")
+    one = fingerprint(build, Options(cap=REF_CAP))["files"][0]
+    one.pop("signed_by", None)                              # hidden, and sent as many copies as a fingerprint holds
+    sq.register({"files": [{**one, "path": f"copy{i}/game.exe"} for i in range(MAX_HOLDERS)]}, title="Courier",
+                policy=POLICY)
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    mine = real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=POLICY)
+    res = make_client(reg).check(fingerprint(build / "game.exe"), use="decompile")
+    assert res["verdict"]["stamp"] == mine["stamp"]["id"] and res["verdict"]["decision"] == "deny"
+
+
+def test_signed_only_files_take_no_place_from_a_later_co_owner(reg, tmp_path, ca):
+    d = plain(tmp_path, "indie")
+    first, _ = new_owner(reg, "Indie Dev")
+    first.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=POLICY, exclusive=False)
+    skey, scert = ca.issue("Squat Software LLC")
+    x, xid = new_owner(reg, "Squat Software", identity="Jo Squatter")
+    prove(x, xid, skey, scert, ca)
+    b = fingerprint(d, Options(cap=REF_CAP))
+    for e in b["files"]:                    # sent as signed with its own key: signed-only, for that key's copies
+        e["signed_by"] = {"key": publisher.read_pe(P.sign_pe(P.minimal_pe(b"x" * 64), skey, scert, [ca.mid]))["key"]}
+    assert x.register(b, title="Mine", policy=OPEN)["signed_only"] == 2
+    co, _ = new_owner(reg, "Co Owner", identity="Jo Co")    # a co-owner under the same policy, still second
+    co_sid = co.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie too", policy=POLICY,
+                         exclusive=False)["stamp"]["id"]
+    res = make_client(reg).check(fingerprint(d / "tool.bin"), use="decompile")
+    assert co_sid in [m["stamp"]["id"] for m in res["matches"]]
+
+
+def test_suspended_stamps_take_no_place_from_a_live_stamp_in_the_conflict_check(reg, tmp_path):
+    d = plain(tmp_path, "indie")
+    for k in range(2):                                      # two early stamps, both suspended after a case
+        sq, _ = new_owner(reg, f"Squat {k}", identity=f"Jo Squat {k}")
+        sid_ = sq.register(fingerprint(d, Options(cap=REF_CAP)), title=f"Indie {k}", policy=POLICY,
+                           exclusive=False)["stamp"]["id"]
+        admin.set_stamp_status(reg["store"], sid_, "suspended")
+    author, _ = new_owner(reg, "Indie Dev")
+    mine = author.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)["stamp"]["id"]
+    late, _ = new_owner(reg, "Squat 3", identity="Jo Squat 3")
+    with pytest.raises(RegistryError) as err:               # the author's exclusive stamp still blocks a newcomer
+        late.register(fingerprint(d, Options(cap=REF_CAP)), title="Mine now", policy=POLICY)
+    assert err.value.status == 409 and [x["stamp"] for x in err.value.detail["existing"]] == [mine]
+    res = make_client(reg).check(fingerprint(d / "tool.bin"), use="decompile")
+    assert res["verdict"]["stamp"] == mine and res["verdict"]["decision"] == "allow"
 
 
 def test_third_party_files_neither_hold_nor_weaken_anything(reg, tmp_path, ca, studio):

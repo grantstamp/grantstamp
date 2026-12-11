@@ -51,6 +51,7 @@ Released in parts. 0.7.0 holds the list, the check against every registry, blind
 - The rules within one registry, such as publishers and exclusive stamps, hold across registries.
 - A stamp signed with a key its owner has since replaced may move to a registry that never knew that key, with proof the destination checks itself.
 - Registering without being read: an owner registers through the blinded function too, so a registry never holds readable fingerprints, paths or the titles of unlisted stamps. A record opens only with its stamp id or with the content. Listed stamps stay public, by their owners' choice.
+- Proven code-signing keys are checked again on a schedule: a key whose certificate is revoked stops showing origin. An account recovered through a domain does not inherit keys without proving them again.
 - The registry signs each checkpoint with ML-DSA too. An owner can commit to a post-quantum key, dated by the log's anchors. Tokens are derived so that a post-quantum function can be added beside the current one.
 
 ## 0.9: no single holder of the keys

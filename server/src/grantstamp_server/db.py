@@ -293,6 +293,13 @@ CREATE TABLE IF NOT EXISTS codesign_keys (
 );
 CREATE INDEX IF NOT EXISTS codesign_keys_key ON codesign_keys (key);
 
+-- A key whose holder the operator decided (0.7.2): no other account can prove it until the holder gives it up.
+CREATE TABLE IF NOT EXISTS codesign_pins (
+  key TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  at BIGINT NOT NULL
+);
+
 -- An arbiter's signed statements about where a stamp's exact files come from (0.7.2).
 CREATE TABLE IF NOT EXISTS origin_statements (
   id {AUTOID},
@@ -354,14 +361,17 @@ COLUMNS = [
     ("files", "third_party", "INTEGER"),   # 1: signed by a key its owner has not proven, so no claim (0.7.2)
     ("files", "origin", "TEXT"),           # the arbiter's statement that confirmed this exact file's origin (0.7.2)
     ("files", "cond_key", "TEXT"),         # a claim that counts only for copies signed with this key (0.7.2)
+    ("stamps", "seq", "BIGINT"),           # the log entry that registered the stamp: ties between stamps (0.7.2)
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.
-# A file registered before 0.7.2 with a publisher's signature was checked against names, which proves nothing.
-# It becomes a third-party file: no claim, until its owner proves the key and registers it again. Nothing breaks
-# for a file without one.
+# A file registered before 0.7.2 keeps its claim, signed or not: its owner's word can make agents ask, never refuse,
+# and it still holds its place. Origin is worked out at each check from the key on the checked file, so once its
+# owner proves the key, a signed copy shows origin with nothing registered again.
 ON_ADD = {
-    ("files", "third_party"): "UPDATE files SET third_party = CASE WHEN publisher IS NULL THEN 0 ELSE 1 END",
+    # a stamp's first upload is its registration: the entry its first commitment names (stamps from before 0.7
+    # have none, and break ties by their id as before)
+    ("stamps", "seq"): "UPDATE stamps SET seq = (SELECT MIN(u.seq) FROM upload_commits u WHERE u.stamp_id = stamps.id)",
 }
 
 AUTOID = {

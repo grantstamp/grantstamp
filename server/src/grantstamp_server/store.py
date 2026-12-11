@@ -542,8 +542,11 @@ class Store:
                 self.log_append("owner.identity_erased", oid, {"provider": r["provider"]})
             if provider in (None, "publisher"):   # the keys a publisher proof recorded go with it (0.7.2)
                 for k in self.db.query("SELECT key FROM codesign_keys WHERE owner_id = ?", (oid,)):
+                    before = self._key_holders(k["key"])
                     self.db.execute("DELETE FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, k["key"]))
+                    self.db.execute("DELETE FROM codesign_pins WHERE owner_id = ? AND key = ?", (oid, k["key"]))
                     self.log_append("owner.key_withdrawn", oid, {"key": k["key"], "by": "erased"})
+                    self._standing_changed(k["key"], before)
             # forget the salts of the identity entries: their digests can then no longer confirm a guessed name
             self.db.execute("DELETE FROM log_salts WHERE seq IN (SELECT seq FROM log WHERE subject = ? AND "
                             "kind = 'owner.identity')", (oid,))
@@ -777,12 +780,25 @@ class Store:
         other owners who proved the same key: while there are any, it gives origin to none of them."""
         publisher, issuer = str(publisher)[:200], (str(issuer)[:200] if issuer else None)
         with self.db.transaction():
+            before = self._key_holders(key)
             self.db.execute("DELETE FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, key))
             self.db.execute("INSERT INTO codesign_keys (owner_id, key, publisher, issuer, proven_at) "
                             "VALUES (?, ?, ?, ?, ?)", (oid, key, publisher, issuer, now()))
             self.log_append("owner.key", oid, {"key": key, "publisher": publisher, "issuer": issuer})
-        return sorted({r["owner_id"] for r in self.db.query(
-            "SELECT owner_id FROM codesign_keys WHERE key = ? AND owner_id != ?", (key, oid))})
+            self._standing_changed(key, before, exclude=oid)
+        return sorted(h for h in self._key_holders(key) if h != oid)
+
+    def _key_holders(self, key: str) -> list[str]:
+        return sorted({r["owner_id"] for r in self.db.query("SELECT owner_id FROM codesign_keys WHERE key = ?", (key,))})
+
+    def _standing_changed(self, key: str, before: list[str], exclude: str | None = None) -> None:
+        """A key gives origin only while one account holds it. When that changes for the other holders, the log
+        says so under each of them, so that copies of their stamps' pages kept in a cache are dropped (edge.py)."""
+        after = self._key_holders(key)
+        if (len(before) == 1) == (len(after) == 1):
+            return
+        for o in sorted((set(before) & set(after)) - {exclude}):
+            self.log_append("owner.key_standing", o, {"key": key, "standing": len(after) == 1})
 
     def withdraw_codesign_key(self, oid: str, key: str, by: str) -> bool:
         """Forget that this owner proved a key. by: "owner" or "operator". When it was the owner's last key, the
@@ -790,14 +806,29 @@ class Store:
         with self.db.transaction():
             if not self.db.one("SELECT 1 AS x FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, key)):
                 return False
+            before = self._key_holders(key)
             self.db.execute("DELETE FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, key))
+            self.db.execute("DELETE FROM codesign_pins WHERE owner_id = ? AND key = ?", (oid, key))   # given up
             self.log_append("owner.key_withdrawn", oid, {"key": key, "by": by})
+            self._standing_changed(key, before)
             if not self.db.one("SELECT 1 AS x FROM codesign_keys WHERE owner_id = ?", (oid,)):
                 for r in self.db.query("SELECT provider FROM identities WHERE owner_id = ? AND provider = 'publisher'",
                                        (oid,)):
                     self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, r["provider"]))
                     self.log_append("owner.identity_erased", oid, {"provider": r["provider"]})
         return True
+
+    def pin_key(self, key: str, oid: str) -> None:
+        """The operator decided that this owner holds the key (0.7.2): no other account can prove it while they do."""
+        with self.db.transaction():
+            self.db.execute("DELETE FROM codesign_pins WHERE key = ?", (key,))
+            self.db.execute("INSERT INTO codesign_pins (key, owner_id, at) VALUES (?, ?, ?)", (key, oid, now()))
+            self.log_append("owner.key_settled", oid, {"key": key})
+
+    def key_pin(self, key: str) -> str | None:
+        """The owner the operator decided holds this key, if any."""
+        r = self.db.one("SELECT owner_id FROM codesign_pins WHERE key = ?", (key,))
+        return r["owner_id"] if r else None
 
     # how many owners proved the key of row k: one read with the rows that need it
     _HOLDERS = "(SELECT COUNT(*) FROM codesign_keys k2 WHERE k2.key = k.key)"
@@ -1239,6 +1270,8 @@ class Store:
         an import of a stamp that moved here, whose files are older than this entry, so it dates nothing."""
         entry = self.log_append(COMMIT_KIND, sid, {"commit": {"root": root.hex(), "parts": parts}, "upload": upload,
                                                    **({"moved": True} if moved else {})})
+        # the first upload is the registration: every path that ranks matches breaks a tie by it (0.7.2)
+        self.db.execute("UPDATE stamps SET seq = ? WHERE id = ? AND seq IS NULL", (upload, sid))
         self.keep_commitment(upload, sid, seed, root, parts, file_ids, entry=entry["seq"])
         return entry
 

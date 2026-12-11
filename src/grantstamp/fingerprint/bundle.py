@@ -340,6 +340,9 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
         **({"recipes": {recipes_mod.digest(d): d for d in opts.recipes if recipes_mod.digest(d) in used}} if used else {}),
         "format": FORMAT,
         "generator": f"grantstamp-py/{__version__}",
+        # this copy of grantstamp reads the signature of every executable it reads in full (0.7.2): a file it did
+        # not mark as truncated and reported no signer for carries none
+        "signers": "read",
         "root": root.name,
         "kind": kind,
         "files": files,

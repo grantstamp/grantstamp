@@ -385,11 +385,12 @@
 <li><strong>identities</strong>: who stands behind an owner, the level at which it was checked, and when.</li>
 <li><strong>agents</strong>: name, URL, trust (registered, trusted or blocked).</li>
 <li><strong>stamps</strong>: title, version, kind, policy (JSON), status, whether the stamp is exclusive or shared, file count and bundle digest. Status is active, suspended or withdrawn. Stamps from before 0.3 may be in conflict.</li>
-<li><strong>files</strong>: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the verified publisher of a signed executable.</li>
+<li><strong>files</strong>: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the signer the registrant's client reported. From 0.7.2, whether it is a third-party file, the arbiter statement that confirmed its origin, and the key a signed-only file counts for.</li>
 <li><strong>recipes</strong>: fingerprint procedures that owners published.</li>
 <li><strong>feats</strong>: an inverted index <code>(layer, h, file_id)</code>, with hashes stored as signed 64-bit integers.</li>
 <li><strong>events</strong>: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.</li>
-<li><strong>alerts</strong>: match, probing, co-owner, policy-proposed, outranked, dispute, notice and lapsed alerts. Deleted after 12 months.</li>
+<li><strong>alerts</strong>: match, probing, co-owner, policy-proposed, signed-only, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.</li>
+<li><strong>codesign_keys</strong> (0.7.2): the code-signing keys each owner proved, by the SHA-256 of the public key. <strong>codesign_pins</strong>: keys whose holder the operator decided. <strong>origin_statements</strong>: arbiters' statements about the origin of exact files.</li>
 <li><strong>log</strong>: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).</li>
 <li><strong>log_cosigs</strong>: the witnesses' cosignatures on log heads.</li>
 <li><strong>revocations</strong>: revoked licence-token ids.</li>

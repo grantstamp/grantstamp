@@ -68,7 +68,7 @@ def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     """What a check sends: hashes, sizes, file types, embedded markers, and the key and publisher of a signature
     that this copy of grantstamp verified. Not the folder's name and not file names or paths, which are often the
     most revealing part."""
-    out = {k: v for k, v in bundle.items() if k in ("format", "generator", "kind")}
+    out = {k: v for k, v in bundle.items() if k in ("format", "generator", "kind", "signers")}
     files = []
     for i, e in enumerate(bundle.get("files", [])):
         e2 = {k: v for k, v in e.items() if k not in ("path", "manifest", "manifest_hint", "signature", "signed_by")}

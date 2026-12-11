@@ -402,6 +402,30 @@ def test_a_moved_stamp_that_meets_a_conflict_goes_to_a_case(pair, builds):
     assert e.value.detail["cases"] == detail["cases"]
 
 
+def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conflicts(pair):
+    from grantstamp_server.matching import MAX_QUERY_FILES
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    files = [{"path": f"f{i}", "sha256": "%064x" % (i + 7), "size": 4096} for i in range(MAX_QUERY_FILES + 200)]
+    early, _ = owner_at(b, generate_key(), "Early Bird")
+    local = early.register({"files": files[-1:]}, title="One file", policy={"preset": "standard"})["stamp"]["id"]
+
+    def keep(sid_, i, upload):
+        (bundles / sid_).mkdir(parents=True, exist_ok=True)
+        (bundles / sid_ / f"{i}.json").write_text(json.dumps(upload))
+
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = at_a.register({"files": files}, title="Big", policy={"preset": "open"}, keep=keep)["stamp"]["id"]
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    assert len(item["uploads"]) >= 2
+    at_b, _ = owner_at(b, key)
+    with pytest.raises(RegistryError) as e:              # the matching file is in the second part
+        at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    assert e.value.status == 409 and e.value.detail["existing"][0]["stamp"] == local
+
+
 def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, monkeypatch):
     import os
     import grantstamp.client as client_mod
@@ -417,7 +441,7 @@ def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, mon
     sid = register_and_keep(at_a, folder, bundles, title="Starfall Courier", policy={"preset": "standard"})
     cosign(pair, a)
     item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
-    assert len(item["uploads"]) == 2
+    assert len(item["uploads"]) >= 2
     early, _ = owner_at(b, generate_key(), "Early Bird")            # someone registered only the second file at B
     early.register(fingerprint(folder / "z_levels.dat"), title="Levels", policy={"preset": "standard"})
     at_b, _ = owner_at(b, key)

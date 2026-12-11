@@ -265,7 +265,7 @@ def test_the_origin_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeyp
     third = build("third", "third-engine-")
     real.register(fingerprint(third, Options(cap=REF_CAP, signatures=True)), title="Third", policy=policy)
     reg, via = both(third / "game.exe")
-    assert reg["verdict"]["decision"] == "deny" and via["matches"][0]["origin"] == {"by": "key", "keys": [k]}
+    assert reg["verdict"]["decision"] == "deny" and via["matches"][0]["origin"] == {"by": "key", "keys": [k], "files": 1}
 
     # the build the squatter stamped first: the studio's signed files count for copies it signed, and decide those
     late = real.register(fingerprint(first, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=policy)
@@ -308,6 +308,20 @@ def test_the_origin_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeyp
     assert late["signed_only"] == 1
     reg, via = both(sixth / "game.exe")
     assert reg["verdict"]["stamp"] == late["stamp"]["id"] and reg["verdict"]["decision"] == "deny"
+
+    # an earlier stamp that allows everything: copies the studio did not sign are in dispute, and ask
+    seventh = tmp_path / "seventh"
+    seventh.mkdir()
+    (seventh / "game.exe").write_bytes(P.sign_pe(P.minimal_pe(b"".join(
+        f"seventh routine {i} carries parcel {i * 11}\x00".encode() for i in range(600))), key, cert, [ca.mid]))
+    free, _ = owner_at(p, "Free Games", identity="Jo Free")
+    free.register(hidden(seventh), title="Seventh (free)", policy={"preset": "open", "contact": "x@p.test"})
+    real.register(fingerprint(seventh, Options(cap=REF_CAP, signatures=True)), title="Seventh", policy=policy)
+    patched = bytearray((seventh / "game.exe").read_bytes())
+    patched[700] ^= 1
+    (tmp_path / "patched7.exe").write_bytes(bytes(patched))
+    reg, via = both(tmp_path / "patched7.exe")
+    assert reg["verdict"]["decision"] == "ask" and via["matches"][0]["decision"]["via"] == "contested"
 
 
 def test_the_command_line_picks_the_own_registry_from_the_list(tmp_path, monkeypatch):
@@ -431,7 +445,7 @@ def test_an_owner_proven_both_ways_is_named_as_the_registry_names_them(tmp_path,
     via = check_registries(fingerprint(game / "game.exe"), "decompile", [p.entry],
                            http={p.url: p.http})["registries"][0]["answer"]["matches"][0]
     k = publisher.read_pe((game / "game.exe").read_bytes())["key"]
-    assert reg["origin"] == via["origin"] == {"by": "key", "keys": [k]}
+    assert reg["origin"] == via["origin"] == {"by": "key", "keys": [k], "files": 1}
 
 
 def test_allow_partial_never_allows_when_no_map_answered(one, tmp_path):

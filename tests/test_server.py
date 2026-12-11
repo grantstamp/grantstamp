@@ -166,6 +166,15 @@ def test_range_lookup(registry, owner, builds):
     assert not anon.exact_range("0" * 64)
 
 
+def test_odd_fields_in_a_check_are_ignored_or_refused_never_an_error(registry):
+    http = registry["http"]
+    base = {"path": "#0", "sha256": "ab" * 32, "size": 4096}
+    for odd in ({"dhash": "zz" * 8}, {"markers": 5}, {"markers": "stamp_x"}, {"manifest_hint": 3},
+                {"signed_by": "x"}, {"signed_by": {"key": 5}}, {"recipes": {"r": 5}}, {"strings": {"s": 1, "h": 5}}):
+        r = http.post("/v1/check", json={"bundle": {"files": [{**base, **odd}]}, "use": "analyze"})
+        assert r.status_code in (200, 400), (odd, r.status_code)
+
+
 def test_rate_limit_and_proof_of_work(registry, owner, builds):
     registry["settings"].limits["anonymous"] = 2
     app = registry["app"]

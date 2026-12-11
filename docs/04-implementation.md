@@ -146,7 +146,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/owners/{id}/identity/linkedin` | owner | start the one-time LinkedIn sign-in<br>returns a link |
 | `POST /v1/owners/{id}/identity/publisher`, `.../publisher/verify` | owner | get a challenge<br>send it back signed with a code-signing certificate. The key is recorded by the SHA-256 of its public key (0.7.2) |
 | `DELETE /v1/owners/{id}/codesign-keys/{key}` | owner | forget a code-signing key the owner proved (0.7.2) |
-| `POST /v1/stamps/{id}/origin`, `GET /v1/stamps/{id}/origin` | the arbiter's signature, none | an arbiter's signed statement that exact files of the stamp come from its owner, or withdrawing it, and every such statement (0.7.2) |
+| `POST /v1/stamps/{id}/origin`, `GET /v1/stamps/{id}/origin` | the arbiter's signature, none or owner | an arbiter's signed statement that exact files of the stamp come from its owner, or withdrawing it. The list of statements: their digests for anyone, the statements themselves for the stamp's owner (0.7.2) |
 | `GET /v1/recipes`, `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log`, `GET /v1/log/head` | none | transparency log |
 | `GET /log/checkpoint`, `GET /log/tile/...` | none | the log as static files (c2sp.org/tlog-tiles): the newest checkpoint the witnesses cosigned, and the tiles |

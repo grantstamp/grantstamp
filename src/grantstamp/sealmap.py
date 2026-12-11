@@ -310,7 +310,8 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
 
 STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
                 "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str}
-FORMAT_FIELDS = {"sealed1": {"publishers": list, "signed_by_owner": bool}, "sealed2": {"codesign_keys": list}}
+FORMAT_FIELDS = {"sealed1": {"publishers": list, "signed_by_owner": bool},
+                 "sealed2": {"codesign_keys": list, "seq": int}}
 PROOF_LEVELS = ("publisher", "operator")
 MAX_PUBLISHERS = 256
 MAX_KEYS = 256
@@ -319,7 +320,7 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 def decode_stamp_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
     """A stamp's record, as the map's format writes it. "codesign_keys": the keys that show origin for the stamp's
-    owner, none in a sealed1 map."""
+    owner, none in a sealed1 map. "seq": the log entry that registered the stamp, 0 in a sealed1 map."""
     if fmt not in FORMATS:
         raise SealedError("a record of a format this grantstamp does not read")
     try:
@@ -343,6 +344,9 @@ def decode_stamp_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
                 and _DIGEST.fullmatch(p[1]) for p in pubs):
             raise SealedError("a stamp record whose publishers are not (level, digest) pairs")
         doc["codesign_keys"] = []
+        doc["seq"] = 0                  # not known: ties fall back to the stamp's name, as before
+    if doc["seq"] < 0:
+        raise SealedError("a stamp record whose seq is not a log entry")
     keys = doc["codesign_keys"]
     if len(keys) > MAX_KEYS or not all(isinstance(k, str) and _DIGEST.fullmatch(k) for k in keys) \
             or keys != sorted(set(keys)):

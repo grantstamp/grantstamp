@@ -208,7 +208,7 @@
 <tbody>
 <tr>
 <td>Stamp someone else's content first</td>
-<td>An identity on record and a public contact are required<br>from 0.7.2, without origin the stamp can only make agents ask<br>an operator case can suspend the stamp</td>
+<td>An identity on record and a public contact are required<br>from 0.7.2, without origin the stamp cannot make agents refuse<br>an operator case can suspend the stamp</td>
 <td>First come, first served: until a case is decided, the earlier stamp holds, and agents ask about the content</td>
 </tr>
 <tr>
@@ -254,7 +254,7 @@
 <tr>
 <td>Stamp a publisher's signed build to set its policy</td>
 <td>Agents are told to ask when the file is signed with a key the stamp's owner has not proven<br>the publisher can register its signed files over the earlier stamp, as signed-only files, and its stamp then decides the copies it signed</td>
-<td>Copies the publisher did not sign follow the earlier stamp, and ask, until a case is decided</td>
+<td>Copies the publisher did not sign are in dispute: agents ask, whatever the earlier stamp's policy says, until a case is decided</td>
 </tr>
 <tr>
 <td>Lock out others with a shared runtime</td>
@@ -316,8 +316,8 @@
 </tr>
 <tr>
 <td>Hold one signed file to make a whole stamp count as signed</td>
-<td>Origin is decided for each file checked, by the key the checker found on it</td>
-<td></td>
+<td>Origin comes only from the checked files that match the stamp, by the keys the checker found on them</td>
+<td>A folder that holds the owner's own signed file gets the owner's answer as a whole. A file checked on its own gets its own answer</td>
 </tr>
 <tr>
 <td>Prove a certificate whose company has the same name as a publisher</td>
@@ -337,12 +337,27 @@
 <tr>
 <td>Take a publisher's signed files first from two accounts, with a client that hides the signature, to keep its signed copies from it</td>
 <td>Signed-only files are counted apart, for each key, and take no one's place. The publisher's copies reach its stamp, which decides them</td>
-<td>Copies it did not sign follow the earlier stamps, which can only make agents ask, until a case is decided</td>
+<td>Copies it did not sign are in dispute, and agents ask about them, until a case is decided</td>
+</tr>
+<tr>
+<td>Let two stamps a case suspended take both places, to register over the live stamp behind them</td>
+<td>Only live stamps hold places. The conflict check looks at suspended stamps beside them, and they take no place</td>
+<td></td>
+</tr>
+<tr>
+<td>Move in a stamp with more files than one check holds, so its conflicts go unchecked</td>
+<td>The conflict check takes such a stamp in parts, and refuses what it cannot check</td>
+<td></td>
+</tr>
+<tr>
+<td>Send one's own key with someone else's files, to dispute them</td>
+<td>Their owner is told at once. Exact copies checked by a client that reads signatures are not in dispute</td>
+<td>Changed copies of those files ask until a case is decided. The key's holder is known to its certificate authority</td>
 </tr>
 <tr>
 <td>Prove the same key from a second account</td>
-<td>The key then shows origin for neither account, both are told, and the operator decides</td>
-<td>An insider with a stolen key can make the real owner's deny ask until then</td>
+<td>The key then shows origin for neither account, both are told, and the operator decides. Once decided, no other account can prove it while its holder keeps it. Proving a key needs a public contact and the Terms accepted</td>
+<td>An insider with a stolen key can make the real owner's deny ask until the operator decides</td>
 </tr>
 <tr>
 <td>Sign someone else's program with one's own key, and spread the copies</td>

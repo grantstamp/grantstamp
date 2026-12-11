@@ -27,6 +27,7 @@ Grantstamp lets content owners publish verifiable ownership claims and per-use p
 {
   "format": "grantstamp.bundle/1",
   "generator": "grantstamp-py/0.1.0",
+  "signers": "read",
   "root": "release",
   "kind": "file | directory",
   "files": [ FileEntry, ... ],
@@ -48,8 +49,11 @@ A FileEntry has these fields:
 | `markers` | [string] | no | stamp IDs found in embedded markers |
 | `manifest_hint` | object | no | `{"stamp", "owner"}` from a signed sidecar manifest |
 | `truncated` | boolean | no | similarity layers cover only a prefix of the file |
+| `signed_by` | object | no | from release 0.7.2, `{"key", "publisher"}`: the SHA-256 of the public key that signs the file, as the client read the signature offline, and the name in its certificate, shown only |
 
 A Layer is `{"s": rate, "n": distinct_features, "h": [hex16, ...]}`, where `h` is sorted ascending and contains only hashes whose top `s` bits are zero.
+
+From release 0.7.2, a bundle MAY say `"signers": "read"`: the client read the signature of every file it read in full, so a file that is not `truncated` and has no `signed_by` carries no signature it could read. A client that does not read signatures MUST leave it out.
 
 A client never sends a registry the folder's name or the files' names and paths. To check or to register, it sends the bundle without `root` and `stats`. Each file's `path` is its place in the bundle instead, such as `#3`. A file from an archive carries `"member": true`, and a registry leaves it out of a stamp's byte count. A registry keeps no paths, whatever a client sends.
 
@@ -129,6 +133,7 @@ To evaluate a use:
 2. Otherwise the use's action applies. If that action is not `allow`, the declared purpose is in `accept_purposes`, and the use is in that purpose's scope (below), the result is `allow` via `purpose`. If the owner accepts the purpose, its scope does not include the use, and the use is still not allowed, the decision carries `"purpose_covers_use": false`.
 3. Registries MUST NOT return a hard `deny` for a `medium` match. They MUST return `ask` via `evidence`, keeping the owner's action as `owner_action`.
 4. From release 0.7.2, registries MUST NOT return a hard `deny` for a match that shows no origin (Section 17.1). They MUST return `ask` via `origin`, keeping the owner's action as `owner_action`.
+5. From release 0.7.2, registries MUST NOT return `allow` for a match that shows no origin on files in dispute (Section 17.1). They MUST return `ask` via `contested`, keeping `allow` as `owner_action`.
 
 The scope of each purpose is a protocol constant. Nobody checks a declaration, so no purpose unlocks `extract`, `port`, `redistribute` or `train`, and only `accessibility` unlocks `modify`. Those uses need a licence token.
 
@@ -163,9 +168,9 @@ Registries that apply these scopes list the feature `purpose-scopes` in their de
 From release 0.3:
 
 - A match's `owner.identity` is `{"level","label","name"}`. For an owner with none, `level` is null and `label` is "Not on record". `name` is present only for the `publisher` and `operator` levels.
-- `decision.via` is one of `policy`, `license`, `purpose`, `evidence`, `publisher`, `case` and `owner`, and from release 0.7.2 `origin`.
+- `decision.via` is one of `policy`, `license`, `purpose`, `evidence`, `publisher`, `case` and `owner`, and from release 0.7.2 `origin` and `contested`. From release 0.7.2 a match a stamp with proven keys set aside carries `outranked: true`.
 - A changed decision keeps the owner's action as `owner_action`.
-- A match MAY carry `publisher_mismatch` and `matched_recipes`. From release 0.7.2, `decision.origin` is `key`, `arbiter` or null, a match that shows origin carries `origin` (`{"by":"key","keys":[...]}` or `{"by":"arbiter","files":n}`), and `publisher_mismatch` is `{"keys","file_signed_by"}`: the keys that sign the caller's matching files and that the stamp's owner has not proven, and their publishers' names as the caller read them. Before 0.7.2 a match carried `publisher_match` and `publisher_proven_by`, and `publisher_mismatch` named publishers instead of keys.
+- A match MAY carry `publisher_mismatch` and `matched_recipes`. From release 0.7.2, `decision.origin` is `key`, `arbiter` or null, a match that shows origin carries `origin` (`{"by":"key","keys":[...],"files":n}` or `{"by":"arbiter","files":n}`, where `files` counts the caller's files that show it), and `publisher_mismatch` is `{"keys","file_signed_by"}`: the keys that sign the caller's matching files and that the stamp's owner has not proven, and their publishers' names as the caller read them. Before 0.7.2 a match carried `publisher_match` and `publisher_proven_by`, and `publisher_mismatch` named publishers instead of keys.
 - `matches` holds at most six matches, including the one the verdict rests on. `matches_total` counts them all.
 
 Registries SHOULD:
@@ -210,7 +215,7 @@ The payload is `{"iss","iat","qd","use","purpose","band","stamp","decision","via
 
 From release 0.3 it also carries `owner`, `level` (the owner's identity level) and `policy` (the digest of the policy the decision used), so a receipt says whose claim, checked how, under which policy.
 
-From release 0.7.2 it also carries `origin`: null, `{"by":"key","key":"<SHA-256 of the public key>"}` or `{"by":"arbiter"}`, and, when the caller reported signers for the files that matched the verdict's stamp, `reported`: `{"signers":[...]}`. The registry checked the owner's proof of the key and the arbiter's statement. The caller reported the signers and the fingerprints, which `qd` binds, so a receipt speaks for the bundle it names and for no other.
+From release 0.7.2 it also carries `origin`: null, `{"by":"key","key":"<SHA-256 of the public key>"}` or `{"by":"arbiter"}`, and, when the caller reported signers for files that matched any stamp at `medium` or above, `reported`: `{"signers":[...]}`, at most 64 of them. Any of them can have changed the verdict, by showing origin or by setting a stamp aside. The registry checked the owner's proof of the key and the arbiter's statement. The caller reported the signers and the fingerprints, which `qd` binds, so a receipt speaks for the bundle it names and for no other.
 
 From protocol version 0.2, a registration refused because it conflicts with an earlier stamp carries `refusal` in its 409 response: a compact JWS (`typ: grantstamp-refusal+jws`) signed by the registry key. Its payload is `{"iss","iat","owner","reason","files_digest","earlier"}`. `reason` is `conflict`. `files_digest` is `sha256:` and the SHA-256 of the canonical JSON of `{"files": ...}` as submitted. `earlier` lists each earlier stamp the refusal cites, with `stamp`, `registered` and `why`. A refused import (Section 15) also carries `origin` and `cases`. The refused owner can show it to another registry or in a case.
 
@@ -266,7 +271,7 @@ These additions keep older clients working. A registry MAY require them.
 
 - **Stamp.** `exclusive` (boolean, default true) is sent with a registration and MAY be included in the `register` claim. A registry that refuses conflicting stamps answers 409 with `existing`, a list of the earlier stamps with their owners and the caller's `matched_files`, and stores nothing.
 
-    `dry_run: true` returns the same answer, or `co_owners`, `outranked` and `signed_by_others`, without registering.
+    `dry_run: true` returns the same answer, or `co_owners`, `outranked` and `signed_by_others`, without registering. From release 0.7.2 it also returns `third_party` and `signed_only`, the counts the registration would store, and `outranked` is always empty.
 
     Files signed by a publisher the registering owner has not proven MUST NOT block that owner. Before release 0.7.2, an earlier stamp over files signed by a publisher the newcomer had proven and its owner had not was `outranked` rather than blocking. From 0.7.2 nothing is outranked at registration, `outranked` is always empty, and third-party files are as Section 17.1 says.
 
@@ -357,17 +362,19 @@ A match shows *origin* when a file the caller holds that matches the stamp at `m
 - is reported by the caller as signed with a key that the stamp's owner proved and no other owner proved, or
 - is a byte-for-byte copy of a file of the stamp whose origin an arbiter confirmed.
 
-A key is named by the SHA-256 of its DER SubjectPublicKeyInfo, in lowercase hex. Registries MUST compare keys, never the names in certificates. An owner proves a key with the publisher challenge (Section 11.3). A registry MUST treat a key that two or more owners proved as giving origin to none of them.
+A key is named by the SHA-256 of its DER SubjectPublicKeyInfo, in lowercase hex. Registries MUST compare keys, never the names in certificates. An owner proves a key with the publisher challenge (Section 11.3). A registry MUST treat a key that two or more owners proved as giving origin to none of them. Once its operator has decided which account holds such a key, it MUST refuse proofs of that key from other accounts while that account holds it. An account proves at most 256 keys, and needs a public contact and the current Terms accepted to prove one.
 
-When a match shows no origin and a file the caller holds that matches it at `medium` or above is reported as signed with a key the owner has not proven, the decision is `ask` via `publisher`, whatever the policy. Such a match is outranked, and left out of the verdict, when another matching stamp's owner proved every one of those keys.
+When a match shows no origin and a file the caller holds that matches it at `medium` or above is reported as signed with a key the owner has not proven, the decision is `ask` via `publisher`, whatever the policy. Such a match is outranked, and left out of the verdict, when another matching stamp shows origin by key in the same check, through matching files signed with every one of those keys.
 
-When registering, a file the registrant reports as signed with a key it has not proven, or whose `signature` names such a key, or whose signature cannot be read, is a *third-party file*. A registry MUST store it with no claim: it matches nothing, blocks no one and counts toward no one's commonness. A registry need not verify a registrant's report: it can only take a claim away from the registrant.
+When registering, a file the registrant reports as signed with a key it has not proven (`signed_by.key`) is a *third-party file*. So is one sent with no such key whose `signature` names a key the registrant has not proven, or cannot be read. A registry MUST store it with no claim: it matches nothing, blocks no one and counts toward no one's commonness. A registry need not verify a registrant's report: it can only take a claim away from the registrant.
 
-An earlier stamp does not block a newcomer's files that the newcomer reports as signed with a key it proved, that no other owner proved and that the earlier stamp's owner did not prove, when those are all of the newcomer's files that match the earlier stamp at `medium` or above. A registry MUST then store them as *signed-only* files: each counts, for matching and for conflicts, only with a checked file reported as signed with the same key. Registration answers report their count as `signed_only`, and a stamp as `signed_only_files`.
+An earlier stamp does not block a newcomer's files that the newcomer reports as signed with a key it proved, that no other owner proved and that the earlier stamp's owner did not prove, when those are all of the newcomer's files that match the earlier stamp at `medium` or above. A registry MUST then store them as *signed-only* files: each counts, for matching and for conflicts, only with a checked file reported as signed with the same key. Registration answers report their count as `signed_only`, and a stamp as `signed_only_files`. The registry MUST tell the earlier stamp's owner.
+
+Files are *in dispute* for a match when another owner's signed-only files match the same checked files at `medium` or above, and the checked copy is not reported as signed with their key. A match that shows no origin on files in dispute MUST NOT allow: it asks, via `contested`. An exact copy is not in dispute when the caller's bundle says `"signers": "read"` and the file is not `truncated`: such a client read the file's signature, so the very bytes the signed-only file names carry no such signature.
 
 A feature or exact hash counts only for the live files of the first two owners who registered it, in the order the files came, and for at most the first 1,024 of those files. Signed-only files are counted apart: for each key, the first 1,024 signed-only files of that key that hold it, whoever else holds it. They take no place from the first two owners, and those take none from them. The map (Section 13 of the 0.7 design) names the same files.
 
-An arbiter confirms origin with a statement signed as in Section 17, sent to `POST /v1/stamps/{id}/origin` as `{"statement"}`. Its payload is `{"registry","stamp","act","files","reason","iat"}`. `act` is `confirm-origin` or `withdraw-origin`. `files` lists from 1 to 1,000 SHA-256 hashes of files the stamp claims. A registry MUST refuse a statement that names another registry or stamp, names a case, names a file the stamp does not claim, is older than a day, or was used before. It MUST also refuse one whose `iat` is not later than that of every statement it applied to the stamp, so statements take effect in the order they were signed. It MUST log the statement's digest and serve every statement at `GET /v1/stamps/{id}/origin`.
+An arbiter confirms origin with a statement signed as in Section 17, sent to `POST /v1/stamps/{id}/origin` as `{"statement"}`. Its payload is `{"registry","stamp","act","files","reason","iat"}`. `act` is `confirm-origin` or `withdraw-origin`. `files` lists from 1 to 1,000 SHA-256 hashes of files the stamp claims. A registry MUST refuse a statement that names another registry or stamp, names a case, names a file the stamp does not claim, is older than a day, or was used before. It MUST also refuse one whose `iat` is not later than that of every statement it applied to the stamp, so statements take effect in the order they were signed. It MUST log the statement's digest. At `GET /v1/stamps/{id}/origin` it MUST list every statement in order, with the arbiter's key id, `act`, `iat`, when it was applied, its digest, the digest of its files and their count. It MUST serve the statements themselves, which name exact files, only to the stamp's owner.
 
 ## 18. Proof of work
 

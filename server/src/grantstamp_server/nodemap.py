@@ -264,7 +264,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     now = int(time.time()) if now is None else now
     salt = os.urandom(16) if salt is None else salt
     db = store.db
-    stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version "
+    stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version, seq "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
     # a third-party file carries no claim, so the map leaves it out (0.7.2)
@@ -447,7 +447,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                "created": r["created"], "policy": json.loads(r["policy"]), "listed": bool(r["listed"]),
                "case": "under_review" if case and case.get("status") == "under_review" else None,
                "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"],
-               "codesign_keys": sorted(standing[r["owner_id"]])[:sealmap.MAX_KEYS]}
+               "codesign_keys": sorted(standing[r["owner_id"]])[:sealmap.MAX_KEYS], "seq": int(r["seq"] or 0)}
         if r["listed"]:
             doc.update(title=r["title"], version=r["version"])
         sealed_stamps.append(sealmap.seal(sealmap.stamp_keys(sealer.stamp_key(r["id"]), generation),

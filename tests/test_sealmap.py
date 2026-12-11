@@ -256,7 +256,7 @@ def test_a_check_needs_the_whole_output_to_open_anything(reg, monkeypatch):
 def _stamp_doc(**kw):
     return {"name": "stp_1", "owner": "own_1", "status": "active", "exclusive": True, "created": 1, "policy": {},
             "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record",
-            "codesign_keys": [], **kw}
+            "codesign_keys": [], "seq": 2, **kw}
 
 
 def _fake_view(files, stamps, generation=3, need=None):
@@ -373,15 +373,15 @@ def test_the_records_and_entries_keep_their_shape():
     assert len(sealmap.encode_stamp_record({**doc, "title": "x" * 250})) == 512
     for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}, {"codesign_keys": None},
                 {"codesign_keys": ["Starfall"]}, {"codesign_keys": ["b" * 64, "a" * 64]}, {"codesign_keys": ["a" * 64] * 2},
-                {"codesign_keys": [f"{i:064x}" for i in range(257)]}):
+                {"codesign_keys": [f"{i:064x}" for i in range(257)]}, {"seq": None}, {"seq": -1}, {"seq": True}):
         with pytest.raises(sealmap.SealedError):
             sealmap.decode_stamp_record(sealmap.encode_stamp_record({**doc, **bad}))
     keyed = {**doc, "codesign_keys": ["a" * 64, "b" * 64]}                       # digests of keys, never names
     assert sealmap.decode_stamp_record(sealmap.encode_stamp_record(keyed))["codesign_keys"] == ["a" * 64, "b" * 64]
-    legacy = {k: v for k, v in doc.items() if k != "codesign_keys"}               # a sealed1 record: no keys at all
+    legacy = {k: v for k, v in doc.items() if k not in ("codesign_keys", "seq")}  # a sealed1 record: no keys at all
     legacy.update(publishers=[["publisher", "a" * 64]], signed_by_owner=True)
     got = sealmap.decode_stamp_record(sealmap.encode_stamp_record(legacy), "sealed1")
-    assert got["codesign_keys"] == [] and "publishers" not in got and "signed_by_owner" not in got
+    assert got["codesign_keys"] == [] and got["seq"] == 0 and "publishers" not in got and "signed_by_owner" not in got
     with pytest.raises(sealmap.SealedError):                                     # each format reads its own fields
         sealmap.decode_stamp_record(sealmap.encode_stamp_record(legacy))
     with pytest.raises(sealmap.SealedError):

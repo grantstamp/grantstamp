@@ -66,10 +66,11 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
                     feat_rows.append((LAYER_IDS[layer], u64_to_i64(hex_to_u64(value)), h + 1))
     now = int(time.time())
     for st in opened.stamps.values():
-        db.execute("INSERT INTO stamps (id, owner_id, title, version, policy, status, created, updated, exclusive, listed) "
-                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        db.execute("INSERT INTO stamps (id, owner_id, title, version, policy, status, created, updated, exclusive, listed, "
+                   "seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (st["name"], st["owner"], st.get("title") or "", st.get("version"), json.dumps(st.get("policy") or {}),
-                    st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0))
+                    st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0,
+                    int(st.get("seq") or 0)))
     for h, f in sorted(opened.files.items()):
         st = opened.stamps[f["stamp"]]
         # a size the exact rule lets through: the map has an exact entry only for a file of at least that size
@@ -189,7 +190,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
         origin, foreign = rules.origin_of(r["evidence"], signer, owned)
         lic = licences(r["stamp_id"], s["owner"], bool(s.get("listed"))) if licences is not None else set()
         decision = rules.decide(r["band"], s["policy"], use, purpose=purpose, licensed_uses=lic, origin=origin,
-                                foreign=foreign, under_review=s.get("case") == "under_review")
+                                foreign=foreign, under_review=s.get("case") == "under_review",
+                                contested=bool(r["evidence"].get("contested_idx")))
         item: dict[str, Any] = {
             "band": r["band"], "decision": decision, "policy": s["policy"],
             "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),
@@ -201,8 +203,9 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                          "exact_idx": r["evidence"].get("exact_idx", []),
                          "confirmed_idx": r["evidence"].get("confirmed_idx", [])}}
         if origin == "key":
-            mine = sorted({signer[i] for i in r["evidence"].get("strong_idx", []) if signer.get(i) in owned})
-            item["origin"] = {"by": "key", "keys": mine}
+            signed = [i for i in r["evidence"].get("strong_idx", []) if signer.get(i) in owned]
+            mine = sorted({signer[i] for i in signed})
+            item["origin"] = {"by": "key", "keys": mine, "files": len(signed)}
             proven_keys.update(mine)
         elif origin == "arbiter":
             item["origin"] = {"by": "arbiter", "files": len(r["evidence"].get("confirmed_idx", []))}
@@ -212,9 +215,9 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     for m in matches:   # a stamp whose owner proved the signing keys outranks one softened only for them
         if rules.outranked(m, proven_keys):
             m["outranked"] = True
-    order = {r["stamp_id"]: (r["score"], r["created"]) for r in results}   # the registry's own order
+    order = {r["stamp_id"]: (r["score"], r["created"], r["seq"]) for r in results}   # the registry's own order
     matches.sort(key=lambda m: (-RANK[m["band"]], not m["owner"]["verified"], -order[m["stamp"]["id"]][0],
-                                order[m["stamp"]["id"]][1], m["stamp"]["id"]))
+                                order[m["stamp"]["id"]][1], order[m["stamp"]["id"]][2], m["stamp"]["id"]))
     strong = [(i, m) for i, m in enumerate(matches) if RANK[m["band"]] >= RANK["medium"] and not m.get("outranked")]
     top = max(strong, key=lambda x: (STRICT[x[1]["decision"]["action"]], RANK[x[1]["band"]], -x[0]))[1] if strong \
         else (matches[0] if matches else None)
@@ -423,7 +426,8 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
         if not isinstance(sha, str):
             out.append({"file": i, "why": "the file has no exact hash to prove an order with"})
             continue
-        if any((m.get("origin") or {}).get("by") == "key" for _p, m in here):
+        signer = (e.get("signed_by") or {}).get("key") if isinstance(e.get("signed_by"), dict) else None
+        if signer and any(signer in ((m.get("origin") or {}).get("keys") or []) for _p, m in here):
             out.append({"file": i, "why": "it is signed with a key a stamp's owner proved: the origin rule decides, "
                                           "until 0.8"})
             continue

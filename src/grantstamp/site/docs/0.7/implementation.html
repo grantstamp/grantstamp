@@ -386,8 +386,8 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 </tr>
 <tr>
 <td><code>POST /v1/stamps/{id}/origin</code>, <code>GET /v1/stamps/{id}/origin</code></td>
-<td>the arbiter's signature, none</td>
-<td>an arbiter's signed statement that exact files of the stamp come from its owner, or withdrawing it, and every such statement (0.7.2)</td>
+<td>the arbiter's signature, none or owner</td>
+<td>an arbiter's signed statement that exact files of the stamp come from its owner, or withdrawing it. The list of statements: their digests for anyone, the statements themselves for the stamp's owner (0.7.2)</td>
 </tr>
 <tr>
 <td><code>GET /v1/recipes</code>, <code>GET /v1/recipes/{digest}</code></td>

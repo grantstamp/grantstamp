@@ -42,7 +42,7 @@ A claim alone is a party's word. It can make an agent ask. It can make an agent 
 
 When the file an agent checks is signed with a key the stamp's owner has not proven, the agent is told to ask, whatever the policy. The file names someone else as its publisher.
 
-A key that two or more accounts proved shows origin for none of them, until the registry operator decides which account holds it. Both accounts are told.
+A key that two or more accounts proved shows origin for none of them, until the registry operator decides which account holds it. Both accounts are told. The operator withdraws the key from the other accounts (`grantstamp admin withdraw-key`). From then on, no other account can prove it while the account that holds it keeps it.
 
 The design, and what it does not cover, is in [Origin before power](design/0.7.2-origin.md).
 
@@ -69,7 +69,7 @@ Co-owners change their shared policy together. When one of them asks for a new p
 
 An owner whose stamp was suspended after a case cannot register the same content again. They can write to the operator.
 
-This means a party who stamps first holds the content until a case is decided. That is the cost of having no conflicting states, and the reason for the levels above and for the case process below. One exception: a publisher whose signed files someone else stamped first can still register them, once it has proven its key. They become *signed-only* files: each counts only for copies signed with the publisher's key, and for those copies the publisher's stamp decides. A copy the key did not sign, such as a patched one, still follows the earlier stamp, which can only make agents ask about it, until a case is decided. A signature sent with someone else's files works the same way, so it takes nothing from them: only the key's holder can sign a copy.
+This means a party who stamps first holds the content until a case is decided. That is the cost of having no conflicting states, and the reason for the levels above and for the case process below. One exception: a publisher whose signed files someone else stamped first can still register them, once it has proven its key. They become *signed-only* files: each counts only for copies signed with the publisher's key, and for those copies the publisher's stamp decides. A copy the key did not sign, such as a patched one, still follows the earlier stamp until a case is decided. That stamp shows no origin for it, so where its owner denies, agents ask, and where its owner allows, the answer says the registry has not confirmed where the content comes from. So does a check from a client before 0.7.2, which reports no keys. The earlier stamp's owner is told of the signed-only files. A signature sent with someone else's files works the same way, so it takes nothing from them: only the key's holder can sign a copy.
 
 Fingerprints count in the order they came to the registry. A fingerprint counts for the first two owners who hold it, and for at most their first 1,024 files. Later holders take nothing away from earlier ones, so opening accounts cannot erase anyone's match. Signed-only files are counted apart, for each key. So accounts that took a publisher's files first cannot keep its signed copies from it.
 
@@ -88,7 +88,7 @@ Anyone can open a case against a stamp. Opening one obliges the owner to nothing
 
 A suspended stamp stops matching. Once the case is final, it no longer blocks other owners. Every step is written to the public log, without the claimant's name.
 
-An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (`grantstamp arbiter origin`), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can read the statements at `/v1/stamps/<stamp>/origin`. They take effect in the order they were signed: one signed before a statement already applied is refused.
+An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (`grantstamp arbiter origin`), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can see at `/v1/stamps/<stamp>/origin` which arbiter acted, what it did and when, with the digests the log holds. The statements themselves name exact files, so only the stamp's owner gets them, and can show them to anyone. They take effect in the order they were signed: one signed before a statement already applied is refused.
 
 ## Who answers for what
 

@@ -238,9 +238,15 @@ def _print_check(res: dict[str, Any]) -> None:
         print(f"            owner: {own['name']} (name chosen by the account); {level}; {dom}; {m['stamp']['page']}")
         origin = (m.get("origin") or {}).get("by")
         if origin == "key":
-            print("            origin: the file is signed with a key this owner proved")
+            n = (m.get("origin") or {}).get("files") or 1
+            print(f"            origin: {n} file{'s' if n > 1 else ''} signed with a key this owner proved")
         elif origin == "arbiter":
             print("            origin: an arbiter confirmed that this exact file comes from the owner")
+        if m["decision"].get("via") == "contested":
+            print("            in dispute: an owner who proved a code-signing key registered these files as signed "
+                  "with it, and this copy is not")
+        if m.get("outranked"):
+            print("            set aside: another stamp's owner proved the key that signs these files")
         if m.get("publisher_mismatch"):
             print(f"            the file is signed by {', '.join(m['publisher_mismatch']['file_signed_by'])}, "
                   "with a key this owner has not proven")
@@ -1092,6 +1098,10 @@ def cmd_alerts(args):
         elif a["kind"] == "outranked":
             print(head + f"an owner who proved they are {', '.join(d.get('signed_by') or [])} registered these files "
                          f"({d.get('new_stamp')}); agents now follow that stamp. If they are yours, write to the operator")
+        elif a["kind"] == "signed-only":
+            print(head + f"an owner who proved a code-signing key registered {d.get('files')} file(s) matching this "
+                         f"stamp as signed with that key ({d.get('new_stamp')}). Copies signed with it follow that "
+                         "stamp, other copies follow this one. If the files are yours, write to the operator")
         elif a["kind"] == "key-contested":
             print(head + f"another owner account proved code-signing key {str(d.get('key', ''))[:16]}..., which this "
                          "account proved too. It shows origin for neither account until the registry operator "

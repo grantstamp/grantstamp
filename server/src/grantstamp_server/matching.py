@@ -101,6 +101,21 @@ def first_holders(fids: Any, owner_of: dict[int, str], common_owners: int,
     return out
 
 
+HOLDING = ("active", "conflict")   # the stamps whose files hold a fingerprint: those a check and the map count
+
+
+def held_and_more(fids: Any, status: Any, statuses: tuple[str, ...], owner_of: dict[int, str], common_owners: int,
+                  cond_of: dict[int, str | None]) -> list[int]:
+    """first_holders() among the files of stamps that hold fingerprints (HOLDING), as every check counts them,
+    then of those the files whose stamp has one of ``statuses``, and besides them the files of stamps asked for
+    that hold nothing, such as suspended ones: at most MAX_HOLDERS of them, and in no one's place. Otherwise two
+    suspended stamps would take both places in a conflict check, and hide the live stamp behind them."""
+    holding = [f for f in fids if status(f) in HOLDING]
+    kept = [f for f in first_holders(holding, owner_of, common_owners, cond_of) if status(f) in statuses]
+    more = sorted({f for f in fids if status(f) in statuses and status(f) not in HOLDING})[:MAX_HOLDERS]
+    return kept + more
+
+
 @dataclass
 class QFile:
     idx: int
@@ -113,6 +128,7 @@ class QFile:
     manifest_stamp: str | None = None
     recipes: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
     signer: str | None = None   # the key that signs the file, as the caller's client read it (0.7.2)
+    signer_read: bool = False   # the caller's client read this file's signature, so no signer means none (0.7.2)
 
 
 def parse_query(bundle: dict[str, Any]) -> list[QFile]:
@@ -153,15 +169,18 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
                 if hs and isinstance(rid, str):
                     q.recipes[rid] = (max(0, min(63, s)), hs)
         d = e.get("dhash")
-        if isinstance(d, str) and len(d) == 16:
+        if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d):
             q.dhash = d.lower()
-        q.markers = [m for m in (e.get("markers") or []) if isinstance(m, str)][:16]
+        markers = e.get("markers")
+        q.markers = [m for m in markers if isinstance(m, str)][:16] if isinstance(markers, list) else []
         hint = e.get("manifest_hint") or {}
         if isinstance(hint, dict) and isinstance(hint.get("stamp"), str):
             q.manifest_stamp = hint["stamp"]
         sb = e.get("signed_by")
         if isinstance(sb, dict) and isinstance(sb.get("key"), str) and re.fullmatch(r"[0-9a-f]{64}", sb["key"]):
             q.signer = sb["key"]
+        # a signature whose key the client did not give was not read: such a file proves nothing about its signer
+        q.signer_read = bundle.get("signers") == "read" and not e.get("truncated") and (sb is None or q.signer is not None)
         out.append(q)
     return out
 
@@ -200,15 +219,21 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, origin, cond_key FROM files WHERE size >= ? AND "
                                "COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})", shas, prefix=[MIN_EXACT_BYTES])
     # Only live stamps hold a hash, and it counts for the first owners to hold it here (first_holders). Suspended
-    # and withdrawn stamps hold nothing, so they never keep anyone else out.
+    # and withdrawn stamps hold nothing, so they never keep anyone else out. Asked for, as the conflict check asks
+    # for suspended ones, they come in besides, and take no one's place (held_and_more).
     status_of = {r["id"]: r["status"] for r in db.in_batches("SELECT id, status FROM stamps WHERE id IN ({IN})",
                                                               sorted({r["stamp_id"] for r in exact_rows}))}
-    live_rows = {int(r["id"]): r for r in exact_rows if status_of.get(r["stamp_id"]) in statuses}
+    rows_of = {int(r["id"]): r for r in exact_rows}
     by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for sha in sorted({r["sha256"] for r in live_rows.values()}):
-        held = [f for f, r in live_rows.items() if r["sha256"] == sha]
-        by_sha[sha] = [live_rows[f] for f in first_holders(held, {f: live_rows[f]["owner_id"] for f in held},
-                                                             common_owners, {f: live_rows[f]["cond_key"] for f in held})]
+    grouped: dict[str, list[int]] = defaultdict(list)
+    for f, r in rows_of.items():
+        grouped[r["sha256"]].append(f)
+    for sha in sorted(grouped):
+        kept = held_and_more(grouped[sha], lambda f: status_of.get(rows_of[f]["stamp_id"]), statuses,
+                             {f: rows_of[f]["owner_id"] for f in grouped[sha]}, common_owners,
+                             {f: rows_of[f]["cond_key"] for f in grouped[sha]})
+        if kept:
+            by_sha[sha] = [rows_of[f] for f in kept]
     exact_rows = [r for rows in by_sha.values() for r in rows]
 
     # ------------------------------------------------------------ feature lookups
@@ -263,8 +288,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
     stamps: dict[str, dict[str, Any]] = {}
     live_stamps: set[str] = set()
+    status_by_stamp: dict[str, str] = {}
     if stamp_ids:
-        for r in db.in_batches("SELECT id, owner_id, status, created FROM stamps WHERE id IN ({IN})", sorted(stamp_ids)):
+        for r in db.in_batches("SELECT id, owner_id, status, created, seq FROM stamps WHERE id IN ({IN})",
+                               sorted(stamp_ids)):
+            status_by_stamp[r["id"]] = r["status"]
             if r["status"] in statuses:
                 live_stamps.add(r["id"])
                 if r["owner_id"] != exclude_owner:
@@ -274,8 +302,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # map names them: later holders never take it from earlier ones (0.7.2)
     for name, m in hits_by_layer.items():
         for h in list(m):
-            held = [f for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps]
-            m[h] = first_holders(held, {f: meta[f]["owner_id"] for f in held}, common_owners,
+            held = [f for f in m[h] if f in meta]
+            m[h] = held_and_more(held, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
+                                 {f: meta[f]["owner_id"] for f in held}, common_owners,
                                  {f: meta[f]["cond_key"] for f in held})
             if not m[h]:
                 del m[h]
@@ -358,12 +387,12 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         return per_stamp[sid]
 
     signer_of = {q.idx: q.signer for q in qfiles}
+    signer_read = {q.idx for q in qfiles if q.signer_read}
+    contested: dict[int, set[str]] = defaultdict(set)   # query file -> owners whose signed-only files it matches
     for (qi, f), ev in evidence.items():
         fm = meta.get(f)
         if not fm or fm["stamp_id"] not in stamps:
             continue
-        if fm.get("cond_key") and signer_of.get(qi) != fm["cond_key"]:
-            continue   # a claim that counts only for copies signed with its owner's key, and this one is not
         band, best_c = "none", 0.0
         if ev.get("exact"):
             band, best_c = "exact", 1.0
@@ -377,6 +406,14 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             if RANK[b] > RANK[band]:
                 band, best_c = b, 1 - ev["dhash"] / 64
         if band == "none":
+            continue
+        if fm.get("cond_key") and signer_of.get(qi) != fm["cond_key"]:
+            # a claim that counts only for copies signed with its owner's key, and this one is not. Its owner, who
+            # proved the key, says the content is theirs: another stamp's allow with no origin asks here (0.7.2).
+            # Unless these are the very bytes that owner registered, and the caller's client read their signature:
+            # then the bytes carry no such signature, and the claim is shown false for them.
+            if RANK[band] >= RANK["medium"] and not (ev.get("exact") and qi in signer_read):
+                contested[qi].add(fm["owner_id"])
             continue
         stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev})
 
@@ -421,6 +458,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             "owner_id": stamps[sid]["owner_id"],
             "status": stamps[sid]["status"],
             "created": stamps[sid]["created"],
+            "seq": int(stamps[sid]["seq"] or 0),   # the entry that registered it: known on every path, unlike an id
             "band": band,
             "score": _score(band, c),
             "evidence": {
@@ -433,6 +471,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],
                 # exact copies of files whose origin an arbiter confirmed for this stamp (0.7.2)
                 "confirmed_idx": sorted({p["q"] for p in pairs if p["ev"].get("confirmed")})[:MAX_QUERY_FILES],
+                # strong files that another owner's signed-only files match too, unsigned by that owner's key (0.7.2)
+                "contested_idx": sorted(q for q in strong_q
+                                        if contested.get(q, set()) - {stamps[sid]["owner_id"]})[:MAX_QUERY_FILES],
                 "stamp_files_matched": len({p["file"] for p in pairs}),
                 "layers": layers,
                 "marker": slot["marker"],
@@ -440,5 +481,5 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
             },
         })
-    results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["stamp_id"]))   # the same order every time
+    results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results

@@ -87,11 +87,12 @@ One limit remains. The token service runs at the registry, so a check through mi
 - **identities**: who stands behind an owner, the level at which it was checked, and when.
 - **agents**: name, URL, trust (registered, trusted or blocked).
 - **stamps**: title, version, kind, policy (JSON), status, whether the stamp is exclusive or shared, file count and bundle digest. Status is active, suspended or withdrawn. Stamps from before 0.3 may be in conflict.
-- **files**: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the verified publisher of a signed executable.
+- **files**: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the signer the registrant's client reported. From 0.7.2, whether it is a third-party file, the arbiter statement that confirmed its origin, and the key a signed-only file counts for.
 - **recipes**: fingerprint procedures that owners published.
 - **feats**: an inverted index `(layer, h, file_id)`, with hashes stored as signed 64-bit integers.
 - **events**: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.
-- **alerts**: match, probing, co-owner, policy-proposed, outranked, dispute, notice and lapsed alerts. Deleted after 12 months.
+- **alerts**: match, probing, co-owner, policy-proposed, signed-only, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.
+- **codesign_keys** (0.7.2): the code-signing keys each owner proved, by the SHA-256 of the public key. **codesign_pins**: keys whose holder the operator decided. **origin_statements**: arbiters' statements about the origin of exact files.
 - **log**: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).
 - **log_cosigs**: the witnesses' cosignatures on log heads.
 - **revocations**: revoked licence-token ids.

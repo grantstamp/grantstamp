@@ -79,6 +79,32 @@ def test_hosts_answer_as_the_registry_does(reg, builds):
     assert sid
 
 
+def test_unlisted_stamps_registered_in_the_same_second_rank_alike_through_the_map(reg, builds, tmp_path):
+    """A tie is broken by the entry that registered each stamp, which the map holds too: an unlisted stamp is
+    named by an alias there, so an id would rank them one way at the registry and another way through the map."""
+    store = reg["app"].state.store
+    limits = reg["app"].state.settings.limits
+    for name in limits:                                         # this test opens many accounts and checks often
+        limits[name] = 10 ** 6
+    for k in range(6):          # each pair ranks by chance without the entry: six pairs all agree 1 time in 64
+        f = tmp_path / f"shared{k}.bin"
+        f.write_bytes(bytes([65 + k]) * 4096)                    # an exact copy only: few features to look up
+        b = fingerprint(f, Options(cap=REF_CAP))
+        sids = []
+        for who in ("A", "B"):
+            c = make_client(reg, generate_key())
+            c.create_owner(f"Owner {who}{k}", f"{who.lower()}{k}@example.com", None)
+            sids.append(c.register(b, title="x", policy=POLICY, exclusive=False, listed=False)["stamp"]["id"])
+        store.db.execute("UPDATE stamps SET created = ? WHERE id IN (?, ?)", (1_800_000_000, *sids))   # one second
+        notice = reg["maps"].refresh(force=True)
+        alias = {reg["maps"].key.alias(notice["epoch"], s_): s_ for s_ in sids}
+        q = fingerprint(f)
+        want = make_client(reg).check(q, use="port")
+        got = via_hosts(reg, q)
+        assert alias.get(got["verdict"]["stamp"]) == want["verdict"]["stamp"]
+        assert [alias.get(m["stamp"]["id"]) for m in got["matches"]] == [m["stamp"]["id"] for m in want["matches"]]
+
+
 def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
     """A sealed map (0.7): a host sees tokens, sealed entries and sealed records, and nothing it could read."""
     listed = register(reg, builds)

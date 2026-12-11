@@ -131,7 +131,12 @@ def test_no_more_proofs_than_the_limit_and_a_publishers_file_is_left_alone(pair,
             m["origin"] = {"by": "key", "keys": ["ab" * 32]}
         return res
     monkeypatch.setattr(nodecheck, "check_any", signed)
-    got = check(path, regs, http)
+    got = check(path, regs, http)        # a match shows origin through some other file: this one still gets a proof
+    assert "origin rule" not in got["order"][0].get("why", "")
+    b_ = fingerprint(path)
+    for e in b_["files"]:                # the file itself is signed with that key: the origin rule decides it
+        e["signed_by"] = {"key": "ab" * 32}
+    got = nodecheck.check_registries(b_, "train", regs, http=http)
     assert got["decision"] == "ask" and "origin rule" in got["order"][0]["why"]
 
 

@@ -11,6 +11,8 @@ purpose, and then softened (docs/design/0.7.2-origin.md):
   - a medium match: only a high or exact match can deny, so a deny asks
   - no origin shown: a deny asks. Origin is shown by a matched file signed with a key the owner proved, or by an
     exact copy of a file whose origin an arbiter confirmed
+  - no origin shown, on files that another owner registered as signed with a key it proved (signed-only files),
+    while the copy checked is not signed with it: an allow asks. Who the content belongs to is in dispute
 A stamp whose owner proved the keys that sign the files outranks one softened only for those signatures.
 """
 
@@ -42,9 +44,10 @@ def origin_of(evidence: dict[str, Any], signers: dict[int, str], keys: Iterable[
 
 def decide(band: str, policy: dict[str, Any], use: str, *, purpose: str | None = None,
            licensed_uses: Iterable[str] = (), owner_self: bool = False, origin: str | None = None,
-           foreign: Iterable[str] = (), under_review: bool = False) -> dict[str, Any]:
+           foreign: Iterable[str] = (), under_review: bool = False, contested: bool = False) -> dict[str, Any]:
     """The decision for one match. origin: how the match shows that its content comes from the stamp's owner, as
-    origin_of() found it. foreign: keys that sign the caller's matched files and that the owner has not proven."""
+    origin_of() found it. foreign: keys that sign the caller's matched files and that the owner has not proven.
+    contested: another owner's signed-only files match the same files, and the copy is not signed with their key."""
     if RANK[band] < RANK["medium"]:
         return {"action": "none", "via": "evidence", "use": use, "origin": origin}
     decision = {**evaluate(policy, use, purpose=purpose, licensed_uses=set(licensed_uses)), "origin": origin}
@@ -62,6 +65,9 @@ def decide(band: str, policy: dict[str, Any], use: str, *, purpose: str | None =
     if decision["action"] == "deny" and not origin:
         # a claim alone cannot forbid: nothing ties the files checked to the owner (0.7.2)
         return {**decision, "action": "ask", "via": "origin", "owner_action": "deny"}
+    if decision["action"] == "allow" and not origin and contested:
+        # nor permit, when someone who proved a key says these files are theirs: the content is in dispute (0.7.2)
+        return {**decision, "action": "ask", "via": "contested", "owner_action": "allow"}
     return decision
 
 

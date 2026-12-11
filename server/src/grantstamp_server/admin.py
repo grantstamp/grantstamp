@@ -504,7 +504,13 @@ def withdraw_key(store: Store, oid: str, key: str, note: str) -> dict[str, Any]:
         raise SystemExit("a key is the SHA-256 of its public key, in lowercase hex")
     if not store.withdraw_codesign_key(oid, key, f"operator: {note}"[:300]):
         raise SystemExit("this owner has not proven that key")
-    return {"owner": oid, "withdrawn": key, "codesign_keys": store.codesign_keys(oid)}
+    # When one account still holds the key, that is the operator's decision: no new account can prove it and
+    # contest it again, until that account gives it up or the operator withdraws it there too.
+    holders = sorted({r["owner_id"] for r in store.db.query("SELECT owner_id FROM codesign_keys WHERE key = ?", (key,))})
+    if len(holders) == 1:
+        store.pin_key(key, holders[0])
+    return {"owner": oid, "withdrawn": key, "settled_on": holders[0] if len(holders) == 1 else None,
+            "codesign_keys": store.codesign_keys(oid)}
 
 
 def erase_identity(store: Store, owner_id: str, provider: str | None = None) -> dict[str, Any]:
