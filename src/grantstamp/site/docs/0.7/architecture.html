@@ -389,7 +389,7 @@
 <li><strong>recipes</strong>: fingerprint procedures that owners published.</li>
 <li><strong>feats</strong>: an inverted index <code>(layer, h, file_id)</code>, with hashes stored as signed 64-bit integers.</li>
 <li><strong>events</strong>: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.</li>
-<li><strong>alerts</strong>: match, probing, co-owner, policy-proposed, signed-only, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.</li>
+<li><strong>alerts</strong>: match, probing, co-owner, policy-proposed, signed-only, in-dispute, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.</li>
 <li><strong>codesign_keys</strong> (0.7.2): the code-signing keys each owner proved, by the SHA-256 of the public key. <strong>codesign_pins</strong>: keys whose holder the operator decided. <strong>origin_statements</strong>: arbiters' statements about the origin of exact files.</li>
 <li><strong>log</strong>: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).</li>
 <li><strong>log_cosigs</strong>: the witnesses' cosignatures on log heads.</li>

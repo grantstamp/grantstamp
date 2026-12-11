@@ -670,6 +670,11 @@ def cmd_register(args):
                       "proven. They will be listed as third-party files, which carry no claim. If the key is yours, "
                       "prove it first with `grantstamp owner publisher`, then register. If the files are someone "
                       "else's, you can leave them out with --exclude.\n")
+            if pre.get("in_dispute"):
+                print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
+                      "with a key it proved. Copies that key did not sign are in dispute, so agents will ask about "
+                      "them, whatever your policy says. That owner will be told. If the files are yours, write to "
+                      "the registry operator.\n")
         except RegistryError as exc:
             if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
                 _refused(exc.detail, paths)
@@ -1102,6 +1107,10 @@ def cmd_alerts(args):
             print(head + f"an owner who proved a code-signing key registered {d.get('files')} file(s) matching this "
                          f"stamp as signed with that key ({d.get('new_stamp')}). Copies signed with it follow that "
                          "stamp, other copies follow this one. If the files are yours, write to the operator")
+        elif a["kind"] == "in-dispute":
+            print(head + f"another owner registered {d.get('files')} file(s) that you registered as signed with your "
+                         f"key ({d.get('new_stamp')}). Copies your key did not sign are in dispute: agents ask about "
+                         "them. If the files are yours, write to the operator")
         elif a["kind"] == "key-contested":
             print(head + f"another owner account proved code-signing key {str(d.get('key', ''))[:16]}..., which this "
                          "account proved too. It shows origin for neither account until the registry operator "

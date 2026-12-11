@@ -233,14 +233,17 @@ def mask(salt: bytes, record_key: int, layer: str, token: bytes) -> bytes:
     return bytes(a ^ b for a, b in zip(salt, salt_mask(record_key, layer, token)))
 
 
-CONFIRMED, SIGNED_ONLY = 1, 2           # the flags of a sealed2 file record
+CONFIRMED, SIGNED_ONLY, DISPUTED = 1, 2, 4   # the flags of a sealed2 file record
 
 
 def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tuple[int, int]],
-                       confirmed: bool, upload: dict[str, Any] | None = None, signed_only: bytes | None = None) -> bytes:
+                       confirmed: bool, upload: dict[str, Any] | None = None, signed_only: bytes | None = None,
+                       disputed: bytes | None = None) -> bytes:
     """The stamp's handle and key, each layer's sampling rate and feature count, a flags byte, and 32 bytes. In the
-    flags byte (sealed2), 1: an arbiter confirmed that the file comes from its stamp's owner, and 2: the file counts
-    only for copies signed with one key, whose SHA-256 the 32 bytes hold (signed_only). Otherwise they are zeros.
+    flags byte (sealed2), 1: an arbiter confirmed that the file comes from its stamp's owner, 2: the file counts
+    only for copies signed with one key, whose SHA-256 the 32 bytes hold (signed_only), and 4: another owner, who
+    holds a key alone, registered these very bytes as signed-only with it, so copies it did not sign are in
+    dispute, and the 32 bytes hold that key (disputed). Never both 2 and 4. Otherwise the 32 bytes are zeros.
     Then where its leaves can be opened: the log its upload is in (16 bytes), the entry that holds the upload's
     commitment (8 bytes), the file's place in that upload (4 bytes) and the key of its opening data for this week
     (32 bytes), or zeros."""
@@ -250,9 +253,13 @@ def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tu
         if not 0 <= s < 64 or not 0 <= k < 2 ** 32:
             raise ValueError(f"bad {layer} rate or count")
         out += bytes([s]) + k.to_bytes(4, "big")
-    if signed_only is not None and (len(signed_only) != VALUE_BYTES or not any(signed_only)):
-        raise ValueError("a key is 32 bytes, not all zero")
-    out += bytes([(CONFIRMED if confirmed else 0) | (SIGNED_ONLY if signed_only else 0)]) + (signed_only or bytes(VALUE_BYTES))
+    for k in (signed_only, disputed):
+        if k is not None and (len(k) != VALUE_BYTES or not any(k)):
+            raise ValueError("a key is 32 bytes, not all zero")
+    if signed_only and disputed:
+        raise ValueError("a file record holds one key: signed-only or disputed, not both")
+    out += bytes([(CONFIRMED if confirmed else 0) | (SIGNED_ONLY if signed_only else 0) | (DISPUTED if disputed else 0)])
+    out += signed_only or disputed or bytes(VALUE_BYTES)
     if upload is None:
         out += bytes(LOG_ID_BYTES + 8 + 4 + VALUE_BYTES)
     else:
@@ -283,7 +290,9 @@ def decode_file_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
     signed, digest = plaintext[flags], plaintext[flags + 1:flags + 1 + VALUE_BYTES]
     if fmt == "sealed1" and (signed not in (0, 1) or bool(signed) != any(digest)):
         raise SealedError("a file record whose publisher does not read one way")
-    if fmt == "sealed2" and (signed & ~(CONFIRMED | SIGNED_ONLY) or bool(signed & SIGNED_ONLY) != any(digest)):
+    keyed = signed & (SIGNED_ONLY | DISPUTED) if fmt == "sealed2" else 0
+    if fmt == "sealed2" and (signed & ~(CONFIRMED | SIGNED_ONLY | DISPUTED) or keyed == SIGNED_ONLY | DISPUTED
+                             or bool(keyed) != any(digest)):
         raise SealedError("a file record whose flags do not read one way")
     u = flags + 1 + VALUE_BYTES
     log, entry = plaintext[u:u + LOG_ID_BYTES], int.from_bytes(plaintext[u + LOG_ID_BYTES:u + LOG_ID_BYTES + 8], "big")
@@ -299,6 +308,7 @@ def decode_file_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
     return {"stamp": int.from_bytes(plaintext[:HANDLE_BYTES], "big"), "stamp_key": plaintext[HANDLE_BYTES:at],
             "layers": layers, "confirmed": sealed2 and bool(signed & CONFIRMED),
             "signed_only": digest.hex() if sealed2 and signed & SIGNED_ONLY else None,
+            "disputed": digest.hex() if sealed2 and signed & DISPUTED else None,
             "upload": {"log": log, "entry": entry, "place": place, "key": key} if entry else None}
 
 

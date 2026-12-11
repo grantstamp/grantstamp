@@ -105,6 +105,22 @@ def test_unlisted_stamps_registered_in_the_same_second_rank_alike_through_the_ma
         assert [alias.get(m["stamp"]["id"]) for m in got["matches"]] == [m["stamp"]["id"] for m in want["matches"]]
 
 
+def test_a_flood_beside_signed_only_files_never_stops_a_map_being_made(reg, builds):
+    """A fingerprint counts for at most as many files as one map entry names, signed-only ones included."""
+    from grantstamp_server.matching import MAX_HOLDERS
+
+    store = reg["app"].state.store
+    one = fingerprint(builds["release"], Options(cap=REF_CAP))["files"][0]
+    reg["owner"]["client"].register({"files": [{**one, "path": f"copy{i}"} for i in range(MAX_HOLDERS)]},
+                                    title="Flood", policy=POLICY, exclusive=False)
+    c = make_client(reg, generate_key())
+    oid = c.create_owner("Key Holder", "k@example.com", None)["owner"]["id"]
+    sid = c.register({"files": [{**one, "path": "signed"}]}, title="Signed", policy=POLICY, exclusive=False)["stamp"]["id"]
+    store.db.execute("UPDATE files SET cond_key = ? WHERE stamp_id = ?", ("ab" * 32, sid))   # as if signed-only
+    store.add_codesign_key(oid, "ab" * 32, "Key Holder", None)
+    assert reg["maps"].refresh(force=True)["format"] == "sealed2"
+
+
 def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
     """A sealed map (0.7): a host sees tokens, sealed entries and sealed records, and nothing it could read."""
     listed = register(reg, builds)

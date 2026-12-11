@@ -362,6 +362,7 @@ COLUMNS = [
     ("files", "origin", "TEXT"),           # the arbiter's statement that confirmed this exact file's origin (0.7.2)
     ("files", "cond_key", "TEXT"),         # a claim that counts only for copies signed with this key (0.7.2)
     ("stamps", "seq", "BIGINT"),           # the log entry that registered the stamp: ties between stamps (0.7.2)
+    ("files", "dispute_key", "TEXT"),      # in a client's store from a check map only: the key disputing it (0.7.2)
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.

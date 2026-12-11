@@ -422,13 +422,27 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     size = len(leaves)
     root = mem.at(size).root()
 
+    # Files in dispute (0.7.2): another owner registered their very bytes as signed-only, with a key it holds alone
+    # now. The record names the key, as the registry's matching finds it by the file's hash, which a map cannot show.
+    cond_owners = {r["owner_id"] for r in file_rows if r["cond_key"]}
+    holds = store.codesign_standing(cond_owners) if cond_owners else {}
+    disputing: dict[str, set[tuple[str, str]]] = {}
+    for r in file_rows:
+        if r["cond_key"] and r["cond_key"] in holds.get(r["owner_id"], set()):
+            disputing.setdefault(r["sha256"], set()).add((r["owner_id"], r["cond_key"]))
+
+    def dispute_of(r: dict[str, Any]) -> bytes | None:
+        keys = sorted(k for o, k in disputing.get(r["sha256"], ()) if o != r["owner_id"])
+        return bytes.fromhex(keys[0]) if keys and not r["cond_key"] else None
+
     sealed_files = [
         sealmap.seal(sealmap.file_keys(sealer.record_key(int(r["id"])), generation),
                      sealmap.context(key_id, generation, "file", str(h)),
                      sealmap.encode_file_record(stamp_handle[r["stamp_id"]], sealer.stamp_key(r["stamp_id"]),
                                                 {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
                                                 bool(r["origin"]), ups.get(int(r["id"])),
-                                                bytes.fromhex(r["cond_key"]) if r["cond_key"] else None))
+                                                bytes.fromhex(r["cond_key"]) if r["cond_key"] else None,
+                                                dispute_of(r)))
         for h, r in enumerate(file_order)]
     files_bin = b"".join(sealed_files)
     # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)

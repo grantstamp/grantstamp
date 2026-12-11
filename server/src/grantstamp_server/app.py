@@ -112,6 +112,10 @@ def alert_text(a: dict[str, Any]) -> str:
                 f"as signed with that key ({d.get('new_stamp')}). They count only for copies signed with it, and "
                 "agents follow that stamp for those copies. Other copies still follow this one. If the files are "
                 "yours and not the key holder's, write to the registry operator.")
+    if k == "in-dispute":
+        return (f"another owner registered {d.get('files')} file(s) ({d.get('new_stamp')}) that you registered as signed "
+                "with your key, byte for byte. Copies your key did not sign are in dispute: agents ask about them. "
+                "If the files are yours, write to the registry operator.")
     if k == "key-contested":
         return ("another owner account proved a code-signing key that this account proved. Until the registry "
                 "operator decides which account holds it, the key shows origin for neither.")
@@ -898,10 +902,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                          statuses=statuses)
             for r in part:
                 ev = {**r["evidence"], **{k: [i + start for i in r["evidence"].get(k, [])] for k in lists}}
+                disputes = {q + start: pairs for q, pairs in r.get("disputes", {}).items()}
                 m = merged.get(r["stamp_id"])
                 if m is None:
-                    merged[r["stamp_id"]] = {**r, "evidence": ev}
+                    merged[r["stamp_id"]] = {**r, "evidence": ev, "disputes": disputes}
                     continue
+                m["disputes"].update(disputes)
                 for k in lists:
                     m["evidence"][k] = m["evidence"].get(k, []) + ev[k]
                 for k in ("marker", "manifest"):
@@ -915,6 +921,38 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 m["band"] = "high"
         return sorted(merged.values(), key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"],
                                                       r["stamp_id"]))
+
+    def disputed_files(files: list[dict[str, Any]], oid: str, ignore: set[int]) -> dict[str, int]:
+        """The newcomer's files whose very bytes another owner registered as signed-only, with a key that owner still
+        holds alone (0.7.2). Copies of them that the key did not sign are in dispute, this stamp's included. Returns
+        how many of them each such owner disputes."""
+        shas = {str(e.get("sha256", "")).lower() for i, e in enumerate(files)
+                if i not in ignore and not e.get("conditional_on")}
+        if not shas:
+            return {}
+        rows = store.db.in_batches("SELECT f.sha256, f.owner_id, f.cond_key FROM files f JOIN stamps s ON s.id = "
+                                   "f.stamp_id WHERE f.cond_key IS NOT NULL AND COALESCE(f.third_party, 0) = 0 AND "
+                                   "f.owner_id != ? AND s.status IN ('active', 'conflict') AND f.sha256 IN ({IN})",
+                                   sorted(shas), prefix=[oid])
+        if not rows:
+            return {}
+        standing = store.codesign_standing({r["owner_id"] for r in rows})
+        by_sha: dict[str, set[str]] = {}
+        for r in rows:
+            if r["cond_key"] in standing.get(r["owner_id"], set()):
+                by_sha.setdefault(r["sha256"], set()).add(r["owner_id"])
+        out: dict[str, int] = {}
+        for i, e in enumerate(files):
+            if i in ignore or e.get("conditional_on"):
+                continue
+            for o in by_sha.get(str(e.get("sha256", "")).lower(), ()):
+                out[o] = out.get(o, 0) + 1
+        return out
+
+    def tell_disputed(disputed: dict[str, int], sid: str, oid: str) -> None:
+        """Tell each owner whose signed-only files a new stamp holds byte for byte: its copies are in dispute."""
+        for o, n in sorted(disputed.items()):
+            store.create_alert(o, None, "in-dispute", {"new_stamp": sid, "new_owner": oid, "files": n})
 
     def tell_passed(passed: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner whose earlier stamp a signed-only claim passed (0.7.2): the key holder's stamp now
@@ -1858,6 +1896,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         third = await run_in_threadpool(third_party, files, oid)   # it may read many signatures
         passed: list[dict[str, Any]] = []
         found = coexist(oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed)
+        disputed = disputed_files(files, oid, third)
         first = got["uploads"][0]
         anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
         # "witnessed" is the time the origin's own witnesses gave. The OpenTimestamps proof travels with the
@@ -1944,7 +1983,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not x["conflict"]:
                 store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         tell_passed(passed, sid, oid)
+        tell_disputed(disputed, sid, oid)
         return {"stamp": store.stamp_public(sid), "page": f"{s.public_url}/s/{sid}", "stored": counts,
+                "in_dispute": sum(disputed.values()),
                 "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
 
     @app.get("/v1/owners/{oid}/identity/attestation")
@@ -2257,9 +2298,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         co_owners = coexist(oid, files, policy, exclusive, ignore=third, passed=passed)
         others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
         signed_only = sum(1 for e in files if e.get("conditional_on"))
+        disputed = disputed_files(files, oid, third)
         if data.get("dry_run") is True:
             return JSONResponse({"dry_run": True, "co_owners": co_owners, "outranked": [], "third_party": len(third),
-                                 "signed_by_others": others, "signed_only": signed_only}, status_code=200)
+                                 "signed_by_others": others, "signed_only": signed_only,
+                                 "in_dispute": sum(disputed.values())}, status_code=200)
         fair_use(oid, stamps=1, files=files)
         seed, (root, nparts) = await commitment(files)
         with store.db.transaction():
@@ -2281,9 +2324,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for x in co_owners:
             store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         tell_passed(passed, sid, oid)
+        tell_disputed(disputed, sid, oid)
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], "co_owners": co_owners,
             "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
+            "in_dispute": sum(disputed.values()),
             "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner_row(oid)["name"]),  # type: ignore[index]
             "page": f"{s.public_url}/s/{sid}",
             "receipt": registration_receipt(sid, oid, claim, entry),
@@ -2316,6 +2361,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
         passed: list[dict[str, Any]] = []
         coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third, passed=passed)
+        disputed = disputed_files(files, d["owner_id"], third)
         fair_use(d["owner_id"], files=files)
         seed, (root, nparts) = await commitment(files)
         with store.db.transaction():
@@ -2330,7 +2376,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             entry = store.log_append("stamp.files", sid, logged)
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         tell_passed(passed, sid, d["owner_id"])
-        return {"stored": counts, "conflicts": [], "third_party": len(third),
+        tell_disputed(disputed, sid, d["owner_id"])
+        return {"stored": counts, "conflicts": [], "third_party": len(third), "in_dispute": sum(disputed.values()),
                 "signed_only": sum(1 for e in files if e.get("conditional_on"))}
 
     @app.put("/v1/stamps/{sid}/policy")
@@ -2351,7 +2398,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                        **({"signed_by": {"key": f["cond_key"]}, "signed_reported": {"key": f["cond_key"]}}
                           if f["cond_key"] else {})}
                       for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
-                                              "COALESCE(third_party, 0) = 0 LIMIT 5000", (sid,))]
+                                              "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]   # all, in parts
             co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):
                 coexist(d["owner_id"], shared, policy, bool(d["exclusive"]))  # refuses, with the reasons
@@ -2694,10 +2741,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                            f"(it is '{dec.get('owner_action')}'): tell the user about both the signature and the stamp, "
                            "and ask whether they have the right to proceed." + purpose_note + page)
         if via == "contested":
-            return lead + (f" The owner's policy allows '{use}', but another owner, who proved a code-signing key, "
-                           "registered these files as signed with it. The copy you hold is not signed with that key, "
-                           "so who the content belongs to is in dispute. Ask the user whether they have the right to "
-                           "proceed." + purpose_note + page)
+            allowed = {"license": f"The licence the user presented allows '{use}'",
+                       "purpose": f"The owner's policy accepts the declared purpose for '{use}'"}.get(
+                dec.get("owner_via"), f"The owner's policy allows '{use}'")
+            return lead + (f" {allowed}, but another owner, who proved a code-signing key, registered these very "
+                           "files as signed with it. The copy you hold is not signed with that key, so who the content "
+                           "belongs to is in dispute. Ask the user whether they have the right to proceed." + page)
         if via == "origin":
             return lead + (f" The owner does not permit '{use}'. But nothing ties the files you hold to the owner. "
                            "They carry no signature made with a key the owner proved, and no arbiter confirmed them. "
@@ -2769,7 +2818,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 signer[i] = sb["key"]
                 if isinstance(sb.get("publisher"), str) and sb["publisher"].strip():
                     signer_name.setdefault(sb["key"], sb["publisher"].strip()[:200])
-        standing = store.codesign_standing({r["owner_id"] for r in found}) if signer else {}
+        # the keys each owner holds alone: the owners of matched stamps when the caller reported signers, and the
+        # owners of signed-only files that dispute a match
+        disputers = {o for r in found for pairs in r.get("disputes", {}).values() for o, _k in pairs}
+        wanted = ({r["owner_id"] for r in found} if signer else set()) | disputers
+        standing = store.codesign_standing(wanted) if wanted else {}
         matches = []
         proven_keys: set[str] = set()  # keys that sign matched files and that a matching stamp's owner proved
         for r in found:
@@ -2792,7 +2845,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             decision = rules.decide(r["band"], stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses,
                                     owner_self=is_owner_self, origin=origin, foreign=foreign,
                                     under_review=bool(case and case["status"] == "under_review"),
-                                    contested=bool(r["evidence"].get("contested_idx")))
+                                    contested=rules.in_dispute(r, lambda o: standing.get(o, set())))
             ident = owner.get("identity")
             item: dict[str, Any] = {
                 "band": r["band"],

@@ -22,7 +22,7 @@ try:
     from grantstamp_server import admin
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
-    from grantstamp_server.matching import MAX_HOLDERS, first_holders, match
+    from grantstamp_server.matching import COND_ALL, COND_PER_KEY, MAX_HOLDERS, first_holders, match
 except ImportError:  # pragma: no cover
     pytest.skip("grantstamp-server not installed", allow_module_level=True)
 
@@ -210,6 +210,97 @@ def test_an_earlier_stamps_allow_asks_on_copies_a_publisher_claims_and_did_not_s
     other = plain(tmp_path, "other", seed="other")          # the squatter's allow elsewhere is untouched
     squatter.register(fingerprint(other, Options(cap=REF_CAP)), title="Other", policy=OPEN)
     assert c.check(fingerprint(other / "tool.bin"), use="decompile")["verdict"]["decision"] == "allow"
+
+
+def test_only_the_very_bytes_a_key_holder_registered_are_in_dispute(reg, tmp_path, ca):
+    owner, _ = new_owner(reg, "Indie Dev")
+    d = plain(tmp_path, "indie")
+    first = owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)["stamp"]["id"]
+    skey, scert = ca.issue("Squat Software LLC")
+    sq, sqid = new_owner(reg, "Squat Software", identity="Jo Squatter")
+    prove(sq, sqid, skey, scert, ca)
+    k = publisher.read_pe(P.sign_pe(P.minimal_pe(b"x" * 64), skey, scert, [ca.mid]))["key"]
+    near = tmp_path / "near"                                # slightly changed copies, sent as signed with its key
+    near.mkdir()
+    for f in d.iterdir():
+        (near / f.name).write_bytes(f.read_bytes()[:-100])
+    b = fingerprint(near, Options(cap=REF_CAP))
+    for e in b["files"]:
+        e["signed_by"] = {"key": k}
+    assert sq.register(b, title="Mine", policy=POLICY)["signed_only"] == 2
+    c = make_client(reg)
+    for q in (fingerprint(d / "tool.bin"), fingerprint(near / "tool.bin")):   # neither the bytes it registered
+        res = c.check(q, use="decompile")                                     # nor the owner's: nothing in dispute
+        assert res["verdict"]["stamp"] == first and res["verdict"]["decision"] == "allow"
+
+
+def test_a_dispute_ends_when_the_disputing_account_no_longer_holds_the_key(reg, tmp_path, ca, studio):
+    owner, _ = new_owner(reg, "Indie Dev")
+    d = plain(tmp_path, "indie")
+    owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)
+    key, cert = studio
+    thief, tid = new_owner(reg, "Starfall Studio", identity="Jo Thief")   # holds the studio's key, somehow
+    k = prove(thief, tid, key, cert, ca)["key"]
+    b = fingerprint(d, Options(cap=REF_CAP))
+    for e in b["files"]:                                    # the very bytes, sent as signed with that key
+        e["signed_by"] = {"key": k}
+    assert thief.register(b, title="Mine", policy=POLICY)["signed_only"] == 2
+    changed = tmp_path / "changed.bin"
+    changed.write_bytes((d / "tool.bin").read_bytes()[:-200])
+    c = make_client(reg)
+    assert c.check(fingerprint(changed), use="decompile")["matches"][0]["decision"]["via"] == "contested"
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    admin.withdraw_key(reg["store"], tid, k, "the certificate's holder confirmed the studio's account")
+    res = c.check(fingerprint(changed), use="decompile")    # the account ruled against disputes nothing now
+    assert res["verdict"]["decision"] == "allow"
+
+
+def test_a_licence_on_files_in_dispute_asks_and_says_so(reg, tmp_path, ca, studio):
+    from grantstamp.tokens import issue_license
+
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    (build / "notes.txt").unlink()
+    first, fid = new_owner(reg, "Early Bird", identity="Jo Early")
+    b = fingerprint(build, Options(cap=REF_CAP))
+    for e in b["files"]:
+        e.pop("signed_by", None)
+    sid_ = first.register(b, title="Courier", policy=POLICY)["stamp"]["id"]
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    assert real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier",
+                         policy=POLICY)["signed_only"] == 1
+    token = issue_license(first.key, owner_id=fid, subject="Someone", stamps=[sid_], uses=["decompile"])
+    changed = bytearray((build / "game.exe").read_bytes())
+    changed[700] ^= 1
+    (tmp_path / "patched.exe").write_bytes(bytes(changed))
+    res = make_client(reg).check(fingerprint(tmp_path / "patched.exe"), use="decompile", license_tokens=[token])
+    dec = res["matches"][0]["decision"]
+    assert res["verdict"]["decision"] == "ask" and dec["via"] == "contested" and dec["owner_via"] == "license"
+    assert "licence the user presented" in res["verdict"]["guidance"] and "policy allows" not in res["verdict"]["guidance"]
+
+
+def test_a_later_stamp_on_disputed_bytes_and_the_key_holder_are_told(reg, tmp_path, ca, studio):
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    (build / "notes.txt").unlink()
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    early, _ = new_owner(reg, "Early Bird", identity="Jo Early")
+    hidden = fingerprint(build, Options(cap=REF_CAP))
+    for e in hidden["files"]:
+        e.pop("signed_by", None)
+    early.register(hidden, title="Courier", policy=OPEN, exclusive=False)
+    assert real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier",
+                         policy=POLICY)["signed_only"] == 1
+    late, _ = new_owner(reg, "Late Bird", identity="Jo Late")
+    pre = late.register(hidden, title="Courier too", policy=OPEN, exclusive=False, dry_run=True)
+    assert pre["in_dispute"] == 1                           # told before, and again in the answer
+    got = late.register(hidden, title="Courier too", policy=OPEN, exclusive=False)
+    assert got["in_dispute"] == 1
+    told = [a for a in real.alerts()["alerts"] if a["kind"] == "in-dispute"]
+    assert [a["detail"]["new_stamp"] for a in told] == [got["stamp"]["id"]]
 
 
 def test_names_prove_nothing_and_a_file_signed_by_someone_else_carries_no_claim(reg, tmp_path, ca, studio):
@@ -514,7 +605,12 @@ def test_a_fingerprint_counts_for_the_first_owners_and_files_to_hold_it():
     flood = {i: "flood" for i in range(1, MAX_HOLDERS + 900)} | {MAX_HOLDERS + 950: "studio", MAX_HOLDERS + 960: "x"}
     cond = {i: "kx" for i in range(1, MAX_HOLDERS + 900)} | {MAX_HOLDERS + 950: "ks"}
     held = first_holders(flood, flood, 3, cond)
-    assert MAX_HOLDERS + 950 in held and MAX_HOLDERS + 960 in held and len(held) == MAX_HOLDERS + 2
+    assert MAX_HOLDERS + 950 in held and MAX_HOLDERS + 960 in held and len(held) == COND_PER_KEY + 2
+    # and never more files than a map's entry names, however many keys and copies there are
+    many = {i: "first" for i in range(1, 5000)}
+    keys = {i: f"k{i % 40}" for i in range(1, 5000) if i % 3}
+    held = first_holders(many, many, 3, keys)
+    assert len(held) == MAX_HOLDERS and len([f for f in held if f in keys]) == COND_ALL
 
 
 def test_accounts_that_took_a_publishers_files_first_cannot_keep_its_signed_copies_from_it(reg, tmp_path, ca,
@@ -582,6 +678,23 @@ def test_signed_only_files_take_no_place_from_a_later_co_owner(reg, tmp_path, ca
                          exclusive=False)["stamp"]["id"]
     res = make_client(reg).check(fingerprint(d / "tool.bin"), use="decompile")
     assert co_sid in [m["stamp"]["id"] for m in res["matches"]]
+
+
+def test_a_policy_change_waits_for_a_co_owner_of_any_file_however_many_the_stamp_holds(reg, tmp_path):
+    import hashlib
+    import os
+
+    d = tmp_path / "shared"
+    d.mkdir()
+    (d / "lib.bin").write_bytes(b"".join(f"shared blob {i} {i * 17}\x00".encode() for i in range(2000)))
+    co, _ = new_owner(reg, "Co Owner")
+    co.register(fingerprint(d, Options(cap=REF_CAP)), title="Shared", policy=OPEN, exclusive=False)
+    big, _ = new_owner(reg, "Big Owner")
+    filler = [{"path": f"f{i}", "size": 4096, "kind": "binary", "sha256": hashlib.sha256(os.urandom(16)).hexdigest()}
+              for i in range(5000)]
+    shared = fingerprint(d, Options(cap=REF_CAP))["files"][0]           # its 5,001st file is the shared one
+    sid_ = big.register({"files": filler + [shared]}, title="Big", policy=OPEN, exclusive=False)["stamp"]["id"]
+    assert big.set_policy(sid_, POLICY).get("pending") is True
 
 
 def test_suspended_stamps_take_no_place_from_a_live_stamp_in_the_conflict_check(reg, tmp_path):

@@ -351,8 +351,13 @@
 </tr>
 <tr>
 <td>Send one's own key with someone else's files, to dispute them</td>
-<td>Their owner is told at once. Exact copies checked by a client that reads signatures are not in dispute</td>
+<td>Only the very bytes sent are disputed, and only while the sender holds the key alone. Their owner is told at once. Exact copies checked by a client that reads signatures are not in dispute, and a near copy disputes nothing</td>
 <td>Changed copies of those files ask until a case is decided. The key's holder is known to its certificate authority</td>
+</tr>
+<tr>
+<td>Stamp a changed version of a publisher's program first, such as a cracked one, and allow everything</td>
+<td>The publisher's signed copies follow its own stamp, and patched copies of its signed bytes are in dispute</td>
+<td>Copies of the changed version follow the earlier stamp until a case is decided</td>
 </tr>
 <tr>
 <td>Prove the same key from a second account</td>

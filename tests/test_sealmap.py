@@ -337,13 +337,17 @@ def test_the_records_and_entries_keep_their_shape():
     assert sealmap.decode_entry(sealmap.encode_entry([(5, b"\1" * 32)])) == [(5, b"\1" * 32, bytes(16))]   # a marker's
     rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, True)
     assert len(rec) == 160 and sealmap.decode_file_record(rec) == {
-        "stamp": 3, "stamp_key": b"\7" * 32, "confirmed": True, "upload": None, "signed_only": None,
+        "stamp": 3, "stamp_key": b"\7" * 32, "confirmed": True, "upload": None, "signed_only": None, "disputed": None,
         "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
     key = bytes.fromhex("ab" * 32)                                                 # counts for copies signed with it only
     both = sealmap.encode_file_record(3, b"\7" * 32, {}, True, None, key)
     assert sealmap.decode_file_record(both)["signed_only"] == key.hex() and sealmap.decode_file_record(both)["confirmed"]
     with pytest.raises(ValueError):
         sealmap.encode_file_record(3, b"\7" * 32, {}, False, None, bytes(32))
+    disputed = sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False, None, None, key))
+    assert disputed["disputed"] == key.hex() and disputed["signed_only"] is None       # in dispute, by that key
+    with pytest.raises(ValueError):                                                # one key: never both
+        sealmap.encode_file_record(3, b"\7" * 32, {}, False, None, key, key)
     up = {"log": sealmap.log_id("registry.example/log"), "entry": 2 ** 40, "place": 7, "key": b"\x09" * 32}
     assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False, up))["upload"] == up
     for bad_up in ({**up, "entry": 0}, {**up, "log": bytes(16)}, {**up, "key": b"\x09" * 31}, {**up, "place": -1}):
@@ -355,7 +359,8 @@ def test_the_records_and_entries_keep_their_shape():
         with pytest.raises(sealmap.SealedError, match="upload"):
             sealmap.decode_file_record(bytes(bad))
     assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False))["confirmed"] is False
-    for flags, field in ((2, bytes(32)), (3, bytes(32)), (0, b"\1" * 32), (1, b"\1" * 32), (4, bytes(32))):   # two ways
+    for flags, field in ((2, bytes(32)), (3, bytes(32)), (0, b"\1" * 32), (1, b"\1" * 32), (4, bytes(32)),
+                         (6, b"\1" * 32), (8, bytes(32))):                       # flags that read two ways
         bad = bytearray(rec)
         bad[56:89] = bytes([flags]) + field
         with pytest.raises(sealmap.SealedError, match="flags"):

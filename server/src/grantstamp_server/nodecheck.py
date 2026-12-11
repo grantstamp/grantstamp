@@ -75,11 +75,11 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
         st = opened.stamps[f["stamp"]]
         # a size the exact rule lets through: the map has an exact entry only for a file of at least that size
         db.execute("INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, chunks_s, chunks_k, strings_s, strings_k, "
-                   "winnow_s, winnow_k, symbols_s, symbols_k, third_party, origin, cond_key) "
-                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                   "winnow_s, winnow_k, symbols_s, symbols_k, third_party, origin, cond_key, dispute_key) "
+                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
                    (h + 1, st["name"], st["owner"], exact_by_handle.get(h, f"not-matched-{h}"),
                     *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)],
-                    "map" if f.get("confirmed") else None, f.get("signed_only")))
+                    "map" if f.get("confirmed") else None, f.get("signed_only"), f.get("disputed")))
     if feat_rows:
         db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", feat_rows)
     return store
@@ -181,6 +181,9 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                 signer_name.setdefault(sb["key"], sb["publisher"].strip()[:200])
     matches = []
     proven_keys: set[str] = set()   # keys that sign matched files and that a matching stamp's owner proved
+    keys_of: dict[str, set[str]] = {}   # each owner's keys that give origin, as their stamps' records hold them
+    for st in sealed.stamps.values():
+        keys_of.setdefault(st["owner"], set()).update(st["codesign_keys"])
     for r in results:
         if RANK[r["band"]] < RANK["medium"]:   # as the registry answers anyone who does not sign: no weak matches
             continue
@@ -191,7 +194,7 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
         lic = licences(r["stamp_id"], s["owner"], bool(s.get("listed"))) if licences is not None else set()
         decision = rules.decide(r["band"], s["policy"], use, purpose=purpose, licensed_uses=lic, origin=origin,
                                 foreign=foreign, under_review=s.get("case") == "under_review",
-                                contested=bool(r["evidence"].get("contested_idx")))
+                                contested=rules.in_dispute(r, lambda o: keys_of.get(o, set())))
         item: dict[str, Any] = {
             "band": r["band"], "decision": decision, "policy": s["policy"],
             "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),

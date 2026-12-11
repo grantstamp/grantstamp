@@ -91,7 +91,7 @@ One limit remains. The token service runs at the registry, so a check through mi
 - **recipes**: fingerprint procedures that owners published.
 - **feats**: an inverted index `(layer, h, file_id)`, with hashes stored as signed 64-bit integers.
 - **events**: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.
-- **alerts**: match, probing, co-owner, policy-proposed, signed-only, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.
+- **alerts**: match, probing, co-owner, policy-proposed, signed-only, in-dispute, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.
 - **codesign_keys** (0.7.2): the code-signing keys each owner proved, by the SHA-256 of the public key. **codesign_pins**: keys whose holder the operator decided. **origin_statements**: arbiters' statements about the origin of exact files.
 - **log**: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).
 - **log_cosigs**: the witnesses' cosignatures on log heads.
