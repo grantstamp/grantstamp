@@ -2158,6 +2158,11 @@ def build_parser() -> argparse.ArgumentParser:
     x = asub.add_parser("erase-identity", help="delete an owner's identity records (deletion request)")
     x.add_argument("owner")
     x.add_argument("--provider", choices=["linkedin", "operator", "publisher"])
+    x = asub.add_parser("withdraw-key", help="forget a code-signing key an owner proved, to settle one that two "
+                                             "accounts proved")
+    x.add_argument("owner")
+    x.add_argument("key", help="the SHA-256 of the key's public key")
+    x.add_argument("--note", required=True, help="why: what you checked")
     x = asub.add_parser("purge-stamp", help="suspend a stamp and delete its fingerprints")
     x.add_argument("stamp")
     x.add_argument("--note", default="")

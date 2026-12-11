@@ -1013,10 +1013,10 @@ options:
 </code></pre>
 <h3 id="grantstamp-admin"><code>grantstamp admin</code><a class="anchor" href="#grantstamp-admin" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp admin [-h] [--db DB]
-                        {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats} ...
+                        {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,withdraw-key,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats} ...
 
 positional arguments:
-  {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats}
+  {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,withdraw-key,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats}
     log-key             print the log's verifier key from the stored registry key (compare
                         before pinning)
     log-registries      put a signed root or list of registries into the log (0.7)
@@ -1027,6 +1027,8 @@ positional arguments:
     queue               what is waiting for you: new cases, notices due, answers, lapses
     export-owner        everything held about one owner, for an access request
     erase-identity      delete an owner's identity records (deletion request)
+    withdraw-key        forget a code-signing key an owner proved, to settle one that two
+                        accounts proved
     purge-stamp         suspend a stamp and delete its fingerprints
     owner-status        suspend an owner: no more changes, out of search (stamps still match)
     approve-recovery    after checking who asks: let a new key take over an owner account
@@ -1149,6 +1151,17 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --provider {linkedin,operator,publisher}
+</code></pre>
+<h4 id="grantstamp-admin-withdraw-key"><code>grantstamp admin withdraw-key</code><a class="anchor" href="#grantstamp-admin-withdraw-key" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin withdraw-key [-h] --note NOTE owner key
+
+positional arguments:
+  owner
+  key          the SHA-256 of the key's public key
+
+options:
+  -h, --help   show this help message and exit
+  --note NOTE  why: what you checked
 </code></pre>
 <h4 id="grantstamp-admin-purge-stamp"><code>grantstamp admin purge-stamp</code><a class="anchor" href="#grantstamp-admin-purge-stamp" title="Link to this section">#</a></h4>
 <pre><code class="language-text">usage: grantstamp admin purge-stamp [-h] [--note NOTE] stamp

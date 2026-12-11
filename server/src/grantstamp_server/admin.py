@@ -495,6 +495,18 @@ def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str
     return store.owner_public(owner_id) or {}
 
 
+def withdraw_key(store: Store, oid: str, key: str, note: str) -> dict[str, Any]:
+    """Forget that an owner proved a code-signing key (0.7.2): how the operator settles a key that two accounts
+    proved, so that it shows origin for the account that holds it. The log records the operator's note."""
+    from grantstamp.publisher import is_key
+
+    if not is_key(key):
+        raise SystemExit("a key is the SHA-256 of its public key, in lowercase hex")
+    if not store.withdraw_codesign_key(oid, key, f"operator: {note}"[:300]):
+        raise SystemExit("this owner has not proven that key")
+    return {"owner": oid, "withdrawn": key, "codesign_keys": store.codesign_keys(oid)}
+
+
 def erase_identity(store: Store, owner_id: str, provider: str | None = None) -> dict[str, Any]:
     """Delete the identity records of an owner (or one provider's), for example on a deletion request. Until the
     owner goes on record again, they cannot register stamps."""

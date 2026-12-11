@@ -231,10 +231,19 @@ def test_a_key_two_accounts_proved_shows_origin_for_neither(reg, tmp_path, ca, s
     k = key_of(build / "game.exe")
     assert a.owner(aid)["codesign_keys"][0] == {**a.owner(aid)["codesign_keys"][0], "key": k, "standing": False}
 
-    b.withdraw_codesign_key(bid, k)                                             # the operator, or the account, settles it
+    b.withdraw_codesign_key(bid, k)                                             # the account itself settles it
     assert a.owner(aid)["codesign_keys"][0]["standing"] is True
     assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
     assert b.owner(bid)["codesign_keys"] == [] and (b.owner(bid).get("identity") or {}).get("level") != "publisher"
+
+    prove(b, bid, key, cert, ca)                                                # or the operator does
+    assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "ask"
+    with pytest.raises(SystemExit):
+        admin.withdraw_key(reg["store"], bid, "not a key", "checked")
+    admin.withdraw_key(reg["store"], bid, k, "the certificate's holder confirmed account A")
+    assert c.check(fingerprint(build / "game.exe"), use="decompile")["verdict"]["decision"] == "deny"
+    withdrawn = [e for e in reg["store"].log_for(bid) if e["kind"] == "owner.key_withdrawn"]
+    assert len(withdrawn) == 2
 
 
 # ---------------------------------------------------------------- checks
