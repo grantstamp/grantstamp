@@ -1107,6 +1107,10 @@ def cmd_alerts(args):
             print(head + f"an owner who proved a code-signing key registered {d.get('files')} file(s) matching this "
                          f"stamp as signed with that key ({d.get('new_stamp')}). Copies signed with it follow that "
                          "stamp, other copies follow this one. If the files are yours, write to the operator")
+        elif a["kind"] == "disputed":
+            print(head + f"{d.get('files')} file(s) of this stamp are files another owner registered as signed with "
+                         "a key it proved. Copies that key did not sign are in dispute: agents ask about them. If the "
+                         "files are yours, write to the operator")
         elif a["kind"] == "in-dispute":
             print(head + f"another owner registered {d.get('files')} file(s) that you registered as signed with your "
                          f"key ({d.get('new_stamp')}). Copies your key did not sign are in dispute: agents ask about "

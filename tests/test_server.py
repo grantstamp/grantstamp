@@ -173,6 +173,8 @@ def test_odd_fields_in_a_check_are_ignored_or_refused_never_an_error(registry):
                 {"signed_by": "x"}, {"signed_by": {"key": 5}}, {"recipes": {"r": 5}}, {"strings": {"s": 1, "h": 5}}):
         r = http.post("/v1/check", json={"bundle": {"files": [{**base, **odd}]}, "use": "analyze"})
         assert r.status_code in (200, 400), (odd, r.status_code)
+    for files in (5, None, "x", {"a": 1}):                       # not a list of files at all
+        assert http.post("/v1/check", json={"bundle": {"files": files}, "use": "analyze"}).status_code == 400
 
 
 def test_rate_limit_and_proof_of_work(registry, owner, builds):

@@ -300,7 +300,7 @@ print(res[&quot;verdict&quot;][&quot;decision&quot;], res[&quot;verdict&quot;][&
 <p><strong>They read the signature of a signed Windows executable, offline, and send the key that made it.</strong> The registry compares keys, by the SHA-256 of the public key, never names. If the file is signed with a key that the stamp's owner has not proven, the answer carries <code>publisher_mismatch</code> and the guidance says so. The decision becomes <code>ask</code>, unless another of your matching files shows origin.</p>
 <p>Tell the user about both parties. When another matching stamp's owner proved that key, the verdict follows that stamp.</p>
 <p>The registry does not check what your client reports. It changes only your own answer, and the receipt lists the signers as <code>reported</code>.</p>
-<p>The bundle says <code>"signers": "read"</code>: this client read the signature of every executable it read in full. So a file it reports no signer for carries none. Clients that do not read signatures, such as the website's check page, leave it out.</p>
+<p>The bundle says <code>"signers": "read"</code>: this client read the signature of every Windows executable it read in full. So such a file it reports no signer for carries none. Clients that do not read signatures, such as the website's check page, leave it out.</p>
 </li>
 <li>
 <p><strong>They send licence tokens only where they apply.</strong> Saved tokens name their licensee, so the client first checks without them and then sends only the tokens issued for the stamps that matched.</p>

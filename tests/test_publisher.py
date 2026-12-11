@@ -137,7 +137,8 @@ def test_a_file_signed_with_a_key_its_owner_has_not_proven_is_a_third_party_file
         files = fingerprint(game(tmp_path, ca, studio, f"imp-{name}", f"{name}-build-"), Options(cap=REF_CAP, signatures=True))
         assert imp.register(files, title="Totally Mine", policy=POLICY)["third_party"] == 1, name
 
-    # what a client says can only take its own claim away: a signature that does not read marks its file
+    # what a client says can only take its own claim away: a signature that does not read marks its program. One
+    # sent with a file that is not a program is dropped, as no signature is read from such a file
     liar, _ = new_owner(reg, "Liar Ltd")
     fake = fingerprint(game(tmp_path, ca, studio, "third", "unrelated-tool-"), Options(cap=REF_CAP))
     for e in fake["files"]:
@@ -145,7 +146,7 @@ def test_a_file_signed_with_a_key_its_owner_has_not_proven_is_a_third_party_file
         e["third_party"] = False
         e["signature"] = "bm90IGEgc2lnbmF0dXJl"
         e.pop("signed_by", None)
-    assert liar.register(fake, title="Tool", policy=POLICY)["stamp"]["third_party"]["files"] == 2
+    assert liar.register(fake, title="Tool", policy=POLICY)["stamp"]["third_party"]["files"] == 1
 
 
 def test_an_agent_is_told_when_its_file_is_signed_by_someone_other_than_the_stamp_owner(reg, tmp_path, ca, studio, monkeypatch):

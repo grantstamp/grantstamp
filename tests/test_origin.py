@@ -83,6 +83,23 @@ def plain(tmp_path, folder, seed="indie"):
     return d
 
 
+def programs(tmp_path, folder, seed="indie"):
+    """Two Windows programs that carry no signature: the only kind of file a signed-only claim can name."""
+    d = tmp_path / folder
+    d.mkdir()
+    for name, n in (("tool.exe", 600), ("lib.dll", 500)):
+        (d / name).write_bytes(P.minimal_pe(b"".join(f"{seed} {name} routine {i} {i * 31}\x00".encode() for i in range(n))))
+    return d
+
+
+def flipped(src, dest):
+    """A changed copy of a program: one byte of its code, so it is still a Windows program."""
+    data = bytearray(src.read_bytes())
+    data[700] ^= 1
+    dest.write_bytes(bytes(data))
+    return dest
+
+
 def key_of(path):
     return publisher.read_pe(path.read_bytes())["key"]
 
@@ -94,7 +111,7 @@ def receipt(res):
 # ---------------------------------------------------------------- registration
 def test_a_signature_sent_with_someone_elses_files_sets_no_earlier_stamp_aside(reg, tmp_path, ca):
     first_owner, _ = new_owner(reg, "Indie Dev")
-    d = plain(tmp_path, "indie")
+    d = programs(tmp_path, "indie")
     first = first_owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)["stamp"]
 
     skey, scert = ca.issue("Squat Software LLC")                                # any certificate will do
@@ -120,10 +137,17 @@ def test_a_signature_sent_with_someone_elses_files_sets_no_earlier_stamp_aside(r
     assert res["matches_total"] == 1                       # no copy the squatter's key did not sign matches its stamps
     # the bytes the squatter sent carry no signature, which this client read: the claim is shown false for them.
     # A changed copy cannot show that, so there the dispute stands, and agents ask
-    changed = tmp_path / "changed.bin"
-    changed.write_bytes((d / "tool.bin").read_bytes()[:-200])
+    changed = flipped(d / "tool.exe", tmp_path / "changed.exe")
     res = c.check(fingerprint(changed), use="decompile")
     assert res["verdict"]["decision"] == "ask" and res["matches"][0]["decision"]["via"] == "contested"
+    texts = plain(tmp_path, "texts", seed="texts")         # files that are not programs carry no signature to read:
+    first_owner.register(fingerprint(texts, Options(cap=REF_CAP)), title="Texts", policy=OPEN)
+    b = fingerprint(texts, Options(cap=REF_CAP))           # a signer sent with them is dropped, and the claim conflicts
+    for e in b["files"]:
+        e["signature"], e["signed_by"] = own["signature"], dict(own["signed_by"])
+    with pytest.raises(RegistryError) as err:
+        squatter.register(b, title="Mine too", policy=POLICY)
+    assert err.value.status == 409
     q = fingerprint(d)                                     # a checker that names the squatter's key gets the squatter's
     for e in q["files"]:                                   # stamp too, for this bundle alone, and the receipt says so
         e["signed_by"] = {"key": own["signed_by"]["key"]}
@@ -214,7 +238,7 @@ def test_an_earlier_stamps_allow_asks_on_copies_a_publisher_claims_and_did_not_s
 
 def test_only_the_very_bytes_a_key_holder_registered_are_in_dispute(reg, tmp_path, ca):
     owner, _ = new_owner(reg, "Indie Dev")
-    d = plain(tmp_path, "indie")
+    d = programs(tmp_path, "indie")
     first = owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)["stamp"]["id"]
     skey, scert = ca.issue("Squat Software LLC")
     sq, sqid = new_owner(reg, "Squat Software", identity="Jo Squatter")
@@ -223,20 +247,20 @@ def test_only_the_very_bytes_a_key_holder_registered_are_in_dispute(reg, tmp_pat
     near = tmp_path / "near"                                # slightly changed copies, sent as signed with its key
     near.mkdir()
     for f in d.iterdir():
-        (near / f.name).write_bytes(f.read_bytes()[:-100])
+        flipped(f, near / f.name)
     b = fingerprint(near, Options(cap=REF_CAP))
     for e in b["files"]:
         e["signed_by"] = {"key": k}
     assert sq.register(b, title="Mine", policy=POLICY)["signed_only"] == 2
     c = make_client(reg)
-    for q in (fingerprint(d / "tool.bin"), fingerprint(near / "tool.bin")):   # neither the bytes it registered
+    for q in (fingerprint(d / "tool.exe"), fingerprint(near / "tool.exe")):   # neither the bytes it registered
         res = c.check(q, use="decompile")                                     # nor the owner's: nothing in dispute
         assert res["verdict"]["stamp"] == first and res["verdict"]["decision"] == "allow"
 
 
 def test_a_dispute_ends_when_the_disputing_account_no_longer_holds_the_key(reg, tmp_path, ca, studio):
     owner, _ = new_owner(reg, "Indie Dev")
-    d = plain(tmp_path, "indie")
+    d = programs(tmp_path, "indie")
     owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)
     key, cert = studio
     thief, tid = new_owner(reg, "Starfall Studio", identity="Jo Thief")   # holds the studio's key, somehow
@@ -245,8 +269,7 @@ def test_a_dispute_ends_when_the_disputing_account_no_longer_holds_the_key(reg, 
     for e in b["files"]:                                    # the very bytes, sent as signed with that key
         e["signed_by"] = {"key": k}
     assert thief.register(b, title="Mine", policy=POLICY)["signed_only"] == 2
-    changed = tmp_path / "changed.bin"
-    changed.write_bytes((d / "tool.bin").read_bytes()[:-200])
+    changed = flipped(d / "tool.exe", tmp_path / "changed.exe")
     c = make_client(reg)
     assert c.check(fingerprint(changed), use="decompile")["matches"][0]["decision"]["via"] == "contested"
     real, rid = new_owner(reg, "Starfall Studio")
@@ -663,7 +686,7 @@ def test_a_flood_of_copies_cannot_keep_a_publishers_signed_copies_from_it(reg, t
 
 
 def test_signed_only_files_take_no_place_from_a_later_co_owner(reg, tmp_path, ca):
-    d = plain(tmp_path, "indie")
+    d = programs(tmp_path, "indie")
     first, _ = new_owner(reg, "Indie Dev")
     first.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=POLICY, exclusive=False)
     skey, scert = ca.issue("Squat Software LLC")
@@ -676,7 +699,7 @@ def test_signed_only_files_take_no_place_from_a_later_co_owner(reg, tmp_path, ca
     co, _ = new_owner(reg, "Co Owner", identity="Jo Co")    # a co-owner under the same policy, still second
     co_sid = co.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie too", policy=POLICY,
                          exclusive=False)["stamp"]["id"]
-    res = make_client(reg).check(fingerprint(d / "tool.bin"), use="decompile")
+    res = make_client(reg).check(fingerprint(d / "tool.exe"), use="decompile")
     assert co_sid in [m["stamp"]["id"] for m in res["matches"]]
 
 
@@ -716,7 +739,7 @@ def test_suspended_stamps_take_no_place_from_a_live_stamp_in_the_conflict_check(
 
 def test_third_party_files_neither_hold_nor_weaken_anything(reg, tmp_path, ca, studio):
     owner, _ = new_owner(reg, "Indie Dev")
-    d = plain(tmp_path, "indie")
+    d = programs(tmp_path, "indie")
     sid = owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=POLICY)["stamp"]["id"]
     build = game(tmp_path, ca, studio, "build", "courier-engine")
     sig = fingerprint(build / "game.exe", Options(cap=REF_CAP, signatures=True))["files"][0]
@@ -727,7 +750,7 @@ def test_third_party_files_neither_hold_nor_weaken_anything(reg, tmp_path, ca, s
         for e in b["files"]:
             e["signature"], e["signed_by"] = sig["signature"], dict(sig["signed_by"])
         third.append(other.register(b, title=f"Copy {k}", policy=OPEN))
-    res = make_client(reg).check(fingerprint(d / "tool.bin"), use="decompile")
+    res = make_client(reg).check(fingerprint(d / "tool.exe"), use="decompile")
     assert [m["stamp"]["id"] for m in res["matches"]] == [sid] and res["matches"][0]["band"] == "exact"
-    assert match(reg["store"], fingerprint(d / "tool.bin"))[0]["evidence"]["exact_files"] == 1
+    assert match(reg["store"], fingerprint(d / "tool.exe"))[0]["evidence"]["exact_files"] == 1
     assert [x["third_party"] for x in third] == [2, 2, 2]

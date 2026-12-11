@@ -50,7 +50,7 @@ The design, and what it does not cover, is in [Origin before power](design/0.7.2
 
 The owner's copy of grantstamp reads every signature in the folder it registers, offline. A file signed with a key the owner has not proven is listed in the stamp as a third-party file. It carries no claim: it matches nothing, blocks no one and counts for no one. A runtime or library you ship but did not write therefore never locks others out. To claim files signed with your own key, prove the key first, then register them.
 
-The registry does not check signatures when files are registered. What a registrant says about its files can only take a claim away from itself.
+The registry does not check signatures when files are registered. What a registrant says about its files can take a claim away from itself. It can touch another owner's files in one way only: a registrant that proved a key can say another stamp's exact files are signed with it, which puts changed copies of them in dispute, and their owner is told.
 
 ## No conflicting stamps
 

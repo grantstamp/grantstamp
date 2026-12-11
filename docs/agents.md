@@ -162,7 +162,7 @@ The reference client, the MCP server and the hook do four things before each che
 
     The registry does not check what your client reports. It changes only your own answer, and the receipt lists the signers as `reported`.
 
-    The bundle says `"signers": "read"`: this client read the signature of every executable it read in full. So a file it reports no signer for carries none. Clients that do not read signatures, such as the website's check page, leave it out.
+    The bundle says `"signers": "read"`: this client read the signature of every Windows executable it read in full. So such a file it reports no signer for carries none. Clients that do not read signatures, such as the website's check page, leave it out.
 
 - **They send licence tokens only where they apply.** Saved tokens name their licensee, so the client first checks without them and then sends only the tokens issued for the stamps that matched.
 

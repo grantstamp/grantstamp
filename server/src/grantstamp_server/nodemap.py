@@ -305,6 +305,11 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     cond_of = {f: r["cond_key"] for f, r in row_of.items() if r["cond_key"]}
     holders = {layer: {v: set(first_holders(fids, owner_of, common_owners, cond_of)) for v, fids in held.items()}
                for layer, held in holders.items()}
+    for layer, held_ in holders.items():   # first_holders keeps to what an entry names. Should it not, the map is
+        for v, fids in held_.items():      # still made, rather than no map at all
+            if len(fids) > sealmap.MAX_ITEMS:
+                logger.warning("a %s entry held %d files: the first %d are kept", layer, len(fids), sealmap.MAX_ITEMS)
+                held_[v] = set(sorted(fids)[:sealmap.MAX_ITEMS])
     ignored: dict[str, set[bytes]] = {layer: set() for layer in holders}   # every held feature counts for someone
     markers = {sealmap.marker_value(r["id"]): r["id"] for r in stamp_rows if r["listed"]}
     for value in set(markers) & set(holders["exact"]):   # no file has such a hash: one claimed it, and loses it

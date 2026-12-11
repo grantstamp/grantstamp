@@ -112,6 +112,10 @@ def alert_text(a: dict[str, Any]) -> str:
                 f"as signed with that key ({d.get('new_stamp')}). They count only for copies signed with it, and "
                 "agents follow that stamp for those copies. Other copies still follow this one. If the files are "
                 "yours and not the key holder's, write to the registry operator.")
+    if k == "disputed":
+        return (f"{d.get('files')} file(s) of this stamp are, byte for byte, files another owner registered as signed "
+                "with a key it proved. Copies that key did not sign are in dispute: agents ask about them, whatever "
+                "your policy says. If the files are yours, write to the registry operator.")
     if k == "in-dispute":
         return (f"another owner registered {d.get('files')} file(s) ({d.get('new_stamp')}) that you registered as signed "
                 "with your key, byte for byte. Copies your key did not sign are in dispute: agents ask about them. "
@@ -950,9 +954,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return out
 
     def tell_disputed(disputed: dict[str, int], sid: str, oid: str) -> None:
-        """Tell each owner whose signed-only files a new stamp holds byte for byte: its copies are in dispute."""
+        """Tell each owner whose signed-only files a new stamp holds byte for byte, and the new stamp's owner: copies
+        of those files that the key did not sign are in dispute."""
         for o, n in sorted(disputed.items()):
             store.create_alert(o, None, "in-dispute", {"new_stamp": sid, "new_owner": oid, "files": n})
+        if disputed:
+            store.create_alert(oid, sid, "disputed", {"files": sum(disputed.values()), "by": sorted(disputed)})
 
     def tell_passed(passed: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner whose earlier stamp a signed-only claim passed (0.7.2): the key holder's stamp now
@@ -967,7 +974,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def third_party(files: list[dict[str, Any]], oid: str) -> set[int]:
         """The files signed by a key this owner has not proven: third-party files, listed with no claim (0.7.2).
 
-        The registrant's own copy of grantstamp reads each signature, offline, and reports the signer's key. A
+        The registrant's own copy of grantstamp reads each signature, offline, and reports the signer's key. Only a
+        Windows executable (kind pe) carries a signature the protocol reads, so a signer reported for any other
+        file is dropped: such a file is an ordinary claim, and can never be a signed-only one. A
         client before 0.7.2 attaches the signature instead, and the key is read from it. Nothing here is verified,
         and need not be: the answer can only take a claim away from the registrant. A signature whose key cannot
         be read marks its file as third-party too. The registry keeps what was reported, to show it, and drops
@@ -980,6 +989,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 e.pop(f, None)
             blob = e.pop("signature", None)
             got = e.get("signed_by")
+            if e.get("kind") != "pe":   # signatures are read from Windows executables only: any other report is noise
+                e.pop("signed_by", None)
+                continue
             if not isinstance(got, dict) and not blob:
                 continue
             got = got if isinstance(got, dict) else {}
@@ -2786,7 +2798,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         data = parse_json(body)
         bundle = data.get("bundle")
-        n_files = len(bundle.get("files", [])) if isinstance(bundle, dict) else 0
+        listed = bundle.get("files") if isinstance(bundle, dict) else None
+        n_files = len(listed) if isinstance(listed, list) else 0     # anything else is refused below, as a 400
         ratelimit(request, p, cost=1 + max(0, n_files - 1) / 50)
         use = str(data.get("use", "analyze"))
         if use not in USES:
@@ -2935,8 +2948,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             top_origin = {"by": "arbiter"}
         # every reported key on a file that matched some stamp at medium or above: any of them can have changed
         # the answer, by showing origin or by setting a stamp aside, so the receipt names them all
-        reported = sorted({signer[i] for r, it in matches if RANK[it["band"]] >= RANK["medium"]
-                           for i in r["evidence"].get("strong_idx", []) if i in signer})[:MAX_REPORTED]
+        reported_all = {signer[i] for r, it in matches if RANK[it["band"]] >= RANK["medium"]
+                        for i in r["evidence"].get("strong_idx", []) if i in signer}
+        # first the keys on the verdict's own files and on those of the stamps set aside, so that padding a bundle
+        # with other keys cannot push out the ones the answer rested on
+        rested = {signer[i] for r, it in matches if it is top or it in set_aside
+                  for i in r["evidence"].get("strong_idx", []) if i in signer}
+        reported = (sorted(rested) + sorted(reported_all - rested))[:MAX_REPORTED]
         receipt_payload = {
             "iss": s.public_url, "iat": t, "qd": qd, "use": use, "purpose": purpose,
             "band": top["band"] if top else "none", "stamp": top["stamp"]["id"] if top else None,

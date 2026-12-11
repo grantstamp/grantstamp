@@ -370,9 +370,10 @@ COLUMNS = [
 # and it still holds its place. Origin is worked out at each check from the key on the checked file, so once its
 # owner proves the key, a signed copy shows origin with nothing registered again.
 ON_ADD = {
-    # a stamp's first upload is its registration: the entry its first commitment names (stamps from before 0.7
-    # have none, and break ties by their id as before)
-    ("stamps", "seq"): "UPDATE stamps SET seq = (SELECT MIN(u.seq) FROM upload_commits u WHERE u.stamp_id = stamps.id)",
+    # a stamp's first upload is its registration: the entry its first commitment names. Stamps from before 0.6.4
+    # have none: 0, so that a later upload does not stand in for it, and they break ties by their id as before
+    ("stamps", "seq"): "UPDATE stamps SET seq = COALESCE((SELECT MIN(u.seq) FROM upload_commits u WHERE "
+                       "u.stamp_id = stamps.id), 0)",
 }
 
 AUTOID = {

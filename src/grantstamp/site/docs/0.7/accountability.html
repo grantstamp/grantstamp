@@ -115,7 +115,7 @@
 <p>The design, and what it does not cover, is in <a href="origin.html">Origin before power</a>.</p>
 <h2 id="third-party-files">Third-party files<a class="anchor" href="#third-party-files" title="Link to this section">#</a></h2>
 <p>The owner's copy of grantstamp reads every signature in the folder it registers, offline. A file signed with a key the owner has not proven is listed in the stamp as a third-party file. It carries no claim: it matches nothing, blocks no one and counts for no one. A runtime or library you ship but did not write therefore never locks others out. To claim files signed with your own key, prove the key first, then register them.</p>
-<p>The registry does not check signatures when files are registered. What a registrant says about its files can only take a claim away from itself.</p>
+<p>The registry does not check signatures when files are registered. What a registrant says about its files can take a claim away from itself. It can touch another owner's files in one way only: a registrant that proved a key can say another stamp's exact files are signed with it, which puts changed copies of them in dispute, and their owner is told.</p>
 <h2 id="no-conflicting-stamps">No conflicting stamps<a class="anchor" href="#no-conflicting-stamps" title="Link to this section">#</a></h2>
 <p>A stamp is exclusive, or shared with other owners who use the same policy. Before anything is stored, the registry looks for live stamps of other owners that match the new content exactly or closely.</p>
 <table tabindex="0">

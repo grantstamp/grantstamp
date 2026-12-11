@@ -57,9 +57,10 @@ MAX_QUERY_RECIPES = 64
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
-# A feature or a hash counts for at most this many files: the first to hold it here. The check map's entries
-# name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same ones as the map (0.7.2).
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
+# A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
+# The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
+# ones as the map (0.7.2).
 MAX_HOLDERS = 1024
 COND_PER_KEY = 64   # signed-only files of one key that a fingerprint counts for (0.7.2)
 COND_ALL = 256      # and of all keys together, within MAX_HOLDERS
@@ -184,8 +185,11 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
         sb = e.get("signed_by")
         if isinstance(sb, dict) and isinstance(sb.get("key"), str) and re.fullmatch(r"[0-9a-f]{64}", sb["key"]):
             q.signer = sb["key"]
-        # a signature whose key the client did not give was not read: such a file proves nothing about its signer
-        q.signer_read = bundle.get("signers") == "read" and not e.get("truncated") and (sb is None or q.signer is not None)
+        # a client that reads signatures reads those of the Windows executables it reads in full, the only files that
+        # can carry one (a signed-only claim names no other kind). A signature whose key it did not give was not
+        # read: such a file proves nothing about its signer
+        q.signer_read = bundle.get("signers") == "read" and not e.get("truncated") \
+            and (sb is None or q.signer is not None)
         out.append(q)
     return out
 
