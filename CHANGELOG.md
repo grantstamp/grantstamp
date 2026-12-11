@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.3 (unreleased)
+## 0.7.3 (2026-12-11)
 
 Stamp pages are on the website. Before, a stamp's card on grantstamp.io opened the stamp at registry.grantstamp.io. Every link from there stayed on the registry, which served its own copy of the whole site.
 
