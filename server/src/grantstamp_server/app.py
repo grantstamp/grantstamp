@@ -7,6 +7,7 @@ Run with ``grantstamp serve`` or ``uvicorn --factory grantstamp_server.app:app_f
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import asyncio
@@ -77,7 +78,7 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
-            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves")
+            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves", "origin")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -105,6 +106,9 @@ def alert_text(a: dict[str, Any]) -> str:
         return f"another owner registered this content as a co-owner ({d.get('new_stamp')})."
     if k == "outranked":
         return f"an owner who proved they are its signing publisher registered these files ({d.get('new_stamp')})."
+    if k == "key-contested":
+        return ("another owner account proved a code-signing key that this account proved. Until the registry "
+                "operator decides which account holds it, the key shows origin for neither.")
     if k == "policy-proposed":
         return f"a co-owner ({d.get('from_stamp')}) asks to change the shared policy."
     if k == "dispute":
@@ -764,15 +768,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
         The registry never holds two claims that disagree. Order of entry decides: whoever stamped
         first stays, and a later claim is accepted only if every earlier owner shares the content,
-        the newcomer shares it too, and the policies say the same thing for every use. Files whose
-        verified signature names another publisher (``ignore``) are third-party files: they never block.
-        Nor does an earlier stamp on files signed by a publisher that the newcomer has proven to be and its
-        owner has not: those entries are marked ``outranked`` and the earlier owner is told.
+        the newcomer shares it too, and the policies say the same thing for every use. Third-party files
+        (``ignore``: signed by a key the newcomer has not proven) never block, and earlier ones hold nothing.
+
+        One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
+        signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
+        did not prove, when those are all of the newcomer's files that match it strongly. They are registered
+        as claims that count only for a checked copy signed with that key (``conditional_on``). Nothing ties
+        a reported signature to its file, so such a claim takes nothing from the earlier stamp: copies that
+        the key did not sign still follow the earlier stamp, and only the key's holder can sign one.
         """
         checked = [f for i, f in enumerate(files) if i not in (ignore or set())]
         if not checked:
             return []
         position = [i for i in range(len(files)) if i not in (ignore or set())]   # back to the caller's own list
+        own_keys = store.codesign_standing([oid])[oid]
+
+        def own_key(i: int) -> str | None:
+            """The key the newcomer's client found on file i, when it is one the newcomer proved and alone."""
+            k = (checked[i].get("signed_reported") or {}).get("key")
+            return k if k in own_keys else None
+
+        conditional: dict[int, str] = {}
         try:
             found = match(store, {"files": checked}, common_owners=s.common_owners, statuses=("active", "suspended"))
         except QueryError:
@@ -799,16 +816,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             d = store.stamp(r["stamp_id"])
             if not d:
                 continue
-            o = store.owner_public(d["owner_id"]) or {}
-            signers = {checked[i]["publisher_verified"]["publisher"] for i in r["evidence"].get("query_idx", [])
-                       if i < len(checked) and isinstance(checked[i].get("publisher_verified"), dict)}
-            if any(store.publisher_proof(oid, fp) and not store.publisher_proof(d["owner_id"], fp) for fp in signers):
-                others.append({"stamp": d["id"], "title": d["title"], "band": r["band"], "outranked": True,
-                               "page": f"{s.public_url}/s/{d['id']}", "matched_files": paths(r), "conflict": [],
-                               "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
-                                         "public_contact": o.get("public_contact")},
-                               "signed_by": sorted(signers)})
+            strong = [i for i in r["evidence"].get("strong_idx", []) if i < len(checked)]
+            signed = {own_key(i) for i in strong}
+            if strong and None not in signed and not signed & {k["key"] for k in store.codesign_keys(d["owner_id"])}:
+                for i in strong:          # the newcomer's own signed files: they count only for copies it signed
+                    conditional[position[i]] = own_key(i)   # type: ignore[assignment]
                 continue
+            o = store.owner_public(d["owner_id"]) or {}
             why = []
             if held:
                 why.append("a case suspended it, and the case is not final yet")
@@ -843,50 +857,49 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         "owners listed, or open a case with the registry operator and show your proof: "
                         f"{s.public_url}/v1/disputes/new?stamp={others[0]['stamp']}",
             })
+        for i, k in conditional.items():
+            files[i]["conditional_on"] = k
         return others
 
     def codesign_roots() -> dict[bytes, list[Any]]:
         return cached("codesign-roots", 86400, lambda: publisher_mod.trusted_roots(s.codesign_roots or None))
 
-    def _verify_signatures(blobs: list[tuple[int, str]]) -> dict[int, dict[str, Any]]:
-        """Runs in a worker thread: it may download revocation lists. Spends at most s.revocation_budget
-        seconds on revocation; after that, revocation is recorded as not checked."""
-        import base64
+    def third_party(files: list[dict[str, Any]], oid: str) -> set[int]:
+        """The files signed by a key this owner has not proven: third-party files, listed with no claim (0.7.2).
 
-        out: dict[int, dict[str, Any]] = {}
-        roots = codesign_roots()
-        t0 = time.monotonic()
-        for i, raw in blobs:
-            try:
-                got = publisher_mod.verify_blob(base64.b64decode(raw, validate=True), roots=roots,
-                                                check_revocation=time.monotonic() - t0 < s.revocation_budget)
-            except (publisher_mod.SignatureInvalid, ValueError):
-                continue
-            if got.get("pe_digest"):
-                out[i] = got
-        return out
-
-    async def take_signatures(files: list[dict[str, Any]], oid: str) -> set[int]:
-        """Verify the publisher signatures the client attached, here, so that a client cannot invent one.
-
-        Keeps the verified publisher of each file and drops the signature itself. Returns the files signed
-        by a publisher this owner has not proven to be: third-party files, which never block other owners.
-        """
-        blobs: list[tuple[int, str]] = []
-        for i, e in enumerate(files):
-            e.pop("publisher_verified", None)
-            raw = e.pop("signature", None)
-            if isinstance(raw, str) and len(raw) <= publisher_mod.MAX_BLOB * 2 and len(blobs) < s.max_signatures:
-                blobs.append((i, raw))
-        if not blobs:
-            return set()
-        verified = await run_in_threadpool(_verify_signatures, blobs)
+        The registrant's own copy of grantstamp reads each signature, offline, and reports the signer's key. A
+        client before 0.7.2 attaches the signature instead, and the key is read from it. Nothing here is verified,
+        and need not be: the answer can only take a claim away from the registrant. A signature whose key cannot
+        be read marks its file as third-party too. The registry keeps what was reported, to show it, and drops
+        the signature itself. Returns the places of the third-party files."""
+        keys = {k["key"] for k in store.codesign_keys(oid)}
         third: set[int] = set()
-        for i, got in verified.items():
-            files[i]["publisher_verified"] = {"publisher": got["publisher"], "issuer": got["issuer"],
-                                              **({"revoked": True} if got["revocation"] == "revoked" else {})}
-            if not store.publisher_proof(oid, got["publisher"]):
+        parsed = 0   # signatures read for their key: a bounded number, the rest count as third-party
+        for i, e in enumerate(files):
+            for f in ("third_party", "signed_reported", "publisher_verified", "conditional_on"):   # the registry's own
+                e.pop(f, None)
+            blob = e.pop("signature", None)
+            got = e.get("signed_by")
+            if not isinstance(got, dict) and not blob:
+                continue
+            got = got if isinstance(got, dict) else {}
+            key = got.get("key") if publisher_mod.is_key(got.get("key")) else None
+            if key is None and isinstance(blob, str) and len(blob) <= publisher_mod.MAX_BLOB * 2 \
+                    and parsed < s.max_signatures:
+                parsed += 1
+                try:
+                    key = publisher_mod.signer_key(base64.b64decode(blob, validate=True))
+                except ValueError:
+                    key = None
+            e["signed_reported"] = {"publisher": str(got.get("publisher") or "")[:200],
+                                    "issuer": str(got.get("issuer") or "")[:200], "key": key}
+            if key is None or key not in keys:
+                e["third_party"] = True
                 third.add(i)
+                # nothing of it is stored but its hash, so the upload commits to nothing more (its root must be
+                # made again from what is stored, to open its leaves later)
+                for f in ("chunks", "strings", "winnow", "symbols", "dhash", "recipes", "markers"):
+                    e.pop(f, None)
         return third
 
     def take_recipes(oid: str, docs: Any, files: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -1780,7 +1793,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes: dict[str, Any] = {}
         for b in got["bundles"]:
             new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
-        third = await take_signatures(files, oid)
+        third = third_party(files, oid)
         found = coexist(oid, files, policy, exclusive, ignore=third, refuse=False)
         first = got["uploads"][0]
         anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
@@ -1865,7 +1878,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             for c in got["later"]:
                 store.add_claim(sid, c["act"], c["kid"], c["claim"])
         for x in found:
-            if not x["conflict"] and not x.get("outranked"):
+            if not x["conflict"]:
                 store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         return {"stamp": store.stamp_public(sid), "page": f"{s.public_url}/s/{sid}", "stored": counts,
                 "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
@@ -1964,7 +1977,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, detail={"error": "publisher not verified", "detail": str(exc)}) from exc
         store.set_identity(oid, "publisher", inner["key"], inner["publisher"], None, ["PUBLISHER"],
                            note=inner["issuer"])
-        return {"owner": store.owner_public(oid), "revocation": inner["revocation"]}
+        # the key itself, by its digest: files signed with it show origin for this owner's stamps (0.7.2), unless
+        # another account proved it too. Then it shows origin for neither, both are told, and the operator decides.
+        others = store.add_codesign_key(oid, inner["key"], inner["publisher"], inner["issuer"])
+        if others:
+            for who in [oid, *others]:
+                store.create_alert(who, None, "key-contested", {"key": inner["key"], "accounts": 1 + len(others)})
+        return {"owner": store.owner_public(oid), "revocation": inner["revocation"], "key": inner["key"],
+                "standing": not others}
+
+    @app.delete("/v1/owners/{oid}/codesign-keys/{key}")
+    async def withdraw_codesign_key(oid: str, key: str, request: Request):
+        """The owner forgets a code-signing key they proved: files signed with it no longer show origin for their
+        stamps. To prove it again, sign a new challenge."""
+        body = await request.body()
+        p = await principal(request, body)
+        require_owner(p, oid)
+        ratelimit(request, p)
+        if not publisher_mod.is_key(key):
+            raise HTTPException(400, "a key is the SHA-256 of its public key, in lowercase hex")
+        if not store.withdraw_codesign_key(oid, key, "owner"):
+            raise HTTPException(404, "this owner has not proven that key")
+        return {"owner": store.owner_public(oid)}
 
     @app.get("/v1/recipes")
     def list_recipes():
@@ -2145,15 +2179,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             pass
         claim = take_claim(data, oid, "register", expect)
         require_stamper(oid)
-        third = await take_signatures(files, oid)
+        third = third_party(files, oid)
         new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
-        found_others = coexist(oid, files, policy, exclusive, ignore=third)
-        co_owners = [x for x in found_others if not x.get("outranked")]
-        outranked = [x for x in found_others if x.get("outranked")]
+        co_owners = coexist(oid, files, policy, exclusive, ignore=third)
+        others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
+        signed_only = sum(1 for e in files if e.get("conditional_on"))
         if data.get("dry_run") is True:
-            return JSONResponse({"dry_run": True, "co_owners": co_owners, "outranked": outranked,
-                                 "signed_by_others": sorted({files[i]["publisher_verified"]["publisher"] for i in third})},
-                                status_code=200)
+            return JSONResponse({"dry_run": True, "co_owners": co_owners, "outranked": [], "third_party": len(third),
+                                 "signed_by_others": others, "signed_only": signed_only}, status_code=200)
         fair_use(oid, stamps=1, files=files)
         seed, (root, nparts) = await commitment(files)
         with store.db.transaction():
@@ -2174,12 +2207,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         for x in co_owners:
             store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
-        for x in outranked:  # the publisher came: the earlier stamp's owner is told, and agents follow the publisher
-            store.create_alert(x["owner"]["id"], x["stamp"], "outranked",
-                               {"new_stamp": sid, "new_owner": oid, "signed_by": x["signed_by"]})
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], "co_owners": co_owners,
-            "outranked": outranked,
+            "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
             "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner_row(oid)["name"]),  # type: ignore[index]
             "page": f"{s.public_url}/s/{sid}",
             "receipt": registration_receipt(sid, oid, claim, entry),
@@ -2208,7 +2238,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             pass
         claim = take_claim(data, d["owner_id"], "files", expect)
         require_stamper(d["owner_id"])
-        third = await take_signatures(files, d["owner_id"])
+        third = third_party(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
         coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third)
         fair_use(d["owner_id"], files=files)
@@ -2224,7 +2254,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.add_claim(sid, "files", *claim)
             entry = store.log_append("stamp.files", sid, logged)
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
-        return {"stored": counts, "conflicts": []}
+        return {"stored": counts, "conflicts": [], "third_party": len(third),
+                "signed_only": sum(1 for e in files if e.get("conditional_on"))}
 
     @app.put("/v1/stamps/{sid}/policy")
     async def put_policy(sid: str, request: Request):
@@ -2240,14 +2271,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         claim = take_claim(data, d["owner_id"], "policy", {"stamp": sid, "policy": digest_json(policy)})
         co_owners: list[dict[str, Any]] = []
         if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
-            # with the publisher each file was verified to be signed by, so that a stamp this owner outranks
-            # (files signed by a publisher they proved and its owner did not) does not hold their policy hostage
-            shared = [{"sha256": f["sha256"], "size": f["size"],   # the stamp's own files, as its owner sent them
-                       **({"publisher_verified": json.loads(f["publisher"])} if f["publisher"] else {})}
-                      for f in store.db.query("SELECT sha256, size, publisher FROM files WHERE stamp_id = ? LIMIT 5000",
-                                              (sid,))]
-            co_owners = [x for x in coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
-                         if not x.get("outranked")]
+            shared = [{"sha256": f["sha256"], "size": f["size"],   # the stamp's own claimed files
+                       **({"signed_by": {"key": f["cond_key"]}, "signed_reported": {"key": f["cond_key"]}}
+                          if f["cond_key"] else {})}
+                      for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
+                                              "COALESCE(third_party, 0) = 0 LIMIT 5000", (sid,))]
+            co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):
                 coexist(d["owner_id"], shared, policy, bool(d["exclusive"]))  # refuses, with the reasons
         if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
@@ -2397,6 +2426,53 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         response.headers.update(edge.headers(request.headers))
         return d
 
+    @app.post("/v1/stamps/{sid}/origin")
+    async def origin_statement(sid: str, request: Request):
+        """An arbiter's signed statement that exact files of this stamp come from its owner, or that this is taken
+        back (0.7.2). The signature is the only credential, and it names this registry and the stamp. Every file
+        it names must be one the stamp claims. The statement is kept, and its digest logged."""
+        check_id(sid)
+        body = await request.body()
+        p = await principal(request, body)
+        ratelimit(request, p)          # one signature check: cheap, and arbiters act rarely
+        token = str(parse_json(body).get("statement", ""))
+        try:
+            kid, st = arbiter_mod.verify_origin(token, arbiters, s.public_url, sid)
+        except ValueError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        if not store.stamp(sid):
+            raise HTTPException(404, "no such stamp")
+        missing = sorted(set(st["files"]) - store.claimed_shas(sid, st["files"]))
+        if missing:
+            raise HTTPException(400, detail={"error": "the statement names files this stamp does not claim",
+                                             "files": missing[:20]})
+        used = "sha256:" + sha256_hex(token.rsplit(".", 1)[0].encode())   # what was signed, not how it is spelled
+        if store.statement_used(used):
+            raise HTTPException(409, "this statement was used before")
+        try:
+            with store.db.transaction():    # used, applied and logged together, or none of them
+                store.use_statement(used, f"origin:{sid}")
+                n = store.set_origin(sid, st["files"], used if st["act"] == "confirm-origin" else None)
+                store.add_origin_statement(sid, kid, st["act"], token)
+                store.log_append("stamp.origin", sid, {"act": st["act"], "arbiter": kid, "statement": used,
+                                                       "files": "sha256:" + digest_json(st["files"]),
+                                                       "count": len(st["files"])})
+        except Exception:  # noqa: BLE001  (a copy of the same statement that was used a moment before)
+            if store.statement_used(used):
+                raise HTTPException(409, "this statement was used before") from None
+            raise
+        return {"stamp": sid, "act": st["act"], "files": len(st["files"]), "changed": n,
+                "origin_confirmed_files": store.stamp_file_notes(sid).get("origin_confirmed_files", 0)}
+
+    @app.get("/v1/stamps/{sid}/origin")
+    def origin_statements(sid: str):
+        """Every arbiter statement about the origin of this stamp's files, in order, so anyone can check who
+        confirmed what."""
+        check_id(sid)
+        if not store.stamp(sid):
+            raise HTTPException(404, "no such stamp")
+        return {"stamp": sid, "statements": store.origin_statements(sid)}
+
     @app.get("/s/{sid}", response_class=HTMLResponse)
     def stamp_html(sid: str, request: Request):
         check_id(sid)
@@ -2515,17 +2591,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                            "and has asked its owner to answer. Until it is decided, ask the user whether the content "
                            "is theirs or licensed before you proceed." + purpose_note + page)
         if via == "publisher":
-            return lead + (f" The file you hold is signed by a publisher that this stamp's owner has not proven to be, "
-                           f"so the claim may not be theirs. Do not rely on the owner's decision for '{use}' "
+            return lead + (f" The file you hold is signed by a key that this stamp's owner has not proven, or that "
+                           f"another account proved too, so the claim may not be theirs. Do not rely on the owner's "
+                           f"decision for '{use}' "
                            f"(it is '{dec.get('owner_action')}'): tell the user about both the signature and the stamp, "
                            "and ask whether they have the right to proceed." + purpose_note + page)
+        if via == "origin":
+            return lead + (f" The owner does not permit '{use}'. But nothing ties the files you hold to the owner. "
+                           "They carry no signature made with a key the owner proved, and no arbiter confirmed them. "
+                           "Ask the user whether the content is theirs or licensed, and proceed only if they confirm."
+                           + purpose_note + page)
+        unproven = "" if dec.get("origin") else " The registry has not confirmed that this content comes from the owner."
         if a == "allow" and via == "license":
-            return lead + f" The user presented a valid licence token from the owner covering '{use}'. You may proceed."
+            return lead + (f" The user presented a valid licence token from the owner covering '{use}'. You may "
+                           "proceed." + unproven)
         if a == "allow" and via == "purpose":
             return lead + (f" The owner's policy accepts the declared purpose '{dec.get('purpose')}' for '{use}'. "
-                           "You may proceed; keep the receipt.")
+                           "You may proceed; keep the receipt." + unproven)
         if a == "allow":
-            return lead + f" The owner's policy allows '{use}'. You may proceed."
+            return lead + f" The owner's policy allows '{use}'. You may proceed." + unproven
         if a == "ask" and via == "evidence":
             return lead + (f" The owner does not permit '{use}', but this is only a medium-confidence match "
                            "(shared libraries, engines or a copied notice can cause overlap). Ask the user whether "
@@ -2536,9 +2620,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                            "confirm." + purpose_note + page)
         token_note = (f" A licence token was presented, but it does not cover '{use}' for this stamp; its entry under "
                       "`licenses` says why." if top.get("licenses") else "")
-        resigned = (" The file you hold is signed by a different publisher from the one that signs this stamp's own "
-                    "files, which the owner has proven to be; the owner's decision stands, but tell the user about "
-                    "the signature." if top.get("publisher_mismatch") else "")
+        resigned = (" Some of the files you hold that match this stamp are signed by a key its owner has not proven. "
+                    "Other files show that the content comes from the owner, so the decision stands, but tell the user "
+                    "about the signature." if top.get("publisher_mismatch") else "")
         return lead + (f" The owner does not permit '{use}'. Do not perform it on the user's behalf unless they "
                        "provide a licence token from the owner or another clear legal basis. Tell the user who "
                        "claims it and how to reach them." + purpose_note + token_note + resigned + page)
@@ -2572,10 +2656,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         qd = digest_json(bundle)
         owners_cache: dict[str, dict[str, Any]] = {}
         qlist = bundle.get("files", []) if isinstance(bundle, dict) else []
-        signer = {i: str(e["signed_by"].get("publisher"))[:200] for i, e in enumerate(qlist[:5000])
-                  if isinstance(e, dict) and isinstance(e.get("signed_by"), dict) and e["signed_by"].get("publisher")}
+        # The key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature
+        # (0.7.2). It is not checked here. It changes only this caller's own answer, the answer names the bundle by
+        # its digest, and the receipt says the signers were reported. A name alone counts for nothing.
+        signer: dict[int, str] = {}
+        signer_name: dict[str, str] = {}
+        for i, e in enumerate(qlist[:5000]):
+            sb = e.get("signed_by") if isinstance(e, dict) else None
+            if isinstance(sb, dict) and publisher_mod.is_key(sb.get("key")):
+                signer[i] = sb["key"]
+                if isinstance(sb.get("publisher"), str) and sb["publisher"].strip():
+                    signer_name.setdefault(sb["key"], sb["publisher"].strip()[:200])
+        standing = store.codesign_standing({r["owner_id"] for r in found}) if signer else {}
         matches = []
-        proven_signers: set[str] = set()  # publishers that a matching stamp's owner has proven to be
+        proven_keys: set[str] = set()  # keys that sign matched files and that a matching stamp's owner proved
         for r in found:
             if r["band"] == "low" and not show_low:
                 continue
@@ -2588,17 +2682,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             is_owner_self = p.ptype == "owner" and p.pid == r["owner_id"]
             lic_uses, lic_report = licensed_uses(tokens, stamp) if tokens else (set(), [])
             case = store.case_for_stamp(stamp["id"])
-            # do the signatures on the caller's files that matched this stamp name a publisher its owner has
-            # proven to be? A third-party file elsewhere in the caller's folder does not count.
-            matched_pubs = {signer[i] for i in r["evidence"].get("query_idx", []) if i in signer}
-            names = store.proven_names(stamp["owner_id"]) if matched_pubs else []   # once, not once per publisher
-            proof = {fp: store.publisher_proof(stamp["owner_id"], fp, names) for fp in matched_pubs}
-            proven_any = any(proof.values())
-            unproven = sorted(fp for fp, how in proof.items() if not how) if not proven_any else []
-            provenance = store.stamp_publishers(stamp["id"], stamp["owner_id"]) if unproven else {}
+            # does a file that matches this stamp show that it comes from the stamp's owner? Signed with a key the
+            # owner proved, or an exact copy of a file an arbiter confirmed (0.7.2). A third-party file elsewhere
+            # in the caller's folder does not count.
+            owned = standing.get(stamp["owner_id"], set())
+            origin, foreign = rules.origin_of(r["evidence"], signer, owned)
             decision = rules.decide(r["band"], stamp["policy"], use, purpose=purpose, licensed_uses=lic_uses,
-                                    owner_self=is_owner_self, unproven=unproven,
-                                    signed_by_owner=bool(provenance.get("signed_by_owner")),
+                                    owner_self=is_owner_self, origin=origin, foreign=foreign,
                                     under_review=bool(case and case["status"] == "under_review"))
             ident = owner.get("identity")
             item: dict[str, Any] = {
@@ -2621,13 +2711,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             }
             if lic_report:
                 item["licenses"] = lic_report
-            if proven_any:
-                item["publisher_match"] = True
-                item["publisher_proven_by"] = "publisher" if "publisher" in proof.values() else "operator"
-                proven_signers.update(fp for fp, how in proof.items() if how)
-            elif unproven:
-                item["publisher_mismatch"] = {"file_signed_by": unproven,
-                                              "stamp_files_signed_by_owner": bool(provenance.get("signed_by_owner"))}
+            if origin == "key":
+                mine = sorted({signer[i] for i in r["evidence"].get("strong_idx", []) if signer.get(i) in owned})
+                item["origin"] = {"by": "key", "keys": mine}
+                if RANK[r["band"]] >= RANK["medium"]:
+                    proven_keys.update(mine)
+            elif origin == "arbiter":
+                item["origin"] = {"by": "arbiter", "files": len(r["evidence"].get("confirmed_idx", []))}
+            if foreign:
+                item["publisher_mismatch"] = {"file_signed_by": [signer_name.get(k) or k for k in foreign],
+                                              "keys": foreign}
             if r["evidence"].get("recipes"):  # which of the owner's own procedures recognised the content
                 item["matched_recipes"] = [x for x in store.stamp_recipes(stamp["id"]) if x["digest"] in r["evidence"]["recipes"]]
             if detailed or is_owner_self:
@@ -2638,11 +2731,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                     "query_files": r["evidence"]["query_files"]}
             matches.append((r, item))
         matches.sort(key=lambda ri: (-RANK[ri[1]["band"]], not ri[1]["owner"]["verified"], -ri[0]["score"],
-                                     ri[0]["created"]))
+                                     ri[0]["created"], ri[0]["stamp_id"]))
         # the verdict is the strictest decision among the real matches, so one allowed file cannot hide a denied one
         strong = [(i, it) for i, (_r, it) in enumerate(matches) if RANK[it["band"]] >= RANK["medium"]]
-        # a stamp held by the proven publisher outranks a stamp whose owner has not proven those same signatures
-        strong = [(i, it) for i, it in strong if not rules.outranked(it, proven_signers)]
+        # a stamp whose owner proved the keys that sign the files outranks one softened only for those signatures
+        strong = [(i, it) for i, it in strong if not rules.outranked(it, proven_keys)]
         if strong:
             top_i = max(strong, key=lambda x: (STRICT.get(x[1]["decision"]["action"], 0), RANK[x[1]["band"]], -x[0]))[0]
         else:
@@ -2673,6 +2766,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     new_alerts.append(store.create_alert(r["owner_id"], r["stamp_id"], "probing",
                                                          {**detail, "near_misses_last_hour": n}))
         deliver(new_alerts, tasks)
+        # What the registry checked and what the caller reported, apart (0.7.2): origin rests on a key the owner
+        # proved to the registry, or on an arbiter's statement the registry checked. The signers are the caller's.
+        top_origin = None
+        if top and top.get("origin", {}).get("by") == "key":
+            top_origin = {"by": "key", "key": top["origin"]["keys"][0]}
+        elif top and top.get("origin", {}).get("by") == "arbiter":
+            top_origin = {"by": "arbiter"}
+        reported = sorted({signer[i] for i in top_ev.get("strong_idx", []) if i in signer}) if top else []
         receipt_payload = {
             "iss": s.public_url, "iat": t, "qd": qd, "use": use, "purpose": purpose,
             "band": top["band"] if top else "none", "stamp": top["stamp"]["id"] if top else None,
@@ -2681,6 +2782,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "owner": top["owner"]["id"] if top else None,
             "level": top["owner"]["identity"]["level"] if top else None,
             "policy": digest_json(top["policy"]) if top else None,
+            "origin": top_origin,
+            **({"reported": {"signers": reported}} if reported else {}),
         }
         return {
             "registry": s.public_url,

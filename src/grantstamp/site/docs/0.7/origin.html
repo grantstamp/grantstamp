@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Origin before power | Grantstamp 0.7 docs</title>
+<meta name="description" content="Origin before power: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css?v=c99fdb4f85">
+<script src="../../assets/config.js?v=322ef52dd6"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f3f3ef">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav class="primary" aria-label="Main"><details class="pop mega" name="hdr"><summary class="here">Docs<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="panel docs-menu"><div class="cols"><div class="col"><p class="grp-h">Start here</p><ul><li><a href="../../docs/0.7/index.html">Overview</a></li><li><a href="../../docs/0.7/problem.html">The problem</a></li><li><a href="../../docs/0.7/how-a-check-works.html">How a check works</a></li><li><a href="../../docs/0.7/how-trust-works.html">How trust works</a></li></ul><p class="grp-h">Protect your work</p><ul><li><a href="../../docs/0.7/owners.html">Register your first stamp</a></li><li><a href="../../docs/0.7/accountability.html">Who can stamp, and conflicts</a></li><li><a href="../../docs/0.7/origin.html">Origin before power</a></li></ul></div><div class="col"><p class="grp-h">For AI tools</p><ul><li><a href="../../docs/0.7/agents.html">Connect an AI tool</a></li><li><a href="../../docs/0.7/attestation.html">Attestation protocol</a></li></ul><p class="grp-h">Help run the network</p><ul><li><a href="../../docs/0.7/join.html">Run a mirror or a witness</a></li><li><a href="../../docs/0.7/run-a-registry.html">Run a registry</a></li></ul><p class="grp-h">Project</p><ul><li><a href="../../docs/0.7/roadmap.html">Roadmap</a></li><li><a href="../../docs/0.7/governance.html">How the project is run</a></li><li><a href="../../docs/0.7/changelog.html">Changelog</a></li></ul></div><div class="col"><p class="grp-h">Check our work</p><ul><li><a href="../../docs/0.7/verification.html">Verify a stamp yourself</a></li><li><a href="../../docs/0.7/mirrors-and-witnesses.html">Mirrors and witnesses</a></li><li><a href="../../docs/0.7/moves-anchors-arbiters.html">Moves, anchors and arbiters</a></li><li><a href="../../docs/0.7/more-than-one-registry.html">More than one registry</a></li><li><a href="../../docs/0.7/sealed-map.html">The sealed map</a></li><li><a href="../../docs/0.7/order-proofs.html">Order proofs</a></li><li><a href="../../docs/0.7/post-quantum.html">Planning for quantum computers</a></li><li><a href="../../docs/0.7/threat-model.html">Threat model</a></li><li><a href="../../docs/0.7/solutions.html">Design decisions</a></li></ul></div><div class="col"><p class="grp-h">Reference</p><ul><li><a href="../../docs/0.7/architecture.html">Architecture</a></li><li><a href="../../docs/0.7/implementation.html">Implementation and API</a></li><li><a href="../../docs/0.7/cli.html">Command reference</a></li><li><a href="../../docs/0.7/protocol.html">Protocol specification</a></li></ul><p class="grp-h">Policies</p><ul><li><a href="../../docs/0.7/terms.html">Terms</a></li><li><a href="../../docs/0.7/privacy.html">Privacy</a></li><li><a href="../../docs/0.7/case-policy.html">Case policy</a></li></ul></div></div><p class="all"><a href="../../docs/0.7/contents.html">All pages and their sections</a><a href="../../docs/">Documentation home</a></p></div></details><a href="../../stamps.html">Stamps</a><a href="../../status.html">Status</a><a href="../../security.html">Security</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <button class="theme" type="button" data-theme-toggle aria-label="Use the dark theme" title="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.6a8.4 8.4 0 0 0 0 16.8z" fill="currentColor"/></svg></button>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><div class="grp" role="group" aria-label="Docs"><p class="grp-h" aria-hidden="true">Docs</p><a href="../../docs/0.7/index.html">Overview</a><a href="../../docs/0.7/how-a-check-works.html">How a check works</a><a href="../../docs/0.7/owners.html">Register your first stamp</a><a href="../../docs/0.7/agents.html">Connect an AI tool</a><a href="../../docs/0.7/join.html">Run a mirror or a witness</a><a href="../../docs/0.7/run-a-registry.html">Run a registry</a><a href="../../docs/0.7/contents.html">All pages</a></div><div class="grp" role="group" aria-label="More"><p class="grp-h" aria-hidden="true">More</p><a href="../../stamps.html">Stamps</a><a href="../../status.html">Status</a><a href="../../security.html">Security</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></div><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/origin.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/index.html">0.6</a></li><li><a href="../0.5/index.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <p class="all-pages"><a href="contents.html">All pages and their sections</a></p><h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="origin.html" data-slug="origin" aria-current="page">Origin before power</a><ul class="sections"><li><a href="#why">Why</a></li><li><a href="#three-kinds-of-facts">Three kinds of facts</a></li><li><a href="#origin">Origin</a></li><li><a href="#what-a-stamp-can-make-an-agent-do">What a stamp can make an agent do</a></li><li><a href="#which-stamp-decides">Which stamp decides</a></li><li><a href="#registering">Registering</a></li><li><a href="#common-fingerprints">Common fingerprints</a></li><li><a href="#arbiters-confirm-origin">Arbiters confirm origin</a></li><li><a href="#answers-and-receipts">Answers and receipts</a></li><li><a href="#the-check-map">The check map</a></li><li><a href="#what-this-does-not-fix">What this does not fix</a></li></ul></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="post-quantum.html" data-slug="post-quantum">Planning for quantum computers</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><ol><li><a href="#why">Why</a></li><li><a href="#three-kinds-of-facts">Three kinds of facts</a></li><li><a href="#origin">Origin</a></li><li><a href="#what-a-stamp-can-make-an-agent-do">What a stamp can make an agent do</a></li><li><a href="#which-stamp-decides">Which stamp decides</a></li><li><a href="#registering">Registering</a></li><li><a href="#common-fingerprints">Common fingerprints</a></li><li><a href="#arbiters-confirm-origin">Arbiters confirm origin</a></li><li><a href="#answers-and-receipts">Answers and receipts</a></li><li><a href="#the-check-map">The check map</a></li><li><a href="#what-this-does-not-fix">What this does not fix</a></li></ol></nav></details>
+  <main id="main" class="prose">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Docs 0.7</a></li><li><a href="contents.html#protect-your-work">Protect your work</a></li><li><span aria-current="page">Origin before power</span></li></ol></nav>
+<!-- chrome:banner slug="origin" --><!-- /chrome:banner -->
+<h1 id="origin-before-power-072">Origin before power (0.7.2)<a class="anchor" href="#origin-before-power-072" title="Link to this section">#</a></h1>
+<p>Status: built in 0.7.2. This page says what a stamp can make an agent do, and what the registry must have seen first.</p>
+<h2 id="why">Why<a class="anchor" href="#why" title="Link to this section">#</a></h2>
+<p>A registry never holds the files. It sees fingerprints, and what the registrant and the checker say about them. Before 0.7.2, some of what a registrant or a checker said changed what other people got:</p>
+<ul>
+<li>a signature a registrant attached to a file entry, though nothing tied that signature to the file</li>
+<li>a publisher's name, compared by its letters, though two companies can have one name</li>
+<li>a fact about one file, applied to every file of the stamp</li>
+<li>the signer a checker named, though no one checked it</li>
+<li>how many other accounts held a fingerprint, though accounts cost nothing</li>
+</ul>
+<p>None of these needs a mistake by the registry to go wrong. Each needs only a registrant or a checker who says something false. So 0.7.2 sorts every fact by who can vouch for it, and gives power only to facts that the person who gains from them cannot make up.</p>
+<h2 id="three-kinds-of-facts">Three kinds of facts<a class="anchor" href="#three-kinds-of-facts" title="Link to this section">#</a></h2>
+<p><strong>What the registry checked itself.</strong> That an owner account controls a code-signing key: the owner signed a fresh challenge with it. That an arbiter confirmed where an exact file comes from: the arbiter signed a statement, and the log holds it. The order in which files came to the registry.</p>
+<p><strong>What the checker says about its own files.</strong> Fingerprints, and which key signed each file, as the checker's own copy of grantstamp read the signature, offline. A checker that lies about its own files changes only its own answer. The answer names the bundle it was for, by digest, so it cannot stand for another bundle.</p>
+<p><strong>What the registrant says about the files it registers.</strong> Fingerprints, and which files are signed by someone else. A registrant's word can only weaken its own claim. It never strengthens a claim and never weakens anyone else's.</p>
+<h2 id="origin">Origin<a class="anchor" href="#origin" title="Link to this section">#</a></h2>
+<p>A matched file has <em>origin</em> for a stamp when one of these holds:</p>
+<ul>
+<li><strong>By key.</strong> The checker found the file signed by a key that the stamp's owner proved to control, and that no other account has proven.</li>
+<li><strong>By arbiter.</strong> The file is a byte-for-byte copy of a file of the stamp, and an arbiter confirmed that this file comes from the stamp's owner.</li>
+</ul>
+<p>Only files that match the stamp at medium or above count. A key proven by two or more accounts gives origin to none of them, until the operator settles which account holds it.</p>
+<h2 id="what-a-stamp-can-make-an-agent-do">What a stamp can make an agent do<a class="anchor" href="#what-a-stamp-can-make-an-agent-do" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>The owner's policy</th>
+<th>Origin shown</th>
+<th>No origin shown</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>deny</td>
+<td>deny (high or exact match)</td>
+<td>ask</td>
+</tr>
+<tr>
+<td>ask</td>
+<td>ask</td>
+<td>ask</td>
+</tr>
+<tr>
+<td>allow</td>
+<td>allow</td>
+<td>allow, marked "origin not shown"</td>
+</tr>
+</tbody>
+</table>
+<p>A deny also becomes ask while a case is under review, and for a medium match, as before. When the checked file is signed by a key the stamp's owner has not proven, the answer is ask, whatever the policy, unless another file gives origin. The file names someone else as its publisher, so the claimant's word is not enough either way.</p>
+<p>Every decision now says how origin was shown: <code>"origin": "key"</code>, <code>"arbiter"</code> or <code>null</code>.</p>
+<p>Licence tokens and an owner checking their own files work as before.</p>
+<h2 id="which-stamp-decides">Which stamp decides<a class="anchor" href="#which-stamp-decides" title="Link to this section">#</a></h2>
+<p>The strictest decision among the strong matches decides, so one allowed file cannot hide a denied one. One exception: when a stamp was softened only because the checked files are signed by keys its owner has not proven, and another matching stamp's owner has proven each of those keys, the proven owner's stamp decides.</p>
+<h2 id="registering">Registering<a class="anchor" href="#registering" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>No signature checks.</strong> The registry no longer verifies code signatures when files are registered. It verifies signatures only when an owner proves a key.</li>
+<li><strong>Third-party files.</strong> A file the registrant's copy of grantstamp finds signed by a key the owner has not proven is listed in the stamp as a third-party file. It carries no claim: it matches nothing, blocks no one and counts for no one.</li>
+<li><strong>First come stays, for what the earlier stamp can show.</strong> An earlier stamp blocks a later one that conflicts with it, as before, with one exception. Files that the newcomer's own client reports as signed with a key the newcomer proved, that no other account proved and that the earlier stamp's owner did not prove, are not blocked when they are all of the newcomer's files that match the earlier stamp strongly. They are registered as <em>signed-only</em> files: each counts only for a checked copy signed with that same key. A copy the key did not sign still follows the earlier stamp. So a publisher whose signed files someone else stamped first decides the copies it signed at once, and the earlier stamp, which shows no origin for them, is outranked there. Nothing ties a reported signature to its file, but this takes nothing from anyone: only the key's holder can sign a copy. The rest goes to a case. Once the earlier stamp is suspended, register the files again to claim every copy.</li>
+<li><strong>A signature sent with someone else's files</strong> makes them signed-only files for the sender's key. They match no copy that key did not sign, so they take nothing from the files' first owner.</li>
+</ul>
+<h2 id="common-fingerprints">Common fingerprints<a class="anchor" href="#common-fingerprints" title="Link to this section">#</a></h2>
+<p>Before 0.7.2, a fingerprint that three owners held counted for none of them, and neither did one that more than 1,024 files held. Anyone could open three accounts, or register 1,025 files, and erase an earlier owner's near matches.</p>
+<p>Now holders are counted in the order their files came to this registry. A fingerprint counts for the first two owners who hold it, and for at most the first 1,024 of their files. Later holders never take anything from earlier ones. A later stamp on widely shared content gains nothing from it, and the first one can only ask unless it shows origin. Shared content registered first by someone else is a case for the arbiter. The public list of known files (planned) will take it out ahead of time.</p>
+<p>The rule that weakened an exact copy held by two owners is gone. Registration already refuses a second exclusive claim on the same file.</p>
+<h2 id="arbiters-confirm-origin">Arbiters confirm origin<a class="anchor" href="#arbiters-confirm-origin" title="Link to this section">#</a></h2>
+<p>An owner of files that carry no signature can still get deny back, file by file. The owner writes to the registry with evidence. An arbiter checks it and signs a statement that names the stamp and the exact files (<code>grantstamp arbiter origin</code>). The registry checks the arbiter's signature, logs the statement and marks those files. It confirms nothing about modified copies. An arbiter can withdraw a confirmation the same way.</p>
+<h2 id="answers-and-receipts">Answers and receipts<a class="anchor" href="#answers-and-receipts" title="Link to this section">#</a></h2>
+<p>A receipt now carries:</p>
+<ul>
+<li><code>origin</code>: <code>null</code>, <code>{"by": "key", "key": "&lt;SHA-256 of the key&gt;"}</code> or <code>{"by": "arbiter"}</code></li>
+<li><code>reported</code>: the signer keys the checker gave for the matched files, when it gave any. The registry did not check them.</li>
+</ul>
+<p>The registry checked the key's proof and the arbiter's statement. The checker reported its files' signers and fingerprints. The receipt names the bundle by digest, so it speaks for that bundle only.</p>
+<h2 id="the-check-map">The check map<a class="anchor" href="#the-check-map" title="Link to this section">#</a></h2>
+<p>The map's format is now <code>sealed2</code>. A stamp's record lists the keys its owner proved that give origin. A file's record says whether an arbiter confirmed its origin. Third-party files are not in the map. A client from before 0.7.2 refuses a <code>sealed2</code> map, so it cannot apply the old rules to it. A client from 0.7.2 still reads <code>sealed1</code> maps, with no keys, so the old maps give no deny.</p>
+<h2 id="what-this-does-not-fix">What this does not fix<a class="anchor" href="#what-this-does-not-fix" title="Link to this section">#</a></h2>
+<ul>
+<li>A party who stamps content first, without showing origin, makes agents ask about it until a case is decided. For copies a publisher signed, the publisher's own stamp decides at once.</li>
+<li>A checker can leave out a signature and get ask instead of deny. A dishonest checker could always skip the check, so the answer only names the bundle it was for.</li>
+<li>A key's owner can sign copies of someone else's program. Those copies then show origin for the key's owner. The certificate authority vetted who that is, and a case can suspend the stamp.</li>
+<li>An account recovered through a domain inherits its proven keys. That is for 0.8.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="accountability.html"><span>Previous</span>Who can stamp, and conflicts</a><a class="next" href="agents.html"><span>Next</span>Connect an AI tool</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.7.2-origin.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="engrave" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js?v=53a1eec2c7" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js?v=de203711ad" defer></script>
+</body>
+</html>

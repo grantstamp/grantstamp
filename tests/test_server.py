@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from conftest import make_client, sqlite_only
+from conftest import confirm_origin, make_client, sqlite_only
 from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
@@ -25,14 +25,17 @@ def test_check_bands_for_recompiled_builds(registry, owner, builds):
     stamp = register_game(owner, builds)["stamp"]
     anon = make_client(registry)
     exact = anon.check(fingerprint(builds["release"]), use="port")
-    assert exact["verdict"]["band"] == "exact" and exact["verdict"]["decision"] == "deny"
+    assert exact["verdict"]["band"] == "exact" and exact["verdict"]["decision"] == "ask"   # nothing shows origin yet
+    assert exact["matches"][0]["decision"]["via"] == "origin" and exact["matches"][0]["decision"]["owner_action"] == "deny"
     assert exact["verdict"]["stamp"] == stamp["id"]
     assert exact["matches"][0]["owner"]["verified"]
     assert "evidence" not in exact["matches"][0]  # anonymous callers get coarse answers
+    confirm_origin(registry, stamp["id"])
+    assert anon.check(fingerprint(builds["release"]), use="port")["verdict"]["decision"] == "deny"
     for name in ("stripped", "debug_O0", "size_Os") + (("clang_O3",) if "clang_O3" in builds else ()):
         res = anon.check(fingerprint(builds[name]), use="port")
         assert res["verdict"]["band"] in ("high", "exact"), (name, res["verdict"])
-        assert res["verdict"]["decision"] == "deny"
+        assert res["verdict"]["decision"] == "ask"     # another build is another file: an arbiter confirmed none of it
 
 
 def test_unrelated_binaries_do_not_match(registry, owner, builds):
@@ -45,7 +48,7 @@ def test_unrelated_binaries_do_not_match(registry, owner, builds):
 
 
 def test_policy_allows_analyze_and_purpose(registry, owner, builds):
-    register_game(owner, builds)
+    confirm_origin(registry, register_game(owner, builds)["stamp"]["id"])
     anon = make_client(registry)
     q = fingerprint(builds["release"])
     assert anon.check(q, use="analyze")["verdict"]["decision"] == "allow"
@@ -69,12 +72,12 @@ def test_license_token_unblocks(registry, owner, builds):
     # a token signed by someone else does not count
     forged = issue_license(generate_key(), owner_id=owner["id"], subject="Pirate", stamps=[sid], uses=["port"])
     res = anon.check(fingerprint(builds["stripped"]), use="port", license_tokens=[forged])
-    assert res["verdict"]["decision"] == "deny"
+    assert res["verdict"]["decision"] == "ask" and res["matches"][0]["decision"]["owner_action"] == "deny"
     # revocation
     jti = __import__("grantstamp.tokens", fromlist=["peek"]).peek(tok)["jti"]
     owner["client"].revoke(jti)
     res = anon.check(fingerprint(builds["stripped"]), use="port", license_tokens=[tok])
-    assert res["verdict"]["decision"] == "deny"
+    assert res["verdict"]["decision"] == "ask" and res["matches"][0]["decision"]["owner_action"] == "deny"
 
 
 def test_owner_checking_own_content_is_allowed(registry, owner, builds):

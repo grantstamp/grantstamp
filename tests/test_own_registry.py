@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Grantstamp Authors
 """0.7, Section 2: the user's own registry. It alone is sent what no map holds: image hashes, the features of
-owners' own procedures, and licences. Publisher signatures are checked through maps, at every registry, by the
-same rule the registry applies."""
+owners' own procedures, and licences. Origin (0.7.2) is checked through maps, at every registry, by the same rule
+the registry applies."""
 
 import json
 
 import pytest
 
 import pubtools as P
-from conftest import make_client
+from conftest import confirm_origin, make_client
 from grantstamp import publisher, recipes
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
@@ -86,7 +86,10 @@ def test_with_one_registry_the_own_registry_checks_images_so_they_no_longer_all_
     assert maps["not_checked"] == [{"registry": a.url, "layers": NOT_IN_MAPS}]
 
     res = check_registries(b, "train", [a.entry], own=own_of(a), http={a.url: a.http})
-    assert res["decision"] == "deny" and res["images_unchecked"] == [] and res["not_checked"] == []
+    # checked now, and answered by the registry: the owner denies, but a picture saved again shows no origin
+    assert res["decision"] == "ask" and res["images_unchecked"] == [] and res["not_checked"] == []
+    assert res["registries"][0]["own_check"]["matches"][0]["decision"] == {
+        "action": "ask", "via": "origin", "owner_action": "deny", "use": "train"}
     assert res["own"]["answered"] is True and res["own"]["sent"] == {"files": 1, "images": 1, "recipe_files": 0}
     assert res["owners"] == [{"registry": a.url, "owner": a.oid}]
     assert res["registries"][0]["own_check"]["matches"][0]["via"] == "own registry"
@@ -172,7 +175,8 @@ def test_owners_own_procedures_reach_the_own_registry_alone(one, tmp_path):
     maps = check_registries(bundle, "redistribute", [a.entry], http={a.url: a.http})
     assert maps["decision"] == "ask" and "owners' own procedures" in maps["reasons"][-1]   # sent nowhere: it asks
     res = check_registries(bundle, "redistribute", [a.entry], own=own, http={a.url: a.http})
-    assert res["decision"] == "deny" and res["own"]["sent"]["recipe_files"] == 1
+    assert res["decision"] == "ask" and res["own"]["sent"]["recipe_files"] == 1   # a transcript shows no origin
+    assert res["registries"][0]["own_check"]["matches"][0]["decision"]["owner_action"] == "deny"
 
 
 def test_licences_are_checked_at_the_own_registry_and_named_where_they_cannot_be(two, tmp_path):
@@ -201,8 +205,9 @@ def test_licences_are_checked_at_the_own_registry_and_named_where_they_cannot_be
         {"registry": b.url, "stamp": bsid, "why": "only your own registry checks licences"}]
 
 
-def test_the_publisher_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeypatch):
-    """The four cases of tests/test_publisher.py, each answered by the registry and through its map alike."""
+def test_the_origin_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeypatch):
+    """The cases of tests/test_publisher.py and tests/test_origin.py, each answered by the registry and through its
+    map alike (0.7.2)."""
     monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
     ca = P.Authority()
     key, cert = studio = ca.issue("Starfall Studio, Inc.")
@@ -216,6 +221,12 @@ def test_the_publisher_rule_holds_through_maps_as_at_the_registry(tmp_path, monk
         (d / "game.exe").write_bytes(P.sign_pe(P.minimal_pe((seed * 4000).encode()), *signer, [ca.mid]))
         return d
 
+    def hidden(folder):          # a modified client hides whose signature the files hold, to claim them
+        b = fingerprint(folder, Options(cap=REF_CAP))
+        for e in b["files"]:
+            e.pop("signed_by", None)
+        return b
+
     def both(path, use="decompile"):
         p.publish()
         direct = make_client({"http": p.http})
@@ -224,45 +235,66 @@ def test_the_publisher_rule_holds_through_maps_as_at_the_registry(tmp_path, monk
         via = check_registries(fingerprint(path), use, [p.entry], http={p.url: p.http})["registries"][0]["answer"]
         assert via["verdict"]["decision"] == reg["verdict"]["decision"]
         assert via["verdict"]["stamp"] == reg["verdict"]["stamp"]
-        decided = {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"]) for m in reg["matches"]}
-        assert {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"]) for m in via["matches"]} == decided
+        decided = {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"], m["decision"]["origin"])
+                   for m in reg["matches"]}
+        assert {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"], m["decision"]["origin"])
+                for m in via["matches"]} == decided
         return reg, via
 
-    # someone stamps the studio's signed build, without its signatures: asked about, not denied
+    k = publisher.read_pe(build("probe", "probe-").joinpath("game.exe").read_bytes())["key"]
+    # someone stamps the studio's signed build and hides its signature: asked about, not denied
     squatter, _ = owner_at(p, "Totally Real Games", identity="Jo Squatter")
     first = build("first", "courier-engine-")
-    sq = squatter.register(fingerprint(first, Options(cap=REF_CAP)), title="My Game", policy=policy)["stamp"]
+    squatter.register(hidden(first), title="My Game", policy=policy)
     reg, via = both(first / "game.exe")
-    assert reg["verdict"]["decision"] == "ask" and via["matches"][0]["publisher_mismatch"]["file_signed_by"] == [
-        "Starfall Studio, Inc."]
+    assert reg["verdict"]["decision"] == "ask" and via["matches"][0]["publisher_mismatch"]["keys"] == [k]
 
-    # the studio, checked by the operator, stamps its own build: proven, so it denies
-    real, _ = owner_at(p, "Starfall Studio")
+    # the studio, whose name the operator checked, stamps its own build: a name proves no key, so a third-party file
+    real, rid = owner_at(p, "Starfall Studio")
     second = build("second", "sequel-engine-")
-    real.register(fingerprint(second, Options(cap=REF_CAP, signatures=True)), title="Sequel", policy=policy)
+    named = real.register(fingerprint(second, Options(cap=REF_CAP, signatures=True)), title="Sequel", policy=policy)
+    assert named["third_party"] == 1
     reg, via = both(second / "game.exe")
-    assert reg["verdict"]["decision"] == "deny" and via["matches"][0]["publisher_proven_by"] == "operator"
+    assert named["stamp"]["id"] not in {m["stamp"]["id"] for m in reg["matches"]}
 
-    # the studio stamps the build the squatter holds too: its proven stamp outranks the squatter's softened one
+    # with its key proven, its files show origin: it denies, through the map as at the registry
+    real.publisher_verify(rid, P.sign_text(real.publisher_challenge(rid)["challenge"], key, cert, [ca.mid]))
+    third = build("third", "third-engine-")
+    real.register(fingerprint(third, Options(cap=REF_CAP, signatures=True)), title="Third", policy=policy)
+    reg, via = both(third / "game.exe")
+    assert reg["verdict"]["decision"] == "deny" and via["matches"][0]["origin"] == {"by": "key", "keys": [k]}
+
+    # the build the squatter stamped first: the studio's signed files count for copies it signed, and decide those
     late = real.register(fingerprint(first, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=policy)
-    assert [x["stamp"] for x in late["outranked"]] == [sq["id"]]
+    assert late["signed_only"] == 1
     reg, via = both(first / "game.exe")
     assert reg["verdict"]["stamp"] == late["stamp"]["id"] and reg["verdict"]["decision"] == "deny"
+    patched = bytearray((first / "game.exe").read_bytes())
+    patched[700] ^= 1                                           # a copy the studio did not sign: the squatter's, and asks
+    (tmp_path / "patched.exe").write_bytes(bytes(patched))
+    reg, via = both(tmp_path / "patched.exe")
+    assert reg["verdict"]["decision"] == "ask" and late["stamp"]["id"] not in {m["stamp"]["id"] for m in reg["matches"]}
+
+    # a co-owner who hid the signature is outranked by the owner who proved the key
+    fourth = build("fourth", "fourth-engine-")
+    shared = real.register(fingerprint(fourth, Options(cap=REF_CAP, signatures=True)), title="Fourth",
+                           policy=policy, exclusive=False)["stamp"]["id"]
+    fan, _ = owner_at(p, "Courier Fans", identity="Jo Fan")
+    fan.register(hidden(fourth), title="Fourth", policy=policy, exclusive=False)
+    reg, via = both(fourth / "game.exe")
+    assert reg["verdict"]["stamp"] == shared and reg["verdict"]["decision"] == "deny"
     assert any(m.get("outranked") for m in via["matches"])
 
-    # a proven publisher's build, signed again by a repacker: the stamp's own files were signed by its owner
-    pub, poid = owner_at(p, "Starfall Studio")
-    pub.publisher_verify(poid, P.sign_text(pub.publisher_challenge(poid)["challenge"], key, cert, [ca.mid]))
+    # the studio's build, signed again by a repacker: someone else's signature, so it asks
     body = P.minimal_pe(b"".join(f"courier routine {i} moves parcel {i * 7}\x00".encode() for i in range(600)))
-    (tmp_path / "third").mkdir()
-    (tmp_path / "third" / "game.exe").write_bytes(P.sign_pe(body, key, cert, [ca.mid]))
-    pub.register(fingerprint(tmp_path / "third", Options(cap=REF_CAP, signatures=True)), title="Courier 3",
-                 policy=policy)
+    (tmp_path / "fifth").mkdir()
+    (tmp_path / "fifth" / "game.exe").write_bytes(P.sign_pe(body, key, cert, [ca.mid]))
+    real.register(fingerprint(tmp_path / "fifth", Options(cap=REF_CAP, signatures=True)), title="Courier 5",
+                  policy=policy)
     repack = tmp_path / "repack.exe"
     repack.write_bytes(P.sign_pe(body, *ca.issue("Repack Distributors LLC"), [ca.mid]))
     reg, via = both(repack)
-    assert reg["verdict"]["decision"] == "deny"
-    assert via["matches"][0]["publisher_mismatch"]["stamp_files_signed_by_owner"] is True
+    assert reg["verdict"]["decision"] == "ask" and via["matches"][0]["decision"]["via"] == "publisher"
 
 
 def test_the_command_line_picks_the_own_registry_from_the_list(tmp_path, monkeypatch):
@@ -338,13 +370,15 @@ def test_a_proven_publishers_file_that_three_owners_hold_is_still_the_publishers
     body = P.minimal_pe(b"".join(f"courier routine {i} moves parcel {i * 7}\x00".encode() for i in range(600)))
     game = _signed_build(tmp_path, ca, studio, "game", body)
     policy = {"preset": "standard", "contact": "legal@p.test"}
-    real, _ = owner_at(p, "Starfall Studio")
+    real, rid = owner_at(p, "Starfall Studio")
+    real.publisher_verify(rid, P.sign_text(real.publisher_challenge(rid)["challenge"], *studio, [ca.mid]))
     real.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=policy)
     assert _both(p, game / "game.exe") == ("deny", "deny")
-    for n in ("One", "Two"):                       # two more accounts stamp the same signed file
+    for n in ("One", "Two"):                       # two more accounts stamp the same signed file: third-party files
         c, _ = owner_at(p, f"Copycat {n}", identity=False)
-        c.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title=f"Copy {n}", policy=policy)
-    assert _both(p, game / "game.exe") == ("deny", "deny")       # the map emptied that entry before
+        assert c.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title=f"Copy {n}",
+                          policy=policy)["third_party"] == 1
+    assert _both(p, game / "game.exe") == ("deny", "deny")       # the map emptied that entry before 0.7.1
 
 
 def test_which_publisher_signs_a_shared_file_never_hangs_on_the_order_of_rows(tmp_path, monkeypatch):
@@ -360,8 +394,9 @@ def test_which_publisher_signs_a_shared_file_never_hangs_on_the_order_of_rows(tm
     squatter, _ = owner_at(p, "Totally Real Games", identity="Jo Squatter")
     b = fingerprint(game, Options(cap=REF_CAP, signatures=True))
     b["files"][0]["signature"] = base64.b64encode(other_blob).decode()   # another publisher's blob, attached
-    squatter.register(b, title="My Game", policy=policy)
-    real, _ = owner_at(p, "Starfall Studio")
+    assert squatter.register(b, title="My Game", policy=policy)["third_party"] == 1   # not its key either way
+    real, rid = owner_at(p, "Starfall Studio")
+    real.publisher_verify(rid, P.sign_text(real.publisher_challenge(rid)["challenge"], *studio, [ca.mid]))
     real.register(fingerprint(game, Options(cap=REF_CAP, signatures=True)), title="Game", policy=policy)
     seen = {_both(p, game / "game.exe") for _ in range(8)}           # eight builds, each with its own order
     assert seen == {("deny", "deny")}
@@ -382,7 +417,8 @@ def test_an_owner_proven_both_ways_is_named_as_the_registry_names_them(tmp_path,
     reg = direct.check(fingerprint(game / "game.exe"), use="decompile")["matches"][0]
     via = check_registries(fingerprint(game / "game.exe"), "decompile", [p.entry],
                            http={p.url: p.http})["registries"][0]["answer"]["matches"][0]
-    assert reg["publisher_proven_by"] == via["publisher_proven_by"] == "publisher"
+    k = publisher.read_pe((game / "game.exe").read_bytes())["key"]
+    assert reg["origin"] == via["origin"] == {"by": "key", "keys": [k]}
 
 
 def test_allow_partial_never_allows_when_no_map_answered(one, tmp_path):
@@ -430,6 +466,7 @@ def test_a_licence_that_names_an_unlisted_stamp_is_named_as_not_checked(one, tmp
     work = _work(tmp_path, "courier")
     sid = a.owner.register(fingerprint(work, Options(cap=REF_CAP)), title="Secret",
                            policy={"preset": "standard", "contact": "legal@a.test"}, listed=False)["stamp"]["id"]
+    confirm_origin({"app": a.app}, sid)
     a.publish()
     token = issue_license(a.owner.key, owner_id=a.oid, subject="PortCo", stamps=[sid], uses=["port"])
     got = check_registries(fingerprint(work), "port", [a.entry], own=own_of(a), tokens=[token], http={a.url: a.http})

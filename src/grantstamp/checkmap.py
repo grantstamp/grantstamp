@@ -211,7 +211,7 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointe
         raise MapError("the host serves the map under another generation number")
     if notice.get("expires", 0) < now:
         raise MapError("the current map has expired: the registry has not published a new one in time")
-    if notice.get("token_bytes") != TOKEN_BYTES or notice.get("format") != sealmap.FORMAT:
+    if notice.get("token_bytes") != TOKEN_BYTES or notice.get("format") not in sealmap.FORMATS:
         raise MapError("unsupported map format: a newer grantstamp may read it")
     shares, common = notice.get("shares"), notice.get("common_owners")
     if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.SIM_LAYERS) or \
@@ -338,7 +338,8 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
         key = keys.pop() % oprf.ORDER
         try:
             files[h] = sealmap.decode_file_record(sealmap.unseal(
-                sealmap.file_keys(key, gen), sealmap.context(kid, gen, "file", str(h)), view.files[h]))
+                sealmap.file_keys(key, gen), sealmap.context(kid, gen, "file", str(h)), view.files[h]),
+                view.notice["format"])
             record_keys[h] = key
         except sealmap.SealedError as exc:   # a key the map gave, or as many shares as open a record: it must open
             raise MapError(f"the map's record of file {h} does not open with the key the map gives for it: {exc}") from None
@@ -352,7 +353,8 @@ def open_entries(view: MapView, found: dict[str, bytes], outputs: dict[str, byte
             raise MapError(f"the map gives stamp {sh} two keys")
         try:
             stamps[sh] = sealmap.decode_stamp_record(sealmap.unseal(
-                sealmap.stamp_keys(keys[0], gen), sealmap.context(kid, gen, "stamp", str(sh)), view.stamps[sh]))
+                sealmap.stamp_keys(keys[0], gen), sealmap.context(kid, gen, "stamp", str(sh)), view.stamps[sh]),
+                view.notice["format"])
         except sealmap.SealedError as exc:
             raise MapError(f"the map's stamp record {sh} does not open with the key the map gives for it: {exc}") from None
     if len({st["name"] for st in stamps.values()}) != len(stamps):
@@ -759,7 +761,8 @@ def _doc_json(obj: Any) -> bytes:
 def check_notice(notice: Any) -> None:
     """What a sealed map's notice must hold for a client to read it, whenever it was made: the format, the
     shares and common owners, the files its digests cover and their lengths, and its roots over records."""
-    if not isinstance(notice, dict) or notice.get("format") != sealmap.FORMAT or notice.get("token_bytes") != TOKEN_BYTES:
+    if not isinstance(notice, dict) or notice.get("format") not in sealmap.FORMATS \
+            or notice.get("token_bytes") != TOKEN_BYTES:
         raise MapError("a notice of a format this grantstamp does not read")
     shares, common, sizes, digests = (notice.get(k) for k in ("shares", "common_owners", "sizes", "digests"))
     if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.SIM_LAYERS) or \
@@ -879,7 +882,8 @@ def open_entry_evidence(notice: dict[str, Any], index: list[str], ev: dict[str, 
                                     files_root):
             raise MapError("a record that is not in the map")
         files[h] = sealmap.decode_file_record(sealmap.unseal(sealmap.file_keys(sealmap.value_int(v), gen),
-                                                             sealmap.context(kid, gen, "file", str(h)), sealed))
+                                                             sealmap.context(kid, gen, "file", str(h)), sealed),
+                                              notice["format"])
     keys: dict[int, set[int]] = {}
     for rec in files.values():
         keys.setdefault(rec["stamp"], set()).add(rec["stamp_key"])
@@ -893,7 +897,8 @@ def open_entry_evidence(notice: dict[str, Any], index: list[str], ev: dict[str, 
                                     stamps_root):
             raise MapError("the stamp's record is not in the map")
         stamps[sh] = sealmap.decode_stamp_record(sealmap.unseal(sealmap.stamp_keys(key, gen),
-                                                                sealmap.context(kid, gen, "stamp", str(sh)), sealed))
+                                                                sealmap.context(kid, gen, "stamp", str(sh)), sealed),
+                                                 notice["format"])
     if len({st["name"] for st in stamps.values()}) != len(stamps):
         raise MapError("the map names two stamps alike")   # as open_entries refuses it
     return {"items": [(h, v) for h, v, _s in items], "files": files, "stamps": stamps}

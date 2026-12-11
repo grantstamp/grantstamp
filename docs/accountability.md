@@ -27,16 +27,30 @@ Stamps registered before version 0.3 remain valid and are labelled "Not on recor
 
 Control of a domain is shown on the stamp, with the date the domain was registered. A domain less than 90 days old is shown as new and does not yet count. Free subdomains are not accepted. A domain's age survives a sale, and some registries publish no date, so treat it as one signal among several.
 
-## Publisher signatures
+## Origin: what a stamp can make an agent do
 
-A signed Windows executable names its publisher. The registry verifies those signatures itself, including whether the certificate was revoked, and shows "Files signed by" on the stamp page. Anyone who has a file has its signature, so this shows who published the files, not who registered the stamp.
+A claim alone is a party's word. It can make an agent ask. It can make an agent refuse only when something ties the files checked to the stamp's owner. That is *origin*, and there are two ways to show it:
 
-The registry compares the publisher with the names this owner has proven: by the publisher challenge, or the name the operator checked. The comparison is exact, ignoring case, punctuation and company suffixes such as "Inc." or "Ltd". An account named after a publisher proves nothing. When they differ:
+- **A key the owner proved.** A signed Windows executable carries its publisher's code-signing certificate. An owner proves they control that certificate's key by signing a fresh challenge with it (`grantstamp owner publisher`). A file the agent checks that is signed with that key shows origin for that owner's stamps. Keys are compared by the SHA-256 of the public key, never by the names in certificates: two companies can share a name.
+- **An arbiter's confirmation.** For files that carry no signature, an owner writes to the registry with evidence. An arbiter checks it and confirms the origin of exact files of the stamp. A byte-for-byte copy of such a file shows origin. A modified copy does not.
 
-- the stamp page shows "Includes files signed by another publisher"
-- an agent that checks such a file is told to ask the user rather than follow the stamp's policy, unless the stamp also holds files signed with the owner's own proven certificate
-- those files never block another owner from registering them. A runtime or library you ship but did not write therefore cannot lock others out, and you can leave it out of your stamp with `--exclude`
-- an owner who later proves they are that publisher can register the files. The earlier stamp no longer blocks them, its owner is told, and agents follow the publisher's stamp.
+| The owner's policy | Origin shown | No origin shown |
+| --- | --- | --- |
+| deny | deny, on a high or exact match | ask |
+| ask | ask | ask |
+| allow | allow | allow, marked as such |
+
+When the file an agent checks is signed with a key the stamp's owner has not proven, the agent is told to ask, whatever the policy. The file names someone else as its publisher.
+
+A key that two or more accounts proved shows origin for none of them, until the registry operator decides which account holds it. Both accounts are told.
+
+The design, and what it does not cover, is in [Origin before power](design/0.7.2-origin.md).
+
+## Third-party files
+
+The owner's copy of grantstamp reads every signature in the folder it registers, offline. A file signed with a key the owner has not proven is listed in the stamp as a third-party file. It carries no claim: it matches nothing, blocks no one and counts for no one. A runtime or library you ship but did not write therefore never locks others out. To claim files signed with your own key, prove the key first, then register them.
+
+The registry does not check signatures when files are registered. What a registrant says about its files can only take a claim away from itself.
 
 ## No conflicting stamps
 
@@ -55,7 +69,9 @@ Co-owners change their shared policy together. When one of them asks for a new p
 
 An owner whose stamp was suspended after a case cannot register the same content again. They can write to the operator.
 
-This means a party who stamps first holds the content until a case is decided. That is the cost of having no conflicting states, and the reason for the levels above and for the case process below.
+This means a party who stamps first holds the content until a case is decided. That is the cost of having no conflicting states, and the reason for the levels above and for the case process below. One exception: a publisher whose signed files someone else stamped first can still register them, once it has proven its key. They become *signed-only* files: each counts only for copies signed with the publisher's key, and for those copies the publisher's stamp decides. A copy the key did not sign, such as a patched one, still follows the earlier stamp, which can only make agents ask about it, until a case is decided. A signature sent with someone else's files works the same way, so it takes nothing from them: only the key's holder can sign a copy.
+
+Fingerprints count in the order they came to the registry. A fingerprint counts for the first two owners who hold it, and for at most their first 1,024 files. Later holders take nothing away from earlier ones, so opening accounts cannot erase anyone's match.
 
 ## Cases, notices and suspension
 
@@ -71,6 +87,8 @@ Anyone can open a case against a stamp. Opening one obliges the owner to nothing
 6. An answer: an arbiter decides on the proof. If only the claimant has shown proof, the stamp is suspended. Otherwise it stays. The side that lost can appeal once.
 
 A suspended stamp stops matching. Once the case is final, it no longer blocks other owners. Every step is written to the public log, without the claimant's name.
+
+An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (`grantstamp arbiter origin`), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can read the statements at `/v1/stamps/<stamp>/origin`.
 
 ## Who answers for what
 

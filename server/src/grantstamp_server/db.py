@@ -281,6 +281,29 @@ CREATE TABLE IF NOT EXISTS used_statements (
   at BIGINT NOT NULL
 );
 
+-- Code-signing keys an owner proved to control, by the SHA-256 of the public key (0.7.2). A key that two or
+-- more owners proved gives origin to none of them.
+CREATE TABLE IF NOT EXISTS codesign_keys (
+  owner_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  publisher TEXT NOT NULL,
+  issuer TEXT,
+  proven_at BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, key)
+);
+CREATE INDEX IF NOT EXISTS codesign_keys_key ON codesign_keys (key);
+
+-- An arbiter's signed statements about where a stamp's exact files come from (0.7.2).
+CREATE TABLE IF NOT EXISTS origin_statements (
+  id {AUTOID},
+  stamp_id TEXT NOT NULL,
+  kid TEXT NOT NULL,
+  act TEXT NOT NULL,
+  jws TEXT NOT NULL,
+  at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS origin_statements_stamp ON origin_statements (stamp_id, id);
+
 CREATE TABLE IF NOT EXISTS disputes (
   id TEXT PRIMARY KEY,
   stamp_id TEXT NOT NULL,
@@ -327,7 +350,18 @@ COLUMNS = [
     ("disputes", "appeal_decided", "BIGINT"),
     ("stamps", "status_cause", "TEXT"),
     ("recoveries", "cancelled", "BIGINT"),
+    ("files", "third_party", "INTEGER"),   # 1: signed by a key its owner has not proven, so no claim (0.7.2)
+    ("files", "origin", "TEXT"),           # the arbiter's statement that confirmed this exact file's origin (0.7.2)
+    ("files", "cond_key", "TEXT"),         # a claim that counts only for copies signed with this key (0.7.2)
 ]
+
+# What to do once, when a column is first added: (table, column) -> statement.
+# A file registered before 0.7.2 with a publisher's signature was checked against names, which proves nothing.
+# It becomes a third-party file: no claim, until its owner proves the key and registers it again. Nothing breaks
+# for a file without one.
+ON_ADD = {
+    ("files", "third_party"): "UPDATE files SET third_party = CASE WHEN publisher IS NULL THEN 0 ELSE 1 END",
+}
 
 AUTOID = {
     "sqlite": "INTEGER PRIMARY KEY AUTOINCREMENT",
@@ -452,6 +486,8 @@ class Database:
             for table, column, definition in COLUMNS:
                 if column not in self._columns(table):
                     self._raw_execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}", ())
+                    if (table, column) in ON_ADD:
+                        self._raw_execute(ON_ADD[(table, column)], ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())

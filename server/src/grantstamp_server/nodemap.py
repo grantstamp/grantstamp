@@ -25,7 +25,9 @@ What the map leaves out, on purpose:
 - image hashes (a blinded 16-bit band can be enumerated, so they stay with the registry);
 - owner names and contacts (owners appear by id, with their verified-domain flag and identity label);
 - titles of unlisted stamps (they appear under an alias that changes with the key);
-- features that matching ignores, because the files of common_owners owners or more hold them.
+- files a feature does not count for: an entry names only the files of the first owners to hold its feature here,
+  as matching counts them (matching.first_holders, 0.7.2);
+- third-party files, which carry no claim (0.7.2).
 
     /map/<generation>/notice.json    what the log entry commits to
     /map/<generation>/index.json     the first token of each entry bundle, for finding the right one
@@ -51,12 +53,11 @@ from pathlib import Path
 from typing import Any
 
 from grantstamp import commit, maptokens, oprf, sealmap, tlog
-from grantstamp.publisher import party_digest, proof_level
 from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .beacons import KIND as BEACON
-from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, signers_of
-from .store import LAYER_IDS, SIM_LAYER_NAMES, Store, signed_by_owner
+from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, first_holders
+from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
 
 logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -240,19 +241,6 @@ def _rate_and_count(row: dict[str, Any], layer: str) -> tuple[int, int]:
     return min(max(s, 0), 63), min(max(k, 0), 2 ** 32 - 1)
 
 
-def _publisher_digest(stored: str | None) -> bytes | None:
-    """The digest of the publisher that signed a file, as its record holds it, from the file's stored publisher
-    record. One that does not read counts as no publisher, so one row never stops a build."""
-    if not stored:
-        return None
-    try:
-        name = json.loads(stored).get("publisher")
-    except (TypeError, ValueError, AttributeError):
-        return None
-    d = party_digest(name) if isinstance(name, str) else None
-    return bytes.fromhex(d) if d else None
-
-
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None, log_origin: str | None = None,
@@ -279,9 +267,11 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
+    # a third-party file carries no claim, so the map leaves it out (0.7.2)
     file_rows = sorted(db.in_batches("SELECT id, stamp_id, owner_id, sha256, size, chunks_s, chunks_k, strings_s, "
-                                     "strings_k, winnow_s, winnow_k, symbols_s, symbols_k, publisher FROM files "
-                                     "WHERE stamp_id IN ({IN})", stamp_ids), key=lambda r: int(r["id"])) if stamp_ids else []
+                                     "strings_k, winnow_s, winnow_k, symbols_s, symbols_k, origin, cond_key FROM files "
+                                     "WHERE COALESCE(third_party, 0) = 0 AND stamp_id IN ({IN})", stamp_ids),
+                       key=lambda r: int(r["id"])) if stamp_ids else []
     owner_of = {int(r["id"]): r["owner_id"] for r in file_rows}
     names = {r["id"]: (r["id"] if r["listed"] else key.alias(epoch, r["id"])) for r in stamp_rows}
     sealer = Sealer(key.seal_secret, generation, salt)
@@ -307,27 +297,14 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                 continue
             value = i64_to_u64(int(f["h"])).to_bytes(8, "big")
             holders[by_id[int(f["layer"])]].setdefault(value, set()).add(int(f["file_id"]))
-    # Features and hashes that the files of common_owners owners or more hold, or more files than one entry can
-    # name: matching ignores them, so their entries name no files. They stay in the map, so that a check can
-    # tell they are common here, and still opens nothing with them.
-    # An exact hash that the owners of several stamps hold counts toward common by owners, as in matching: when a
-    # publisher signs a copy and one of the holders proved to be that publisher, only such holders count (0.7).
+    # Each entry names the files its feature counts for, as matching counts them: the files of the first owners to
+    # hold it here, at most MAX_HOLDERS of them, in the order they came (0.7.2). Later holders get nothing from it.
     oids = sorted({r["owner_id"] for r in stamp_rows})
     idents = store.identities_of(oids, at=now)   # as of the notice
-    proven = {oid: Store.proven_from(rows) for oid, rows in idents.items()}
     row_of = {int(r["id"]): r for r in file_rows}
-
-    def counted(layer: str, fids: set[int]) -> set[str]:
-        owners = {owner_of[f] for f in fids}
-        signers = signers_of([row_of[f] for f in fids]) if layer == "exact" and len(owners) >= 2 else []
-        if signers:
-            narrowed = {owner_of[f] for f in fids if any(proof_level(s, proven[owner_of[f]]) for s in signers)}
-            return narrowed or owners
-        return owners
-
-    ignored = {layer: {v for v, fids in held.items() if len(fids) > sealmap.MAX_ITEMS or
-                       len(counted(layer, fids)) >= common_owners}
+    holders = {layer: {v: set(first_holders(fids, owner_of, common_owners)) for v, fids in held.items()}
                for layer, held in holders.items()}
+    ignored: dict[str, set[bytes]] = {layer: set() for layer in holders}   # every held feature counts for someone
     markers = {sealmap.marker_value(r["id"]): r["id"] for r in stamp_rows if r["listed"]}
     for value in set(markers) & set(holders["exact"]):   # no file has such a hash: one claimed it, and loses it
         logger.warning("a registered hash is a listed stamp's marker value: its files' exact entry is left out")
@@ -449,7 +426,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                      sealmap.context(key_id, generation, "file", str(h)),
                      sealmap.encode_file_record(stamp_handle[r["stamp_id"]], sealer.stamp_key(r["stamp_id"]),
                                                 {n: _rate_and_count(r, n) for n in SIM_LAYER_NAMES},
-                                                _publisher_digest(r["publisher"]), ups.get(int(r["id"]))))
+                                                bool(r["origin"]), ups.get(int(r["id"])),
+                                                bytes.fromhex(r["cond_key"]) if r["cond_key"] else None))
         for h, r in enumerate(file_order)]
     files_bin = b"".join(sealed_files)
     # owners and cases for every stamp at once: a few reads per build, not a few for each stamp (0.7)
@@ -458,23 +436,17 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                     "identity": (store.identity_from(idents[oid]) or {}).get("label") or "Not on record"}
               for oid in domains}
     cases = store.cases_for(r["id"] for r in stamp_order)
-    # What the publisher rule needs, so that a client applies it as the registry does (0.7): the names each owner
-    # has proven, as digests that show no name, and whether the stamp's own files were signed by one of them.
-    signers: dict[str, set[str]] = {}
-    for r in file_rows:
-        if r["publisher"]:
-            signers.setdefault(r["stamp_id"], set()).add(r["publisher"])
+    # What the origin rule needs, so that a client applies it as the registry does (0.7.2): the code-signing keys
+    # each owner proved and no other owner proved, by the SHA-256 of the public key.
+    standing = store.codesign_standing(oids)
     sealed_stamps = []
     for h, r in enumerate(stamp_order):
         case = cases[r["id"]]
-        names_proven = proven[r["owner_id"]]
         doc = {"name": names[r["id"]], "owner": r["owner_id"], "status": r["status"], "exclusive": bool(r["exclusive"]),
                "created": r["created"], "policy": json.loads(r["policy"]), "listed": bool(r["listed"]),
                "case": "under_review" if case and case.get("status") == "under_review" else None,
                "owner_verified": owners[r["owner_id"]]["verified"], "owner_identity": owners[r["owner_id"]]["identity"],
-               "publishers": sorted({(level, d) for level, n in names_proven if (d := party_digest(n))},
-                                    key=lambda x: (x[0] != "publisher", x)),   # as the registry orders them
-               "signed_by_owner": signed_by_owner(sorted(signers.get(r["id"], ())), names_proven)}
+               "codesign_keys": sorted(standing[r["owner_id"]])[:sealmap.MAX_KEYS]}
         if r["listed"]:
             doc.update(title=r["title"], version=r["version"])
         sealed_stamps.append(sealmap.seal(sealmap.stamp_keys(sealer.stamp_key(r["id"]), generation),

@@ -98,8 +98,7 @@ class Settings:
     privacy_url: str = ""  # where the privacy notice is; empty = <public URL>/docs/latest/privacy.html
     case_policy_url: str = ""  # where the case policy is; empty = <public URL>/docs/latest/case-policy.html
     retention_days: int = 365  # events and alerts older than this are deleted
-    max_signatures: int = 500  # signed files verified per upload; the rest are stored without a publisher
-    revocation_budget: float = 10.0  # seconds per upload spent fetching revocation lists
+    max_signatures: int = 500  # signatures from clients before 0.7.2 read for their key per upload; the rest are third-party
     codesign_roots: str = ""  # PEM file of trusted code-signing roots; empty = the roots Microsoft trusts
     # Days an owner has to answer a notice the operator issued on a stamp, before it is suspended.
     notice_days: int = 14
@@ -180,7 +179,6 @@ class Settings:
             case_policy_url=env("CASE_POLICY_URL") or "",
             retention_days=max(1, _int("RETENTION_DAYS", 365)),
             max_signatures=max(0, _int("MAX_SIGNATURES", 500)),
-            revocation_budget=float(env("REVOCATION_BUDGET") or 10),
             log_origin=env("LOG_ORIGIN") or "",
             witness_policy=env("WITNESS_POLICY") or "",
             log_mirrors=env("LOG_MIRRORS") or "",

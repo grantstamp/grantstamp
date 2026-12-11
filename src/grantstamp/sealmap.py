@@ -16,6 +16,11 @@ week. That data, sealed, is what opens the file's leaves under the commitment: w
 
 This module holds what the registry that builds a map and the client that reads one must agree on. The design
 is docs/design/0.7-sealed-map.md.
+
+Format "sealed2" (0.7.2, docs/design/0.7.2-origin.md): a file's record says whether an arbiter confirmed that the
+file comes from its stamp's owner, and whether it counts only for copies signed with one key, and which. A stamp's
+record lists the code-signing keys its owner proved that no other owner proved. Names of publishers are gone: they prove nothing. A "sealed1" map still reads, with no keys and no
+confirmed files, so it shows no origin. A client from before 0.7.2 refuses a "sealed2" map.
 """
 
 from __future__ import annotations
@@ -33,7 +38,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .oprf import ORDER, OUTPUT_BYTES
 
-FORMAT = "sealed1"
+FORMAT = "sealed2"                   # what a registry builds
+FORMATS = ("sealed1", "sealed2")     # what a client reads: an older registry's map, or a past one in a proof
 TOKEN_BYTES = 16
 HANDLE_BYTES = 4
 STAMP_ITEM = 1 << 31                 # the top bit of a handle marks an item that names a stamp, by its marker
@@ -227,21 +233,26 @@ def mask(salt: bytes, record_key: int, layer: str, token: bytes) -> bytes:
     return bytes(a ^ b for a, b in zip(salt, salt_mask(record_key, layer, token)))
 
 
+CONFIRMED, SIGNED_ONLY = 1, 2           # the flags of a sealed2 file record
+
+
 def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tuple[int, int]],
-                       publisher: bytes | None, upload: dict[str, Any] | None = None) -> bytes:
-    """The stamp's handle and key, each layer's sampling rate and feature count, a flags byte, and the digest of
-    the publisher that signed the file (grantstamp.publisher.party_digest), or zeros (0.7). Then where its leaves
-    can be opened: the log its upload is in (16 bytes), the entry that holds the upload's commitment (8 bytes), the
-    file's place in that upload (4 bytes) and the key of its opening data for this week (32 bytes), or zeros."""
+                       confirmed: bool, upload: dict[str, Any] | None = None, signed_only: bytes | None = None) -> bytes:
+    """The stamp's handle and key, each layer's sampling rate and feature count, a flags byte, and 32 bytes. In the
+    flags byte (sealed2), 1: an arbiter confirmed that the file comes from its stamp's owner, and 2: the file counts
+    only for copies signed with one key, whose SHA-256 the 32 bytes hold (signed_only). Otherwise they are zeros.
+    Then where its leaves can be opened: the log its upload is in (16 bytes), the entry that holds the upload's
+    commitment (8 bytes), the file's place in that upload (4 bytes) and the key of its opening data for this week
+    (32 bytes), or zeros."""
     out = bytearray(stamp_handle.to_bytes(HANDLE_BYTES, "big") + stamp_key)
     for layer in SIM_LAYERS:
         s, k = layers.get(layer, (0, 0))
         if not 0 <= s < 64 or not 0 <= k < 2 ** 32:
             raise ValueError(f"bad {layer} rate or count")
         out += bytes([s]) + k.to_bytes(4, "big")
-    if publisher is not None and (len(publisher) != VALUE_BYTES or not any(publisher)):
-        raise ValueError("a publisher's digest is 32 bytes, not all zero")
-    out += bytes([1 if publisher is not None else 0]) + (publisher or bytes(VALUE_BYTES))
+    if signed_only is not None and (len(signed_only) != VALUE_BYTES or not any(signed_only)):
+        raise ValueError("a key is 32 bytes, not all zero")
+    out += bytes([(CONFIRMED if confirmed else 0) | (SIGNED_ONLY if signed_only else 0)]) + (signed_only or bytes(VALUE_BYTES))
     if upload is None:
         out += bytes(LOG_ID_BYTES + 8 + 4 + VALUE_BYTES)
     else:
@@ -255,7 +266,10 @@ def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tu
     return bytes(out.ljust(FILE_RECORD_BYTES, b"\0"))
 
 
-def decode_file_record(plaintext: bytes) -> dict[str, Any]:
+def decode_file_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
+    """A file's record, as the map's format writes it. "confirmed": an arbiter confirmed the file's origin."""
+    if fmt not in FORMATS:
+        raise SealedError("a record of a format this grantstamp does not read")
     if len(plaintext) != FILE_RECORD_BYTES:
         raise SealedError("a file record of the wrong length")
     at = HANDLE_BYTES + VALUE_BYTES
@@ -267,8 +281,10 @@ def decode_file_record(plaintext: bytes) -> dict[str, Any]:
         layers[layer] = (plaintext[p], int.from_bytes(plaintext[p + 1:p + 5], "big"))
     flags = at + 5 * len(SIM_LAYERS)
     signed, digest = plaintext[flags], plaintext[flags + 1:flags + 1 + VALUE_BYTES]
-    if signed not in (0, 1) or bool(signed) != any(digest):
+    if fmt == "sealed1" and (signed not in (0, 1) or bool(signed) != any(digest)):
         raise SealedError("a file record whose publisher does not read one way")
+    if fmt == "sealed2" and (signed & ~(CONFIRMED | SIGNED_ONLY) or bool(signed & SIGNED_ONLY) != any(digest)):
+        raise SealedError("a file record whose flags do not read one way")
     u = flags + 1 + VALUE_BYTES
     log, entry = plaintext[u:u + LOG_ID_BYTES], int.from_bytes(plaintext[u + LOG_ID_BYTES:u + LOG_ID_BYTES + 8], "big")
     place = int.from_bytes(plaintext[u + LOG_ID_BYTES + 8:u + LOG_ID_BYTES + 12], "big")
@@ -277,8 +293,12 @@ def decode_file_record(plaintext: bytes) -> dict[str, Any]:
     if any(plaintext[end:]) or entry >= 2 ** 63 or (entry == 0) != (not any(log)) \
             or (entry == 0 and (place or any(key))):
         raise SealedError("a file record whose upload does not read one way")
+    # a sealed1 map named the publisher that signed a file, by a digest of its name. Names prove nothing, so it
+    # is read and not used (0.7.2)
+    sealed2 = fmt == "sealed2"
     return {"stamp": int.from_bytes(plaintext[:HANDLE_BYTES], "big"), "stamp_key": plaintext[HANDLE_BYTES:at],
-            "layers": layers, "signed": bool(signed), "publisher": digest.hex() if signed else None,
+            "layers": layers, "confirmed": sealed2 and bool(signed & CONFIRMED),
+            "signed_only": digest.hex() if sealed2 and signed & SIGNED_ONLY else None,
             "upload": {"log": log, "entry": entry, "place": place, "key": key} if entry else None}
 
 
@@ -289,33 +309,44 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
 
 
 STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
-                "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str,
-                "publishers": list, "signed_by_owner": bool}
+                "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str}
+FORMAT_FIELDS = {"sealed1": {"publishers": list, "signed_by_owner": bool}, "sealed2": {"codesign_keys": list}}
 PROOF_LEVELS = ("publisher", "operator")
 MAX_PUBLISHERS = 256
+MAX_KEYS = 256
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
-def decode_stamp_record(plaintext: bytes) -> dict[str, Any]:
+def decode_stamp_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
+    """A stamp's record, as the map's format writes it. "codesign_keys": the keys that show origin for the stamp's
+    owner, none in a sealed1 map."""
+    if fmt not in FORMATS:
+        raise SealedError("a record of a format this grantstamp does not read")
     try:
         doc = json.loads(plaintext)
     except ValueError:
         raise SealedError("a stamp record that is not JSON") from None
     if not isinstance(doc, dict):
         raise SealedError("a stamp record that is not an object")
-    for field, kind in STAMP_FIELDS.items():
+    for field, kind in {**STAMP_FIELDS, **FORMAT_FIELDS[fmt]}.items():
         if not isinstance(doc.get(field), kind) or (kind is int and isinstance(doc.get(field), bool)):
             raise SealedError(f"a stamp record whose {field} is missing or of the wrong kind")
     for field in ("title", "version"):
         if not isinstance(doc.get(field), (str, type(None))):
             raise SealedError(f"a stamp record whose {field} is of the wrong kind")
-    # the owner's proven names, as (level, digest of the name): what the publisher rule needs (0.7)
-    pubs = doc["publishers"]
-    if len(pubs) > MAX_PUBLISHERS or not all(
-            isinstance(p, list) and len(p) == 2 and p[0] in PROOF_LEVELS and isinstance(p[1], str)
-            and _DIGEST.fullmatch(p[1]) for p in pubs):
-        raise SealedError("a stamp record whose publishers are not (level, digest) pairs")
-    doc["publishers"] = [(p[0], p[1]) for p in pubs]
+    if fmt == "sealed1":
+        # the owner's proven names, as (level, digest of the name). Names prove nothing: read, and not used (0.7.2)
+        pubs = doc.pop("publishers")
+        doc.pop("signed_by_owner")
+        if len(pubs) > MAX_PUBLISHERS or not all(
+                isinstance(p, list) and len(p) == 2 and p[0] in PROOF_LEVELS and isinstance(p[1], str)
+                and _DIGEST.fullmatch(p[1]) for p in pubs):
+            raise SealedError("a stamp record whose publishers are not (level, digest) pairs")
+        doc["codesign_keys"] = []
+    keys = doc["codesign_keys"]
+    if len(keys) > MAX_KEYS or not all(isinstance(k, str) and _DIGEST.fullmatch(k) for k in keys) \
+            or keys != sorted(set(keys)):
+        raise SealedError("a stamp record whose keys are not SHA-256 digests, each once and in order")
     return doc
 
 

@@ -41,7 +41,7 @@ Your stamps then say "A LinkedIn sign-in stands behind this account. Identity no
 Two stronger levels exist:
 
 - **Checked by the registry.** If you have no LinkedIn account, or want a stronger label, write to contact@grantstamp.io and say who you are and how to reach you. A person checks and records it, and your stamps show the name they checked.
-- **Publisher proven.** If your organisation has a code-signing certificate, run `grantstamp owner publisher`, sign the challenge it writes with that certificate, and send it back with `grantstamp owner publisher --signed FILE`. The command prints the exact signing commands. This is the strongest level and the only one that identifies an organisation: your stamps show the organisation named in the certificate.
+- **Publisher proven.** If your organisation has a code-signing certificate, run `grantstamp owner publisher`, sign the challenge it writes with that certificate, and send it back with `grantstamp owner publisher --signed FILE`. The command prints the exact signing commands. This is the strongest level and the only one that identifies an organisation: your stamps show the organisation named in the certificate. It also records the certificate's key, so that files you signed with it make agents follow your deny (see [Signed executables](#signed-executables-and-what-makes-agents-refuse)).
 
 One LinkedIn member can stand behind one owner account.
 
@@ -101,15 +101,20 @@ grantstamp register ./build --title "Joint Game" --shared
 
 A stamp is exclusive unless you pass `--shared`. Co-owners change their policy together: `grantstamp policy` on a shared stamp proposes the change, and it takes effect when every co-owner has asked for the same policy. More in [Who can stamp, and conflicts](accountability.md).
 
-### Signed executables
+### Signed executables, and what makes agents refuse
 
-If your build contains signed `.exe` or `.dll` files, the registry verifies each signature and shows who published the files. When that publisher is one you have proven to be (with `grantstamp owner publisher`, or the name the operator checked), it supports your claim. When it is someone else:
+Your stamp makes an agent refuse a use only when something ties the file it checks to you. That is origin:
 
-- `register` tells you before anything is stored
-- the stamp page says "Includes files signed by another publisher"
-- those files never block other owners, and agents that check them are told to ask the user rather than follow your policy.
+- **Your signature.** If you sign your `.exe` and `.dll` files with a code-signing certificate, prove that you control its key with `grantstamp owner publisher` before you register. A file an agent checks that carries your signature, made with that key, shows origin. `grantstamp owner keys` lists the keys you proved.
+- **An arbiter's confirmation.** For files you cannot sign, such as text, pictures and source code, write to the registry operator with your evidence. An arbiter can confirm that exact files of your stamp come from you. Byte-for-byte copies of them then show origin.
 
-Leave such files out with `--exclude` unless you have the right to set their policy.
+Without origin, a match makes agents ask the user instead of refusing. An allow still allows.
+
+When you register, your copy of grantstamp reads every signature, offline. A file signed with a key you have not proven, such as a runtime you ship, is listed as a third-party file. It carries no claim: it matches nothing and blocks no one. `register` tells you before anything is stored. If the key is yours, prove it and register the files again. If the files are someone else's, you can leave them out with `--exclude`.
+
+A key that another account also proved shows origin for neither account. You are told if that happens. Write to the operator.
+
+If someone stamped your signed files before you, prove your key and register them anyway. They become signed-only files: they count for copies signed with your key, and for those your stamp decides. Copies you did not sign follow the earlier stamp until a case is decided. Open one, and once the earlier stamp is suspended, register the files again.
 
 ### Your own fingerprint procedure
 

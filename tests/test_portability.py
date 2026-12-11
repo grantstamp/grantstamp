@@ -117,7 +117,7 @@ def test_an_identity_attestation_travels_with_the_owners_key(pair):
     with pytest.raises(RegistryError) as e:                        # what B did not check, B does not attest
         at_b.identity_attestation(oid_b)
     assert e.value.status == 404
-    assert b["store"].proven_names(oid_b) == []                    # shown, never counted as proof
+    assert b["store"].codesign_keys(oid_b) == []                   # shown, never counted as proof
     b["store"].db.execute("UPDATE identities SET expires = 1 WHERE owner_id = ?", (oid_b,))
     assert b["store"].identity(oid_b) is None                      # an expired attestation stops counting
     assert b["store"].erase_identity(oid_b) == 1                   # and an erasure still reaches it

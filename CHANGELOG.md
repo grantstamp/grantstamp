@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 (2026-12-11)
+
+A stamp makes an agent refuse only when something ties the checked file to its owner. A security review found five ways in which what a registrant or a checker said, a name, or a count of accounts gave a claim more power than it could show. All five are fixed, each with a test that failed before. Some answers change: a deny that shows no origin is now ask. The design is [Origin before power](docs/design/0.7.2-origin.md).
+
+- **Origin.** A deny needs a matched file signed with a key the stamp's owner proved, or an exact copy of a file an arbiter confirmed. Without it, a deny becomes ask, with `via: origin`, and an allow says that the registry has not confirmed where the content comes from. Every decision says how origin was shown, in `decision.origin`.
+- **Keys, not names.** Proving a code-signing certificate records its key, by the SHA-256 of the public key. Files are compared with keys. Two companies with one name are two publishers. A key that two accounts proved shows origin for neither, and both are told. `grantstamp owner keys` lists your keys and withdraws one.
+- **Each file speaks for itself.** Before, one file signed with the owner's key made every file of the stamp count as signed by the owner. Now origin is decided for each file checked.
+- **No signature checks at upload.** The registry no longer verifies the signatures a registrant sends, and no longer fetches revocation lists for them. Nothing tied a sent signature to the file it came with. A file signed with a key the registrant has not proven is a third-party file: listed, with no claim, so it matches nothing, blocks no one and counts for no one.
+- **No outranking on a registrant's word.** A later registrant's signatures no longer set an earlier stamp aside. A publisher whose signed files someone else stamped first registers them as signed-only files, which count only for copies signed with its key. Its stamp decides those copies. Copies it did not sign follow the earlier stamp until a case is decided.
+- **A checker's signers are reported as such.** A check sends the key of each signed file, as the client read it offline. A name alone counts for nothing. The receipt carries `origin` and the signers the checker `reported`, so it says what the registry checked and what it was told.
+- **First come for fingerprints.** A fingerprint counts for the first two owners who registered it, in the order their files came, and for at most their first 1,024 files. Before, a third holder, or more than 1,024 files, made it count for no one, so a few accounts could erase anyone's near matches. The rule that weakened an exact copy held by two owners is gone too.
+- **Arbiters confirm origin.** `grantstamp arbiter origin <stamp> --file <sha256> --reason ...` signs a statement that exact files of a stamp come from its owner, or withdraws it. The registry checks it, logs its digest, and serves every statement at `/v1/stamps/<stamp>/origin`. Stamp pages show confirmed, third-party and signed-only files.
+- **The check map is `sealed2`.** Stamp records list the keys that give origin, and file records say whether an arbiter confirmed a file or whether it counts only for signed copies. Third-party files are left out. A client from before 0.7.2 refuses a `sealed2` map, so it cannot apply the old rules to it. A client from 0.7.2 still reads `sealed1` maps, with no keys, so an older map gives no deny.
+- **Clients from before 0.7.2** send no keys, so they get ask where they got deny for signed files, until they update. Their uploads still work: a signature they send is read for its key only.
+- **Matches come in the same order on every path.** Ties are broken by stamp id, at the registry and through the map.
+
+Also in this release, the website and the cache in front of the registry, live since 10 December:
 
 The website: easier to find your way around, and easier on the eyes.
 

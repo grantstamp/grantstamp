@@ -19,6 +19,14 @@ A statement names the registry and the case, so it cannot be replayed elsewhere.
 case it answers, so it cannot be replayed once the case has moved on. It must be recent, and each statement
 is used once. The registry stores each statement with the case and
 logs its digest, so anyone can check who decided what.
+
+From 0.7.2 an arbiter also confirms where a stamp's exact files come from, and can withdraw that, with a statement
+about the stamp rather than a case:
+
+    {"registry": "<this registry's public URL>", "stamp": "<stamp id>", "act": "confirm-origin" | "withdraw-origin",
+     "files": ["<SHA-256 of a file of the stamp>", ...], "reason": "<what the arbiter saw>", "iat": <unix time>}
+
+A confirmed file shows origin for its stamp when a check holds an exact copy of it (docs/design/0.7.2-origin.md).
 """
 
 from __future__ import annotations
@@ -33,6 +41,8 @@ from grantstamp.crypto import SignatureError, jwk_to_public_key, jws_verify, thu
 from grantstamp.util import now
 
 ACTS = ("notice", "decide", "appeal", "decide-appeal")
+ORIGIN_ACTS = ("confirm-origin", "withdraw-origin")
+MAX_ORIGIN_FILES = 1000
 FRESH = 86400   # a statement older than a day is refused: sign it again
 SKEW = 300
 
@@ -83,3 +93,33 @@ def verify(token: str, arbiters: dict[str, Ed25519PublicKey], registry: str, cas
     if not isinstance(iat, int) or iat < t - FRESH or iat > t + SKEW:
         raise ValueError("the statement is not recent: sign it again")
     return str(header["kid"]), payload
+
+
+def verify_origin(token: str, arbiters: dict[str, Ed25519PublicKey], registry: str,
+                  stamp: str) -> tuple[str, dict[str, Any]]:
+    """Check an arbiter's statement about the origin of files of ``stamp`` at ``registry`` (0.7.2). Returns
+    (arbiter kid, payload), with the files' hashes in lowercase, each once."""
+    import re
+
+    if not arbiters:
+        raise ValueError("this registry lists no arbiters")
+    try:
+        header, payload = jws_verify(token, arbiters.get, typ=DECISION_TYP)
+    except SignatureError as exc:
+        raise ValueError(f"not signed by an arbiter this registry lists: {exc}") from exc
+    if str(payload.get("registry", "")).rstrip("/") != registry.rstrip("/"):
+        raise ValueError("the statement names another registry")
+    if payload.get("stamp") != stamp or "case" in payload:
+        raise ValueError("the statement is about another stamp, or about a case")
+    if payload.get("act") not in ORIGIN_ACTS:
+        raise ValueError(f"unknown act; expected one of {', '.join(ORIGIN_ACTS)}")
+    files = payload.get("files")
+    if not isinstance(files, list) or not 1 <= len(files) <= MAX_ORIGIN_FILES or not all(
+            isinstance(f, str) and re.fullmatch(r"[0-9a-fA-F]{64}", f) for f in files):
+        raise ValueError(f"files: 1 to {MAX_ORIGIN_FILES} SHA-256 hashes of the stamp's files")
+    if not isinstance(payload.get("reason"), str) or not payload["reason"].strip():
+        raise ValueError("a statement about origin says what the arbiter saw, in reason")
+    t, iat = now(), payload.get("iat")
+    if not isinstance(iat, int) or iat < t - FRESH or iat > t + SKEW:
+        raise ValueError("the statement is not recent: sign it again")
+    return str(header["kid"]), {**payload, "files": sorted({f.lower() for f in files})}
