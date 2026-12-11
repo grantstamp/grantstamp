@@ -110,12 +110,12 @@ class Settings:
     domain_min_age_days: int = 90
     terms_version: str = "2026-11-27"  # owners must accept this version of the Terms before stamping; "" = none
     # The website that shows this registry's stamps, such as https://grantstamp.io. When set, the registry serves no
-    # pages of its own: stamp pages, the case form and every page of the site are found there, and the registry
+    # pages of the site. Stamp pages, the case form and every page of the site are found there, and the registry
     # sends visitors to it. Empty: the registry serves the site and stamp pages itself, as a self-hosted one does.
     site_url: str = ""
-    terms_url: str = ""  # where the Terms are; empty = <site or public URL>/docs/latest/terms.html
-    privacy_url: str = ""  # where the privacy notice is; empty = <site or public URL>/docs/latest/privacy.html
-    case_policy_url: str = ""  # where the case policy is; empty = <site or public URL>/docs/latest/case-policy.html
+    terms_url: str = ""  # where the Terms are. Empty: <site or public URL>/docs/latest/terms.html
+    privacy_url: str = ""  # where the privacy notice is. Empty: <site or public URL>/docs/latest/privacy.html
+    case_policy_url: str = ""  # where the case policy is. Empty: <site or public URL>/docs/latest/case-policy.html
     retention_days: int = 365  # events and alerts older than this are deleted
     max_signatures: int = 500  # signatures from clients before 0.7.2 read for their key per upload; the rest are third-party
     codesign_roots: str = ""  # PEM file of trusted code-signing roots; empty = the roots Microsoft trusts

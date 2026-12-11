@@ -19,7 +19,7 @@ import re
 import tempfile
 import threading
 import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -232,6 +232,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                   swagger_ui_oauth2_redirect_url="/v1/docs/oauth2-redirect")   # /docs/ is the website's
     started = now()
     # Where people read: the website when there is one (GRANTSTAMP_SITE_URL), or the registry, which then serves it.
+    if s.site_url and urlsplit(s.site_url).netloc.lower() == urlsplit(s.public_url).netloc.lower():
+        raise ValueError("GRANTSTAMP_SITE_URL is the registry's own address: every page would be sent to itself")
     site_base = s.site_url or s.public_url
     terms_link = s.terms_url or f"{site_base}/docs/latest/terms.html"
     privacy_link = s.privacy_url or f"{site_base}/docs/latest/privacy.html"
@@ -1153,7 +1155,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         }, store.registry_key(), typ=claims.REGISTRATION_TYP)
 
     def check_id(value: str) -> str:
-        if not ID_RE.match(value):
+        if not ID_RE.fullmatch(value):
             raise HTTPException(404, "not found")
         return value
 
@@ -2365,7 +2367,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], "co_owners": co_owners,
             "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
             "in_dispute": sum(disputed.values()),
-            "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner_row(oid)["name"]),  # type: ignore[index]
+            "marker": marker(sid), "notice": notice(sid, site_base, store.owner_row(oid)["name"]),  # type: ignore[index]
             "page": page_url(sid),
             "receipt": registration_receipt(sid, oid, claim, entry),
         }
@@ -2547,13 +2549,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "next": results[-1]["created"] if len(results) == limit else None}
 
     @app.get("/v1/stamps/{sid}/proof")
-    def stamp_proof(sid: str):
+    def stamp_proof(sid: str, request: Request, response: Response):
         """Everything needed to check a stamp without trusting the registry: the owner's signed claims,
-        the owner's keys and DNS records, and the log entries that cover the stamp."""
+        the owner's keys and DNS records, and the log entries that cover the stamp. The same for every caller, and
+        changed only by entries about the stamp, its owner or a case about it, which drop the copy a cache keeps
+        (edge.py). So the website's stamp page reads it on every view without waking the registry."""
         check_id(sid)
         d = store.stamp(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
+        response.headers.update(edge.headers(request.headers))
         owner = store.owner_public(d["owner_id"]) or {}
         owner["domains"] = [
             {"domain": x["domain"], "method": x["method"], "verified_at": x["verified_at"],
@@ -2698,7 +2703,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not d:
             raise HTTPException(404, "no such stamp")
         try:
-            return Response(snippet(sid, s.public_url, lang, d["owner"]["name"]), media_type="text/plain")
+            return Response(snippet(sid, site_base, lang, d["owner"]["name"]), media_type="text/plain")
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -3261,6 +3266,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     from fastapi.exception_handlers import http_exception_handler
     from starlette.exceptions import HTTPException as StarletteHTTPException
 
+    if s.site_url and (site / ".well-known").is_dir():
+        # security.txt belongs on every host (RFC 9116). The registry's own /.well-known routes come first.
+        app.mount("/.well-known", StaticFiles(directory=str(site / ".well-known")), name="site-well-known")
     if not s.site_url:
         # The same static site that grantstamp.io serves, so a self-hosted registry is complete on its own.
         def add_page(path: str, file: Path) -> None:

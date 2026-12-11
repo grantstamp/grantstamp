@@ -27,6 +27,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -359,46 +360,95 @@ def stamp_chrome() -> int:
     return changed
 
 
-STAMP_ID = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
+STAMP_ID = re.compile(r"[a-z]{3,5}_[0-9a-z]{16}")
+DRAW = """
+const P = (require(process.argv[2]), globalThis.GrantstampStampPage);
+const cases = JSON.parse(require("node:fs").readFileSync(process.argv[3], "utf8"));
+process.stdout.write(JSON.stringify(cases.map(c => P.render(c.stamp, c.log, c.opts))));
+"""
 
 
-def stamp_pages(site_url: str) -> int:
+def _drawn(cases: list[dict]) -> list[str] | None:
+    """Each stamp's page content, drawn by the script the browser runs (assets/stamp-page.js), in node. None
+    without node: the pages then carry a summary only."""
+    node = shutil.which("node")
+    if not node or not cases:
+        return None
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "draw.js").write_text(DRAW)
+        (Path(tmp) / "cases.json").write_text(json.dumps(cases))
+        res = subprocess.run([node, str(Path(tmp) / "draw.js"), str(SITE / "assets" / "stamp-page.js"),
+                              str(Path(tmp) / "cases.json")], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"stamp pages: node could not draw them, so they carry a summary only: {res.stderr.strip()[:300]}")
+        return None
+    return json.loads(res.stdout)
+
+
+def stamp_pages(site_url: str, api: str = "https://registry.grantstamp.io") -> int:
     """A page for each stamp the mirror holds, at /s/<stamp id>, after the mirror is copied into /registry/.
 
-    It is the not-found page, which draws any stamp from its address (assets/stamp-page.js), with the stamp's title
-    and owner written in. So a shared link answers 200 and shows what it points to, before any script runs. A stamp
-    with no page here, unlisted or registered since the last copy, is drawn by the not-found page all the same.
-    Returns how many pages were written."""
+    It is the not-found page, which draws any stamp from its address (assets/stamp-page.js), with the stamp's
+    title in its head and the stamp's record drawn in, from the mirror's checked copy. So a shared link answers 200
+    and shows what it points to, and a reader or a tool that runs no script still sees the owner's policy. A browser
+    then draws the registry's live record over it. A stamp with no page here, unlisted or registered since the last
+    copy, is drawn by the not-found page all the same, in a browser. Returns how many pages were written."""
     index = SITE / "registry" / "records" / "index.json"
     if not index.exists():
         return 0
     base = (SITE / "404.html").read_text()
-    site_url = site_url.rstrip("/")
+    site_url, api = site_url.rstrip("/"), api.rstrip("/")
+    listing = json.loads(index.read_text())
+    rows = [r for r in listing.get("stamps", []) if STAMP_ID.fullmatch(str(r.get("id") or ""))]
+    records: dict[str, dict] = {}
+    for r in rows:
+        f = SITE / "registry" / "records" / f"{r['id']}.json"
+        try:
+            rec = json.loads(f.read_text())
+            if rec["stamp"]["id"] == r["id"]:
+                records[r["id"]] = rec
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    made = int(time.time())
+    cases = [{"stamp": rec["stamp"], "log": (rec.get("proof") or {}).get("log") or [],
+              "opts": {"api": api, "page": f"{site_url}/s/{sid}", "site": "/", "now": made * 1000}}
+             for sid, rec in records.items()]
+    drawn = dict(zip(records, _drawn(cases) or []))
+    updated = listing.get("updated")
+    copied = (f"{time.gmtime(updated).tm_mday} {time.strftime('%b %Y, %H:%M', time.gmtime(updated))} UTC"
+              if isinstance(updated, int) else "")
     out = SITE / "s"
     out.mkdir(exist_ok=True)
     written = 0
-    for r in json.loads(index.read_text()).get("stamps", []):
-        sid = str(r.get("id") or "")
-        if not STAMP_ID.match(sid):
-            continue
+    for r in rows:
+        sid = r["id"]
         e = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
         title, owner = r.get("title"), (r.get("owner") or {}).get("name")
         desc = f"{title}, registered by {owner} on Grantstamp. See what the owner allows."
         url = f"{site_url}/s/{sid}"
-        when = time.gmtime(int(r["created"])) if isinstance(r.get("created"), int) else None
-        on = f" on {when.tm_mday} {time.strftime('%b %Y', when)}" if when else ""
         head = (f'<title>{e(title)} | Grantstamp stamp</title>\n<meta name="description" content="{e(desc)}">\n'
                 f'<meta property="og:title" content="{e(title)} | Grantstamp stamp">\n'
                 f'<meta property="og:description" content="{e(desc)}">\n<meta property="og:url" content="{e(url)}">\n'
-                f'<link rel="canonical" href="{e(url)}">'
+                f'<link rel="canonical" href="{e(url)}">\n'
+                f'<link rel="alternate" type="application/json" href="{e(api)}/v1/stamps/{sid}">'
                 + ('' if r.get("status") == "active" else '\n<meta name="robots" content="noindex">'))
-        main = (f'<main id="main" class="plain" data-stamp="{sid}"><div class="wrap" '
-                'style="padding-top:2rem;padding-bottom:3rem">\n'
-                f'<p class="eyebrow">Stamp ID {sid}</p>\n<h1>{e(title)} <small>{e(r.get("version") or "")}</small></h1>\n'
-                f'<p class="lead" id="msg">Registered by {e(owner)}{on}. The owner\'s policy and the proof load here.</p>\n'
-                '<noscript><p>This page needs JavaScript to show the stamp\'s record. Its checked copy is at '
-                f'<a href="/registry/records/{sid}.json">/registry/records/{sid}.json</a>.</p></noscript>\n'
-                '</div></main>')
+        live = (f'AI agents and tools can read the live record at <code>{e(api)}/v1/stamps/{sid}</code>.')
+        if sid in drawn:
+            note = (f'<p class="fine">This is the copy kept on this website{", made " + copied if copied else ""}. '
+                    f'A browser shows the registry\'s live record. {live}</p>\n')
+            body = drawn[sid].replace('<div class="wrap" style="padding-top:2rem;padding-bottom:3rem">\n',
+                                      '<div class="wrap" style="padding-top:2rem;padding-bottom:3rem">\n' + note, 1)
+            main = f'<main id="main" class="plain" data-stamp="{sid}">{body}</main>'
+        else:
+            when = time.gmtime(int(r["created"])) if isinstance(r.get("created"), int) else None
+            on = f" on {when.tm_mday} {time.strftime('%b %Y', when)}" if when else ""
+            main = (f'<main id="main" class="plain" data-stamp="{sid}"><div class="wrap" '
+                    'style="padding-top:2rem;padding-bottom:3rem">\n'
+                    f'<p class="eyebrow">Stamp ID {sid}</p>\n<h1>{e(title)} <small>{e(r.get("version") or "")}</small></h1>\n'
+                    f'<p class="lead" id="msg">Registered by {e(owner)}{on}. The owner\'s policy and the proof load here.</p>\n'
+                    f'<p class="fine">{live}</p>\n</div></main>')
         page = re.sub(r'<title>.*?</title>\n<meta name="description" content="[^"]*">', lambda _: head, base,
                       count=1, flags=re.S)
         page = re.sub(r'<main id="main".*?</main>', lambda _: main, page, count=1, flags=re.S)
@@ -675,10 +725,12 @@ def main() -> None:
                     help="with --staging: the registry the pages ask (default: the public registry)")
     ap.add_argument("--stamp-pages", metavar="SITE_URL",
                     help="only write a page for each stamp in the copied mirror, under /s/, for the site at this address")
+    ap.add_argument("--registry", default="https://registry.grantstamp.io",
+                    help="with --stamp-pages: the registry the stamps are at")
     args = ap.parse_args()
 
     if args.stamp_pages:
-        print(f"stamp pages: {stamp_pages(args.stamp_pages)}")
+        print(f"stamp pages: {stamp_pages(args.stamp_pages, args.registry)}")
         return
     if not args.chrome:
         sys.path.insert(0, str(ROOT / "src"))

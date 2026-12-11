@@ -25,16 +25,23 @@
 </header>
 <!-- /chrome:header -->
 <main id="main" class="narrow void">
-  <svg class="blank-seal" viewBox="-110 -110 220 220" aria-hidden="true"><defs><path id="blank-ring" d="M0,-92A92,92 0 1 1 0,92A92,92 0 1 1 0,-92"/></defs><circle r="104" class="dash"/><circle r="84"/><circle r="80" class="thin"/><text><textPath href="#blank-ring" textLength="574">NO STAMP AT THIS ADDRESS / NO STAMP AT THIS ADDRESS / </textPath></text><g transform="scale(1.9) translate(-32 -32)"><circle cx="32" cy="32" r="21" class="thin"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" class="g"/></g></svg>
-  <h1>Nothing is registered at this address</h1>
+  <svg class="blank-seal" viewBox="-110 -110 220 220" aria-hidden="true"><defs><path id="blank-ring" d="M0,-92A92,92 0 1 1 0,92A92,92 0 1 1 0,-92"/></defs><circle r="104" class="dash"/><circle r="84"/><circle r="80" class="thin"/><text><textPath href="#blank-ring" textLength="574">PAGE NOT FOUND / PAGE NOT FOUND / PAGE NOT FOUND / </textPath></text><g transform="scale(1.9) translate(-32 -32)"><circle cx="32" cy="32" r="21" class="thin"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" class="g"/></g></svg>
+  <h1>Page not found</h1>
   <p id="msg">The page you asked for does not exist. It may have moved when the documentation was reorganised.</p>
+  <p class="fine">A stamp's page, at /s/&lt;stamp id&gt;, needs JavaScript. AI agents and tools that do not run it can read any stamp from the registry, at <code>https://registry.grantstamp.io/v1/stamps/&lt;stamp id&gt;</code>.</p>
   <p class="actions"><a class="btn primary" href="/">Go to the home page</a> <a class="btn secondary" href="/docs/">Documentation</a> <a class="btn secondary" href="/stamps.html">Search stamps</a></p>
 </main>
 <script>
 // A stamp's page lives on this site, at /s/<id>, and assets/stamp-page.js draws it. Until it does, the page says
-// that it is opening the stamp, not that nothing is here.
+// that it is opening the stamp, not that nothing is here. A stamp's QR codes and badge are images the registry
+// makes: their old addresses here lead to them.
 (function () {
   var main = document.getElementById("main");
+  var img = location.pathname.match(/\/s\/([a-z]{3,5}_[0-9a-z]{16})\/(qr\.svg|qr\.png|badge\.svg)$/);
+  if (img && window.GRANTSTAMP_API) {
+    location.replace(window.GRANTSTAMP_API + "/s/" + img[1] + "/" + img[2]);
+    return;
+  }
   if (main.hasAttribute("data-stamp") || !/\/s\/[a-z]{3,5}_[0-9a-z]{16}(\.html)?\/?$/.test(location.pathname)) return;
   main.className = "plain";
   main.innerHTML = '<div class="wrap" style="padding-top:2rem;padding-bottom:3rem"><p class="eyebrow">Stamp</p>' +
@@ -53,6 +60,6 @@
 </footer>
 <script src="/assets/site.js?v=53a1eec2c7" defer></script>
 <!-- /chrome:footer -->
-<script src="/assets/stamp-page.js?v=2de0203829" defer></script>
+<script src="/assets/stamp-page.js?v=e62c8b9ad2" defer></script>
 </body>
 </html>

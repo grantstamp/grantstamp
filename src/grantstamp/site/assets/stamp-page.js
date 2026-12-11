@@ -285,7 +285,9 @@
   if (!m || !main) return;
   var sid = m[1];
   var page = G.root + "s/" + sid;
-  var shown = null, log = null, copy = null, live = null, liveDone = false, gone = false;
+  var shown = null;
+  // Each answer: undefined while asked, null when there is none, or what came. why: how the registry said no.
+  var copy, live, proof, why = "";
 
   function meta(name, value, prop) {
     var sel = prop ? 'meta[property="' + name + '"]' : 'meta[name="' + name + '"]';
@@ -315,27 +317,29 @@
     if (!a.index) meta("robots", "noindex");
     else if (robots && robots.getAttribute("content") === "noindex") robots.remove();
   }
-  function note(text) {
+  function note(html) {
     var wrap = main.querySelector(".wrap");
     if (!wrap) return;
     var p = wrap.querySelector(".source-note");
+    if (!html) {
+      if (p) p.remove();
+      return;
+    }
     if (!p) {
       p = document.createElement("p");
       p.className = "callout ask source-note";
       wrap.insertBefore(p, wrap.firstChild);
     }
-    p.innerHTML = text;
+    p.innerHTML = html;
   }
-  function draw(stamp) {
+  function draw(stamp, log) {
     var key = JSON.stringify([stamp, log]);
     if (key === shown) return;
     shown = key;
     head(stamp);
     main.className = "plain";
+    main.removeAttribute("data-stamp");
     main.innerHTML = render(stamp, log, { api: G.api, page: page, site: G.root });
-    if (gone) note("The registry no longer lists this stamp. This is the copy kept on this website.");
-    else if (liveDone && !live) note("The registry did not answer, so this is the copy kept on this website. " +
-      "It was checked against the public log when it was made. <a href=\"" + G.root + "status.html\">Registry status</a>");
   }
   function missing(title, text) {
     document.title = title + " | Grantstamp";
@@ -346,6 +350,60 @@
     main.querySelector("h1").textContent = title;
     main.querySelector("#msg").textContent = text;
   }
+  function absent() {      // why the registry gave no stamp, in a sentence
+    var status = '<a href="' + esc(G.root) + 'status.html">Registry status</a>';
+    if (/^resting /.test(why)) return "The registry is resting until " + esc(why.slice(8)) + " UTC, so this is the copy kept on this website. " + status;
+    if (why === "gone") return "The registry no longer lists this stamp. This is the copy kept on this website.";
+    return "The registry did not answer, so this is the copy kept on this website. It was checked against the public log when it was made. " + status;
+  }
+  // Draw what is known so far. The registry's stamp and log are the newest. The website's copy stands in until
+  // they come, and for whatever does not come, with a note that says so.
+  function update() {
+    var copyLog = copy ? (copy.proof && copy.proof.log) || [] : null;
+    if (live) {
+      draw(live, proof ? proof.log || [] : proof === undefined ? copyLog : copyLog || []);
+      note(proof === null ? (copy ? "The log entries below come from the copy kept on this website. The registry did not send its own."
+                                  : "The registry did not send this stamp's log entries.") : "");
+      return;
+    }
+    if (live === undefined) {
+      if (copy) draw(copy.stamp, copyLog);
+      return;
+    }
+    if (copy) {
+      draw(copy.stamp, copyLog);
+      note(absent());
+    } else if (copy === null) {
+      if (why === "gone") missing("Nothing is registered at this address", "No stamp has the id " + sid + ". Check the address, or search the stamps.");
+      else if (/^resting /.test(why)) missing("The registry is resting", "It opens again at " + why.slice(8) + " UTC. Try again then, or see the registry's status page.");
+      else missing("The registry did not answer", "It may be waking up. Try again in a minute, or see the registry's status page.");
+    }
+  }
+  // An answer with its status and body, so that a resting registry and a stamp it does not know can be told apart
+  // from a failure on the way.
+  function ask(url, ms) {
+    var ctl = root.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, ms);
+    return fetch(url, ctl ? { signal: ctl.signal } : {}).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (body) {
+        clearTimeout(timer);
+        return { status: r.status, body: body };
+      });
+    }, function () {
+      clearTimeout(timer);
+      return { status: 0, body: null };
+    });
+  }
+  function refused(a) {
+    var b = a.body || {};
+    if (a.status === 404 && typeof b.detail === "string") return "gone";   // the registry's own answer
+    if (a.status === 503 && b.resting && b.resting.until) {
+      var d = new Date(b.resting.until * 1000);
+      return "resting " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+    }
+    return "";
+  }
+
   // QR codes come from the registry. A link's download attribute works only on the page's own site, so the
   // image is fetched and saved from here, and the visitor stays on the page.
   main.addEventListener("click", function (e) {
@@ -365,52 +423,25 @@
     }).catch(function () { window.open(a.href, "_blank", "noopener"); });
   });
 
-  var fromCopy = G.getJSON(G.root + "registry/records/" + sid + ".json", 15000).then(function (rec) {
-    if (!rec || !rec.stamp || rec.stamp.id !== sid) throw new Error("not this stamp");
-    copy = rec.stamp;
-    if (!live) {
-      log = (rec.proof && rec.proof.log) || [];
-      draw(copy);
-    } else if (log === null) {
-      log = (rec.proof && rec.proof.log) || [];
-      draw(live);
+  // A registry that has been idle takes up to a minute to wake. Say so while the page waits for it.
+  setTimeout(function () {
+    var msg = main.querySelector("#msg");
+    if (msg && !main.querySelector(".cert") && !main.querySelector(".actions")) {
+      msg.textContent = "Waiting for the registry. One that has been idle can take up to a minute to wake.";
     }
-    return true;
-  }).catch(function () { return false; });
+  }, 6000);
 
-  var fromRegistry = G.getJSON(G.api + "/v1/stamps/" + sid, 70000).then(function (stamp) {
-    if (!stamp || stamp.id !== sid) throw new Error("not this stamp");
-    live = stamp;
-    liveDone = true;
-    draw(live);
-    return true;
-  }).catch(function (err) {
-    liveDone = true;
-    if (String(err && err.message) === "404") gone = true;
-    return false;
+  ask(G.root + "registry/records/" + sid + ".json", 15000).then(function (a) {
+    copy = a.status === 200 && a.body && a.body.stamp && a.body.stamp.id === sid ? a.body : null;
+    update();
   });
-
-  Promise.all([fromCopy, fromRegistry]).then(function (got) {
-    var haveCopy = got[0], haveLive = got[1];
-    if (haveLive && !haveCopy) {
-      // not in the website's copy: unlisted or new. The log entries come from the registry's evidence.
-      G.getJSON(G.api + "/v1/stamps/" + sid + "/proof", 70000).then(function (proof) {
-        log = (proof && proof.log) || [];
-        draw(live);
-      }).catch(function () {
-        log = [];
-        draw(live);
-      });
-      return;
-    }
-    if (haveCopy && !haveLive) {
-      shown = null;
-      draw(copy);         // with a note on where it came from
-      return;
-    }
-    if (!haveCopy && !haveLive) {
-      if (gone) missing("Nothing is registered at this address", "No stamp has the id " + sid + ". Check the address, or search the stamps.");
-      else missing("The registry did not answer", "It may be waking up. Try again in a minute, or see the registry's status page.");
-    }
+  ask(G.api + "/v1/stamps/" + sid, 70000).then(function (a) {
+    live = a.status === 200 && a.body && a.body.id === sid ? a.body : null;
+    if (!live) why = refused(a);
+    update();
+  });
+  ask(G.api + "/v1/stamps/" + sid + "/proof", 70000).then(function (a) {
+    proof = a.status === 200 && a.body && a.body.stamp && a.body.stamp.id === sid ? a.body : null;
+    update();
   });
 })(typeof window !== "undefined" ? window : globalThis);

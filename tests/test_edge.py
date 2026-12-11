@@ -80,7 +80,7 @@ def test_stamp_pages_tell_a_cache_how_long_to_keep_them(registry, owner, builds)
     sid = register(owner, builds)
     http = registry["http"]
     assert registry["app"].state.edge.purges is False
-    for path in (f"/s/{sid}", f"/v1/stamps/{sid}", f"/s/{sid}/badge.svg"):
+    for path in (f"/s/{sid}", f"/v1/stamps/{sid}", f"/s/{sid}/badge.svg", f"/v1/stamps/{sid}/proof"):
         r = http.get(path, headers={"origin": "https://elsewhere.example", "cookie": "theme=dark"})
         assert r.status_code == 200, path
         assert r.headers["cache-control"] == "no-cache", path                    # browsers ask the cache each time
@@ -94,7 +94,7 @@ def test_stamp_pages_tell_a_cache_how_long_to_keep_them(registry, owner, builds)
     plain = http.get(f"/v1/stamps/{sid}")
     assert plain.headers["access-control-allow-origin"] == "*"           # without an Origin too, so a kept copy has it
     for path in (f"/s/{MISSING}", f"/v1/stamps/{MISSING}", f"/s/{MISSING}/badge.svg", f"/s/{MISSING}/qr.svg",
-                 f"/v1/stamps/{sid}/proof", f"/v1/stamps/{sid}/snippet", "/s/not-an-id"):
+                 f"/v1/stamps/{MISSING}/proof", f"/v1/stamps/{sid}/snippet", "/s/not-an-id"):
         assert http.get(path).headers["cache-control"] == "no-store", path   # nothing else under these paths is kept
     assert http.get(f"/s/{sid}/qr.svg").headers["cache-control"] == "public, max-age=86400"   # a QR code never changes
     for path in (f"/s/%73{sid[1:]}", f"/v1/stamps/%73{sid[1:]}", f"/s/{sid}%2Fbadge.svg"):

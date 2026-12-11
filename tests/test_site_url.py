@@ -68,6 +68,12 @@ def test_every_page_of_the_site_is_sent_to_the_website(registry):
         r = http.get(path, follow_redirects=False)
         assert r.status_code == 404 and "location" not in r.headers, path
     assert http.post("/no-such-page", json={}).status_code == 404     # only a page view is sent on
+    # security.txt belongs on every host, the registry's too (RFC 9116)
+    sec = http.get("/.well-known/security.txt", follow_redirects=False)
+    assert sec.status_code == 200 and "Contact:" in sec.text
+    # an id is the whole value: a line break after one is not a stamp's page
+    assert http.get("/s/stamp_0k3x9m2q7v4r8t6w%0A", follow_redirects=False).status_code == 404
+    assert http.get("/v1/stamps/stamp_0k3x9m2q7v4r8t6w%0A").status_code == 404
     assert http.get("/v1/check").status_code == 405                   # a POST-only route stays POST-only
     assert http.head("/v1/check").status_code == 405
 
@@ -79,12 +85,18 @@ def test_a_stamp_page_is_on_the_website_and_every_link_says_so(registry, builds)
     sid = res["stamp"]["id"]
     page = f"{SITE}/s/{sid}"
     assert res["page"] == page
+    assert f"({page})" in res["notice"]                       # what owners embed names the page there too
+    assert f"({page})" in http.get(f"/v1/stamps/{sid}/snippet", params={"lang": "c"}).text
     assert _moved(http.get(f"/s/{sid}", follow_redirects=False), page)
     assert _moved(http.head(f"/s/{sid}", follow_redirects=False), page)
     # the QR codes open the page on the website. The images and the badge stay with the registry.
     assert http.get(f"/s/{sid}/qr.svg").content == qr_svg(page)
     assert http.get(f"/s/{sid}/qr.png").content == qr_png(page)
     assert http.get(f"/s/{sid}/badge.svg").status_code == 200
+    # the evidence the website's page reads on every view: the same for every caller, so a cache in front keeps it
+    proof = http.get(f"/v1/stamps/{sid}/proof")
+    assert proof.status_code == 200 and "max-age=" in proof.headers["cdn-cache-control"]
+    assert proof.headers["access-control-allow-origin"] == "*"
     # the answers that link to a stamp
     found = make_client(registry).check(fingerprint(builds["release"]), use="port")
     assert found["matches"][0]["stamp"]["page"] == page
@@ -143,6 +155,14 @@ def test_registry_pages_lead_back_to_the_website():
     # a self-hosted registry links to its own copy of the site
     head, _ = site_chrome("")
     assert 'href="/stamps.html"' in head
+
+
+def test_a_website_at_the_registrys_own_address_is_refused(tmp_path):
+    if create_app is None:
+        pytest.skip("grantstamp-server not installed")
+    with pytest.raises(ValueError):
+        create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="https://registry.example", dev=True,
+                            site_url="https://REGISTRY.example"), verifier=FakeVerifier())
 
 
 def test_the_website_address_is_checked_at_start():

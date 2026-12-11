@@ -110,9 +110,12 @@ jobs:
             python -m grantstamp mirror "$published" "$dest" --policy "$origin_file" || echo "no mirror in this deploy"
           fi
       - name: Give each listed stamp a page at /s/<id>
-        # The not-found page draws any stamp from its address. A page for each stamp in the copy adds its title,
-        # so a shared link answers 200 and shows what it points to.
-        run: python scripts/build_site.py --stamp-pages "https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}"
+        # The not-found page draws any stamp from its address, in a browser. A page for each stamp in the copy adds
+        # its title and its record, drawn by the same script in node, so a shared link answers 200 and shows what it
+        # points to, and a tool that runs no script still reads the owner's policy.
+        run: |
+          python scripts/build_site.py --stamp-pages "https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}" \
+            --registry "${{ vars.REGISTRY_URL || 'https://registry.grantstamp.io' }}"
       - name: Copy the log's Bitcoin anchors into /registry/anchors/
         run: |
           if git fetch -q --depth 1 origin anchors 2>/dev/null; then

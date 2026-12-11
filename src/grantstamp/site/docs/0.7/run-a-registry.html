@@ -235,11 +235,11 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 </li>
 </ul>
 <h3 id="a-cache-in-front-recommended">A cache in front (recommended)<a class="anchor" href="#a-cache-in-front-recommended" title="Link to this section">#</a></h3>
-<p>A free host often bills for outbound traffic past a monthly amount, or stops the service. A cache in front of the registry, such as a CDN, carries what is read most, so the host sends each file about once. The registry is ready for it. Tiles, checkpoints and map files say how long a cache may keep them. They refuse a query, so a cache keeps one copy of each. First-map evidence may be kept for a day. Stamp pages, records and badges may be kept too, so a popular stamp does not keep the database awake.</p>
+<p>A free host often bills for outbound traffic past a monthly amount, or stops the service. A cache in front of the registry, such as a CDN, carries what is read most, so the host sends each file about once. The registry is ready for it. Tiles, checkpoints and map files say how long a cache may keep them. They refuse a query, so a cache keeps one copy of each. First-map evidence may be kept for a day. Stamp pages, records, proofs and badges may be kept too, so a popular stamp does not keep the database awake.</p>
 <p>What to set at the cache, whichever one you use:</p>
 <ul>
 <li>Cache the paths that start with <code>/log/</code> or <code>/map/</code>, and <code>/v1/log/first-maps</code>, for as long as the registry's <code>Cache-Control</code> says.</li>
-<li>Cache the paths that start with <code>/s/</code> or <code>/v1/stamps/</code>, and ignore their query string. These are stamp pages, records and badges. The cache keeps each for as long as its <code>CDN-Cache-Control</code> says: a minute, or an hour once the registry can drop copies itself. Anything else under these paths says <code>no-store</code>. Browsers get <code>Cache-Control: no-cache</code>, so they ask the cache each time.</li>
+<li>Cache the paths that start with <code>/s/</code> or <code>/v1/stamps/</code>, and ignore their query string. These are stamp pages, records, proofs and badges. With a website, a stamp's page is a redirect, which may be kept for a day. The cache keeps the others for as long as their <code>CDN-Cache-Control</code> says: a minute, or an hour once the registry can drop copies itself. Anything else under these paths says <code>no-store</code>. Browsers get <code>Cache-Control: no-cache</code>, so they ask the cache each time.</li>
 <li>Cache nothing else. The rest of the API answers each caller.</li>
 <li>Pass on the caller's address, and set <code>GRANTSTAMP_IP_HEADER</code> to the header that holds it. The registry's rate limits count callers by it.</li>
 <li>Do not challenge callers with pages or puzzles. Witnesses, mirrors and agents are programs, and a challenge stops them.</li>
@@ -483,7 +483,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_SITE_URL</code></td>
 <td>empty</td>
-<td>The website that shows this registry's stamps, such as <code>https://grantstamp.io</code>. Its address only, with no path. When set, the registry serves no pages of its own. Stamp pages, the case form and every page of the site are on the website, and the registry sends a visitor there, to the same path. Page links in its answers, its QR codes and its alerts point there too. The registry keeps its API, its log, its QR images and badges, and the pages that act on an account. When empty, the registry serves the site and stamp pages itself, so a registry of your own is complete without a website.</td>
+<td>The website that shows this registry's stamps, such as <code>https://grantstamp.io</code>. Its address only, with no path, and not the registry's own. When set, the registry serves no pages of the site. Stamp pages, the case form and every page of the site are on the website, and the registry sends a visitor there, to the same path. Page links in its answers, its QR codes, its alerts and the notices owners embed point there too. The registry keeps its API, its log, its QR images and badges, its <code>security.txt</code>, and the pages that act on an account. When empty, the registry serves the site and stamp pages itself, so a registry of your own is complete without a website. A cache in front keeps each redirect of a stamp's page for a day, so a QR code scanned again does not wake the registry. Purge the cache after you change this setting.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_TERMS_URL</code> / <code>GRANTSTAMP_PRIVACY_URL</code> / <code>GRANTSTAMP_CASE_POLICY_URL</code></td>
@@ -538,7 +538,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_CLOUDFLARE_ZONE</code> / <code>_PURGE_TOKEN</code></td>
 <td>empty</td>
-<td>The Cloudflare zone in front of the registry, and an API token that may only purge its cache. With both, Cloudflare keeps stamp pages, records and badges for an hour, and the registry drops a stamp's copies when the stamp, its owner or a case about it changes. Without them, the cache keeps them for a minute. It also keeps them a minute after each start until Cloudflare takes a first purge, and whenever purges are refused or keep failing. The registry says so in its service log.</td>
+<td>The Cloudflare zone in front of the registry, and an API token that may only purge its cache. With both, Cloudflare keeps stamp pages, records, proofs and badges for an hour, and the registry drops a stamp's copies when the stamp, its owner or a case about it changes. Without them, the cache keeps them for a minute. It also keeps them a minute after each start until Cloudflare takes a first purge, and whenever purges are refused or keep failing. The registry says so in its service log.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_BITCOIN_SOURCES</code></td>

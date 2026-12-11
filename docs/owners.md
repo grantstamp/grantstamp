@@ -189,7 +189,7 @@ If you set a webhook, every alert also goes there: alerts about checks within se
 
 ## 9. Share and embed
 
-- **Link and QR code.** Every stamp has a page at `https://grantstamp.io/s/<id>`, with a QR code. `grantstamp qr stamp_... --out stamp.png` saves the code for a box, a store page or a slide.
+- **Link and QR code.** Every stamp has a page at `https://grantstamp.io/s/<id>`, with a QR code. `grantstamp qr stamp_... --out stamp.png` saves the code for a box, a store page or a slide. The page opens in any browser at once. Link previews and tools that run no script see it within half an hour of registering, when the website next copies the registry. An unlisted stamp's page opens in a browser only.
 - **Badge.** `https://registry.grantstamp.io/s/<id>/badge.svg` is a small image for a README. Link it to the stamp's page.
 - **Notice in the build.** `grantstamp marker stamp_... --lang cpp` prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.
 - **Signed manifest.** `--manifest` writes `grantstamp.json` into the build folder for you to ship with it.
