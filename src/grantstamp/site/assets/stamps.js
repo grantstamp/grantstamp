@@ -25,7 +25,7 @@
       '<path d="M40.5 23.5A12 12 0 1 0 44 32H33" class="stamp-ink" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function card(r) {
-    var page = (G.api || location.origin) + "/s/" + r.id;
+    var page = G.root + "s/" + r.id;      // the stamp's page on this site
     return '<li><a class="card" href="' + esc(page) + '">' +
       "<h3>" + esc(r.title) + (r.version ? " <small>" + esc(r.version) + "</small>" : "") + "</h3>" + seal(r.owner.verified) +
       '<span class="by">' + esc(r.owner.name) + (r.owner.verified ? ' <span class="badge ok">domain verified</span>' : ' <span class="badge none">no verified domain</span>') + "</span>" +

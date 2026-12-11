@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.3 (2026-12-11)
+
+Stamp pages are on the website. Before, a stamp's card on grantstamp.io opened the stamp at registry.grantstamp.io. Every link from there stayed on the registry, which served its own copy of the whole site.
+
+- **A stamp's page is `grantstamp.io/s/<id>`.** The website draws it from its checked copy of the registry, so it shows at once, and then from the registry itself, which has the newest state. An unlisted stamp, or one registered since the last copy, has a page too. When the registry does not answer, the page shows the website's copy and says so.
+- **The registry sends visitors to the website.** With `GRANTSTAMP_SITE_URL` set, `registry.grantstamp.io/s/<id>` and every page of the site the registry used to serve send the visitor to the same address on the website. Links and QR codes already shared keep working. The registry keeps its API, its log, its QR images and badges, and the pages that act on an owner account. Their links lead back to the website.
+- **Every link names the website.** The page link in the registry's answers and alerts is the website's, and so is the address in each QR code and in the notices and manifests owners embed. The form for opening a case is at `grantstamp.io/case.html` and sends the case to the registry. `grantstamp show` prints the website's page. The registry's descriptor names the website, as `site_url`.
+- **Shared links show the stamp.** Each listed stamp gets a page of its own each time the website copies the registry, every half hour. It answers 200, carries the stamp's title for link previews, and holds the stamp's record, so a tool that runs no script still reads the owner's policy. An unlisted stamp's page, and a new one's until the next copy, open in a browser but answer 404 to link checkers.
+- **The proof of a stamp is cached** like its record. A cache in front keeps `/v1/stamps/<id>/proof` and drops it when the stamp, its owner or a case about it changes, so the website can read it on every view.
+- **Ids are checked whole.** An id with a line break after it is no longer taken for the id.
+- **A registry of your own** with no `GRANTSTAMP_SITE_URL` serves the site and its stamp pages itself, as before.
+
 ## 0.7.2 (2026-12-11)
 
 A stamp makes an agent refuse only when something ties the checked file to its owner. A security review found five ways in which what a registrant or a checker said, a name, or a count of accounts gave a claim more power than it could show. All five are fixed, each with a test that failed before. Some answers change: a deny that shows no origin is now ask. The design is [Origin before power](docs/design/0.7.2-origin.md).

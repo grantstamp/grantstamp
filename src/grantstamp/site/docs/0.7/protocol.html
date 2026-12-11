@@ -395,7 +395,7 @@
 </ul>
 <p>Recipes, publisher signatures and the evidence they give are defined in the <a href="attestation.html">attestation protocol</a>.</p>
 <h2 id="12-discovery">12. Discovery<a class="anchor" href="#12-discovery" title="Link to this section">#</a></h2>
-<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its <code>purpose_uses</code> object gives the scope of each purpose. From version 0.2 it may also name <code>anchors</code> (Section 14), <code>peers</code>, <code>arbiters</code> (Section 17) and <code>appeal_days</code>.</p>
+<p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its <code>purpose_uses</code> object gives the scope of each purpose. From version 0.2 it may also name <code>anchors</code> (Section 14), <code>peers</code>, <code>arbiters</code> (Section 17) and <code>appeal_days</code>. From 0.7.3, <code>site_url</code> names the website that shows the registry's stamp pages, or is null when the registry serves them itself. A stamp's page is <code>&lt;site_url&gt;/s/&lt;id&gt;</code>.</p>
 <p>Domain verification uses either:</p>
 <ul>
 <li>a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code></li>

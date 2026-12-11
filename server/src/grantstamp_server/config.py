@@ -56,6 +56,21 @@ def _tick_minutes() -> int:
     return n
 
 
+def _site_url(value: str | None) -> str:
+    """The website's address, with no path, query or trailing slash. Anything else is refused at start, so the
+    registry never sends visitors to an address it was not meant to."""
+    v = (value or "").strip().rstrip("/")
+    if not v:
+        return ""
+    from urllib.parse import urlsplit
+
+    u = urlsplit(v)
+    if u.scheme not in ("https", "http") or not u.hostname or u.path or u.query or u.fragment or u.username \
+            or u.password:
+        raise ValueError("GRANTSTAMP_SITE_URL must be a site's address, such as https://grantstamp.io")
+    return v
+
+
 @dataclass
 class Settings:
     db_url: str = "sqlite:///./grantstamp.db"
@@ -94,9 +109,13 @@ class Settings:
     linkedin_product: str = "signin"  # "signin" (OpenID Connect) or "verified" (Verified on LinkedIn)
     domain_min_age_days: int = 90
     terms_version: str = "2026-11-27"  # owners must accept this version of the Terms before stamping; "" = none
-    terms_url: str = ""  # where the Terms are; empty = <public URL>/docs/latest/terms.html (the hosted registry's)
-    privacy_url: str = ""  # where the privacy notice is; empty = <public URL>/docs/latest/privacy.html
-    case_policy_url: str = ""  # where the case policy is; empty = <public URL>/docs/latest/case-policy.html
+    # The website that shows this registry's stamps, such as https://grantstamp.io. When set, the registry serves no
+    # pages of the site. Stamp pages, the case form and every page of the site are found there, and the registry
+    # sends visitors to it. Empty: the registry serves the site and stamp pages itself, as a self-hosted one does.
+    site_url: str = ""
+    terms_url: str = ""  # where the Terms are. Empty: <site or public URL>/docs/latest/terms.html
+    privacy_url: str = ""  # where the privacy notice is. Empty: <site or public URL>/docs/latest/privacy.html
+    case_policy_url: str = ""  # where the case policy is. Empty: <site or public URL>/docs/latest/case-policy.html
     retention_days: int = 365  # events and alerts older than this are deleted
     max_signatures: int = 500  # signatures from clients before 0.7.2 read for their key per upload; the rest are third-party
     codesign_roots: str = ""  # PEM file of trusted code-signing roots; empty = the roots Microsoft trusts
@@ -174,6 +193,7 @@ class Settings:
             codesign_roots=env("CODESIGN_ROOTS") or "",
             terms_version=("" if (env("TERMS_VERSION") or "").lower() in ("none", "off", "0")
                            else env("TERMS_VERSION") or "2026-11-27"),
+            site_url=_site_url(env("SITE_URL")),
             terms_url=env("TERMS_URL") or "",
             privacy_url=env("PRIVACY_URL") or "",
             case_policy_url=env("CASE_POLICY_URL") or "",

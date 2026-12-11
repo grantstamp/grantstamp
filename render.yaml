@@ -11,6 +11,9 @@ services:
         sync: false
       - key: GRANTSTAMP_PUBLIC_URL
         value: https://registry.grantstamp.io
+      # The website that shows the registry's stamps. The registry sends visitors there and serves no pages itself.
+      - key: GRANTSTAMP_SITE_URL
+        value: https://grantstamp.io
       - key: GRANTSTAMP_REGISTRY_KEY
         sync: false
       # One-time LinkedIn sign-in for owners (Sign In with LinkedIn using OpenID Connect). In the LinkedIn app,

@@ -11,3 +11,5 @@ build/
 .env
 .DS_Store
 bench/work/
+src/grantstamp/site/registry/
+src/grantstamp/site/s/

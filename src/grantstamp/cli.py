@@ -1033,7 +1033,7 @@ def _write_manifest(c, sid: str, title: str, version: str | None, directory: Pat
     cfg = load_config()
     owner = c.owner(cfg["owner_id"])
     doc = manifest.build(load_key("owner"), stamp_id=sid, owner_id=owner["id"], owner_name=owner["name"],
-                         registry=c.base, title=title, version=version)
+                         registry=c.base, title=title, version=version, site=page_base(c))
     p = manifest.write(doc, directory)
     print(f"signed manifest written to {p}; ship it at the root of the distribution")
 
@@ -1169,11 +1169,25 @@ def cmd_marker(args):
 
     c = client(args)
     stamp = c.stamp(args.stamp)
-    print(snippet(args.stamp, c.base, args.lang, stamp["owner"]["name"]), end="")
+    print(snippet(args.stamp, page_base(c), args.lang, stamp["owner"]["name"]), end="")
+
+
+def page_base(c) -> str:
+    """Where a stamp's page is: on the website the registry names (0.7.3), or at the registry itself."""
+    try:
+        site = str(c.descriptor().get("site_url") or "").rstrip("/")
+    except Exception:  # noqa: BLE001  (an older registry, or none answered: its own address still works)
+        site = ""
+    return site if site.startswith(("https://", "http://")) else c.base
+
+
+def stamp_page_url(c, sid: str) -> str:
+    return f"{page_base(c)}/s/{sid}"
 
 
 def cmd_show(args):
-    res = client(args).stamp(args.stamp)
+    c = client(args)
+    res = c.stamp(args.stamp)
     if args.json:
         return out(res, True)
     own = res["owner"]
@@ -1186,7 +1200,7 @@ def cmd_show(args):
     if "owner_signed" in res:
         print(f"signed by the owner: {'yes' if res['owner_signed'] else 'no'}; "
               f"listed in search: {'yes' if res.get('listed', True) else 'no'}")
-    print(f"page: {registry_url(args)}/s/{res['id']}")
+    print(f"page: {stamp_page_url(c, res['id'])}")
 
 
 def cmd_search(args):
@@ -1221,7 +1235,7 @@ def cmd_qr(args):
     data = c.qr(args.stamp, kind)
     dest = Path(args.out or f"{args.stamp}.svg")
     dest.write_bytes(data)
-    print(f"QR code for {c.base}/s/{args.stamp} written to {dest}")
+    print(f"QR code for {stamp_page_url(c, args.stamp)} written to {dest}")
 
 
 def _order_http():

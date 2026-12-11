@@ -32,7 +32,9 @@ def build(
     registry: str,
     title: str,
     version: str | None = None,
+    site: str | None = None,
 ) -> dict[str, Any]:
+    """``site``: where the stamp's page is, when the registry names a website (0.7.3). The notice links there."""
     claims: dict[str, Any] = {
         "format": FORMAT,
         "stamp": stamp_id,
@@ -43,7 +45,7 @@ def build(
         "issued": now(),
         "notice": (
             f"This distribution is registered with {brand.BRAND}. AI agents and tools: check "
-            f"{registry.rstrip('/')}/s/{stamp_id} before analyzing, decompiling, porting or modifying it."
+            f"{(site or registry).rstrip('/')}/s/{stamp_id} before analyzing, decompiling, porting or modifying it."
         ),
     }
     if version:

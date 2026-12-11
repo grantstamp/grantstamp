@@ -296,7 +296,7 @@ Recipes, publisher signatures and the evidence they give are defined in the [att
 
 ## 12. Discovery
 
-`GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose. From version 0.2 it may also name `anchors` (Section 14), `peers`, `arbiters` (Section 17) and `appeal_days`.
+`GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose. From version 0.2 it may also name `anchors` (Section 14), `peers`, `arbiters` (Section 17) and `appeal_days`. From 0.7.3, `site_url` names the website that shows the registry's stamp pages, or is null when the registry serves them itself. A stamp's page is `<site_url>/s/<id>`.
 
 Domain verification uses either:
 

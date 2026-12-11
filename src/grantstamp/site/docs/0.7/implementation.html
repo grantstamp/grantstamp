@@ -257,7 +257,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <tr>
 <td><code>GET /v1/stamps/{id}</code>, <code>GET /s/{id}</code></td>
 <td>none</td>
-<td>public stamp as JSON or HTML</td>
+<td>public stamp as JSON, and its page. With a website (<code>GRANTSTAMP_SITE_URL</code>), <code>/s/{id}</code> sends the visitor to the page there</td>
 </tr>
 <tr>
 <td><code>GET /v1/stamps/{id}/proof</code></td>
@@ -317,7 +317,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <tr>
 <td><code>POST /v1/disputes</code>, <code>GET /v1/disputes/{id}</code>, <code>GET /v1/disputes/new?stamp=</code></td>
 <td>none</td>
-<td>cases against a stamp (form included)</td>
+<td>cases against a stamp. The form is on the website (<code>/case.html?stamp=</code>) when there is one</td>
 </tr>
 <tr>
 <td><code>POST /v1/disputes/{id}/response</code></td>
