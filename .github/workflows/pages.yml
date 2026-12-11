@@ -109,6 +109,10 @@ jobs:
             echo "The registry could not be copied. This deploy kept the last good copy." >> "$GITHUB_STEP_SUMMARY"
             python -m grantstamp mirror "$published" "$dest" --policy "$origin_file" || echo "no mirror in this deploy"
           fi
+      - name: Give each listed stamp a page at /s/<id>
+        # The not-found page draws any stamp from its address. A page for each stamp in the copy adds its title,
+        # so a shared link answers 200 and shows what it points to.
+        run: python scripts/build_site.py --stamp-pages "https://${{ vars.SITE_DOMAIN || 'grantstamp.io' }}"
       - name: Copy the log's Bitcoin anchors into /registry/anchors/
         run: |
           if git fetch -q --depth 1 origin anchors 2>/dev/null; then

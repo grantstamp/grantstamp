@@ -30,7 +30,7 @@ Files never leave the machine they are on. Only hashes travel.
 
 ## Words used in these pages
 
-- **Stamp**: one registered title or release, with all its files and one policy. Its id looks like `stamp_m6q21daksxa188bx`, and its public page is `https://registry.grantstamp.io/s/<id>`.
+- **Stamp**: one registered title or release, with all its files and one policy. Its id looks like `stamp_m6q21daksxa188bx`, and its public page is `https://grantstamp.io/s/<id>`.
 - **Band**: how strong a match is. *exact* is the same bytes, *high* is very likely derived, *medium* is substantial overlap, *low* is weak.
 - **Use**: what the caller wants to do: analyze, decompile, modify, port, extract, redistribute or train.
 - **Decision**: what the owner's policy says for that use: allow, ask or deny. Only high and exact matches can produce a deny, and only with origin. A medium match turns deny into ask.

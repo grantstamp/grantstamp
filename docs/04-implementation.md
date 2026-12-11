@@ -120,7 +120,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/stamps/{id}/withdraw` | owner | withdraw a stamp and delete its fingerprints<br>`{claim?}` |
 | `POST /v1/stamps/{id}/attest` | owner | add an owner claim to a stamp registered without one<br>`{claim}` |
 | `GET /v1/stamps?q=&owner=&before=&limit=` | optional | search listed stamps by title, version, kind or owner name |
-| `GET /v1/stamps/{id}`, `GET /s/{id}` | none | public stamp as JSON or HTML |
+| `GET /v1/stamps/{id}`, `GET /s/{id}` | none | public stamp as JSON, and its page. With a website (`GRANTSTAMP_SITE_URL`), `/s/{id}` sends the visitor to the page there |
 | `GET /v1/stamps/{id}/proof` | none | owner claims, owner keys and DNS records, and the stamp's log entries |
 | `GET /s/{id}/qr.svg`, `qr.png`, `badge.svg` | none | QR code for the stamp's page, and a badge |
 | `GET /v1/stamps/{id}/snippet?lang=` | none | marker source snippet |
@@ -132,7 +132,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `GET /map/open/{week}/{name}` | none | a file of opening data, sealed: a head or a page of leaf hashes. The generation's `openings.json` lists them (0.7) |
 | `POST /v1/agents` | signed by the new key | register an agent key |
 | `GET /v1/agents/{id}` | none | a registered agent key |
-| `POST /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/disputes/new?stamp=` | none | cases against a stamp (form included) |
+| `POST /v1/disputes`, `GET /v1/disputes/{id}`, `GET /v1/disputes/new?stamp=` | none | cases against a stamp. The form is on the website (`/case.html?stamp=`) when there is one |
 | `POST /v1/disputes/{id}/response` | owner | answer a notice an arbiter issued<br>`{statement, evidence?}` |
 | `POST /v1/disputes/{id}/appeal` | owner | the stamp's owner appeals a decision, once (0.6) |
 | `POST /v1/disputes/{id}/arbiter` | the arbiter's signature | an arbiter's signed notice, decision or decision on an appeal (0.6) |

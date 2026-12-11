@@ -303,7 +303,8 @@ def release() -> str:
 
 # Styles and scripts are linked with a hash of their contents, so a cache or a browser that kept an older copy
 # fetches the new one as soon as it changes.
-VERSIONED = ("style.css", "config.js", "site.js", "docs.js", "check-page.js", "stamps.js", "status.js")
+VERSIONED = ("style.css", "config.js", "site.js", "docs.js", "check-page.js", "stamps.js", "status.js", "stamp-page.js",
+             "case-page.js")
 ASSET_LINK = re.compile(r'((?:href|src)="(?:\.\./)*/?assets/)([a-z0-9-]+\.(?:css|js))(?:\?v=[0-9a-f]+)?"')
 
 
@@ -356,6 +357,56 @@ def stamp_chrome() -> int:
             page.write_text(text)
             changed += 1
     return changed
+
+
+STAMP_ID = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
+
+
+def stamp_pages(site_url: str) -> int:
+    """A page for each stamp the mirror holds, at /s/<stamp id>, after the mirror is copied into /registry/.
+
+    It is the not-found page, which draws any stamp from its address (assets/stamp-page.js), with the stamp's title
+    and owner written in. So a shared link answers 200 and shows what it points to, before any script runs. A stamp
+    with no page here, unlisted or registered since the last copy, is drawn by the not-found page all the same.
+    Returns how many pages were written."""
+    index = SITE / "registry" / "records" / "index.json"
+    if not index.exists():
+        return 0
+    base = (SITE / "404.html").read_text()
+    site_url = site_url.rstrip("/")
+    out = SITE / "s"
+    out.mkdir(exist_ok=True)
+    written = 0
+    for r in json.loads(index.read_text()).get("stamps", []):
+        sid = str(r.get("id") or "")
+        if not STAMP_ID.match(sid):
+            continue
+        e = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
+        title, owner = r.get("title"), (r.get("owner") or {}).get("name")
+        desc = f"{title}, registered by {owner} on Grantstamp. See what the owner allows."
+        url = f"{site_url}/s/{sid}"
+        when = time.gmtime(int(r["created"])) if isinstance(r.get("created"), int) else None
+        on = f" on {when.tm_mday} {time.strftime('%b %Y', when)}" if when else ""
+        head = (f'<title>{e(title)} | Grantstamp stamp</title>\n<meta name="description" content="{e(desc)}">\n'
+                f'<meta property="og:title" content="{e(title)} | Grantstamp stamp">\n'
+                f'<meta property="og:description" content="{e(desc)}">\n<meta property="og:url" content="{e(url)}">\n'
+                f'<link rel="canonical" href="{e(url)}">'
+                + ('' if r.get("status") == "active" else '\n<meta name="robots" content="noindex">'))
+        main = (f'<main id="main" class="plain" data-stamp="{sid}"><div class="wrap" '
+                'style="padding-top:2rem;padding-bottom:3rem">\n'
+                f'<p class="eyebrow">Stamp ID {sid}</p>\n<h1>{e(title)} <small>{e(r.get("version") or "")}</small></h1>\n'
+                f'<p class="lead" id="msg">Registered by {e(owner)}{on}. The owner\'s policy and the proof load here.</p>\n'
+                '<noscript><p>This page needs JavaScript to show the stamp\'s record. Its checked copy is at '
+                f'<a href="/registry/records/{sid}.json">/registry/records/{sid}.json</a>.</p></noscript>\n'
+                '</div></main>')
+        page = re.sub(r'<title>.*?</title>\n<meta name="description" content="[^"]*">', lambda _: head, base,
+                      count=1, flags=re.S)
+        page = re.sub(r'<main id="main".*?</main>', lambda _: main, page, count=1, flags=re.S)
+        if page.count(sid) < 3:
+            raise SystemExit("404.html has changed shape: the stamp pages could not be written")
+        (out / f"{sid}.html").write_text(page)
+        written += 1
+    return written
 
 
 # ---------------------------------------------------------------- documentation
@@ -622,8 +673,13 @@ def main() -> None:
                     help="mark every page as a staging preview and keep search engines out")
     ap.add_argument("--api", default="https://registry.grantstamp.io",
                     help="with --staging: the registry the pages ask (default: the public registry)")
+    ap.add_argument("--stamp-pages", metavar="SITE_URL",
+                    help="only write a page for each stamp in the copied mirror, under /s/, for the site at this address")
     args = ap.parse_args()
 
+    if args.stamp_pages:
+        print(f"stamp pages: {stamp_pages(args.stamp_pages)}")
+        return
     if not args.chrome:
         sys.path.insert(0, str(ROOT / "src"))
         from grantstamp import __version__

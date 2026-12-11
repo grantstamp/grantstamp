@@ -181,3 +181,51 @@ def test_the_status_page_reads_a_mirrors_size_and_newest_cosignature(tmp_path):
                       'console.log(JSON.stringify(readCheckpoint(readFileSync(process.argv[2], "utf8"))));\n')
     out = subprocess.run(["node", str(script), str(tmp_path / "checkpoint")], capture_output=True, text=True, check=True)
     assert json.loads(out.stdout) == {"size": 140, "newest": 1796326000}
+
+
+def test_stamp_pages_live_on_the_site_not_on_the_registry():
+    """A stamp's page is drawn on the website, at /s/<id>, by the not-found page. Nothing sends a visitor of the
+    site to the registry's own address for a stamp, and the search links to the site's page."""
+    missing = (SITE / "404.html").read_text()
+    assert "assets/stamp-page.js?v=" in missing and "location.replace" not in missing
+    assert "GRANTSTAMP_API + \"/s/\"" not in missing
+    stamps = (SITE / "assets" / "stamps.js").read_text()
+    assert 'G.root + "s/" + r.id' in stamps and '"/s/" + r.id' not in stamps
+    case = (SITE / "case.html").read_text()
+    assert "assets/case-page.js?v=" in case and 'name="robots" content="noindex"' in case
+
+
+def test_each_listed_stamp_gets_a_page_with_its_title(tmp_path, monkeypatch):
+    import json
+
+    mod = _build_site()
+    copy = tmp_path / "site"
+    shutil.copytree(SITE, copy, ignore=shutil.ignore_patterns("docs"))
+    monkeypatch.setattr(mod, "SITE", copy)
+    assert mod.stamp_pages("https://grantstamp.io") == 0          # no mirror copied: nothing to write
+    records = copy / "registry" / "records"
+    records.mkdir(parents=True)
+    rows = [
+        {"id": "stamp_0k3x9m2q7v4r8t6w", "title": "Starfall Courier", "version": "0.9.4", "status": "active",
+         "created": 1797023351, "owner": {"name": "Starfall Studio"}},
+        {"id": "stamp_1k3x9m2q7v4r8t6w", "title": '<script>alert("x")</script> & co', "version": None,
+         "status": "suspended", "created": None, "owner": {"name": "O'Brien <b>"}},
+        {"id": "../../index", "title": "a path, not an id", "status": "active", "owner": {}},
+        {"id": "stamp_2k3x9m2q7v4r8t6w/../../x", "title": "neither", "status": "active", "owner": {}},
+    ]
+    (records / "index.json").write_text(json.dumps({"stamps": rows}))
+    assert mod.stamp_pages("https://grantstamp.io/") == 2
+    assert sorted(p.name for p in (copy / "s").iterdir()) == ["stamp_0k3x9m2q7v4r8t6w.html", "stamp_1k3x9m2q7v4r8t6w.html"]
+    page = (copy / "s" / "stamp_0k3x9m2q7v4r8t6w.html").read_text()
+    assert "<title>Starfall Courier | Grantstamp stamp</title>" in page
+    assert '<link rel="canonical" href="https://grantstamp.io/s/stamp_0k3x9m2q7v4r8t6w">' in page
+    assert '<meta property="og:url" content="https://grantstamp.io/s/stamp_0k3x9m2q7v4r8t6w">' in page
+    assert "Starfall Courier, registered by Starfall Studio on Grantstamp." in page
+    assert "Registered by Starfall Studio on 11 Dec 2026." in page
+    assert 'data-stamp="stamp_0k3x9m2q7v4r8t6w"' in page and 'name="robots"' not in page
+    assert "Nothing is registered at this address" not in page          # the not-found words are gone
+    assert "assets/stamp-page.js?v=" in page                            # and the page still draws the record
+    odd = (copy / "s" / "stamp_1k3x9m2q7v4r8t6w.html").read_text()
+    assert "<script>alert" not in odd and "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; co" in odd
+    assert "O&#x27;Brien &lt;b&gt;" in odd and '<meta name="robots" content="noindex">' in odd
+    assert (copy / "index.html").read_text() == (SITE / "index.html").read_text()   # an odd id wrote nowhere else

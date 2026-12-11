@@ -481,6 +481,11 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <td>The version of the Terms owners must accept before stamping. Change it when you change the Terms. Owners are then asked to accept again. <code>none</code> turns acceptance off.</td>
 </tr>
 <tr>
+<td><code>GRANTSTAMP_SITE_URL</code></td>
+<td>empty</td>
+<td>The website that shows this registry's stamps, such as <code>https://grantstamp.io</code>. Its address only, with no path. When set, the registry serves no pages of its own. Stamp pages, the case form and every page of the site are on the website, and the registry sends a visitor there, to the same path. Page links in its answers, its QR codes and its alerts point there too. The registry keeps its API, its log, its QR images and badges, and the pages that act on an account. When empty, the registry serves the site and stamp pages itself, so a registry of your own is complete without a website.</td>
+</tr>
+<tr>
 <td><code>GRANTSTAMP_TERMS_URL</code> / <code>GRANTSTAMP_PRIVACY_URL</code> / <code>GRANTSTAMP_CASE_POLICY_URL</code></td>
 <td>the site's own pages</td>
 <td>Where your Terms, privacy notice and case policy are. The pages that ship with the package are the hosted registry's: on a registry of your own, publish yours and point these at them. Set <code>GRANTSTAMP_CASE_POLICY_URL</code> where you run <code>admin notice</code> too, so the notice email links it.</td>

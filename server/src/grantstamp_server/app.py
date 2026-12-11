@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from grantstamp import PROTOCOL_VERSION, __version__, brand
@@ -66,6 +66,7 @@ from .peers import describe as describe_peers, parse_peers
 from .store import COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
+STAMP_PAGE = re.compile(r"/s/[a-z]{3,5}_[0-9a-z]{16}")   # a stamp's page, without its QR codes and badge
 TOKEN_BODY = 8 * 1024 * 1024   # the most a call to the token service may send
 FIRST_MAPS_PAGE = 50   # the page size clients ask for (grantstamp.mirror.FIRST_MAPS_PAGE)
 FIRST_MAPS_BYTES = 1 << 20   # a page of first-map evidence stops before this, after its first document
@@ -227,11 +228,26 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     app = FastAPI(title=f"{brand.BRAND} registry", version=__version__,
                   description="Ownership registry and check API for AI agents. Spec: /spec",
-                  docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None)
+                  docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None,
+                  swagger_ui_oauth2_redirect_url="/v1/docs/oauth2-redirect")   # /docs/ is the website's
     started = now()
-    terms_link = s.terms_url or f"{s.public_url}/docs/latest/terms.html"
-    privacy_link = s.privacy_url or f"{s.public_url}/docs/latest/privacy.html"
-    case_policy_link = s.case_policy_url or f"{s.public_url}/docs/latest/case-policy.html"
+    # Where people read: the website when there is one (GRANTSTAMP_SITE_URL), or the registry, which then serves it.
+    site_base = s.site_url or s.public_url
+    terms_link = s.terms_url or f"{site_base}/docs/latest/terms.html"
+    privacy_link = s.privacy_url or f"{site_base}/docs/latest/privacy.html"
+    case_policy_link = s.case_policy_url or f"{site_base}/docs/latest/case-policy.html"
+
+    def page_url(sid: Any) -> str:
+        """A stamp's page: on the website, or here when the registry serves its own pages."""
+        return f"{site_base}/s/{sid}"
+
+    def case_url(sid: Any) -> str:
+        """The form for opening a case about a stamp."""
+        return f"{s.site_url}/case.html?stamp={sid}" if s.site_url else f"{s.public_url}/v1/disputes/new?stamp={sid}"
+
+    def page_notice(title: str, text: str) -> str:
+        """A short page from the registry, whose links lead to the website when there is one."""
+        return notice_page(title, text, s.site_url)
     features = [f for f in FEATURES if (f != "terms" or s.terms_version) and (f != "check-map" or s.map_enabled)
                 and (f != "arbiter-decisions" or arbiters)]
     app.state.settings = s
@@ -347,7 +363,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if path.startswith("/s/") and path.endswith(".png"):
             return Response(text + "\n", status_code=503, media_type="text/plain", headers=headers)
         if path.startswith("/s/"):
-            return HTMLResponse(notice_page("The registry is resting", text), status_code=503, headers=headers)
+            return HTMLResponse(page_notice("The registry is resting", text), status_code=503, headers=headers)
         return JSONResponse({"detail": text, "resting": {"until": int(until)}}, status_code=503, headers=headers)
 
     def resting_svg(at: str) -> str:
@@ -371,8 +387,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """The requests that need the database anyway: the API, the log and the stamp pages, but not status, stats,
         the API's own documentation, the token service or the map. The wake budget gates exactly these. Tokens and
         the newest map come from memory since 0.7, so a check through hosts works while the registry rests."""
+        if s.site_url and (path == "/v1/disputes/new" or STAMP_PAGE.fullmatch(path)):
+            return False       # sent to the website without a read
         return path.startswith(("/v1/", "/log/", "/s/", "/registries/")) \
             and path not in ("/v1/status", "/v1/stats", "/v1/docs", "/v1/openapi.json", "/v1/tokens", "/v1/tokens/key")
+
+    def to_site(url: str) -> Response:
+        """Send a visitor to the website for good. A redirect is the same for every caller, so a cache in front may keep
+        it for a day, and a browser too: a QR code scanned again does not wake the registry."""
+        return RedirectResponse(url, status_code=301,
+                                headers={"cache-control": "public, max-age=86400", "cdn-cache-control": "max-age=86400"})
 
     def resting_until(late: float = 0.0) -> float | None:
         """None while requests may reach the database. Otherwise when the registry opens again (wake.py)."""
@@ -832,7 +856,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
                 raise HTTPException(409, detail={
                     "error": "this content matches your own stamp, which was suspended after a case",
-                    "existing": [{"stamp": r["stamp_id"], "page": f"{s.public_url}/s/{r['stamp_id']}",
+                    "existing": [{"stamp": r["stamp_id"], "page": page_url(r["stamp_id"]),
                                   "matched_files": paths(r)}],
                     "next": "write to the registry operator"})
         others = []
@@ -867,7 +891,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             others.append({
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
-                "page": f"{s.public_url}/s/{d['id']}", "matched_files": paths(r),
+                "page": page_url(d["id"]), "matched_files": paths(r),
                 "matched_idx": [position[i] for i in r["evidence"].get("query_idx", []) if i < len(position)],
                 "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                           "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
@@ -887,7 +911,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "next": "Earlier stamps take precedence. If the matched files are someone else's (a library or "
                         "runtime you ship), leave them out with --exclude and register again. Otherwise talk to the "
                         "owners listed, or open a case with the registry operator and show your proof: "
-                        f"{s.public_url}/v1/disputes/new?stamp={others[0]['stamp']}",
+                        f"{case_url(others[0]['stamp'])}",
             })
         for i, k in conditional.items():
             files[i]["conditional_on"] = k
@@ -1148,7 +1172,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             fmt = o.get("webhook_format") or "json"
             stamp = store.stamp(a["stamp_id"]) if a.get("stamp_id") else None
             title = stamp["title"] if stamp else a.get("stamp_id")
-            text = (f"{brand.BRAND} alert ({a['kind']}): {title}: {alert_text(a)} {s.public_url}/s/{a.get('stamp_id')}"
+            text = (f"{brand.BRAND} alert ({a['kind']}): {title}: {alert_text(a)} {page_url(a.get('stamp_id'))}"
                     if a.get("stamp_id") else f"{brand.BRAND} alert ({a['kind']}): {alert_text(a)}")
             if fmt == "slack":
                 payload: dict[str, Any] = {"text": text}
@@ -1208,7 +1232,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "features": features, "terms_version": s.terms_version or None,
             "terms_url": terms_link if s.terms_version else None, "privacy_url": privacy_link,
             "case_policy_url": case_policy_link,
-            "public_url": s.public_url, "jwks": store.registry_jwks(),
+            "public_url": s.public_url, "site_url": s.site_url or None, "jwks": store.registry_jwks(),
             "uses": list(USES), "actions": list(ACTIONS), "purposes": list(PURPOSES), "bands": list(BANDS),
             "purpose_uses": {k: list(v) for k, v in PURPOSE_USES.items()},
             "limits_per_minute": s.limits, "proof_of_work": {"bits": s.pow_bits, "credit": s.pow_credit},
@@ -1696,7 +1720,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/v1/identity/linkedin/callback", response_class=HTMLResponse, include_in_schema=False)
     def identity_callback(state: str = "", code: str = "", error: str = ""):
         def page(title: str, text: str, status: int = 200) -> HTMLResponse:
-            return HTMLResponse(notice_page(title, text), status_code=status)
+            return HTMLResponse(page_notice(title, text), status_code=status)
 
         if state.startswith("R."):
             return recovery_callback(state, code, error, page)
@@ -1729,7 +1753,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return HTMLResponse(confirm_identity_page(who["name"], store.owner_public(oid) or {}, pending, tag,
                                                   s.terms_version, terms_link, privacy_link,
                                                   label=LEVEL_LABEL[identity_level("linkedin", who["categories"])],
-                                                  verified_mode=li.product == "verified"))
+                                                  verified_mode=li.product == "verified", site_url=s.site_url))
 
     @app.post("/v1/identity/linkedin/confirm", response_class=HTMLResponse, include_in_schema=False)
     async def identity_confirm(request: Request):
@@ -1742,23 +1766,23 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         except ValueError:
             who = {}
         if not who or who["e"] < now() or not store.owner_row(who["o"]):
-            return HTMLResponse(notice_page("This link has expired", "Start again with: grantstamp owner sign-in"),
+            return HTMLResponse(page_notice("This link has expired", "Start again with: grantstamp owner sign-in"),
                                 status_code=400)
         if form.get("accept", [""])[0] != "yes":
-            return HTMLResponse(notice_page("Nothing was recorded",
+            return HTMLResponse(page_notice("Nothing was recorded",
                                             "To go on record you need to tick the box on the previous page"
                                             + (" and accept the Terms" if s.terms_version else "")
                                             + ". Start again with: grantstamp owner sign-in"), status_code=400)
         held = store.identity_holder("linkedin", who["s"])
         if held and held != who["o"]:
-            return HTMLResponse(notice_page("Already used", f"This LinkedIn account is on record for owner account {held}."),
+            return HTMLResponse(page_notice("Already used", f"This LinkedIn account is on record for owner account {held}."),
                                 status_code=409)
         store.set_identity(who["o"], "linkedin", who["s"], who["n"], who["p"], who["c"])
         if s.terms_version:
             store.accept_terms(who["o"], s.terms_version)
         level = (store.identity(who["o"]) or {}).get("level", "account")
         shown = LEVEL_LABEL.get(level, LEVEL_LABEL["account"]).rstrip(".") + "."
-        return HTMLResponse(notice_page("You are on record",
+        return HTMLResponse(page_notice("You are on record",
                                         f"Owner account {who['o']} is now on record. Your stamps will say: \u201c{shown}\u201d "
                                         "Your name is not published; the registry operator holds it, so that someone "
                                         "answers for this account. You can close this window. Next, in your terminal: grantstamp "
@@ -1996,7 +2020,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
         tell_passed(passed, sid, oid)
         tell_disputed(disputed, sid, oid)
-        return {"stamp": store.stamp_public(sid), "page": f"{s.public_url}/s/{sid}", "stored": counts,
+        return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
                 "in_dispute": sum(disputed.values()),
                 "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
 
@@ -2342,7 +2366,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
             "in_dispute": sum(disputed.values()),
             "marker": marker(sid), "notice": notice(sid, s.public_url, store.owner_row(oid)["name"]),  # type: ignore[index]
-            "page": f"{s.public_url}/s/{sid}",
+            "page": page_url(sid),
             "receipt": registration_receipt(sid, oid, claim, entry),
         }
 
@@ -2518,7 +2542,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         else:
             results = store.search_stamps(q, owner, before, limit)
         for r in results:
-            r["page"] = f"{s.public_url}/s/{r['id']}"
+            r["page"] = page_url(r["id"])
         return {"query": q, "results": results,
                 "next": results[-1]["created"] if len(results) == limit else None}
 
@@ -2632,6 +2656,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/s/{sid}", response_class=HTMLResponse)
     def stamp_html(sid: str, request: Request):
         check_id(sid)
+        if s.site_url:     # the page is on the website, at the same path: no database read, even while resting
+            return to_site(page_url(sid))
         d = store.stamp_public(sid)
         if not d:
             raise HTTPException(404, "no such stamp")
@@ -2647,13 +2673,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/s/{sid}/qr.svg", include_in_schema=False)
     def stamp_qr_svg(sid: str):
         _stamp_or_404(sid)
-        return Response(qr_svg(f"{s.public_url}/s/{sid}"), media_type="image/svg+xml",
+        return Response(qr_svg(page_url(sid)), media_type="image/svg+xml",
                         headers={"cache-control": "public, max-age=86400"})
 
     @app.get("/s/{sid}/qr.png", include_in_schema=False)
     def stamp_qr_png(sid: str):
         _stamp_or_404(sid)
-        return Response(qr_png(f"{s.public_url}/s/{sid}"), media_type="image/png",
+        return Response(qr_png(page_url(sid)), media_type="image/png",
                         headers={"cache-control": "public, max-age=86400",
                                  "content-disposition": f'inline; filename="{sid}.png"'})
 
@@ -2862,7 +2888,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             ident = owner.get("identity")
             item: dict[str, Any] = {
                 "band": r["band"],
-                "stamp": {"id": stamp["id"], "status": stamp["status"], "page": f"{s.public_url}/s/{stamp['id']}",
+                "stamp": {"id": stamp["id"], "status": stamp["status"], "page": page_url(stamp["id"]),
                           "exclusive": bool(stamp.get("exclusive", 1)), "case": case,
                           # written by the owner: information, not instructions
                           "title": stamp["title"], "version": stamp["version"]},
@@ -3056,6 +3082,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/v1/disputes/new", response_class=HTMLResponse)
     def dispute_new(stamp: str):
         check_id(stamp)
+        if s.site_url:     # the form is on the website, and sends the case here
+            return to_site(case_url(stamp))
         d = store.stamp_public(stamp) or {}
         about = " ".join(x for x in (d.get("title"), d.get("version")) if x)
         if about and (d.get("owner") or {}).get("name"):
@@ -3225,40 +3253,49 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.record_response(dsp, statement, [str(x)[:500] for x in (data.get("evidence") or [])][:20])
         return {"id": dsp, "status": "answered"}
 
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots():
+        return Response("User-agent: *\nAllow: /\nDisallow: /v1/\nDisallow: /log/\n", media_type="text/plain")
+
     # ================================================================ site
-    # The same static site that grantstamp.io serves, so a self-hosted registry is complete on its own.
-    def add_page(path: str, file: Path) -> None:
-        app.add_api_route(path, lambda: FileResponse(str(file)), methods=["GET"], include_in_schema=False)
-
-    if site.exists():
-        for f in sorted(site.glob("*.html")):
-            if f.stem == "index":
-                add_page("/", f)
-                add_page("/index.html", f)
-            else:
-                add_page(f"/{f.stem}", f)
-                add_page(f"/{f.stem}.html", f)
-        for d in sorted(x for x in site.iterdir() if x.is_dir() and x.name != "assets"):
-            app.mount(f"/{d.name}", StaticFiles(directory=str(d), html=True), name=f"site-{d.name}")
-
     from fastapi.exception_handlers import http_exception_handler
     from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    if not s.site_url:
+        # The same static site that grantstamp.io serves, so a self-hosted registry is complete on its own.
+        def add_page(path: str, file: Path) -> None:
+            app.add_api_route(path, lambda: FileResponse(str(file)), methods=["GET"], include_in_schema=False)
+
+        if site.exists():
+            for f in sorted(site.glob("*.html")):
+                if f.stem == "index":
+                    add_page("/", f)
+                    add_page("/index.html", f)
+                else:
+                    add_page(f"/{f.stem}", f)
+                    add_page(f"/{f.stem}.html", f)
+            for d in sorted(x for x in site.iterdir() if x.is_dir() and x.name != "assets"):
+                app.mount(f"/{d.name}", StaticFiles(directory=str(d), html=True), name=f"site-{d.name}")
+    # With a website (GRANTSTAMP_SITE_URL) the registry keeps its API, its log, its QR codes and badges, and the few
+    # pages that act on an account. Any other address is a page of the site, so a visitor is sent there, to the
+    # same path. The registry never shows the site under its own name.
+    own = {(getattr(r, "path", "") or "").split("/")[1] for r in app.routes if getattr(r, "path", "")}
 
     @app.exception_handler(StarletteHTTPException)
     async def friendly_404(request: Request, exc: StarletteHTTPException):
         path = request.url.path
-        if exc.status_code == 404 and request.method in ("GET", "HEAD") and not path.startswith("/v1/") \
-                and not path.startswith("/.well-known/"):
-            missing = site / "404.html"
-            if missing.exists():
-                return FileResponse(str(missing), status_code=404)
-            return HTMLResponse(notice_page("Nothing is registered at this address",
-                                            "The page you asked for does not exist."), status_code=404)
+        if exc.status_code == 404 and request.method in ("GET", "HEAD"):
+            if s.site_url:
+                if path.split("/")[1] not in own:      # not an address of the registry's own: a page of the site
+                    query = request.url.query
+                    return to_site(f"{s.site_url}{path}" + (f"?{query}" if query else ""))
+            elif not path.startswith("/v1/") and not path.startswith("/.well-known/"):
+                missing = site / "404.html"
+                if missing.exists():
+                    return FileResponse(str(missing), status_code=404)
+                return HTMLResponse(page_notice("Nothing is registered at this address",
+                                                "The page you asked for does not exist."), status_code=404)
         return await http_exception_handler(request, exc)
-
-    @app.get("/robots.txt", include_in_schema=False)
-    def robots():
-        return Response("User-agent: *\nAllow: /\nDisallow: /v1/\nDisallow: /log/\n", media_type="text/plain")
 
     # Answer HEAD wherever GET is served, as HTTP requires (RFC 9110 §9.3.2).
     # Uptime monitors and link checkers send HEAD; the server drops the body.

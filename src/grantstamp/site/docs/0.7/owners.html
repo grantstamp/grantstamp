@@ -235,8 +235,8 @@ grantstamp alerts
 <p>If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.</p>
 <h2 id="9-share-and-embed">9. Share and embed<a class="anchor" href="#9-share-and-embed" title="Link to this section">#</a></h2>
 <ul>
-<li><strong>Link and QR code.</strong> Every stamp has a page at <code>https://registry.grantstamp.io/s/&lt;id&gt;</code>, with a QR code. <code>grantstamp qr stamp_... --out stamp.png</code> saves the code for a box, a store page or a slide.</li>
-<li><strong>Badge.</strong> <code>https://registry.grantstamp.io/s/&lt;id&gt;/badge.svg</code> is a small image for a README.</li>
+<li><strong>Link and QR code.</strong> Every stamp has a page at <code>https://grantstamp.io/s/&lt;id&gt;</code>, with a QR code. <code>grantstamp qr stamp_... --out stamp.png</code> saves the code for a box, a store page or a slide.</li>
+<li><strong>Badge.</strong> <code>https://registry.grantstamp.io/s/&lt;id&gt;/badge.svg</code> is a small image for a README. Link it to the stamp's page.</li>
 <li><strong>Notice in the build.</strong> <code>grantstamp marker stamp_... --lang cpp</code> prints a snippet that compiles a short notice into your next build. Agents that read the file see it and check first.</li>
 <li><strong>Signed manifest.</strong> <code>--manifest</code> writes <code>grantstamp.json</code> into the build folder for you to ship with it.</li>
 </ul>

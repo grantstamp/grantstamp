@@ -85,9 +85,11 @@ def _asset(name: str) -> str:
     return f"/assets/{name}?v={v}" if v else f"/assets/{name}"
 
 
-@lru_cache(maxsize=1)
-def site_chrome() -> tuple[str, str]:
-    """The website's header and footer, with links made absolute, so registry pages match the site."""
+@lru_cache(maxsize=4)
+def site_chrome(site_url: str = "") -> tuple[str, str]:
+    """The website's header and footer, with links made absolute, so registry pages match the site. With the website's
+    address, every link leads there: a visitor who leaves a registry page goes back to the site, never to a copy of it
+    under the registry's name. Scripts and images still come from the registry, which serves its own assets."""
     try:
         text = resources.files("grantstamp").joinpath("site", "index.html").read_text(encoding="utf-8")
         head = re.search(r"<!-- chrome:header[^>]*-->(.*?)<!-- /chrome:header -->", text, re.S).group(1)  # type: ignore[union-attr]
@@ -97,7 +99,10 @@ def site_chrome() -> tuple[str, str]:
                 '<nav><a href="/check">Check a file</a></nav></header>', "")
 
     def absolute(part: str) -> str:
-        return re.sub(r'(href|src)="(?!https?:|mailto:|/|#)(\./)?', r'\1="/', part)
+        part = re.sub(r'(href|src)="(?!https?:|mailto:|/|#)(\./)?', r'\1="/', part)
+        if site_url:
+            part = re.sub(r'href="/(?!/)', lambda m: f'href="{site_url}/', part)
+        return part
 
     # Registry pages are records and consent forms: keep the visible request for support (text, addresses and
     # copy buttons), but not payment QR codes beside a stamp's own QR code or under "Yes, this account is mine".
@@ -218,7 +223,7 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     when_due = _day(case.get("respond_by"))
     case_row = []
     if case.get("status") == "under_review":
-        asked = ("The owner has answered; a person at the registry is reading both sides." if case.get("answered")
+        asked = ("The owner has answered. A person at the registry is reading both sides." if case.get("answered")
                  else f"The registry has asked the owner to answer by {_e(when_due)}.")
         case_row = [("Case", f'Under review. {asked} '
                              '<small>Until it is decided, agents are told to ask before acting instead of refusing.</small>')]
@@ -351,8 +356,8 @@ Think this claim is wrong? <a href="/v1/disputes/new?stamp={sid}">Open a case</a
 </body></html>"""
 
 
-def notice_page(title: str, text: str) -> str:
-    head, foot = site_chrome()
+def notice_page(title: str, text: str, site_url: str = "") -> str:
+    head, foot = site_chrome(site_url)
     return f"""<!doctype html><html lang="en" class="js-off"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{_e(title)} | {brand.BRAND}</title>
 <meta name="robots" content="noindex"><link rel="stylesheet" href="{_asset("style.css")}">
@@ -363,8 +368,8 @@ def notice_page(title: str, text: str) -> str:
 def confirm_identity_page(name: str, owner: dict[str, Any], pending: str, tag: str, terms_version: str = "",
                           terms_url: str = "/docs/latest/terms.html", privacy_url: str = "/docs/latest/privacy.html",
                           label: str = "A LinkedIn sign-in stands behind this account. Identity not checked.",
-                          verified_mode: bool = False) -> str:
-    head, foot = site_chrome()
+                          verified_mode: bool = False, site_url: str = "") -> str:
+    head, foot = site_chrome(site_url)
     kid = (owner.get("keys") or [{}])[0].get("kid", "")
     terms_part = (f'I accept the <a href="{_e(terms_url)}">Terms</a> (version {_e(terms_version)}), and '
                   if terms_version else "")

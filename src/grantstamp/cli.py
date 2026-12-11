@@ -1172,8 +1172,18 @@ def cmd_marker(args):
     print(snippet(args.stamp, c.base, args.lang, stamp["owner"]["name"]), end="")
 
 
+def stamp_page_url(c, sid: str) -> str:
+    """A stamp's page: on the website the registry names (0.7.3), or at the registry itself."""
+    try:
+        site = str(c.descriptor().get("site_url") or "").rstrip("/")
+    except Exception:  # noqa: BLE001  (an older registry, or none answered: its own address still works)
+        site = ""
+    return f"{site if site.startswith(('https://', 'http://')) else c.base}/s/{sid}"
+
+
 def cmd_show(args):
-    res = client(args).stamp(args.stamp)
+    c = client(args)
+    res = c.stamp(args.stamp)
     if args.json:
         return out(res, True)
     own = res["owner"]
@@ -1186,7 +1196,7 @@ def cmd_show(args):
     if "owner_signed" in res:
         print(f"signed by the owner: {'yes' if res['owner_signed'] else 'no'}; "
               f"listed in search: {'yes' if res.get('listed', True) else 'no'}")
-    print(f"page: {registry_url(args)}/s/{res['id']}")
+    print(f"page: {stamp_page_url(c, res['id'])}")
 
 
 def cmd_search(args):
@@ -1221,7 +1231,7 @@ def cmd_qr(args):
     data = c.qr(args.stamp, kind)
     dest = Path(args.out or f"{args.stamp}.svg")
     dest.write_bytes(data)
-    print(f"QR code for {c.base}/s/{args.stamp} written to {dest}")
+    print(f"QR code for {stamp_page_url(c, args.stamp)} written to {dest}")
 
 
 def _order_http():

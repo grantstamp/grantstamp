@@ -31,13 +31,14 @@
   <p class="actions"><a class="btn primary" href="/">Go to the home page</a> <a class="btn secondary" href="/docs/">Documentation</a> <a class="btn secondary" href="/stamps.html">Search stamps</a></p>
 </main>
 <script>
-// Stamps live on the registry. grantstamp.io/s/<id> is a shorter way to write the same address.
+// A stamp's page lives on this site, at /s/<id>, and assets/stamp-page.js draws it. Until it does, the page says
+// that it is opening the stamp, not that nothing is here.
 (function () {
-  var m = location.pathname.match(/^\/s\/(stamp_[0-9a-z]{16})(\/[a-z.]+)?\/?$/);
-  if (m && window.GRANTSTAMP_API) {
-    document.getElementById("msg").textContent = "Opening the stamp on the registry.";
-    location.replace(window.GRANTSTAMP_API + "/s/" + m[1] + (m[2] || ""));
-  }
+  var main = document.getElementById("main");
+  if (main.hasAttribute("data-stamp") || !/\/s\/[a-z]{3,5}_[0-9a-z]{16}(\.html)?\/?$/.test(location.pathname)) return;
+  main.className = "plain";
+  main.innerHTML = '<div class="wrap" style="padding-top:2rem;padding-bottom:3rem"><p class="eyebrow">Stamp</p>' +
+    '<h1>Opening the stamp</h1><p id="msg">Reading its record.</p></div>';
 })();
 </script>
 
@@ -52,5 +53,6 @@
 </footer>
 <script src="/assets/site.js?v=53a1eec2c7" defer></script>
 <!-- /chrome:footer -->
+<script src="/assets/stamp-page.js?v=2de0203829" defer></script>
 </body>
 </html>
