@@ -2449,17 +2449,26 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         used = "sha256:" + sha256_hex(token.rsplit(".", 1)[0].encode())   # what was signed, not how it is spelled
         if store.statement_used(used):
             raise HTTPException(409, "this statement was used before")
+        # Statements about a stamp take effect in the order they were signed. Otherwise a confirmation held back
+        # could be sent after a later withdrawal, by any arbiter, and undo it.
+        if st["iat"] <= store.last_origin_iat(sid):
+            raise HTTPException(409, "a statement about this stamp signed later was applied first: sign a new one")
         try:
             with store.db.transaction():    # used, applied and logged together, or none of them
                 store.use_statement(used, f"origin:{sid}")
+                if st["iat"] <= store.last_origin_iat(sid):     # one that came in a moment before
+                    raise ValueError("out of order")
                 n = store.set_origin(sid, st["files"], used if st["act"] == "confirm-origin" else None)
-                store.add_origin_statement(sid, kid, st["act"], token)
+                store.add_origin_statement(sid, kid, st["act"], token, st["iat"])
                 store.log_append("stamp.origin", sid, {"act": st["act"], "arbiter": kid, "statement": used,
                                                        "files": "sha256:" + digest_json(st["files"]),
                                                        "count": len(st["files"])})
-        except Exception:  # noqa: BLE001  (a copy of the same statement that was used a moment before)
+        except Exception:  # noqa: BLE001  (a copy of the same statement, or a later one, used a moment before)
             if store.statement_used(used):
                 raise HTTPException(409, "this statement was used before") from None
+            if st["iat"] <= store.last_origin_iat(sid):
+                raise HTTPException(409, "a statement about this stamp signed later was applied first: "
+                                         "sign a new one") from None
             raise
         return {"stamp": sid, "act": st["act"], "files": len(st["files"]), "changed": n,
                 "origin_confirmed_files": store.stamp_file_notes(sid).get("origin_confirmed_files", 0)}

@@ -300,7 +300,8 @@ CREATE TABLE IF NOT EXISTS origin_statements (
   kid TEXT NOT NULL,
   act TEXT NOT NULL,
   jws TEXT NOT NULL,
-  at BIGINT NOT NULL
+  at BIGINT NOT NULL,
+  iat BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS origin_statements_stamp ON origin_statements (stamp_id, id);
 

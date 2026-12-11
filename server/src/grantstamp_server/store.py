@@ -865,9 +865,14 @@ class Store:
             "SELECT DISTINCT sha256 FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})",
             sorted(set(shas)), prefix=[sid])} if shas else set()
 
-    def add_origin_statement(self, sid: str, kid: str, act: str, jws: str) -> None:
-        self.db.execute("INSERT INTO origin_statements (stamp_id, kid, act, jws, at) VALUES (?, ?, ?, ?, ?)",
-                        (sid, kid, act, jws, now()))
+    def add_origin_statement(self, sid: str, kid: str, act: str, jws: str, iat: int) -> None:
+        self.db.execute("INSERT INTO origin_statements (stamp_id, kid, act, jws, at, iat) VALUES (?, ?, ?, ?, ?, ?)",
+                        (sid, kid, act, jws, now(), iat))
+
+    def last_origin_iat(self, sid: str) -> int:
+        """When the newest statement applied to this stamp's origin was signed: an older one comes too late."""
+        r = self.db.one("SELECT MAX(iat) AS iat FROM origin_statements WHERE stamp_id = ?", (sid,))
+        return int(r["iat"] or 0) if r else 0
 
     def origin_statements(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT kid, act, jws, at FROM origin_statements WHERE stamp_id = ? ORDER BY id", (sid,))

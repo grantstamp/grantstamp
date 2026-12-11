@@ -218,7 +218,7 @@
 <li>An answer: an arbiter decides on the proof. If only the claimant has shown proof, the stamp is suspended. Otherwise it stays. The side that lost can appeal once.</li>
 </ol>
 <p>A suspended stamp stops matching. Once the case is final, it no longer blocks other owners. Every step is written to the public log, without the claimant's name.</p>
-<p>An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (<code>grantstamp arbiter origin</code>), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can read the statements at <code>/v1/stamps/&lt;stamp&gt;/origin</code>.</p>
+<p>An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (<code>grantstamp arbiter origin</code>), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can read the statements at <code>/v1/stamps/&lt;stamp&gt;/origin</code>. They take effect in the order they were signed: one signed before a statement already applied is refused.</p>
 <h2 id="who-answers-for-what">Who answers for what<a class="anchor" href="#who-answers-for-what" title="Link to this section">#</a></h2>
 <p>The owner answers for the truth of their claim and their policy. A person who relies on a stamp answers for how they use it. The registry records, checks the form of what it is given, and applies the rules on this page. It does not decide ownership.</p>
 <nav class="pager" aria-label="Previous and next page"><a class="prev" href="owners.html"><span>Previous</span>Register your first stamp</a><a class="next" href="origin.html"><span>Next</span>Origin before power</a></nav>

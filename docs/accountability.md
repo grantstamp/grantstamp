@@ -88,7 +88,7 @@ Anyone can open a case against a stamp. Opening one obliges the owner to nothing
 
 A suspended stamp stops matching. Once the case is final, it no longer blocks other owners. Every step is written to the public log, without the claimant's name.
 
-An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (`grantstamp arbiter origin`), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can read the statements at `/v1/stamps/<stamp>/origin`.
+An arbiter can also confirm, with a signed statement, that exact files of a stamp come from its owner (`grantstamp arbiter origin`), and take that back the same way. The registry checks the arbiter's signature, keeps the statement and logs its digest. Anyone can read the statements at `/v1/stamps/<stamp>/origin`. They take effect in the order they were signed: one signed before a statement already applied is refused.
 
 ## Who answers for what
 

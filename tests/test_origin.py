@@ -11,7 +11,8 @@ import pubtools as P
 from conftest import make_client
 from grantstamp import publisher
 from grantstamp.client import Client, RegistryError
-from grantstamp.crypto import generate_key, jws_decode_unverified, public_jwk
+from grantstamp.claims import DECISION_TYP
+from grantstamp.crypto import generate_key, jws_decode_unverified, jws_sign, public_jwk
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 
 try:
@@ -325,8 +326,26 @@ def test_an_arbiter_confirms_the_origin_of_exact_files_and_can_take_it_back(reg,
     logged = [e for e in reg["store"].log_for(sid) if e["kind"] == "stamp.origin"]
     assert len(logged) == 1
 
-    arb.arbiter_origin(sid, "withdraw-origin", [tool], "The owner's evidence turned out to be a copy.")
+    # statements take effect in the order they were signed: one held back cannot undo a later one
+    t = jws_decode_unverified(statements[0]["jws"])[1]["iat"]
+
+    def statement(act, iat):
+        return jws_sign({"registry": "http://testserver", "stamp": sid, "act": act, "files": [tool],
+                         "reason": "Checked again.", "iat": iat}, arb.key, typ=DECISION_TYP)
+
+    held_back = statement("confirm-origin", t + 1)
+    with pytest.raises(RegistryError) as err:                       # older than the confirmation already applied
+        arb._request("POST", f"/v1/stamps/{sid}/origin", {"statement": statement("withdraw-origin", t - 60)},
+                     sign=False)
+    assert err.value.status == 409
+    arb._request("POST", f"/v1/stamps/{sid}/origin", {"statement": statement("withdraw-origin", t + 2)}, sign=False)
     assert c.check(fingerprint(d / "tool.bin"), use="decompile")["verdict"]["decision"] == "ask"
+    with pytest.raises(RegistryError) as err:                       # signed before the withdrawal, sent after it
+        arb._request("POST", f"/v1/stamps/{sid}/origin", {"statement": held_back}, sign=False)
+    assert err.value.status == 409
+    assert c.check(fingerprint(d / "tool.bin"), use="decompile")["verdict"]["decision"] == "ask"
+    assert [s_["act"] for s_ in reg["http"].get(f"/v1/stamps/{sid}/origin").json()["statements"]] == [
+        "confirm-origin", "withdraw-origin"]
 
 
 # ---------------------------------------------------------------- common fingerprints
