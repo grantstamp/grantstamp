@@ -236,9 +236,20 @@ def _print_check(res: dict[str, Any]) -> None:
         print(f"  - {m['band']:>6}  {m['stamp']['title']} {m['stamp'].get('version') or ''}  "
               f"decision: {m['decision']['action']}")
         print(f"            owner: {own['name']} (name chosen by the account); {level}; {dom}; {m['stamp']['page']}")
+        origin = (m.get("origin") or {}).get("by")
+        if origin == "key":
+            n = (m.get("origin") or {}).get("files") or 1
+            print(f"            origin: {n} file{'s' if n > 1 else ''} signed with a key this owner proved")
+        elif origin == "arbiter":
+            print("            origin: an arbiter confirmed that this exact file comes from the owner")
+        if m["decision"].get("via") == "contested":
+            print("            in dispute: an owner who proved a code-signing key registered these files as signed "
+                  "with it, and this copy is not")
+        if m.get("outranked"):
+            print("            set aside: another stamp's owner proved the key that signs these files")
         if m.get("publisher_mismatch"):
             print(f"            the file is signed by {', '.join(m['publisher_mismatch']['file_signed_by'])}, "
-                  "which this owner has not proven to be")
+                  "with a key this owner has not proven")
         if (m["stamp"].get("case") or {}).get("status") == "under_review":
             print("            a case about this stamp is under review")
     print()
@@ -653,16 +664,17 @@ def cmd_register(args):
         try:
             pre = c.register(b, dry_run=True, **kw)
             others = pre.get("co_owners", [])
-            if pre.get("outranked"):
-                print("note: these earlier stamps cover files signed by a publisher you have proven to be, and their "
-                      "owners have not. They do not block you; agents will follow your stamp, and their owners are told.")
-                _print_owners(pre["outranked"], paths)
-                print()
             if pre.get("signed_by_others"):
-                print(f"note: some files are signed by {', '.join(pre['signed_by_others'])}, a publisher you have not "
-                      "proven to be. They never block other owners, and agents checking them are told to ask rather "
-                      "than follow your policy. If that publisher is you, run `grantstamp owner publisher`; if the "
-                      "files are someone else's, leave them out with --exclude.\n")
+                n = pre.get("third_party") or "Some"
+                print(f"note: {n} files are signed by {', '.join(pre['signed_by_others'])}, with a key you have not "
+                      "proven. They will be listed as third-party files, which carry no claim. If the key is yours, "
+                      "prove it first with `grantstamp owner publisher`, then register. If the files are someone "
+                      "else's, you can leave them out with --exclude.\n")
+            if pre.get("in_dispute"):
+                print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
+                      "with a key it proved. Copies that key did not sign are in dispute, so agents will ask about "
+                      "them, whatever your policy says. That owner will be told. If the files are yours, write to "
+                      "the registry operator.\n")
         except RegistryError as exc:
             if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
                 _refused(exc.detail, paths)
@@ -926,6 +938,29 @@ def cmd_owner_publisher(args):
           f"{who.get('label')}")
     print({"good": "revocation list checked: the certificate is not revoked",
            "unknown": "note: the issuer's revocation list could not be checked"}.get(res.get("revocation"), ""))
+    if res.get("key"):
+        print(f"key {res['key']}: files signed with it now show that they come from you, for your stamps.")
+        if res.get("standing") is False:
+            print("note: another owner account proved this key too, so it shows origin for neither account until the "
+                  "registry operator decides. Write to the operator.")
+
+
+def cmd_owner_keys(args):
+    """The code-signing keys this owner proved, and whether each shows origin (0.7.2)."""
+    c = client(args, "owner")
+    oid = owner_id(args)
+    if args.withdraw:
+        c.withdraw_codesign_key(oid, args.withdraw)
+        print(f"key {args.withdraw} withdrawn: files signed with it no longer show origin for your stamps")
+        return
+    keys = (c.owner(oid) or {}).get("codesign_keys") or []
+    if args.json:
+        return out(keys, True)
+    if not keys:
+        print("no code-signing keys proven. Prove one with `grantstamp owner publisher`.")
+    for k in keys:
+        state = "shows origin" if k.get("standing") else "shows no origin: another account proved it too"
+        print(f"{k['key']}  {k.get('publisher')} ({k.get('issuer') or 'issuer not named'}), {state}")
 
 
 def cmd_case(args):
@@ -970,6 +1005,12 @@ def cmd_arbiter(args):
         print(res["email"])
         print(f"notice address commitment: salt {salt}, address {args.sent_to.strip()}", file=sys.stderr)
         print(f"\nnotice recorded. Send the text above to {args.sent_to} now.", file=sys.stderr)
+        return
+    if args.arbiter_cmd == "origin":
+        res = c.arbiter_origin(args.stamp, "withdraw-origin" if args.withdraw else "confirm-origin", args.file,
+                               args.reason)
+        print(f"{'withdrawn' if args.withdraw else 'confirmed'}: {res['files']} files of {res['stamp']}. "
+              f"{res['origin_confirmed_files']} of its files now show origin.")
         return
     if args.arbiter_cmd == "decide":
         res = c.arbiter_statement(args.case, "decide", status=args.status, reason=args.reason,
@@ -1062,6 +1103,22 @@ def cmd_alerts(args):
         elif a["kind"] == "outranked":
             print(head + f"an owner who proved they are {', '.join(d.get('signed_by') or [])} registered these files "
                          f"({d.get('new_stamp')}); agents now follow that stamp. If they are yours, write to the operator")
+        elif a["kind"] == "signed-only":
+            print(head + f"an owner who proved a code-signing key registered {d.get('files')} file(s) matching this "
+                         f"stamp as signed with that key ({d.get('new_stamp')}). Copies signed with it follow that "
+                         "stamp, other copies follow this one. If the files are yours, write to the operator")
+        elif a["kind"] == "disputed":
+            print(head + f"{d.get('files')} file(s) of this stamp are files another owner registered as signed with "
+                         "a key it proved. Copies that key did not sign are in dispute: agents ask about them. If the "
+                         "files are yours, write to the operator")
+        elif a["kind"] == "in-dispute":
+            print(head + f"another owner registered {d.get('files')} file(s) that you registered as signed with your "
+                         f"key ({d.get('new_stamp')}). Copies your key did not sign are in dispute: agents ask about "
+                         "them. If the files are yours, write to the operator")
+        elif a["kind"] == "key-contested":
+            print(head + f"another owner account proved code-signing key {str(d.get('key', ''))[:16]}..., which this "
+                         "account proved too. It shows origin for neither account until the registry operator "
+                         "decides. If the key is yours, write to the operator")
         elif a["kind"] == "co-owner":
             print(head + f"another owner registered this content as a co-owner ({d.get('new_stamp')})")
         else:
@@ -1758,6 +1815,11 @@ def build_parser() -> argparse.ArgumentParser:
     opb.add_argument("--out", default="grantstamp-challenge.txt")
     opb.add_argument("--owner")
     opb.set_defaults(func=cmd_owner_publisher)
+    okk = o.add_parser("keys", help="list the code-signing keys you proved, or withdraw one")
+    okk.add_argument("--withdraw", metavar="KEY", help="the key (SHA-256 of its public key) to forget")
+    okk.add_argument("--owner")
+    okk.add_argument("--json", action="store_true")
+    okk.set_defaults(func=cmd_owner_keys)
     od = o.add_parser("domain", help="get a domain verification challenge")
     od.add_argument("domain")
     od.add_argument("--owner")
@@ -2059,6 +2121,13 @@ def build_parser() -> argparse.ArgumentParser:
     da.add_argument("status", choices=["upheld", "rejected"])
     da.add_argument("--reason", required=True)
     da.set_defaults(func=cmd_arbiter)
+    ao = ar.add_parser("origin", help="confirm that exact files of a stamp come from its owner, or withdraw that")
+    ao.add_argument("stamp")
+    ao.add_argument("--file", action="append", required=True, metavar="SHA256",
+                    help="the SHA-256 of a file the stamp claims (repeatable)")
+    ao.add_argument("--reason", required=True, help="what you saw that shows where the files come from")
+    ao.add_argument("--withdraw", action="store_true", help="take back an earlier confirmation")
+    ao.set_defaults(func=cmd_arbiter)
 
     rs = sub.add_parser("respond", help="answer a notice the registry operator issued on one of your stamps")
     rs.add_argument("case")
@@ -2112,6 +2181,11 @@ def build_parser() -> argparse.ArgumentParser:
     x = asub.add_parser("erase-identity", help="delete an owner's identity records (deletion request)")
     x.add_argument("owner")
     x.add_argument("--provider", choices=["linkedin", "operator", "publisher"])
+    x = asub.add_parser("withdraw-key", help="forget a code-signing key an owner proved, to settle one that two "
+                                             "accounts proved")
+    x.add_argument("owner")
+    x.add_argument("key", help="the SHA-256 of the key's public key")
+    x.add_argument("--note", required=True, help="why: what you checked")
     x = asub.add_parser("purge-stamp", help="suspend a stamp and delete its fingerprints")
     x.add_argument("stamp")
     x.add_argument("--note", default="")

@@ -1,4 +1,6 @@
-"""0.3: publisher signatures. Who signed a file is one fact; holding the signing key is another."""
+"""0.3: publisher signatures. Who signed a file is one fact; holding the signing key is another. From 0.7.2 keys are
+compared by the digest of the public key, never by name, and only the checker's own reading of its own file's
+signature counts (docs/design/0.7.2-origin.md, and test_origin.py)."""
 import pytest
 
 import pubtools as P
@@ -50,9 +52,13 @@ def test_reading_a_signed_executable(ca, studio):
     old_key, old_cert = ca.issue("Starfall Studio, Inc.", days=(-900, -30))      # a file signed years ago still reads
     assert publisher.read_pe(P.sign_pe(plain, old_key, old_cert, [ca.mid]), roots=ca.roots())["expired"] is True
 
-    assert publisher.same_party("Rockstar Games, Inc.", "rockstar games") and publisher.same_party("Starfall Studio Ltd", "Starfall Studio, Inc.")
-    assert not publisher.same_party("Rockstar Games, Inc.", "John Doe") and not publisher.same_party("", "Inc.")
-    assert not publisher.same_party("Rockstar Games, Inc.", "Games") and not publisher.same_party("Microsoft Corporation", "Micro")
+    # the key, by the SHA-256 of its public key, is what is compared: one name can stand for two keys
+    assert publisher.is_key(who["key"]) and who["key"] == publisher.read_pe(signed, roots=ca.roots())["key"]
+    twin = ca.issue("Starfall Studio, Inc.")
+    assert publisher.read_pe(P.sign_pe(plain, *twin, [ca.mid]), roots=ca.roots())["key"] != who["key"]
+    blob = publisher.pe_signature(signed)
+    assert publisher.signer_key(blob) == who["key"]                              # read, not checked: for marking only
+    assert publisher.signer_key(b"not a signature") is None and publisher.signer_key(blob[:40]) is None
 
 
 def test_proof_of_possession_needs_a_valid_certificate_and_the_exact_challenge(ca, studio):
@@ -99,72 +105,67 @@ def game(tmp_path, ca, studio, folder, seed):
     return d
 
 
-def test_the_registry_verifies_who_signed_the_files_and_flags_a_stamp_held_by_someone_else(reg, tmp_path, ca, studio, monkeypatch):
+def prove(c, oid, ca, signer):
+    key, cert = signer
+    return c.publisher_verify(oid, P.sign_text(c.publisher_challenge(oid)["challenge"], key, cert, [ca.mid]))
+
+
+def test_a_file_signed_with_a_key_its_owner_has_not_proven_is_a_third_party_file(reg, tmp_path, ca, studio, monkeypatch):
     monkeypatch.setattr(publisher, "_roots", ca.roots())                         # the client trusts the same test CA
-    real, _ = new_owner(reg, "Starfall Studio")
+    real, rid = new_owner(reg, "Starfall Studio")                               # the operator checked the name only
     build = game(tmp_path, ca, studio, "build", "courier-engine-")
     b = fingerprint(build, Options(cap=REF_CAP, signatures=True))
     exe = next(e for e in b["files"] if e["path"] == "game.exe")
-    assert exe["signed_by"]["publisher"] == "Starfall Studio, Inc." and exe["signature"]
-    stamp = real.register(b, title="Starfall Courier", policy=POLICY)["stamp"]
-    assert stamp["signed_by"] == [{"publisher": "Starfall Studio, Inc.", "issuer": "Test Trust Services",
-                                   "files": 1, "is_owner": True, "proven_by": "operator"}]
-    assert stamp["publisher_mismatch"] is False and stamp["signed_by_owner"] is False
+    assert exe["signed_by"]["publisher"] == "Starfall Studio, Inc." and exe["signature"] and exe["signed_by"]["key"]
+    stamp = real.register(b, title="Starfall Courier", policy=POLICY)["stamp"]   # a name proves no key
+    assert stamp["third_party"] == {"files": 1, "publishers": ["Starfall Studio, Inc."]}
     page = reg["http"].get(f"/s/{stamp['id']}").text
-    assert "Files signed by" in page and "matches the identity the registry checked" in page
-    assert "Includes files signed by another publisher" not in page
+    assert "Third-party files" in page and "carry no claim" in page
 
-    # a squatter stamps another of the studio's builds before the studio does
-    squatter, _ = new_owner(reg, "Totally Real Games", identity="Jo Squatter")
+    prove(real, rid, ca, studio)                                                 # the key itself, proven
+    keys = real.owner(rid)["codesign_keys"]
+    assert [k["key"] for k in keys] == [exe["signed_by"]["key"]] and keys[0]["standing"] is True
     other = game(tmp_path, ca, studio, "other", "sequel-engine-")
-    sb = fingerprint(other, Options(cap=REF_CAP, signatures=True))
-    sq = squatter.register(sb, title="My Game", policy=POLICY)["stamp"]
-    assert sq["publisher_mismatch"] is True and sq["signed_by"][0]["is_owner"] is False
-    page = reg["http"].get(f"/s/{sq['id']}").text
-    assert "Includes files signed by another publisher" in page and "not a publisher this owner has proven" in page
-
-    # the studio arrives later: a stamp whose owner never proved the signature does not keep the publisher out
-    late = real.register(sb, title="Starfall Sequel", policy=POLICY)
-    assert [x["stamp"] for x in late["outranked"]] == [sq["id"]] and late["co_owners"] == []
-    assert any(al["kind"] == "outranked" for al in squatter.alerts()["alerts"])
+    st = real.register(fingerprint(other, Options(cap=REF_CAP, signatures=True)), title="Sequel", policy=POLICY)["stamp"]
+    assert "third_party" not in st and "Code-signing keys" in reg["http"].get(f"/s/{st['id']}").text
     v = make_client(reg).check(fingerprint(other / "game.exe"), use="decompile")
-    assert v["verdict"]["stamp"] == late["stamp"]["id"] and v["verdict"]["decision"] == "deny"
-    assert {sq["id"], late["stamp"]["id"]} <= {m["stamp"]["id"] for m in v["matches"]}
-    assert real.set_policy(late["stamp"]["id"], {"preset": "open"})["stamp"]["policy"]["uses"]["decompile"] == "allow"
-    with pytest.raises(RegistryError):                                          # the squatter's stamp stays held
-        squatter.set_policy(sq["id"], {"preset": "open"})
-    real.set_policy(late["stamp"]["id"], POLICY)
-    assert next(m for m in v["matches"] if m["stamp"]["id"] == late["stamp"]["id"])["band"] == "exact"
+    assert v["verdict"]["stamp"] == st["id"] and v["verdict"]["decision"] == "deny"
 
-    # naming the account after the publisher proves nothing, and neither does part of a name
+    # an account named after the publisher, or after part of its name, proves nothing
     for name in ("Starfall Studio", "Starfall", "Studio"):
         imp, _ = new_owner(reg, name, identity="Jo Impostor")
-        other = fingerprint(game(tmp_path, ca, studio, f"imp-{name}", f"{name}-build-"), Options(cap=REF_CAP, signatures=True))
-        st = imp.register(other, title="Totally Mine", policy=POLICY)["stamp"]
-        assert st["publisher_mismatch"] is True, name
+        files = fingerprint(game(tmp_path, ca, studio, f"imp-{name}", f"{name}-build-"), Options(cap=REF_CAP, signatures=True))
+        assert imp.register(files, title="Totally Mine", policy=POLICY)["third_party"] == 1, name
 
-    # a client cannot invent a publisher: the registry believes only signatures it verified itself
+    # what a client says can only take its own claim away: a signature that does not read marks its program. One
+    # sent with a file that is not a program is dropped, as no signature is read from such a file
     liar, _ = new_owner(reg, "Liar Ltd")
     fake = fingerprint(game(tmp_path, ca, studio, "third", "unrelated-tool-"), Options(cap=REF_CAP))
     for e in fake["files"]:
         e["publisher_verified"] = {"publisher": "Liar Ltd", "issuer": "Trust Me"}
+        e["third_party"] = False
         e["signature"] = "bm90IGEgc2lnbmF0dXJl"
-    assert "signed_by" not in liar.register(fake, title="Tool", policy=POLICY)["stamp"]
+        e.pop("signed_by", None)
+    assert liar.register(fake, title="Tool", policy=POLICY)["stamp"]["third_party"]["files"] == 1
 
 
 def test_an_agent_is_told_when_its_file_is_signed_by_someone_other_than_the_stamp_owner(reg, tmp_path, ca, studio, monkeypatch):
     monkeypatch.setattr(publisher, "_roots", ca.roots())
     squatter, _ = new_owner(reg, "Totally Real Games", identity="Jo Squatter")
     build = game(tmp_path, ca, studio, "build", "courier-engine-")
-    squatter.register(fingerprint(build, Options(cap=REF_CAP)), title="My Game", policy=POLICY)   # signatures left out
+    b = fingerprint(build, Options(cap=REF_CAP))
+    for e in b["files"]:                         # a modified client hides the signature, to claim the file
+        e.pop("signed_by", None)
+    squatter.register(b, title="My Game", policy=POLICY)
 
     res = make_client(reg).check(fingerprint(build / "game.exe"), use="decompile")
     top = res["matches"][0]
     assert top["band"] == "exact" and top["publisher_mismatch"]["file_signed_by"] == ["Starfall Studio, Inc."]
+    assert top["publisher_mismatch"]["keys"] == [publisher.read_pe((build / "game.exe").read_bytes())["key"]]
     # the stamp's owner may not be entitled to forbid (or allow) anything: the agent is told to ask
     assert res["verdict"]["decision"] == "ask" and top["decision"]["via"] == "publisher"
     assert top["decision"]["owner_action"] == "deny"
-    assert "has not proven to be" in res["verdict"]["guidance"] and "Starfall" not in res["verdict"]["guidance"]
+    assert "has not proven" in res["verdict"]["guidance"] and "Starfall" not in res["verdict"]["guidance"]
     # a third-party file elsewhere in the folder does not count against the owner of a stamp
     folder = tmp_path / "folder"
     folder.mkdir()
@@ -172,11 +173,12 @@ def test_an_agent_is_told_when_its_file_is_signed_by_someone_other_than_the_stam
     k2, c2 = ca.issue("Runtime Vendor Corp")
     (folder / "runtime.dll").write_bytes(P.sign_pe(P.minimal_pe(b"runtime " * 500), k2, c2, [ca.mid]))
 
-    real, _ = new_owner(reg, "Starfall Studio")                                  # and when it is the same party, no note
+    real, rid = new_owner(reg, "Starfall Studio")                                # and when it is the key's owner, no note
+    prove(real, rid, ca, studio)
     other = game(tmp_path, ca, studio, "other", "sequel-engine-")
     real.register(fingerprint(other, Options(cap=REF_CAP, signatures=True)), title="Sequel", policy=POLICY)
     res = make_client(reg).check(fingerprint(other / "game.exe"), use="decompile")
-    assert res["matches"][0]["publisher_match"] is True and res["matches"][0]["publisher_proven_by"] == "operator"
+    assert res["matches"][0]["origin"]["by"] == "key" and res["matches"][0]["decision"]["origin"] == "key"
     assert res["verdict"]["decision"] == "deny" and "has not proven" not in res["verdict"]["guidance"]
     (other / "runtime.dll").write_bytes((folder / "runtime.dll").read_bytes())
     res = make_client(reg).check(fingerprint(other), use="decompile")         # the owner's own file still decides
@@ -237,15 +239,13 @@ def test_a_revoked_certificate_is_refused_and_a_forged_or_stale_list_clears_nobo
         c.publisher_verify(oid, P.sign_text(c.publisher_challenge(oid)["challenge"], key, cert, [ca.mid]))
     assert "revoked" in e.value.detail["detail"] and c.owner(oid)["identity"]["level"] == "operator"
 
-    # a file signed with it still names its publisher, and the stamp page says the certificate was revoked
+    # a file signed with it is someone else's to this owner: listed, with no claim
     signed = P.sign_pe(P.minimal_pe(b"tool " * 900), key, cert, [ca.mid])
     import base64
 
     entry = {"path": "tool.exe", "size": len(signed), "kind": "pe", "sha256": "ab" * 32,
              "signature": base64.b64encode(publisher.pe_signature(signed)).decode()}
-    stamp = c.register({"files": [entry]}, title="Tool", policy=POLICY)["stamp"]
-    assert stamp["signed_by"][0]["revoked"] is True
-    assert "has since been revoked" in reg["http"].get(f"/s/{stamp['id']}").text
+    assert c.register({"files": [entry]}, title="Tool", policy=POLICY)["stamp"]["third_party"]["files"] == 1
 
 
 def test_a_signature_without_signed_attributes_and_a_self_signed_test_certificate(tmp_path):
@@ -306,16 +306,19 @@ def test_a_signed_third_party_runtime_never_locks_other_owners_out(reg, tmp_path
 
     a, _ = new_owner(reg, "Studio A")
     b, _ = new_owner(reg, "Studio B")
-    assert a.register(build("alpha"), title="Alpha", policy=POLICY)["stamp"]["signed_by"][0]["is_owner"] is False
+    assert a.register(build("alpha"), title="Alpha", policy=POLICY)["third_party"] == 1
     beta = build("beta")
     pre = b.register(beta, title="Beta", policy=POLICY, dry_run=True)
     assert pre["signed_by_others"] == ["Runtime Vendor Corp"] and pre["co_owners"] == []
     assert b.register(beta, title="Beta", policy=POLICY)["stamp"]["id"]
+    res = make_client(reg).check(fingerprint(tmp_path / "beta" / "engine_rt.dll"), use="decompile")
+    assert res["verdict"]["decision"] == "no-claim"                             # and it claims nothing for anyone
 
 
 def test_a_softened_match_about_another_publisher_still_counts_in_a_folder(reg, tmp_path, ca, studio, monkeypatch):
     monkeypatch.setattr(publisher, "_roots", ca.roots())
-    real, _ = new_owner(reg, "Starfall Studio")
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, ca, studio)
     game_dir = game(tmp_path, ca, studio, "studio", "open-engine-")
     real.register(fingerprint(game_dir, Options(cap=REF_CAP, signatures=True)), title="Open Game",
                   policy={"preset": "open"})
@@ -325,14 +328,19 @@ def test_a_softened_match_about_another_publisher_still_counts_in_a_folder(reg, 
     tdir = tmp_path / "tool"
     tdir.mkdir()
     (tdir / "tool.dll").write_bytes(tool)
-    holder.register(fingerprint(tdir, Options(cap=REF_CAP, signatures=True)), title="Tool", policy=POLICY)
+    tb = fingerprint(tdir, Options(cap=REF_CAP))
+    for e in tb["files"]:                        # claimed as the holder's own: its client hid the vendor's signature
+        e.pop("signed_by", None)
+    holder.register(tb, title="Tool", policy=POLICY)
     (game_dir / "tool.dll").write_bytes(tool)
     res = make_client(reg).check(fingerprint(game_dir), use="decompile")
     assert {m["decision"]["action"] for m in res["matches"]} >= {"allow", "ask"}
     assert res["verdict"]["decision"] == "ask"                                  # not hidden by the studio's allow
 
 
-def test_a_re_signed_copy_of_a_proven_publishers_build_still_follows_the_owner(reg, tmp_path, ca, studio, monkeypatch):
+def test_a_re_signed_copy_of_a_proven_publishers_build_asks(reg, tmp_path, ca, studio, monkeypatch):
+    """A copy signed by someone else names someone else as its publisher. Nothing ties it to the owner, whose own
+    signature is gone, so the owner's word alone cannot forbid it (0.7.2)."""
     monkeypatch.setattr(publisher, "_roots", ca.roots())
     key, cert = studio
     c, oid = new_owner(reg, "Starfall Studio")
@@ -348,5 +356,7 @@ def test_a_re_signed_copy_of_a_proven_publishers_build_still_follows_the_owner(r
     copy.write_bytes(P.sign_pe(body, rkey, rcert, [ca.mid]))
     res = make_client(reg).check(fingerprint(copy), use="decompile")
     top = res["matches"][0]
-    assert top["publisher_mismatch"]["stamp_files_signed_by_owner"] is True
-    assert res["verdict"]["decision"] == "deny" and "signed by a different publisher" in res["verdict"]["guidance"]
+    assert top["publisher_mismatch"]["keys"] == [publisher.read_pe(copy.read_bytes())["key"]]
+    assert res["verdict"]["decision"] == "ask" and top["decision"]["via"] == "publisher"
+    res = make_client(reg).check(fingerprint(d / "game.exe"), use="decompile")  # the owner's own signed build
+    assert res["verdict"]["decision"] == "deny"

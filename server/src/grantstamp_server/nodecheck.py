@@ -15,8 +15,9 @@
 
 A host can refuse or be slow (try another). It cannot invent, change, hide or replay a match.
 
-Publisher signatures are covered: each stamp's record holds the names its owner proved, as digests, and the
-check applies the registry's publisher rule to the signatures it reads on its own files (0.7).
+Origin is covered (0.7.2): each stamp's record lists the code-signing keys its owner proved that give origin, and
+each file's record says whether an arbiter confirmed its origin. The check applies the registry's rules to the
+keys it reads in the signatures on its own files. A map of an older format lists no keys, so it shows no origin.
 
 Not covered by the map, by design: image hashes, owners' own fingerprint procedures and licence tokens. Those go
 to the user's own registry, and only those (check_registries).
@@ -35,7 +36,7 @@ from grantstamp import note, orderproof, sealmap
 from grantstamp.checkmap import (MapError, Opened, ask_tokens, features, logged_commitment, matched_features, open_entries,
                                  open_leaves, open_map)
 from grantstamp.mirror import Source, last_seen, open_log, remember
-from grantstamp.publisher import proof_level_by_digest
+from grantstamp.publisher import is_key
 from grantstamp.util import hex_to_u64, u64_to_i64
 
 from . import rules
@@ -46,34 +47,11 @@ from .store import LAYER_IDS, Store
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
 __all__ = ["MapError", "check"]
 
-class _MapStore(Store):
-    """The in-memory registry of one check through a map. Publisher names are digests here (party_digest): each
-    file record names its signer so, and each stamp record its owner's proven names. Two names are the same party
-    exactly when their digests are equal, so matching weighs them as the registry weighs the names (0.7)."""
-
-    def __init__(self, db: Database, proven: dict[str, list[tuple[str, str]]]):
-        super().__init__(db)
-        self._proven = proven
-
-    def proven_names_of(self, oids: Any) -> dict[str, list[tuple[str, str]]]:
-        return {oid: list(self._proven.get(oid, ())) for oid in oids}
-
-    def proven_names(self, oid: str) -> list[tuple[str, str]]:
-        return list(self._proven.get(oid, ()))
-
-    def publisher_proof(self, oid: str, publisher: str, names: list[tuple[str, str]] | None = None) -> str | None:
-        names = self.proven_names(oid) if names is None else names
-        return next((level for level, d in names if publisher and d == publisher), None)
-
-
 def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, list[str]]) -> Store:
     """An in-memory registry holding only what this check opened: the records of the files it holds enough of,
-    their stamps, and the hits it found in those files. A file that did not open had too few hits to grade."""
-    proven: dict[str, list[tuple[str, str]]] = {}
-    for st in opened.stamps.values():
-        proven.setdefault(st["owner"], [])
-        proven[st["owner"]] = sorted(set(proven[st["owner"]]) | set(st["publishers"]))
-    store = _MapStore(Database("sqlite:///:memory:"), proven)
+    their stamps, and the hits it found in those files. A file that did not open had too few hits to grade. The
+    map's entries name only the files each feature counts for, so the files here are those already (0.7.2)."""
+    store = Store(Database("sqlite:///:memory:"))
     db = store.db
     exact_by_handle: dict[int, str] = {}
     for sha, t in zip(feats["exact"], toks["exact"]):
@@ -88,19 +66,20 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
                     feat_rows.append((LAYER_IDS[layer], u64_to_i64(hex_to_u64(value)), h + 1))
     now = int(time.time())
     for st in opened.stamps.values():
-        db.execute("INSERT INTO stamps (id, owner_id, title, version, policy, status, created, updated, exclusive, listed) "
-                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        db.execute("INSERT INTO stamps (id, owner_id, title, version, policy, status, created, updated, exclusive, listed, "
+                   "seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (st["name"], st["owner"], st.get("title") or "", st.get("version"), json.dumps(st.get("policy") or {}),
-                    st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0))
+                    st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0,
+                    int(st.get("seq") or 0)))
     for h, f in sorted(opened.files.items()):
         st = opened.stamps[f["stamp"]]
         # a size the exact rule lets through: the map has an exact entry only for a file of at least that size
         db.execute("INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, chunks_s, chunks_k, strings_s, strings_k, "
-                   "winnow_s, winnow_k, symbols_s, symbols_k, publisher) "
-                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   "winnow_s, winnow_k, symbols_s, symbols_k, third_party, origin, cond_key, dispute_key) "
+                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
                    (h + 1, st["name"], st["owner"], exact_by_handle.get(h, f"not-matched-{h}"),
                     *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)],
-                    json.dumps({"publisher": f["publisher"]}) if f.get("publisher") else None))
+                    "map" if f.get("confirmed") else None, f.get("signed_only"), f.get("disputed")))
     if feat_rows:
         db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", feat_rows)
     return store
@@ -191,23 +170,31 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     graded = {**bundle, "files": [_markers_found(e, found_by_marker) for e in bundle.get("files", [])]}
     results = match(store, graded, common_owners=int(view.notice["common_owners"]))
     by_name = {st["name"]: st for st in sealed.stamps.values()}
-    # the publisher that signs each of the caller's files, as the caller's own reading of the signature found it
-    signer = {i: str(e["signed_by"].get("publisher"))[:200] for i, e in enumerate(qlist[:MAX_QUERY_FILES])
-              if isinstance(e, dict) and isinstance(e.get("signed_by"), dict) and e["signed_by"].get("publisher")}
+    # the key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature
+    signer: dict[int, str] = {}
+    signer_name: dict[str, str] = {}
+    for i, e in enumerate(qlist[:MAX_QUERY_FILES]):
+        sb = e.get("signed_by") if isinstance(e, dict) else None
+        if isinstance(sb, dict) and is_key(sb.get("key")):
+            signer[i] = sb["key"]
+            if isinstance(sb.get("publisher"), str) and sb["publisher"].strip():
+                signer_name.setdefault(sb["key"], sb["publisher"].strip()[:200])
     matches = []
-    proven_signers: set[str] = set()   # publishers that a matching stamp's owner has proven to be
+    proven_keys: set[str] = set()   # keys that sign matched files and that a matching stamp's owner proved
+    keys_of: dict[str, set[str]] = {}   # each owner's keys that give origin, as their stamps' records hold them
+    for st in sealed.stamps.values():
+        keys_of.setdefault(st["owner"], set()).update(st["codesign_keys"])
     for r in results:
         if RANK[r["band"]] < RANK["medium"]:   # as the registry answers anyone who does not sign: no weak matches
             continue
         s = by_name[r["stamp_id"]]
-        # the publisher rule, from the facts the stamp's record holds (0.7), as the registry applies it
-        matched_pubs = {signer[i] for i in r["evidence"].get("query_idx", []) if i in signer}
-        proof = {fp: proof_level_by_digest(fp, s["publishers"]) for fp in matched_pubs}
-        proven_any = any(proof.values())
-        unproven = sorted(fp for fp, how in proof.items() if not how) if not proven_any else []
+        # the origin rule, from the facts the stamp's record holds (0.7.2), as the registry applies it
+        owned = set(s["codesign_keys"])
+        origin, foreign = rules.origin_of(r["evidence"], signer, owned)
         lic = licences(r["stamp_id"], s["owner"], bool(s.get("listed"))) if licences is not None else set()
-        decision = rules.decide(r["band"], s["policy"], use, purpose=purpose, licensed_uses=lic, unproven=unproven,
-                                signed_by_owner=s["signed_by_owner"], under_review=s.get("case") == "under_review")
+        decision = rules.decide(r["band"], s["policy"], use, purpose=purpose, licensed_uses=lic, origin=origin,
+                                foreign=foreign, under_review=s.get("case") == "under_review",
+                                contested=rules.in_dispute(r, lambda o: keys_of.get(o, set())))
         item: dict[str, Any] = {
             "band": r["band"], "decision": decision, "policy": s["policy"],
             "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),
@@ -215,20 +202,25 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
             "owner": {"id": s["owner"], "verified": bool(s.get("owner_verified")), "identity": s.get("owner_identity")},
             "evidence": {"files_matched": r["evidence"]["files_matched"], "query_files": r["evidence"]["query_files"],
                          "query_idx": r["evidence"].get("query_idx", []),
-                         "exact_idx": r["evidence"].get("exact_idx", [])}}
-        if proven_any:
-            item["publisher_match"] = True
-            item["publisher_proven_by"] = "publisher" if "publisher" in proof.values() else "operator"
-            proven_signers.update(fp for fp, how in proof.items() if how)
-        elif unproven:
-            item["publisher_mismatch"] = {"file_signed_by": unproven, "stamp_files_signed_by_owner": s["signed_by_owner"]}
+                         "strong_idx": r["evidence"].get("strong_idx", []),
+                         "exact_idx": r["evidence"].get("exact_idx", []),
+                         "confirmed_idx": r["evidence"].get("confirmed_idx", [])}}
+        if origin == "key":
+            signed = [i for i in r["evidence"].get("strong_idx", []) if signer.get(i) in owned]
+            mine = sorted({signer[i] for i in signed})
+            item["origin"] = {"by": "key", "keys": mine, "files": len(signed)}
+            proven_keys.update(mine)
+        elif origin == "arbiter":
+            item["origin"] = {"by": "arbiter", "files": len(r["evidence"].get("confirmed_idx", []))}
+        if foreign:
+            item["publisher_mismatch"] = {"file_signed_by": [signer_name.get(k) or k for k in foreign], "keys": foreign}
         matches.append(item)
-    for m in matches:   # a stamp held by the proven publisher outranks one softened only for its signatures
-        if rules.outranked(m, proven_signers):
+    for m in matches:   # a stamp whose owner proved the signing keys outranks one softened only for them
+        if rules.outranked(m, proven_keys):
             m["outranked"] = True
-    order = {r["stamp_id"]: (r["score"], r["created"]) for r in results}   # the registry's own order
+    order = {r["stamp_id"]: (r["score"], r["created"], r["seq"]) for r in results}   # the registry's own order
     matches.sort(key=lambda m: (-RANK[m["band"]], not m["owner"]["verified"], -order[m["stamp"]["id"]][0],
-                                order[m["stamp"]["id"]][1]))
+                                order[m["stamp"]["id"]][1], order[m["stamp"]["id"]][2], m["stamp"]["id"]))
     strong = [(i, m) for i, m in enumerate(matches) if RANK[m["band"]] >= RANK["medium"] and not m.get("outranked")]
     top = max(strong, key=lambda x: (STRICT[x[1]["decision"]["action"]], RANK[x[1]["band"]], -x[0]))[1] if strong \
         else (matches[0] if matches else None)
@@ -421,8 +413,8 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
     copies only, for now. For each such file, a match can be the earlier one when it holds the file byte for
     byte, names a listed, active stamp, is high or exact, and is no weaker than any other match on the file. The
     proof must show it first against every other registry that holds the file (grantstamp.orderproof). A file
-    that the client finds signed by a publisher whom a matching stamp's owner has proven is left to the publisher
-    rule, until 0.8. held: file -> (registry's answer, match). record: each proof that holds also comes as a
+    that the client finds signed with a key that a matching stamp's owner proved is left to the origin rule, until
+    0.8. held: file -> (registry's answer, match). record: each proof that holds also comes as a
     document (grantstamp.order/1). Returns, for each file tried, either {"file", "by": {"registry", "stamp"},
     "proofs"} or {"file", "why"}."""
     qfiles = bundle.get("files") or []
@@ -437,8 +429,10 @@ def _ordered(bundle: dict[str, Any], held: dict[int, list[tuple[dict[str, Any], 
         if not isinstance(sha, str):
             out.append({"file": i, "why": "the file has no exact hash to prove an order with"})
             continue
-        if any(m.get("publisher_match") for _p, m in here):
-            out.append({"file": i, "why": "a proven publisher signs it: the publisher rule decides, until 0.8"})
+        signer = (e.get("signed_by") or {}).get("key") if isinstance(e.get("signed_by"), dict) else None
+        if signer and any(signer in ((m.get("origin") or {}).get("keys") or []) for _p, m in here):
+            out.append({"file": i, "why": "it is signed with a key a stamp's owner proved: the origin rule decides, "
+                                          "until 0.8"})
             continue
         top = max(RANK[m["band"]] for _p, m in here)
         why = "no match holds it byte for byte for a listed, active stamp, high or exact and as strong as the others"
@@ -482,7 +476,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     skipped: registries the list retired, or that closed and are past their last day: never read, and named in
     every answer. A match at a registry that closed leads to "ask", never "deny" or "allow". A registry that does
     not answer, however it fails, counts as not answering, never as clear: the check cannot allow, unless
-    allow_partial. Within one registry its own rules apply, as in a check of that registry alone, the publisher
+    allow_partial. Within one registry its own rules apply, as in a check of that registry alone, the origin
     rule included. Across registries the most restrictive decision applies. When strong matches at two or more
     registries hold the same checked files, the check tries an order proof for each file held byte for byte
     (0.7). A later stamp that a proof shows came after another registry's stamp, on every file its match holds,

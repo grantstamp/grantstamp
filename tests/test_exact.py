@@ -67,27 +67,32 @@ def test_a_small_file_no_longer_blocks_another_owners_exclusive_stamp(reg):
     assert register(reg, [_file(EMPTY, size=0), _file()], who=1)["id"]         # was refused as a conflict
 
 
-def test_a_file_many_owners_hold_says_nothing_about_any_of_them(reg):
+def test_a_file_many_owners_hold_counts_for_the_first_two_and_no_later_one(reg):
+    """0.7.2: before, a third holder made a file count for none of them, so three accounts could erase anyone's
+    match. Now it counts for the first two owners to hold it here, and later holders take nothing away."""
     shared = hashlib.sha256(b"a runtime every build ships").hexdigest()
-    register(reg, [_file(shared)], who=0, exclusive=False)
-    register(reg, [_file(shared)], who=1, exclusive=False)
+    first = register(reg, [_file(shared)], who=0, exclusive=False)["id"]
+    second = register(reg, [_file(shared)], who=1, exclusive=False)["id"]
     got = make_client(reg).check({"files": [_file(shared)]}, use="port")
     assert sorted(m["band"] for m in got["matches"]) == ["exact", "exact"]        # two co-owners: both
-    register(reg, [_file(shared)], who=2, exclusive=False)
-    assert verdict(reg, [_file(shared)])["band"] == "none"                        # three: none of them
+    third = register(reg, [_file(shared)], who=2, exclusive=False)["id"]
+    got = make_client(reg).check({"files": [_file(shared)]}, use="port")
+    assert {m["stamp"]["id"] for m in got["matches"]} == {first, second} and third not in str(got["matches"])
 
 
-def test_only_live_stamps_make_a_feature_common(reg):
+def test_only_live_stamps_hold_a_feature(reg):
     shared = ["%016x" % secrets.randbits(64) for _ in range(30)]
     sids = [register(reg, [_file(strings={"s": 0, "n": 30, "h": sorted(shared)})], who=i, exclusive=False)["id"]
             for i in range(3)]
     probe = [_file(strings={"s": 0, "n": 30, "h": sorted(shared)})]
-    assert verdict(reg, probe)["band"] == "none"                                  # three owners: common
+    got = make_client(reg).check({"files": probe}, use="port")
+    assert {m["stamp"]["id"] for m in got["matches"]} == set(sids[:2])           # the first two owners
     from grantstamp_server import admin
     store = reg["app"].state.store
-    for sid in sids[1:]:
+    for sid in sids[:2]:
         admin.set_stamp_status(store, sid, "suspended")
-    assert verdict(reg, probe)["band"] in ("high", "medium")                      # one live owner: it counts again
+    got = make_client(reg).check({"files": probe}, use="port")                     # suspended stamps hold nothing,
+    assert [m["stamp"]["id"] for m in got["matches"]] == [sids[2]]                 # so the third is now first
 
 
 def test_a_folder_leaves_out_what_many_projects_carry_word_for_word(tmp_path):

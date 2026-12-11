@@ -4,7 +4,7 @@
 
 import pytest
 
-from conftest import FakeVerifier, make_client
+from conftest import FakeVerifier, confirm_origin, make_client
 from grantstamp import note, witness
 from grantstamp.crypto import generate_key, private_key_to_pem, public_jwk
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
@@ -47,8 +47,12 @@ class Reg:
         self.owner.base = self.url
         self.oid = self.owner.create_owner(f"Studio at {host}", f"legal@{host}", None)["owner"]["id"]
 
-    def register(self, folder, title):
+    def register(self, folder, title, origin=True):
+        """origin: an arbiter confirmed that the files come from the owner (0.7.2), so byte-for-byte copies deny.
+        These tests are about reading several registries, which carry that through their maps."""
         stamp = self.owner.register(fingerprint(folder, Options(cap=REF_CAP)), title=title, policy=POLICY)["stamp"]
+        if origin:
+            confirm_origin({"app": self.app}, stamp["id"])
         self.publish()
         return stamp
 

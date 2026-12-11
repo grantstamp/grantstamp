@@ -84,7 +84,8 @@ def test_an_owner_procedure_finds_content_the_built_in_layers_miss(registry, own
     own = agent.recipes(max_age=0)
     assert [recipes.digest(r) for r in own] == [rid]
     res = agent.check(fingerprint(copy, Options(recipes=own)), use="redistribute")
-    assert res["verdict"]["band"] == "high" and res["verdict"]["decision"] == "deny"
+    assert res["verdict"]["band"] == "high" and res["verdict"]["decision"] == "ask"   # a transcript shows no origin
+    assert res["matches"][0]["decision"]["owner_action"] == "deny"
     assert res["matches"][0]["matched_recipes"] == [{"digest": rid, "name": "spoken-lines", "about": OWN["about"]}]
     ev = c.check(fingerprint(copy, Options(recipes=own)), use="redistribute")["matches"][0]["evidence"]   # the owner sees detail
     assert ev["recipes"] == [rid] and ev["layers"]["recipe"] >= 0.9

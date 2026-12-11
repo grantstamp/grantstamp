@@ -115,7 +115,8 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         except Exception:  # noqa: BLE001  (never let an odd file stop a fingerprint)
             who = None
         if who:
-            entry["signed_by"] = {k: who[k] for k in ("publisher", "issuer", "expired")}
+            # the key, by the SHA-256 of its public key, is what the registry compares (0.7.2). The names are shown
+            entry["signed_by"] = {k: who[k] for k in ("publisher", "issuer", "key", "expired")}
             if opts.signatures:
                 import base64
 
@@ -339,6 +340,9 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
         **({"recipes": {recipes_mod.digest(d): d for d in opts.recipes if recipes_mod.digest(d) in used}} if used else {}),
         "format": FORMAT,
         "generator": f"grantstamp-py/{__version__}",
+        # this copy of grantstamp reads the signature of every Windows executable it reads in full (0.7.2): such a
+        # file it did not mark as truncated and reported no signer for carries none
+        "signers": "read",
         "root": root.name,
         "kind": kind,
         "files": files,

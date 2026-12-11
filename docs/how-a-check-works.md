@@ -4,7 +4,7 @@ This page follows one check from start to finish. A studio has stamped its game.
 
 ## 1. The owner stamps the build
 
-Starfall Studio fingerprints its game, Starfall Courier 0.9.4, on its own machine. It signs a stamp with its own key and picks the `standard` policy.
+Starfall Studio signs its game, Starfall Courier 0.9.4, with its code-signing certificate, as it does every release. It has proven to the registry that it controls that certificate's key. It fingerprints the build on its own machine, signs a stamp with its own key and picks the `standard` policy.
 
 - That policy allows analysis.
 - It denies decompiling, changing, extracting, porting, redistributing and training.
@@ -14,7 +14,7 @@ Only fingerprints and a few file details, such as sizes, reach the registry. The
 
 ## 2. The AI tool fingerprints the file it was asked to touch
 
-Someone asks an AI coding tool to port a leaked copy that was recompiled and stripped. The tool has the check, so before it acts, its plugin fingerprints the file on the user's own machine. A tool without the check never asks.
+Someone asks an AI coding tool to port a leaked copy of the build. The tool has the check, so before it acts, its plugin fingerprints the file on the user's own machine. It also reads the file's signature, offline, and notes which key made it. A tool without the check never asks.
 
 | Fingerprint | What it catches |
 | --- | --- |
@@ -24,7 +24,7 @@ Someone asks an AI coding tool to port a leaked copy that was recompiled and str
 | Code shape | Source code with renamed names and changed numbers |
 | Image hash | Pictures that were resized or recompressed |
 
-Image hashes need the optional `grantstamp[images]` package. The tool sends the fingerprints and a few file details, never the file or its name. It also says what it is about to do: `port`.
+Image hashes need the optional `grantstamp[images]` package. The tool sends the fingerprints, the signer's key and a few file details, never the file or its name. It also says what it is about to do: `port`.
 
 ## 3. The registry grades the evidence
 
@@ -37,21 +37,23 @@ The registry compares each kind of fingerprint with the stamps it holds, and giv
 | medium | A lot in common |
 | low | A little in common. Only signed callers see these |
 
-Similarity fingerprints that three or more owners share are ignored, so common runtime code matches nobody. A file that two owners registered counts only as low when either claims it exclusively. One that three or more owners registered counts for nothing. Three or more files at medium make the whole stamp high.
+A fingerprint counts for the first two owners who registered it, in the order they came, and for at most their first 1,024 files. Later holders take nothing away from earlier ones. Three or more files at medium make the whole stamp high.
 
-Here the copy was recompiled and stripped, but its strings and chunks still match. The band is high.
+Here the copy is the studio's own build, byte for byte. The band is exact. A copy that was recompiled and stripped would still match at high, through its strings and chunks.
 
 ## 4. The owner's policy decides
 
 For a match of medium or above, the registry looks up the owner's rule for the use the tool named.
 
-![From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim.](img/decision.svg)
+![From a match to a decision: exact and high matches follow the owner's policy, a deny with no origin and a medium match turn deny into ask, a low match needs no action, and no match means no claim.](img/decision.svg)
 
-- **Exact and high** follow the owner's policy as written.
+- **Exact and high** follow the owner's policy as written, but a deny needs origin: something that ties the file to the owner. The file is signed with a key the owner proved, or an arbiter confirmed this exact file. Without origin, a deny becomes ask.
 - **Medium** turns a deny into ask, so only strong evidence can stop a tool outright.
 - **A licence token** from the owner lets the caller through. So does a declared **purpose** the owner accepts, for the uses that purpose needs.
 
-Starfall's policy denies porting, and no purpose unlocks porting. Nobody sent a licence token. The decision is deny.
+Starfall's policy denies porting, and no purpose unlocks porting. Nobody sent a licence token. The file carries Starfall's signature, made with the key Starfall proved, so it shows origin. The decision is deny.
+
+A recompiled copy carries no signature of Starfall's, so it shows no origin, and the decision would be ask. The tool would then tell the user that Starfall claims the content and denies porting, and continue only if the user confirms the right to. A stamp without origin can make an agent ask, never refuse: anyone can claim anything, so a claim alone is not enough to stop someone. See [Origin before power](design/0.7.2-origin.md).
 
 ## 5. The answer, and the alert
 

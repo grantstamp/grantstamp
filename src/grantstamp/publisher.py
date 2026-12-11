@@ -11,6 +11,9 @@ different facts can be drawn from such certificates, and they must not be confus
 - ``verify_challenge``: *whoever sent this controls X's signing key*, because they signed a fresh
   challenge with it. This is proof of possession.
 
+Keys are compared by the SHA-256 of their public key, never by the names in certificates: two companies can
+share a name, and a name says nothing about who holds a key (0.7.2). Names are shown, never compared.
+
 What is checked: the signature over the signed attributes, the digest of the signed content, for a PE
 file that the signed digest equals the file's Authenticode hash, the certificate chain up to a root in
 the trust list, and that the signing certificate is meant for code signing. What is not checked:
@@ -362,7 +365,47 @@ def read_pe(data: bytes, *, roots: dict[bytes, list[Any]] | None = None) -> dict
         return None
     if "pe_digest" not in got or pe_digest(data, got["pe_digest_algorithm"]) != got["pe_digest"]:
         return None  # signed, but this is not the file that was signed
-    return {k: got[k] for k in ("publisher", "common_name", "issuer", "serial", "expired")}
+    return {k: got[k] for k in ("publisher", "common_name", "issuer", "serial", "key", "expired")}
+
+
+def signer_key(blob: bytes) -> str | None:
+    """The SHA-256 of the public key of the certificate that a CMS signature names as its signer, or None.
+
+    Nothing is verified: not the signature, not the chain. Use it only where the answer can do no more than mark
+    a file as someone else's, as for a registrant's own files (0.7.2). Anyone can put any certificate in a blob."""
+    from asn1crypto import cms
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    if not blob or len(blob) > MAX_BLOB:
+        return None
+    try:
+        info = cms.ContentInfo.load(blob)
+        if info["content_type"].native != "signed_data":
+            return None
+        sd = info["content"]
+        sid = sd["signer_infos"][0]["sid"]
+        if sid.name != "issuer_and_serial_number":
+            return None
+        serial, issuer_der = sid.chosen["serial_number"].native, sid.chosen["issuer"].dump()
+        for c in sd["certificates"]:
+            if c.name != "certificate":
+                continue
+            cert = x509.load_der_x509_certificate(c.chosen.dump())
+            if cert.serial_number == serial and cert.issuer.public_bytes() == issuer_der:
+                return hashlib.sha256(cert.public_key().public_bytes(
+                    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    except Exception:  # noqa: BLE001  (malformed ASN.1: no key)
+        return None
+    return None
+
+
+KEY_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def is_key(value: Any) -> bool:
+    """Whether a value is a key as Grantstamp names one: the SHA-256 of a public key, in lowercase hex."""
+    return isinstance(value, str) and KEY_RE.fullmatch(value) is not None
 
 
 def verify_challenge(blob: bytes, expected: str, *, roots: dict[bytes, list[Any]] | None = None) -> dict[str, Any]:
@@ -373,43 +416,3 @@ def verify_challenge(blob: bytes, expected: str, *, roots: dict[bytes, list[Any]
     if not got["publisher"]:
         raise SignatureInvalid("the certificate names no organisation")
     return got
-
-
-# ---------------------------------------------------------------- comparing names
-_SUFFIX = re.compile(r"\b(incorporated|inc|llc|ltd|limited|corp|corporation|co|company|gmbh|ag|sa|sas|srl|bv|oy|ab|"
-                     r"plc|pty|kk|lp|llp|the)\b")
-
-
-def normalize_party(name: str) -> str:
-    """An organisation name reduced for comparison: lower case, no punctuation, no legal suffixes."""
-    s = re.sub(r"[^\w\s]", " ", str(name).lower())
-    return " ".join(_SUFFIX.sub(" ", s).split())
-
-
-def same_party(a: str, b: str) -> bool:
-    """Whether two names are the same organisation: "Rockstar Games, Inc." and "rockstar games" are; a part
-    of a name never is ("Games" is not "Rockstar Games"). Case, punctuation and legal suffixes are ignored."""
-    x, y = normalize_party(a), normalize_party(b)
-    return bool(x) and x == y
-
-
-def proof_level(publisher: str, names: Any) -> str | None:
-    """How an owner is known to be this publisher: "publisher" (they signed a challenge with its certificate),
-    "operator" (the registry's operator checked the name), or None. names: the owner's proven names, as
-    (level, name) pairs."""
-    return next((level for level, name in names if same_party(publisher, name)), None)
-
-
-def party_digest(name: str) -> str | None:
-    """A name's digest, to compare it with others without showing it: the SHA-256 of its reduced form. None for a
-    name that reduces to nothing, which is the same party as no one."""
-    x = normalize_party(name)
-    return hashlib.sha256(x.encode()).hexdigest() if x else None
-
-
-def proof_level_by_digest(publisher: str, digests: Any) -> str | None:
-    """proof_level() against an owner's proven names given as (level, party_digest) pairs, as the check map's
-    sealed stamp records hold them (0.7). Two names are the same party exactly when their digests are equal."""
-    d = party_digest(publisher)
-    levels = {level for level, x in digests if d is not None and x == d}
-    return "publisher" if "publisher" in levels else next(iter(sorted(levels)), None)   # the strongest, as the registry

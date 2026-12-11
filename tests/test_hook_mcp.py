@@ -1,7 +1,7 @@
 import asyncio
 import os
 
-from conftest import make_client
+from conftest import confirm_origin, make_client
 from grantstamp import hook
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 
@@ -35,16 +35,17 @@ def test_hook_denies_and_formats_output(tmp_path, monkeypatch):
 
 def test_hook_end_to_end_against_registry(registry, owner, builds, monkeypatch):
     b = fingerprint(builds["release"], Options(cap=REF_CAP))
-    owner["client"].register(b, title="Starfall Courier", policy={"preset": "standard"})
+    sid = owner["client"].register(b, title="Starfall Courier", policy={"preset": "standard"})["stamp"]["id"]
+    confirm_origin(registry, sid)
     import grantstamp.client as client_mod
 
     real = client_mod.Client
     monkeypatch.setattr(client_mod, "Client",
                         lambda base, key=None, timeout=8, **kw: real("http://testserver", key, http=registry["http"]))
-    ev = {"tool_name": "Bash", "cwd": str(builds["stripped"].parent),
-          "tool_input": {"command": f"objdump -d {builds['stripped'].name}"}}
-    out = hook.decide(ev)
-    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    for name, expected in (("release", "deny"), ("stripped", "ask")):   # another build is not the file confirmed
+        ev = {"tool_name": "Bash", "cwd": str(builds[name].parent), "tool_input": {"command": f"objdump -d {builds[name].name}"}}
+        out = hook.decide(ev)
+        assert out["hookSpecificOutput"]["permissionDecision"] == expected, name
 
 
 def test_mcp_tools(registry, owner, builds, monkeypatch):
@@ -55,9 +56,11 @@ def test_mcp_tools(registry, owner, builds, monkeypatch):
     monkeypatch.setattr(mcp_server, "_client", lambda: make_client(registry))
     res = mcp_server.check_ownership(str(builds["clang_O3"] if "clang_O3" in builds else builds["debug_O0"]),
                                      intended_use="port")
-    assert res["decision"] == "deny" and res["owner_written"]["owner_name"] == "Starfall Studio"
+    assert res["decision"] == "ask" and res["owner_written"]["owner_name"] == "Starfall Studio"
+    assert res["policy_for_use"]["via"] == "origin" and res["policy_for_use"]["owner_action"] == "deny"
+    assert res["policy_for_use"]["origin"] is None
     assert res["stamp"]["page"].endswith(res["stamp"]["id"]) and "Starfall" not in res["guidance"]
-    assert res["accountability"]["level"] is None and res["matches"][0]["decision"] == "deny"
+    assert res["accountability"]["level"] is None and res["matches"][0]["decision"] == "ask"
     assert mcp_server.check_ownership("/nonexistent/file")["error"]
     s = mcp_server.fingerprint_summary(str(builds["release"]))
     assert s["files"] == 1 and s["features"]["strings"] > 10
@@ -98,7 +101,8 @@ def test_hook_checks_text_files_by_exact_copy_first(registry, owner, tmp_path, m
     other.write_text("Gardening tips for July. " * 60)
     marked = tmp_path / "level.lua"
     marked.write_text("-- " + "x" * 600 + "\n-- GRANTSTAMP:1:stamp_0000000000000000\n")
-    owner["client"].register(fingerprint(story), title="Story", policy={"preset": "standard"})
+    confirm_origin(registry, owner["client"].register(fingerprint(story), title="Story",
+                                                      policy={"preset": "standard"})["stamp"]["id"])
     real = client_mod.Client
     monkeypatch.setattr(client_mod, "Client",
                         lambda base, key=None, timeout=8, **kw: real("http://testserver", key, http=registry["http"]))

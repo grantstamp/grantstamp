@@ -66,7 +66,7 @@ The browser checker (`site/assets/grantstamp-check.js`) implements exactly the s
 
 ## Matching and bands (`grantstamp_server/matching.py`)
 
-Each feature counts once for each registered file, however often an upload listed it (0.6.6). For each (query file, registered file) pair, a layer's containment is `max(hits / |query features|, hits / |registered features|)`, both measured at the larger sampling rate. Hashes held by three or more owners of live stamps are ignored.
+Each feature counts once for each registered file, however often an upload listed it (0.6.6). For each (query file, registered file) pair, a layer's containment is `max(hits / |query features|, hits / |registered features|)`, both measured at the larger sampling rate. A feature or hash counts only for the live files of the first two owners who registered it, in the order the files came, and for at most the first 1,024 of those files (0.7.2). Later holders take nothing away from earlier ones. Third-party files hold nothing.
 
 | Layer | high (hits, containment) | medium | low |
 | --- | --- | --- | --- |
@@ -75,7 +75,7 @@ Each feature counts once for each registered file, however often an upload liste
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance <= 4 | <= 10 | none |
-| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7). A SHA-256 registered by two owners counts only as low when either claims it exclusively, and one registered by three or more owners of live stamps counts for nothing. |
+| exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7), among the files the hash counts for (see above). |
 
 Per stamp:
 
@@ -83,9 +83,9 @@ Per stamp:
 - three or more query files at medium upgrade the stamp to **high**
 - a marker or signed manifest naming the stamp makes it **medium**, or **high** if any other evidence agrees.
 
-Results are ordered by band, then owners with a verified domain, then score, then earliest registration. The verdict is the strictest decision among matches of medium band or above.
+Results are ordered by band, then owners with a verified domain, then score, then earliest registration, then stamp id. The verdict is the strictest decision among matches of medium band or above.
 
-Policy is applied at medium and above. **Medium turns deny into ask**, so only high and exact can produce a hard deny. Anonymous callers do not see low matches or any scores. Registered agents see low matches and match counts. Trusted agents and the owner see full evidence and scores.
+Policy is applied at medium and above. **Medium turns deny into ask**, so only high and exact can produce a hard deny. **A deny needs origin** (0.7.2): a matched file, at medium or above, signed with a key the stamp's owner proved and no other owner proved, as the checker reported it, or an exact copy of a file an arbiter confirmed. Without it a deny becomes ask, with `via: origin`. A matched file signed with a key the owner has not proven makes any decision ask, with `via: publisher`, unless another file shows origin. Such a match is outranked when another matching stamp's owner proved those keys. See [Origin before power](design/0.7.2-origin.md). Anonymous callers do not see low matches or any scores. Registered agents see low matches and match counts. Trusted agents and the owner see full evidence and scores.
 
 ## Security primitives
 
@@ -144,7 +144,9 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | `POST /v1/owners/{id}/recovery`, `GET /v1/recovery/{rid}`, `POST .../domain`, `POST .../cancel` | the new key, or the current one to cancel | replace a lost owner key after proof and a waiting period |
 | `GET /v1/identity/linkedin/callback`, `POST /v1/identity/linkedin/confirm` | the sign-in | the end of the one-time LinkedIn sign-in |
 | `POST /v1/owners/{id}/identity/linkedin` | owner | start the one-time LinkedIn sign-in<br>returns a link |
-| `POST /v1/owners/{id}/identity/publisher`, `.../publisher/verify` | owner | get a challenge<br>send it back signed with a code-signing certificate |
+| `POST /v1/owners/{id}/identity/publisher`, `.../publisher/verify` | owner | get a challenge<br>send it back signed with a code-signing certificate. The key is recorded by the SHA-256 of its public key (0.7.2) |
+| `DELETE /v1/owners/{id}/codesign-keys/{key}` | owner | forget a code-signing key the owner proved (0.7.2) |
+| `POST /v1/stamps/{id}/origin`, `GET /v1/stamps/{id}/origin` | the arbiter's signature, none or owner | an arbiter's signed statement that exact files of the stamp come from its owner, or withdrawing it. The list of statements: their digests for anyone, the statements themselves for the stamp's owner (0.7.2) |
 | `GET /v1/recipes`, `GET /v1/recipes/{digest}` | none | fingerprint procedures that owners of live stamps published |
 | `GET /v1/log`, `GET /v1/log/head` | none | transparency log |
 | `GET /log/checkpoint`, `GET /log/tile/...` | none | the log as static files (c2sp.org/tlog-tiles): the newest checkpoint the witnesses cosigned, and the tiles |
@@ -194,6 +196,8 @@ The check response looks like this:
 | `grantstamp audit [<stamp> ...] [--witness --no-dns --json]` | verify the log, its daily copies and stamps<br>exits 1 on any problem |
 | `grantstamp alerts [--hours 24]` | matches, probing, co-owners, notices |
 | `grantstamp owner contact <email or link>`, `owner sign-in`, `owner publisher`, `owner terms --accept` | put yourself on record |
+| `grantstamp owner keys [--withdraw KEY]` | the code-signing keys you proved, and whether each shows origin |
+| `grantstamp arbiter origin <stamp> --file SHA256 --reason ... [--withdraw]` | an arbiter confirms the origin of exact files, or withdraws it |
 | `grantstamp case <case>`, `grantstamp respond <case> --statement ... --evidence ...` | read and answer a notice |
 | `grantstamp recipe list`, `show <name>`, `test <recipe> <file>` | fingerprint procedures you define |
 | `grantstamp token issue --stamp ... --to ... --uses port,modify [--days]`, `verify`, `revoke` | licence tokens |

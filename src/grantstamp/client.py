@@ -65,15 +65,17 @@ def local_path(name: str, paths: list[str] | None) -> str:
 
 
 def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
-    """What a check sends: hashes, sizes, file types, embedded markers and the publisher named in a verified
-    signature. Not the folder's name and not file names or paths, which are often the most revealing part."""
-    out = {k: v for k, v in bundle.items() if k in ("format", "generator", "kind")}
+    """What a check sends: hashes, sizes, file types, embedded markers, and the key and publisher of a signature
+    that this copy of grantstamp verified. Not the folder's name and not file names or paths, which are often the
+    most revealing part."""
+    out = {k: v for k, v in bundle.items() if k in ("format", "generator", "kind", "signers")}
     files = []
     for i, e in enumerate(bundle.get("files", [])):
         e2 = {k: v for k, v in e.items() if k not in ("path", "manifest", "manifest_hint", "signature", "signed_by")}
         e2["path"] = f"#{i}"
-        if isinstance(e.get("signed_by"), dict) and e["signed_by"].get("publisher"):
-            e2["signed_by"] = {"publisher": e["signed_by"]["publisher"]}
+        sb = e.get("signed_by")
+        if isinstance(sb, dict) and sb.get("key"):   # the key decides (0.7.2), the name is shown
+            e2["signed_by"] = {"key": sb["key"], **({"publisher": sb["publisher"]} if sb.get("publisher") else {})}
         hint = e.get("manifest_hint") or ({"stamp": e["manifest"].get("stamp"), "owner": e["manifest"].get("owner")}
                                           if isinstance(e.get("manifest"), dict) else None)
         if hint:
@@ -541,6 +543,18 @@ class Client:
         case = self._request("GET", f"/v1/disputes/{case_id}", sign=False)   # the key is not an owner's
         token = claims.sign_statement(self.key, self.base, case_id, case["stamp_id"], act, stage=case["status"], **fields)
         return self._request("POST", f"/v1/disputes/{case_id}/arbiter", {"statement": token}, sign=False)
+
+    def arbiter_origin(self, stamp_id: str, act: str, files: list[str], reason: str) -> dict[str, Any]:
+        """Sign an arbiter's statement about the origin of exact files of a stamp with this client's key, and hand
+        it in (0.7.2). act: "confirm-origin" or "withdraw-origin"."""
+        if self.key is None:
+            raise ValueError("an arbiter statement needs the arbiter's key")
+        token = claims.sign_origin(self.key, self.base, stamp_id, act, files, reason)
+        return self._request("POST", f"/v1/stamps/{stamp_id}/origin", {"statement": token}, sign=False)
+
+    def withdraw_codesign_key(self, owner_id: str, key: str) -> dict[str, Any]:
+        """Forget a code-signing key this owner proved: files signed with it no longer show origin (0.7.2)."""
+        return self._request("DELETE", f"/v1/owners/{owner_id}/codesign-keys/{key}", {}, sign=True)
 
     def respond(self, case_id: str, statement: str, evidence: list[str] | None = None) -> dict[str, Any]:
         """Answer a notice the registry operator issued on one of your stamps."""

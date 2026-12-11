@@ -1,6 +1,6 @@
 """0.3: verified owners, no conflicting stamps in the registry, and operator-issued notices."""
 import pytest
-from conftest import make_client
+from conftest import confirm_origin, make_client
 
 from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key
@@ -201,6 +201,8 @@ def test_owners_can_share_content_only_under_the_same_policy(strict, builds):
     sb = res["stamp"]["id"]
     assert [x["stamp"] for x in res["co_owners"]] == [sa]
     assert any(al["kind"] == "co-owner" for al in a.alerts()["alerts"])          # the earlier owner is told
+    confirm_origin(strict, sa)
+    confirm_origin(strict, sb)
 
     v = make_client(strict).check(fingerprint(builds["release"]), use="port")   # co-owned content still matches fully
     assert v["verdict"]["band"] == "exact" and v["verdict"]["decision"] == "deny"

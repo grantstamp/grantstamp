@@ -77,6 +77,8 @@ def admin(args) -> None:
         res = ops.export_owner(store, args.owner)
     elif args.admin_cmd == "erase-identity":
         res = ops.erase_identity(store, args.owner, args.provider)
+    elif args.admin_cmd == "withdraw-key":
+        res = ops.withdraw_key(store, args.owner, args.key, args.note)
     elif args.admin_cmd == "approve-recovery":
         res = ops.approve_recovery(store, args.recovery, args.note, days=args.days)
     elif args.admin_cmd == "agent-limit":

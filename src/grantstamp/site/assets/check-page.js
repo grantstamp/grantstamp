@@ -28,6 +28,12 @@ function esc(s) {
 }
 
 const DECISION_WORDS = { allow: "Allowed", ask: "Ask the owner first", deny: "Not permitted", none: "No decision", "no-claim": "No claim found" };
+// 0.7.2: whether the registry tied the file to the owner. Without that, a claim can make tools ask, never refuse.
+const ORIGIN_WORDS = {
+  key: "Confirmed. The file is signed with a key that the owner proved.",
+  arbiter: "Confirmed. An arbiter confirmed that this exact file comes from the owner.",
+};
+const NO_ORIGIN = "Not confirmed. A claim alone can make AI tools ask the owner first. It cannot make them refuse.";
 
 function render(res, bundle) {
   const v = res.verdict;
@@ -43,12 +49,15 @@ function render(res, bundle) {
   const ownerLine = owner
     ? `${esc(owner.name)} <small>(name chosen by the account)</small> ${owner.verified ? `<span class="badge ok">domain verified: ${esc(owner.verified_domains.join(", "))}</span>` : '<span class="badge none">no verified domain</span>'}<br><small>${esc(level)}</small>`
     : "-";
+  const decided = top && (v.decision === "deny" || v.decision === "ask" || v.decision === "allow");
+  const originLine = decided ? (ORIGIN_WORDS[(top.decision || {}).origin] || NO_ORIGIN) : "-";
   out.innerHTML = `<div class="sheet">${seal}
     <p class="req">POST ${esc(api || location.origin)}/v1/check, use: ${esc($("#use").value)}</p>
     <dl>
       <dt>Decision</dt><dd><span class="pill ${esc(v.decision)}">${esc(DECISION_WORDS[v.decision] || v.decision)}</span></dd>
       <dt>Match</dt><dd>${top ? `<span class="pill band">${esc(v.band)}</span> <a href="${esc(top.stamp.page)}">${esc(top.stamp.title)} ${esc(top.stamp.version || "")}</a>` : "none"}</dd>
       <dt>Owner</dt><dd>${ownerLine}</dd>
+      <dt>Origin</dt><dd>${esc(originLine)}</dd>
       <dt>Guidance</dt><dd>${esc(v.guidance)}</dd>
       <dt>Sent</dt><dd>${esc(sent)} for ${esc(f.path)}. The file and its name stayed in this browser.</dd>
       <dt>Receipt</dt><dd>Signed by the registry, ending <code>...${esc(res.receipt.slice(-16))}</code>

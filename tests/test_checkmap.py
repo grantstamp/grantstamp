@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import FakeVerifier, make_client
+from conftest import FakeVerifier, confirm_origin, make_client
 from grantstamp import checkmap, mirror, note, sealmap, tlog
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint
@@ -53,9 +53,14 @@ def via_hosts(r, bundle, use="port", hosts=None, log=None, **kw):
                       hosts=hosts or mirror.Source("http://testserver", http=http), policy=policy_of(r), http=http, **kw)
 
 
-def register(r, builds, name="release", title="Starfall Courier", listed=True, full=False):
+def register(r, builds, name="release", title="Starfall Courier", listed=True, full=False, origin=True):
+    """origin: an arbiter confirmed that the stamp's files come from its owner (0.7.2), so an exact copy denies,
+    through the map as at the registry. These tests are about hosts and maps, which carry that too."""
     b = fingerprint(builds[name], Options() if full else Options(cap=REF_CAP))
-    return r["owner"]["client"].register(b, title=title, version="0.9.4", policy=POLICY, listed=listed)["stamp"]
+    st = r["owner"]["client"].register(b, title=title, version="0.9.4", policy=POLICY, listed=listed)["stamp"]
+    if origin:
+        confirm_origin(r, st["id"])
+    return st
 
 
 def test_hosts_answer_as_the_registry_does(reg, builds):
@@ -72,6 +77,48 @@ def test_hosts_answer_as_the_registry_does(reg, builds):
     unrelated = {"files": [{"path": "#0", "sha256": "ab" * 32, "strings": {"s": 0, "h": ["%016x" % i for i in range(50)]}}]}
     assert via_hosts(reg, unrelated)["verdict"] == {"decision": "no-claim", "band": "none", "stamp": None}
     assert sid
+
+
+def test_unlisted_stamps_registered_in_the_same_second_rank_alike_through_the_map(reg, builds, tmp_path):
+    """A tie is broken by the entry that registered each stamp, which the map holds too: an unlisted stamp is
+    named by an alias there, so an id would rank them one way at the registry and another way through the map."""
+    store = reg["app"].state.store
+    limits = reg["app"].state.settings.limits
+    for name in limits:                                         # this test opens many accounts and checks often
+        limits[name] = 10 ** 6
+    for k in range(6):          # each pair ranks by chance without the entry: six pairs all agree 1 time in 64
+        f = tmp_path / f"shared{k}.bin"
+        f.write_bytes(bytes([65 + k]) * 4096)                    # an exact copy only: few features to look up
+        b = fingerprint(f, Options(cap=REF_CAP))
+        sids = []
+        for who in ("A", "B"):
+            c = make_client(reg, generate_key())
+            c.create_owner(f"Owner {who}{k}", f"{who.lower()}{k}@example.com", None)
+            sids.append(c.register(b, title="x", policy=POLICY, exclusive=False, listed=False)["stamp"]["id"])
+        store.db.execute("UPDATE stamps SET created = ? WHERE id IN (?, ?)", (1_800_000_000, *sids))   # one second
+        notice = reg["maps"].refresh(force=True)
+        alias = {reg["maps"].key.alias(notice["epoch"], s_): s_ for s_ in sids}
+        q = fingerprint(f)
+        want = make_client(reg).check(q, use="port")
+        got = via_hosts(reg, q)
+        assert alias.get(got["verdict"]["stamp"]) == want["verdict"]["stamp"]
+        assert [alias.get(m["stamp"]["id"]) for m in got["matches"]] == [m["stamp"]["id"] for m in want["matches"]]
+
+
+def test_a_flood_beside_signed_only_files_never_stops_a_map_being_made(reg, builds):
+    """A fingerprint counts for at most as many files as one map entry names, signed-only ones included."""
+    from grantstamp_server.matching import MAX_HOLDERS
+
+    store = reg["app"].state.store
+    one = fingerprint(builds["release"], Options(cap=REF_CAP))["files"][0]
+    reg["owner"]["client"].register({"files": [{**one, "path": f"copy{i}"} for i in range(MAX_HOLDERS)]},
+                                    title="Flood", policy=POLICY, exclusive=False)
+    c = make_client(reg, generate_key())
+    oid = c.create_owner("Key Holder", "k@example.com", None)["owner"]["id"]
+    sid = c.register({"files": [{**one, "path": "signed"}]}, title="Signed", policy=POLICY, exclusive=False)["stamp"]["id"]
+    store.db.execute("UPDATE files SET cond_key = ? WHERE stamp_id = ?", ("ab" * 32, sid))   # as if signed-only
+    store.add_codesign_key(oid, "ab" * 32, "Key Holder", None)
+    assert reg["maps"].refresh(force=True)["format"] == "sealed2"
 
 
 def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
@@ -91,7 +138,7 @@ def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
     assert not any(word in sealed for word in (b"policy", b"owner", b"exclusive", b"status", b"port"))   # nor records
     assert sorted(p.name for p in gdir.iterdir() if p.is_file()) == ["files.bin", "index.json", "notice.json",
                                                                      "openings.json", "stamps.bin"]
-    assert notice["format"] == "sealed1" and notice["stamps"] == 2 and notice["files"] >= 2
+    assert notice["format"] == "sealed2" and notice["stamps"] == 2 and notice["files"] >= 2
     # opening data (0.7): a head for each file and pages of leaf hashes, sealed, under names that say nothing, in
     # lengths of a few sizes, all listed in an index the notice covers
     week = reg["tmp"] / "maps" / sealmap.OPEN_DIR / str(notice["epoch"])

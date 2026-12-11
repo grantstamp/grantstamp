@@ -33,7 +33,8 @@ Files never leave the machine they are on. Only hashes travel.
 - **Stamp**: one registered title or release, with all its files and one policy. Its id looks like `stamp_m6q21daksxa188bx`, and its public page is `https://registry.grantstamp.io/s/<id>`.
 - **Band**: how strong a match is. *exact* is the same bytes, *high* is very likely derived, *medium* is substantial overlap, *low* is weak.
 - **Use**: what the caller wants to do: analyze, decompile, modify, port, extract, redistribute or train.
-- **Decision**: what the owner's policy says for that use: allow, ask or deny. Only high and exact matches can produce a deny. A medium match turns deny into ask.
+- **Decision**: what the owner's policy says for that use: allow, ask or deny. Only high and exact matches can produce a deny, and only with origin. A medium match turns deny into ask.
+- **Origin**: what ties a file to a stamp's owner: the file is signed with a code-signing key the owner proved, or an arbiter confirmed this exact file. Without it, a deny becomes ask.
 - **Licence token**: a statement signed by the owner that lets a named licensee through.
 - **Claim**: a statement the owner signs about a stamp. The registry stores it so that anyone can check the stamp without trusting the registry.
 - **Receipt**: the registry's signed record of a check or a registration.
@@ -47,7 +48,7 @@ Files never leave the machine they are on. Only hashes travel.
 
 ## From a match to a decision
 
-![From a match to a decision: exact and high matches follow the owner's policy, a medium match turns deny into ask, a low match needs no action, and no match means no claim.](img/decision.svg)
+![From a match to a decision: exact and high matches follow the owner's policy, a deny with no origin and a medium match turn deny into ask, a low match needs no action, and no match means no claim.](img/decision.svg)
 
 ## What is new in 0.7
 
@@ -55,6 +56,7 @@ Files never leave the machine they are on. Only hashes travel.
 - Blinded tokens: a token service learns nothing about the features it is sent. The check map is sealed, so a copy of it shows only tokens and sealed entries. See [The sealed map](design/0.7-sealed-map.md).
 - Order proofs for exact copies: when two registries hold the same file, anyone can check from Bitcoin which upload came first, once the earlier registry's log has an outside witness. See [Order proofs](design/0.7-order-proofs.md).
 - From 0.7.1, root and list keys are pairs of an Ed25519 key and an ML-DSA-65 key. See [Planning for quantum computers](design/post-quantum.md).
+- From 0.7.2, a stamp makes an agent refuse only with origin: a file signed with a key its owner proved, or an exact file an arbiter confirmed. Otherwise a deny becomes ask. Files signed with someone else's key carry no claim, keys are compared instead of names, and later accounts can no longer make an earlier owner's fingerprints common. See [Origin before power](design/0.7.2-origin.md).
 
 ## What was new in 0.6
 

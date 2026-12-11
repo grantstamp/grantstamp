@@ -166,8 +166,8 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     badges = [f'<span class="badge ok">Domain verified: {_e(", ".join(verified))}</span>' if verified
               else f'<span class="badge none">New domain: {_e(", ".join(d["domain"] for d in fresh))}</span>' if fresh
               else '<span class="badge none">No verified domain</span>']
-    if stamp.get("publisher_mismatch"):
-        badges.append('<span class="badge warn">Includes files signed by another publisher</span>')
+    if stamp.get("third_party"):
+        badges.append('<span class="badge none">Lists third-party files</span>')
     if stamp.get("owner_signed"):
         badges.append('<span class="badge ok">Claim signed with the owner\'s key</span>')
     if (stamp.get("case") or {}).get("status") == "under_review":
@@ -202,13 +202,18 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     else:
         accountable = "Not on record. <small>Nobody has checked who stands behind this owner account.</small>"
 
-    def signer_line(x: dict[str, Any]) -> str:
-        how = {"publisher": "proven to be this owner with a code-signing challenge",
-               "operator": "matches the identity the registry checked"}.get(x.get("proven_by") or "",
-                                                                             "not a publisher this owner has proven to be")
-        revoked = "; the certificate has since been revoked" if x.get("revoked") else ""
-        return (f'{_e(x["publisher"])} <small>{x["files"]} file{"s" if x["files"] != 1 else ""}, certificate from '
-                f'{_e(x["issuer"])}: {how}{revoked}</small>')
+    def key_line(k: dict[str, Any]) -> str:
+        state = ("files signed with it show that they come from this owner" if k.get("standing")
+                 else "another account proved it too, so it shows origin for neither")
+        return (f'{_e(k.get("publisher"))} <small>certificate from {_e(k.get("issuer") or "an unnamed issuer")}, '
+                f'key {_e(str(k.get("key"))[:16])}..., {state}</small>')
+
+    third = stamp.get("third_party") or {}
+    third_line = (f'{third.get("files", 0):,} file{"s" if third.get("files") != 1 else ""} signed with a key this owner '
+                  f'has not proven{(", by " + _e(", ".join(third["publishers"]))) if third.get("publishers") else ""}, '
+                  'as the owner\'s copy of grantstamp read them. <small>Listed only. They carry no claim.</small>')
+    confirmed = int(stamp.get("origin_confirmed_files") or 0)
+    signed_only = int(stamp.get("signed_only_files") or 0)
 
     when_due = _day(case.get("respond_by"))
     case_row = []
@@ -229,8 +234,17 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
              *([("Owner's procedure", "<br>".join(
                  f'<a href="/v1/recipes/{_e(r["digest"])}">{_e(r["name"])}</a> <small>{_e(r["about"])}</small>'
                  for r in stamp["recipes"]))] if stamp.get("recipes") else []),
-             *([("Files signed by", "<br>".join(signer_line(x) for x in stamp["signed_by"]))]
-               if stamp.get("signed_by") else []),
+             *([("Code-signing keys", "<br>".join(key_line(k) for k in owner["codesign_keys"]))]
+               if owner.get("codesign_keys") else []),
+             *([("Third-party files", third_line)] if third.get("files") else []),
+             *([("Origin confirmed", f'{confirmed:,} file{"s" if confirmed != 1 else ""} confirmed by an arbiter to '
+                                     'come from this owner. <small>Exact copies only. See '
+                                     f'<a href="/v1/stamps/{sid}/origin">the statements</a>.</small>')]
+               if confirmed else []),
+             *([("Signed copies only", f'{signed_only:,} file{"s" if signed_only != 1 else ""} count only for copies '
+                                       'signed with this owner\'s key. <small>An earlier stamp holds them. Copies '
+                                       'that key did not sign follow the earlier stamp.</small>')]
+               if signed_only else []),
              ("Reach the owner", _e(owner.get("public_contact") or "No public contact given")),
              ("Claim", "No longer in force" if not in_force
               else "Exclusive: no other owner may stamp this content" if stamp.get("exclusive", True)

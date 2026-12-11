@@ -1285,7 +1285,8 @@ def test_an_audit_refuses_evidence_that_names_two_stamps_alike(pair, tmp_path, m
     first_b = stamp_of(w.b, w.b_seq)
     real = checkmap.sealmap.decode_stamp_record
     monkeypatch.setattr(checkmap.sealmap, "decode_stamp_record",
-                        lambda raw: {**real(raw), "name": first_b} if real(raw).get("name") == again else real(raw))
+                        lambda raw, *fmt: {**real(raw, *fmt), "name": first_b} if real(raw, *fmt).get("name") == again
+                        else real(raw, *fmt))
     res = orderproof.check_proof(doc, side(w.a, w.files, "Studio A"), side(w.b, {}, "Studio B"))
     assert res["ok"] is False and "two stamps alike" in res["why"], res
 

@@ -68,6 +68,13 @@ def sign_statement(key: Ed25519PrivateKey, registry: str, case: str, stamp: str,
                      "iat": now()}, key, typ=DECISION_TYP)
 
 
+def sign_origin(key: Ed25519PrivateKey, registry: str, stamp: str, act: str, files: list[str], reason: str) -> str:
+    """An arbiter's statement that exact files of a stamp come from its owner ("confirm-origin"), or that the
+    arbiter takes that back ("withdraw-origin"), at one registry (0.7.2, see grantstamp_server/arbiter.py)."""
+    return jws_sign({"registry": registry.rstrip("/"), "stamp": stamp, "act": act,
+                     "files": sorted({f.lower() for f in files}), "reason": reason, "iat": now()}, key, typ=DECISION_TYP)
+
+
 def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *, act: str | None = None,
            expect: dict[str, Any] | None = None, at: int | None = None) -> tuple[str, dict[str, Any]]:
     """Check a claim's signature and contents. Returns ``(kid, payload)``.

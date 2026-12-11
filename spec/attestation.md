@@ -89,17 +89,21 @@ A signed Windows executable carries the code-signing certificate of its publishe
 certificate authority that vetted the organisation. The protocol draws two separate facts from such
 certificates and keeps them apart.
 
-**Who published a file.** When an owner registers, the client attaches the signature of each signed
-executable. The registry verifies it itself (the signature, the certificate chain up to a root that
-Microsoft trusts, and that the certificate is for code signing) and records the publisher's name with
-the file. A client cannot invent a publisher.
+**Who published a file.** A client reads the signature of each signed executable itself, offline: the
+signature, the certificate chain up to a root that Microsoft trusts, that the certificate is for code
+signing, and that the signature covers this very file. It sends the signer's key, the SHA-256 of its public
+key, and the publisher's name. Anyone who holds a file holds its signature, so this fact says nothing about
+the person who sends it. From 0.7.2 the registry does not check it, and need not:
 
-The stamp page shows "Files signed by", and warns when
-that publisher is not a name the stamp's owner is accountable under. Anyone who holds a file holds its
-signature, so this fact says nothing about the person who registered it.
+- When an owner registers, a file signed with a key that owner has not proven is a third-party file. It is
+  listed with no claim. The report can only take a claim away from the registrant.
+- When an agent checks, the key decides only that agent's own answer. A file signed with a key the stamp's
+  owner proved shows origin, so the owner's deny holds. A file signed with another key makes the answer ask.
+  The receipt lists the signers as reported.
 
-At check time the agent's client reads the signature of the file in front of it. If the file is signed
-by a publisher who is not the owner of the matching stamp, the answer says so.
+Before 0.7.2 the registry verified the signatures that a registrant attached and compared publishers by
+name. Nothing tied an attached signature to the file it came with, and two companies can share a name, so
+both were dropped. See [Origin before power](../docs/design/0.7.2-origin.md).
 
 **Who holds the signing key.** An owner can prove they are the publisher:
 
@@ -114,15 +118,16 @@ a code-signing certificate, and the signed text is the challenge issued to that 
 
 It then records
 the identity level `publisher`: the organisation named in the certificate and the authority that issued
-it. This is the strongest identity level, and the only one that identifies an organisation.
+it. This is the strongest identity level, and the only one that identifies an organisation. It also
+records the key, by the SHA-256 of its public key. Files signed with that key show origin for the owner's
+stamps, as long as no other owner proved the same key.
 
 **Revocation.** The registry reads the issuing authority's certificate revocation list, and accepts it
 only if the authority signed it and it is still current. A revoked certificate cannot be used to become
 a publisher.
 
-A file signed with a certificate that was later revoked still names its publisher, and the
-stamp page says the certificate has since been revoked. If the list cannot be fetched, the result is
-recorded as not checked. It is never assumed good.
+If the list cannot be fetched, the result is recorded as not checked. It is never assumed good. A key
+proven before its certificate was revoked stays recorded until its owner or the operator withdraws it.
 
 Not checked in this version: signed timestamps. A file's certificate chain is judged at a time when its
 certificate was valid, so files signed years ago still read. Only Windows PE signatures are read. The

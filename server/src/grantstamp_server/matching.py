@@ -13,13 +13,20 @@ For every query file we collect evidence per registered file:
 
 Evidence is graded into bands: exact > high > medium > low > none. The rules
 are deliberately conservative and documented in docs/04-implementation.md; the
-benchmark in bench/ measures them. Features shared by many owners and known
-background features never count.
+benchmark in bench/ measures them. Known background features never count.
+
+A feature or an exact hash counts for the files of the first owners to hold it here, in the order their files
+came to this registry: the first common_owners - 1 owners, and at most the first MAX_HOLDERS of their files
+(0.7.2). Later holders never take anything from earlier ones, so opening accounts or registering many files
+cannot erase anyone's match. Third-party files (signed by a key their owner has not proven) hold nothing. A
+file registered over an earlier stamp because its owner signed it (cond_key) counts only for a checked file
+that the caller reports as signed with that same key.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -50,28 +57,69 @@ MAX_QUERY_RECIPES = 64
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
-# A feature or a file that more live files than this hold says little about any one of them. The check map's
-# entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching ignores the rest as the map does.
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
+# A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
+# The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
+# ones as the map (0.7.2).
 MAX_HOLDERS = 1024
+COND_PER_KEY = 64   # signed-only files of one key that a fingerprint counts for (0.7.2)
+COND_ALL = 256      # and of all keys together, within MAX_HOLDERS
 
 
 class QueryError(ValueError):
     pass
 
 
-def signers_of(rows: list[dict[str, Any]]) -> list[str]:
-    """Every publisher that signs one of these registered files, from their stored publisher records, in order.
-    A record that does not read counts for nothing. The check map applies the same rule (0.7)."""
-    out = set()
-    for r in rows:
-        try:
-            who = json.loads(r["publisher"]).get("publisher") if r.get("publisher") else None
-        except (TypeError, ValueError, AttributeError):
-            who = None
-        if isinstance(who, str) and who:
-            out.add(who)
-    return sorted(out)
+def first_holders(fids: Any, owner_of: dict[int, str], common_owners: int,
+                  cond_of: dict[int, str | None] | None = None) -> list[int]:
+    """The files a feature or hash counts for, of the live files that hold it: in the order they came to this
+    registry (by id), the files of the first common_owners - 1 owners, and at most MAX_HOLDERS files in all (0.7.2).
+    The registry's matching and the check map's builder both use it, so a check through a map grades alike.
+
+    A file that counts only for copies signed with its key (cond_of) has places of its own: the first COND_PER_KEY
+    of each key, and COND_ALL of all keys together. They take no owner's place among the first owners, and those
+    take none of theirs. Otherwise accounts that took a publisher's files first, with a client that hid the
+    signature, would keep its signed copies from it. The first owners' files fill the rest of the MAX_HOLDERS
+    places, which is as many as a check map's entry names, so a flood under any key cannot stop a map being made."""
+    cond_of = cond_of or {}
+    ordered = sorted(set(fids))
+    cond: list[int] = []
+    per_key: dict[str, int] = {}
+    for f in ordered:
+        k = cond_of.get(f)
+        if k and len(cond) < COND_ALL and per_key.get(k, 0) < COND_PER_KEY:
+            per_key[k] = per_key.get(k, 0) + 1
+            cond.append(f)
+    room = MAX_HOLDERS - len(cond)
+    owners: list[str] = []
+    plain: list[int] = []
+    for f in ordered:
+        if cond_of.get(f):
+            continue
+        if len(plain) >= room:
+            break
+        o = owner_of[f]
+        if o not in owners:
+            if len(owners) >= common_owners - 1:
+                continue
+            owners.append(o)
+        plain.append(f)
+    return sorted(cond + plain)
+
+
+HOLDING = ("active", "conflict")   # the stamps whose files hold a fingerprint: those a check and the map count
+
+
+def held_and_more(fids: Any, status: Any, statuses: tuple[str, ...], owner_of: dict[int, str], common_owners: int,
+                  cond_of: dict[int, str | None]) -> list[int]:
+    """first_holders() among the files of stamps that hold fingerprints (HOLDING), as every check counts them,
+    then of those the files whose stamp has one of ``statuses``, and besides them the files of stamps asked for
+    that hold nothing, such as suspended ones: at most MAX_HOLDERS of them, and in no one's place. Otherwise two
+    suspended stamps would take both places in a conflict check, and hide the live stamp behind them."""
+    holding = [f for f in fids if status(f) in HOLDING]
+    kept = [f for f in first_holders(holding, owner_of, common_owners, cond_of) if status(f) in statuses]
+    more = sorted({f for f in fids if status(f) in statuses and status(f) not in HOLDING})[:MAX_HOLDERS]
+    return kept + more
 
 
 @dataclass
@@ -85,6 +133,8 @@ class QFile:
     markers: list[str] = field(default_factory=list)
     manifest_stamp: str | None = None
     recipes: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
+    signer: str | None = None   # the key that signs the file, as the caller's client read it (0.7.2)
+    signer_read: bool = False   # the caller's client read this file's signature, so no signer means none (0.7.2)
 
 
 def parse_query(bundle: dict[str, Any]) -> list[QFile]:
@@ -125,12 +175,21 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
                 if hs and isinstance(rid, str):
                     q.recipes[rid] = (max(0, min(63, s)), hs)
         d = e.get("dhash")
-        if isinstance(d, str) and len(d) == 16:
+        if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d):
             q.dhash = d.lower()
-        q.markers = [m for m in (e.get("markers") or []) if isinstance(m, str)][:16]
+        markers = e.get("markers")
+        q.markers = [m for m in markers if isinstance(m, str)][:16] if isinstance(markers, list) else []
         hint = e.get("manifest_hint") or {}
         if isinstance(hint, dict) and isinstance(hint.get("stamp"), str):
             q.manifest_stamp = hint["stamp"]
+        sb = e.get("signed_by")
+        if isinstance(sb, dict) and isinstance(sb.get("key"), str) and re.fullmatch(r"[0-9a-f]{64}", sb["key"]):
+            q.signer = sb["key"]
+        # a client that reads signatures reads those of the Windows executables it reads in full, the only files that
+        # can carry one (a signed-only claim names no other kind). A signature whose key it did not give was not
+        # read: such a file proves nothing about its signer
+        q.signer_read = bundle.get("signers") == "read" and not e.get("truncated") \
+            and (sb is None or q.signer is not None)
         out.append(q)
     return out
 
@@ -165,33 +224,26 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # ------------------------------------------------------------ exact
     shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
     # the registered file must be large enough too, by its own word, as in the check map: one claimed as small
-    # matches nothing exactly, and counts toward no one's commonness
-    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, publisher FROM files WHERE size >= ? AND "
-                               "sha256 IN ({IN})", shas, prefix=[MIN_EXACT_BYTES])
+    # matches nothing exactly, and counts toward no one's commonness. A third-party file holds nothing (0.7.2).
+    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, origin, cond_key FROM files WHERE size >= ? AND "
+                               "COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})", shas, prefix=[MIN_EXACT_BYTES])
+    # Only live stamps hold a hash, and it counts for the first owners to hold it here (first_holders). Suspended
+    # and withdrawn stamps hold nothing, so they never keep anyone else out. Asked for, as the conflict check asks
+    # for suspended ones, they come in besides, and take no one's place (held_and_more).
+    status_of = {r["id"]: r["status"] for r in db.in_batches("SELECT id, status FROM stamps WHERE id IN ({IN})",
+                                                              sorted({r["stamp_id"] for r in exact_rows}))}
+    rows_of = {int(r["id"]): r for r in exact_rows}
     by_sha: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in exact_rows:
-        by_sha[r["sha256"]].append(r)
-    # A file that several owners hold is weak evidence for any one of them (a bundled runtime, say),
-    # unless they are declared co-owners: live stamps that all share the content rather than claim it
-    # exclusively. Suspended and withdrawn stamps never weaken anyone else's match.
-    meta = {r["id"]: r for r in db.in_batches("SELECT id, exclusive, status FROM stamps WHERE id IN ({IN})",
-                                              sorted({r["stamp_id"] for r in exact_rows}))}
-    shared_sha, common_sha = set(), set()
-    for sha, rows in by_sha.items():
-        live = [r for r in rows if meta.get(r["stamp_id"], {}).get("status") in statuses]
-        crowded = len(live) > MAX_HOLDERS
-        signers = signers_of(live)
-        if signers and len({r["owner_id"] for r in live}) >= 2:
-            # an owner who proved they are the file's signer is not contested by owners who did not. Every
-            # publisher that signs a copy counts, so the answer does not hang on which row comes first (0.7)
-            names = store.proven_names_of(r["owner_id"] for r in live)   # one read, however many hold it (0.7)
-            proven = [r for r in live if any(store.publisher_proof(r["owner_id"], s, names[r["owner_id"]])
-                                             for s in signers)]
-            live = proven or live
-        if len({r["owner_id"] for r in live}) >= common_owners or crowded:
-            common_sha.add(sha)   # held by so many owners that it says nothing about any one of them
-        elif len({r["owner_id"] for r in live}) >= 2 and any(meta[r["stamp_id"]]["exclusive"] for r in live):
-            shared_sha.add(sha)
+    grouped: dict[str, list[int]] = defaultdict(list)
+    for f, r in rows_of.items():
+        grouped[r["sha256"]].append(f)
+    for sha in sorted(grouped):
+        kept = held_and_more(grouped[sha], lambda f: status_of.get(rows_of[f]["stamp_id"]), statuses,
+                             {f: rows_of[f]["owner_id"] for f in grouped[sha]}, common_owners,
+                             {f: rows_of[f]["cond_key"] for f in grouped[sha]})
+        if kept:
+            by_sha[sha] = [rows_of[f] for f in kept]
+    exact_rows = [r for rows in by_sha.values() for r in rows]
 
     # ------------------------------------------------------------ feature lookups
     hits_by_layer: dict[str, dict[int, list[int]]] = {}
@@ -239,34 +291,42 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     if candidate_fids:
         for r in db.in_batches(
                 "SELECT id, stamp_id, owner_id, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
-                "symbols_s, symbols_k, dhash, recipes "
-                "FROM files WHERE id IN ({IN})", sorted(candidate_fids)):
+                "symbols_s, symbols_k, dhash, recipes, origin, cond_key, sha256, dispute_key "
+                "FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
     stamps: dict[str, dict[str, Any]] = {}
     live_stamps: set[str] = set()
+    status_by_stamp: dict[str, str] = {}
     if stamp_ids:
-        for r in db.in_batches("SELECT id, owner_id, status, created FROM stamps WHERE id IN ({IN})", sorted(stamp_ids)):
+        for r in db.in_batches("SELECT id, owner_id, status, created, seq FROM stamps WHERE id IN ({IN})",
+                               sorted(stamp_ids)):
+            status_by_stamp[r["id"]] = r["status"]
             if r["status"] in statuses:
                 live_stamps.add(r["id"])
                 if r["owner_id"] != exclude_owner:
                     stamps[r["id"]] = r
 
-    # suppress features shared by many owners: owners of live stamps, as for exact copies and in the check map
+    # a feature counts for the files of the first owners to hold it here, as an exact hash does and as the check
+    # map names them: later holders never take it from earlier ones (0.7.2)
     for name, m in hits_by_layer.items():
         for h in list(m):
-            held = [f for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps]
-            if len({meta[f]["owner_id"] for f in held}) >= common_owners or len(held) > MAX_HOLDERS:
+            held = [f for f in m[h] if f in meta]
+            m[h] = held_and_more(held, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
+                                 {f: meta[f]["owner_id"] for f in held}, common_owners,
+                                 {f: meta[f]["cond_key"] for f in held})
+            if not m[h]:
                 del m[h]
 
     # ------------------------------------------------------------ per query file evidence
     # evidence[(q.idx, fid)] = dict
     evidence: dict[tuple[int, int], dict[str, Any]] = defaultdict(dict)
     for q in qfiles:
-        for r in (by_sha.get(q.sha256, []) if q.sha256 not in common_sha else []):
+        for r in (by_sha.get(q.sha256, []) if q.size >= MIN_EXACT_BYTES else []):
             ev = evidence[(q.idx, int(r["id"]))]
             ev["exact"] = True
-            ev["shared"] = q.sha256 in shared_sha
+            if r.get("origin"):   # an arbiter confirmed that this exact file comes from the stamp's owner (0.7.2)
+                ev["confirmed"] = True
         for name, (sq, hs) in q.layers.items():
             m = hits_by_layer.get(name)
             if not m:
@@ -335,13 +395,26 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             per_stamp[sid] = {"pairs": [], "marker": False, "manifest": False}
         return per_stamp[sid]
 
+    signer_of = {q.idx: q.signer for q in qfiles}
+    signer_read = {q.idx for q in qfiles if q.signer_read}
+    # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
+    # their key. A copy of them, or a changed one, that the key did not sign is then claimed by both. Bytes the key
+    # holder did not register are disputed by no one, so a near copy registered to dispute a file does nothing.
+    twins: dict[str, set[tuple[str | None, str]]] = defaultdict(set)   # sha256 -> (owner, key), signed-only, live
+    plain_shas = sorted({fm["sha256"] for fm in meta.values() if not fm.get("cond_key") and fm["stamp_id"] in stamps})
+    if plain_shas:
+        for r in db.in_batches("SELECT f.sha256, f.owner_id, f.cond_key FROM files f JOIN stamps s ON s.id = f.stamp_id "
+                               "WHERE f.cond_key IS NOT NULL AND COALESCE(f.third_party, 0) = 0 AND s.status IN "
+                               "('active', 'conflict') AND f.sha256 IN ({IN})", plain_shas):
+            twins[r["sha256"]].add((r["owner_id"], r["cond_key"]))
+    disputes: dict[tuple[str, int], set[tuple[str, str]]] = defaultdict(set)   # (stamp, query file) -> (owner, key)
     for (qi, f), ev in evidence.items():
         fm = meta.get(f)
         if not fm or fm["stamp_id"] not in stamps:
             continue
         band, best_c = "none", 0.0
         if ev.get("exact"):
-            band, best_c = ("low", 1.0) if ev.get("shared") else ("exact", 1.0)
+            band, best_c = "exact", 1.0
         for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
@@ -353,6 +426,18 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 band, best_c = b, 1 - ev["dhash"] / 64
         if band == "none":
             continue
+        if fm.get("cond_key"):
+            if signer_of.get(qi) != fm["cond_key"]:
+                continue   # a claim that counts only for copies signed with its owner's key, and this one is not
+        elif RANK[band] >= RANK["medium"]:
+            # a check map names the key that disputes a file, its holder's standing checked when the map was made
+            named = {(None, fm["dispute_key"])} if fm.get("dispute_key") else set()
+            for o, k in twins.get(fm["sha256"], set()) | named:
+                if o == fm["owner_id"] or signer_of.get(qi) == k:
+                    continue   # the owner's own, or a copy the key signed: its holder's stamp decides that one
+                if ev.get("exact") and qi in signer_read:
+                    continue   # the very bytes, and the caller's client read them: they carry no such signature
+                disputes[(fm["stamp_id"], qi)].add((o, k))
         stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev})
 
     for q in qfiles:
@@ -396,21 +481,28 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             "owner_id": stamps[sid]["owner_id"],
             "status": stamps[sid]["status"],
             "created": stamps[sid]["created"],
+            "seq": int(stamps[sid]["seq"] or 0),   # the entry that registered it: known on every path, unlike an id
             "band": band,
             "score": _score(band, c),
             "evidence": {
                 "query_files": len(qfiles),
                 "query_idx": sorted({p["q"] for p in pairs})[:MAX_QUERY_FILES],
+                # the files that match at medium or above: the ones whose signatures speak for origin (0.7.2)
+                "strong_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["medium"]})[:MAX_QUERY_FILES],
                 "files_matched": len({p["q"] for p in pairs}),
-                "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact") and not p["ev"].get("shared")}),
+                "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact")}),
                 "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],
-                "shared_exact_files": len({p["q"] for p in pairs if p["ev"].get("shared")}),
+                # exact copies of files whose origin an arbiter confirmed for this stamp (0.7.2)
+                "confirmed_idx": sorted({p["q"] for p in pairs if p["ev"].get("confirmed")})[:MAX_QUERY_FILES],
                 "stamp_files_matched": len({p["file"] for p in pairs}),
                 "layers": layers,
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
             },
+            # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The
+            # caller counts a dispute only while that owner holds the key alone. Never shown to callers.
+            "disputes": {q: sorted(disputes[(sid, q)]) for q in sorted(strong_q) if disputes.get((sid, q))},
         })
-    results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"]))
+    results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results

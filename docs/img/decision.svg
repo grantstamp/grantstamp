@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 318" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 334" role="img" aria-label="From a match to a decision. An exact or high match: the owner&#x27;s policy for the use decides, allow, ask or deny, but a deny with no origin becomes ask. A medium match: the policy decides, but a deny becomes ask. A low match: no action is needed, and it is worth a mention. No match: no claim. A licence token from the owner allows its holder. While the registry reviews a case about the stamp, a deny becomes ask. Origin: the file is signed with a key the owner proved, or an arbiter confirmed it.">
 <style>
 .bg{fill:#fbfbf8}.tx{fill:#1a2130;font:600 11px Archivo,system-ui,sans-serif}.tx-2{fill:#5e6572;font:400 10px Archivo,system-ui,sans-serif}
 .tx-m{fill:#5e6572;font:400 9.5px ui-monospace,Menlo,Consolas,monospace}.tx-s{fill:#6b3fc0;font:700 10.5px Archivo,system-ui,sans-serif}
@@ -13,7 +13,7 @@
 .ln-ink{stroke:#ecede8}.ln-stamp{stroke:#a77ef0}.ln-allow{stroke:#57c785}.ln-dash{stroke:#a3aab6}.ln-rule{stroke:#2d3440}
 .fl-wash{fill:#2a2340}.fl-sheet{fill:#191e27}.fl-ink{fill:#ecede8}.fl-paper2{fill:#1b212b}.fl-stamp{fill:#a77ef0}.fl-allow{fill:#57c785}.fl-ask{fill:#f2b83b}.fl-deny{fill:#ff8a80}.ln-deny{stroke:#ff8a80}}
 .ln-witness,.ln-mirror,.ln-agent{stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}path.ln-witness,path.ln-mirror,path.ln-agent{fill:none}.ln-witness{stroke:#9a5800}.ln-mirror{stroke:#5e6572}.ln-agent{stroke:#007a86}.fl-agentwash{fill:#e3f0f1}.tx-w{fill:#9a5800;font:700 10.5px Archivo,system-ui,sans-serif}.tx-mi{fill:#5e6572;font:700 10.5px Archivo,system-ui,sans-serif}.tx-ag{fill:#007a86;font:700 10.5px Archivo,system-ui,sans-serif}@media (prefers-color-scheme:dark){.ln-witness{stroke:#cf8a2e}.ln-mirror{stroke:#a3aab6}.ln-agent{stroke:#25a9b0}.fl-agentwash{fill:#16292c}.tx-w{fill:#cf8a2e}.tx-mi{fill:#a3aab6}.tx-ag{fill:#25a9b0}.tx-n{fill:#14181f}}</style>
-<rect class="bg" width="720" height="318" rx="10"/>
+<rect class="bg" width="720" height="334" rx="10"/>
 <text class="tx" x="14" y="26">From a match to a decision</text>
 <text class="tx" x="14" y="54">How strong the match is</text>
 <text class="tx" x="214" y="54">What happens</text>
@@ -22,7 +22,7 @@
 <text class="tx" x="26" y="81">exact</text>
 <text class="tx-2" x="26" y="94">the same bytes</text>
 <path class="ln-ink" d="M188 83L208 83M201.0 79.2L208 83L201.0 86.8"/>
-<text class="tx-2" x="214" y="87">The owner&#x27;s policy for this use decides</text>
+<text class="tx-2" x="214" y="87">The policy decides. With no origin, a deny asks</text>
 <path class="ln-ink" d="M486 83L512 83M505.0 79.2L512 83L505.0 86.8"/>
 <rect class="fl-allow" x="520" y="73" width="43" height="20" rx="10"/>
 <text class="tx-n" x="541.5" y="87" text-anchor="middle">allow</text>
@@ -34,7 +34,7 @@
 <text class="tx" x="26" y="123">high</text>
 <text class="tx-2" x="26" y="136">very likely derived</text>
 <path class="ln-ink" d="M188 125L208 125M201.0 121.2L208 125L201.0 128.8"/>
-<text class="tx-2" x="214" y="129">The owner&#x27;s policy for this use decides</text>
+<text class="tx-2" x="214" y="129">The policy decides. With no origin, a deny asks</text>
 <path class="ln-ink" d="M486 125L512 125M505.0 121.2L512 125L505.0 128.8"/>
 <rect class="fl-allow" x="520" y="115" width="43" height="20" rx="10"/>
 <text class="tx-n" x="541.5" y="129" text-anchor="middle">allow</text>
@@ -71,4 +71,5 @@
 <path class="ln-rule" d="M14 280H706"/>
 <text class="tx-2" x="14" y="300">A licence token from the owner allows its holder, whatever the policy says for others.</text>
 <text class="tx-2" x="14" y="315">While the registry reviews a case about the stamp, a deny becomes ask.</text>
+<text class="tx-2" x="14" y="330">Origin: the file is signed with a key the owner proved, or an arbiter confirmed it.</text>
 </svg>

@@ -98,6 +98,7 @@ DOCS = [  # grouped by what the reader came to do; the pager follows this order
     ("Start here", "how-trust-works", "How trust works", "docs/how-trust-works.md"),
     ("Protect your work", "owners", "Register your first stamp", "docs/owners.md"),
     ("Protect your work", "accountability", "Who can stamp, and conflicts", "docs/accountability.md"),
+    ("Protect your work", "origin", "Origin before power", "docs/design/0.7.2-origin.md"),
     ("For AI tools", "agents", "Connect an AI tool", "docs/agents.md"),
     ("For AI tools", "attestation", "Attestation protocol", "spec/attestation.md"),
     ("Check our work", "verification", "Verify a stamp yourself", "docs/verification.md"),

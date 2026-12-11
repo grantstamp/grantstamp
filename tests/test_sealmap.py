@@ -12,14 +12,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier, make_client
-from grantstamp import checkmap, mirror, note, publisher, sealmap
+from grantstamp import checkmap, mirror, note, sealmap
 from grantstamp.crypto import generate_key
 from grantstamp.oprf import ORDER
 
 try:
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
-    from grantstamp_server.matching import THRESHOLDS
+    from grantstamp_server.matching import THRESHOLDS, match
     from grantstamp_server.nodecheck import check as node_check
 except ImportError:  # pragma: no cover
     create_app = None
@@ -145,20 +145,22 @@ def test_an_exact_hash_opens_the_record_and_names_every_owner_of_the_file(reg):
         sorted((m["band"], m["owner"]["id"]) for m in b["matches"])
 
 
-def test_common_features_open_nothing_and_grading_is_unchanged(reg):
+def test_a_feature_many_owners_hold_names_its_first_two_owners_and_grading_is_unchanged(reg):
+    """0.7.2: before, a feature three owners held named no one, so three accounts could erase anyone's match. Now
+    an entry names the files of the first two owners to hold it, as matching counts them, and no later ones."""
     shared, own = _values(4, 12), [_values(5 + i, 30) for i in range(3)]
     for who in range(3):
         register(reg, [_file(strings=shared + own[who])], who=who, title=f"Build {who}")
     notice = reg["maps"].refresh(force=True)
     _v, found, got = opened(reg, {"files": [_file(strings=shared)]})
-    assert len(found) == 12 and got.common == set(found)      # held by three owners: in the map, naming no one
-    assert got.holders == {} and got.files == {}
+    assert len(found) == 12 and got.common == set()
+    assert {s_["owner"] for s_ in got.stamps.values()} == {reg["owners"][0]["id"], reg["owners"][1]["id"]}
     _v, found, _got = opened(reg, {"files": [_file(strings=own[0][:8])]})
     assert len(found) == 8
-    q = {"files": [_file(strings=shared + own[1][:10])]}
-    got, want = via_hosts(reg, q), make_client(reg).check(q, use="port")
-    assert [(m["band"], m["owner"]["id"]) for m in got["matches"]] == \
-        [(m["band"], m["owner"]["id"]) for m in want["matches"]]
+    for q in ({"files": [_file(strings=shared + own[1][:10])]}, {"files": [_file(strings=shared + own[2][:10])]}):
+        got, want = via_hosts(reg, q), make_client(reg).check(q, use="port")
+        assert [(m["band"], m["owner"]["id"]) for m in got["matches"]] == \
+            [(m["band"], m["owner"]["id"]) for m in want["matches"]]
     assert notice["files"] == 3
 
 
@@ -182,7 +184,7 @@ def test_a_listed_stamp_is_found_by_its_marker_and_an_unlisted_one_is_not(reg):
     assert via_hosts(reg, {"files": [_file(markers=[unlisted["id"]])]})["verdict"]["stamp"] is None   # as before 0.7
 
 
-def test_an_entry_names_at_most_so_many_files_and_matching_ignores_the_rest(reg, monkeypatch):
+def test_an_entry_names_the_first_so_many_files_and_matching_ignores_the_rest(reg, monkeypatch):
     from grantstamp_server import matching
     monkeypatch.setattr(sealmap, "MAX_ITEMS", 2)
     monkeypatch.setattr(matching, "MAX_HOLDERS", 2)
@@ -191,9 +193,12 @@ def test_an_entry_names_at_most_so_many_files_and_matching_ignores_the_rest(reg,
     reg["maps"].refresh(force=True)
     probe = {"files": [_file(strings=crowded)]}
     _v, found, got = opened(reg, probe)
-    assert len(found) == 10 and got.common == set(found)
-    assert via_hosts(reg, probe)["verdict"]["band"] == make_client(reg).check(probe, use="port")["verdict"]["band"] \
-        == "none"
+    assert len(found) == 10 and got.common == set() and len(got.files) == 2   # the first two files, not the third
+    got, want = via_hosts(reg, probe), make_client(reg).check(probe, use="port")
+    assert got["verdict"]["band"] == want["verdict"]["band"] != "none"
+    store = reg["app"].state.store
+    first_two = sorted(int(r["id"]) for r in store.db.query("SELECT id FROM files"))[:2]
+    assert match(store, probe)[0]["evidence"]["stamp_files_matched"] == len(first_two)
 
 
 def test_a_small_file_has_no_exact_entry_and_a_large_one_does(reg):
@@ -251,12 +256,12 @@ def test_a_check_needs_the_whole_output_to_open_anything(reg, monkeypatch):
 def _stamp_doc(**kw):
     return {"name": "stp_1", "owner": "own_1", "status": "active", "exclusive": True, "created": 1, "policy": {},
             "listed": True, "case": None, "owner_verified": False, "owner_identity": "Not on record",
-            "publishers": [], "signed_by_owner": False, **kw}
+            "codesign_keys": [], "seq": 2, **kw}
 
 
 def _fake_view(files, stamps, generation=3, need=None):
-    return checkmap.MapView(generation, {"key_id": "k", "shares": need or {"chunks": 4, "strings": 2, "winnow": 6,
-                                                                          "symbols": 20}},
+    return checkmap.MapView(generation, {"key_id": "k", "format": sealmap.FORMAT,
+                                         "shares": need or {"chunks": 4, "strings": 2, "winnow": 6, "symbols": 20}},
                             files, stamps, [], None, None)
 
 
@@ -264,7 +269,7 @@ def test_a_record_that_should_open_and_does_not_is_a_bad_map():
     gen, record_key, stamp_key = 3, 12345, secrets.token_bytes(32)
     stamp = sealmap.seal(sealmap.stamp_keys(stamp_key, gen), sealmap.context("k", gen, "stamp", "0"),
                          sealmap.encode_stamp_record(_stamp_doc()))
-    rec = sealmap.encode_file_record(0, stamp_key, {}, None)
+    rec = sealmap.encode_file_record(0, stamp_key, {}, False)
     good = sealmap.seal(sealmap.file_keys(record_key, gen), sealmap.context("k", gen, "file", "0"), rec)
     out = secrets.token_bytes(64)
     tok = out[:16].hex()
@@ -330,42 +335,62 @@ def test_the_records_and_entries_keep_their_shape():
     assert len(plain) == 2 + 52 * 4 and sealmap.decode_entry(plain) == items      # each item holds a salt (0.7)
     assert len(sealmap.encode_entry(items[:1])) == 54
     assert sealmap.decode_entry(sealmap.encode_entry([(5, b"\1" * 32)])) == [(5, b"\1" * 32, bytes(16))]   # a marker's
-    signer = bytes.fromhex(publisher.party_digest("Starfall Studio, Inc."))
-    rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, signer)
+    rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, True)
     assert len(rec) == 160 and sealmap.decode_file_record(rec) == {
-        "stamp": 3, "stamp_key": b"\7" * 32, "signed": True, "publisher": signer.hex(), "upload": None,
+        "stamp": 3, "stamp_key": b"\7" * 32, "confirmed": True, "upload": None, "signed_only": None, "disputed": None,
         "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
+    key = bytes.fromhex("ab" * 32)                                                 # counts for copies signed with it only
+    both = sealmap.encode_file_record(3, b"\7" * 32, {}, True, None, key)
+    assert sealmap.decode_file_record(both)["signed_only"] == key.hex() and sealmap.decode_file_record(both)["confirmed"]
+    with pytest.raises(ValueError):
+        sealmap.encode_file_record(3, b"\7" * 32, {}, False, None, bytes(32))
+    disputed = sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False, None, None, key))
+    assert disputed["disputed"] == key.hex() and disputed["signed_only"] is None       # in dispute, by that key
+    with pytest.raises(ValueError):                                                # one key: never both
+        sealmap.encode_file_record(3, b"\7" * 32, {}, False, None, key, key)
     up = {"log": sealmap.log_id("registry.example/log"), "entry": 2 ** 40, "place": 7, "key": b"\x09" * 32}
-    assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, None, up))["upload"] == up
+    assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False, up))["upload"] == up
     for bad_up in ({**up, "entry": 0}, {**up, "log": bytes(16)}, {**up, "key": b"\x09" * 31}, {**up, "place": -1}):
         with pytest.raises(ValueError):
-            sealmap.encode_file_record(3, b"\7" * 32, {}, None, bad_up)
+            sealmap.encode_file_record(3, b"\7" * 32, {}, False, bad_up)
     for at, value in ((89, 1), (105, 1), (149, 1)):                               # an upload that reads two ways
-        bad = bytearray(sealmap.encode_file_record(3, b"\7" * 32, {}, None))
+        bad = bytearray(sealmap.encode_file_record(3, b"\7" * 32, {}, False))
         bad[at] = value
         with pytest.raises(sealmap.SealedError, match="upload"):
             sealmap.decode_file_record(bytes(bad))
-    assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, None))["publisher"] is None
-    assert signer.hex() == publisher.party_digest("starfall studio")              # the same party, the same digest
-    for flags, digest in ((1, bytes(32)), (0, signer), (2, signer)):             # a record that reads two ways
+    assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False))["confirmed"] is False
+    for flags, field in ((2, bytes(32)), (3, bytes(32)), (0, b"\1" * 32), (1, b"\1" * 32), (4, bytes(32)),
+                         (6, b"\1" * 32), (8, bytes(32))):                       # flags that read two ways
         bad = bytearray(rec)
-        bad[56:89] = bytes([flags]) + digest
-        with pytest.raises(sealmap.SealedError, match="publisher"):
+        bad[56:89] = bytes([flags]) + field
+        with pytest.raises(sealmap.SealedError, match="flags"):
             sealmap.decode_file_record(bytes(bad))
-    with pytest.raises(ValueError):
-        sealmap.encode_file_record(3, b"\7" * 32, {}, bytes(32))
+    # a sealed1 record names a publisher by a digest of its name: read, and never used (0.7.2)
+    old = bytearray(rec)
+    old[56:89] = b"\1" + b"\5" * 32
+    assert sealmap.decode_file_record(bytes(old), "sealed1")["confirmed"] is False
+    with pytest.raises(sealmap.SealedError, match="publisher"):
+        sealmap.decode_file_record(bytes(rec[:56] + b"\1" + bytes(32) + rec[89:]), "sealed1")
+    with pytest.raises(sealmap.SealedError):
+        sealmap.decode_file_record(rec, "sealed9")
     doc = _stamp_doc(policy={"preset": "standard"})
     assert len(sealmap.encode_stamp_record(doc)) == 256 and sealmap.decode_stamp_record(sealmap.encode_stamp_record(doc)) == doc
     assert len(sealmap.encode_stamp_record({**doc, "title": "x" * 250})) == 512
-    for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}, {"signed_by_owner": 1},
-                {"publishers": [["account", "a" * 64]]}, {"publishers": [["publisher", "Starfall"]]},
-                {"publishers": [["publisher", "a" * 64, 1]]}, {"publishers": {"publisher": "a" * 64}},
-                {"publishers": [["operator", "a" * 64]] * 257}):
+    for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}, {"codesign_keys": None},
+                {"codesign_keys": ["Starfall"]}, {"codesign_keys": ["b" * 64, "a" * 64]}, {"codesign_keys": ["a" * 64] * 2},
+                {"codesign_keys": [f"{i:064x}" for i in range(257)]}, {"seq": None}, {"seq": -1}, {"seq": True}):
         with pytest.raises(sealmap.SealedError):
             sealmap.decode_stamp_record(sealmap.encode_stamp_record({**doc, **bad}))
-    proven = {**doc, "publishers": [["operator", "b" * 64], ["publisher", "a" * 64]]}   # digests of names, never names
-    assert sealmap.decode_stamp_record(sealmap.encode_stamp_record(proven))["publishers"] == [
-        ("operator", "b" * 64), ("publisher", "a" * 64)]
+    keyed = {**doc, "codesign_keys": ["a" * 64, "b" * 64]}                       # digests of keys, never names
+    assert sealmap.decode_stamp_record(sealmap.encode_stamp_record(keyed))["codesign_keys"] == ["a" * 64, "b" * 64]
+    legacy = {k: v for k, v in doc.items() if k not in ("codesign_keys", "seq")}  # a sealed1 record: no keys at all
+    legacy.update(publishers=[["publisher", "a" * 64]], signed_by_owner=True)
+    got = sealmap.decode_stamp_record(sealmap.encode_stamp_record(legacy), "sealed1")
+    assert got["codesign_keys"] == [] and got["seq"] == 0 and "publishers" not in got and "signed_by_owner" not in got
+    with pytest.raises(sealmap.SealedError):                                     # each format reads its own fields
+        sealmap.decode_stamp_record(sealmap.encode_stamp_record(legacy))
+    with pytest.raises(sealmap.SealedError):
+        sealmap.decode_stamp_record(sealmap.encode_stamp_record(doc), "sealed1")
     assert sealmap.marker_value("stp_1") != hashlib.sha256(b"grantstamp marker stp_1").digest()
     assert len(sealmap.encode_entry([])) == len(sealmap.encode_entry(items[:1])) and sealmap.decode_entry(
         sealmap.encode_entry([])) == []
@@ -453,7 +478,7 @@ def test_weak_matches_are_left_out_as_the_registry_leaves_them_out(reg):
 
 
 def test_what_a_bad_map_holds_stops_the_check_with_a_map_error():
-    bad = bytearray(sealmap.encode_file_record(0, b"\1" * 32, {}, None))
+    bad = bytearray(sealmap.encode_file_record(0, b"\1" * 32, {}, False))
     bad[36] = 99                                                                   # the chunks rate byte
     with pytest.raises(sealmap.SealedError, match="above 63"):
         sealmap.decode_file_record(bytes(bad))

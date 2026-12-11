@@ -459,6 +459,7 @@ class Store:
             "public_contact": o.get("public_contact"),
             "terms": o.get("terms"),
             "keys": [{"kid": k["kid"], "jwk": k["jwk"]} for k in self.keys_for(oid)],
+            "codesign_keys": self.codesign_keys(oid),
         }
 
     # ------------------------------------------------------------ identity on record and contact
@@ -530,22 +531,6 @@ class Store:
             out["label"] = f"{LEVEL_LABEL['publisher']} from {top['note'] or 'a certificate authority'}"
         return out
 
-    def proven_names(self, oid: str) -> list[tuple[str, str]]:
-        """(level, name) for each name the registry has checked for this owner: certificate organisations and
-        operator-checked identities. The owner account's own name is chosen by the owner and never counts."""
-        return self.proven_names_of([oid])[oid]
-
-    def proven_names_of(self, oids: Iterable[str]) -> dict[str, list[tuple[str, str]]]:
-        """proven_names() for many owners, in one read for every 500."""
-        return {oid: self.proven_from(rows) for oid, rows in self.identities_of(oids).items()}
-
-    @staticmethod
-    def proven_from(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
-        """proven_names() from an owner's identity rows, as identities_of() reads them."""
-        # an identity another registry attested is shown, never counted as proof: it was not checked here
-        return [(r["level"], r["name"]) for r in rows
-                if r["level"] in PUBLIC_NAME_LEVELS and r["name"] and r["provider"] != "attested"]
-
     def erase_identity(self, oid: str, provider: str | None = None) -> int:
         """Delete identity records (all, or one provider's), for example on a deletion request. Expired ones
         go too: they still hold a name and a link to another registry."""
@@ -555,6 +540,13 @@ class Store:
             for r in rows:
                 self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, r["provider"]))
                 self.log_append("owner.identity_erased", oid, {"provider": r["provider"]})
+            if provider in (None, "publisher"):   # the keys a publisher proof recorded go with it (0.7.2)
+                for k in self.db.query("SELECT key FROM codesign_keys WHERE owner_id = ?", (oid,)):
+                    before = self._key_holders(k["key"])
+                    self.db.execute("DELETE FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, k["key"]))
+                    self.db.execute("DELETE FROM codesign_pins WHERE owner_id = ? AND key = ?", (oid, k["key"]))
+                    self.log_append("owner.key_withdrawn", oid, {"key": k["key"], "by": "erased"})
+                    self._standing_changed(k["key"], before)
             # forget the salts of the identity entries: their digests can then no longer confirm a guessed name
             self.db.execute("DELETE FROM log_salts WHERE seq IN (SELECT seq FROM log WHERE subject = ? AND "
                             "kind = 'owner.identity')", (oid,))
@@ -760,7 +752,7 @@ class Store:
             "listed": bool(d["listed"]), "exclusive": bool(d["exclusive"]), "owner_signed": self.owner_signed(sid),
             "policy": d["policy"], "owner": self.owner_public(d["owner_id"]),
             "recipes": self.stamp_recipes(sid),
-            **self.stamp_publishers(sid, d["owner_id"]),
+            **self.stamp_file_notes(sid),
             "case": self.case_for_stamp(sid),
             **({"origin": json.loads(d["origin"])} if d.get("origin") else {}),
         }
@@ -782,31 +774,139 @@ class Store:
                           (log, origin_stamp))
         return row["stamp_id"] if row else None
 
-    # ------------------------------------------------------------ publisher signatures
-    def publisher_proof(self, oid: str, publisher: str, names: list[tuple[str, str]] | None = None) -> str | None:
-        """How the registry knows this owner is the named publisher: "publisher" (they signed a challenge with
-        that certificate), "operator" (the operator checked that name), or None (not proven). names: the owner's
-        proven names, when already read."""
-        from grantstamp.publisher import proof_level
+    # ------------------------------------------------------------ code-signing keys (0.7.2)
+    def add_codesign_key(self, oid: str, key: str, publisher: str, issuer: str | None) -> list[str]:
+        """Record that this owner proved control of a code-signing key, by signing a challenge with it. Returns the
+        other owners who proved the same key: while there are any, it gives origin to none of them."""
+        publisher, issuer = str(publisher)[:200], (str(issuer)[:200] if issuer else None)
+        with self.db.transaction():
+            before = self._key_holders(key)
+            self.db.execute("DELETE FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, key))
+            self.db.execute("INSERT INTO codesign_keys (owner_id, key, publisher, issuer, proven_at) "
+                            "VALUES (?, ?, ?, ?, ?)", (oid, key, publisher, issuer, now()))
+            self.log_append("owner.key", oid, {"key": key, "publisher": publisher, "issuer": issuer})
+            self._standing_changed(key, before, exclude=oid)
+        return sorted(h for h in self._key_holders(key) if h != oid)
 
-        return proof_level(publisher, self.proven_names(oid) if names is None else names)
+    def _key_holders(self, key: str) -> list[str]:
+        return sorted({r["owner_id"] for r in self.db.query("SELECT owner_id FROM codesign_keys WHERE key = ?", (key,))})
 
-    def stamp_publishers(self, sid: str, oid: str) -> dict[str, Any]:
-        """Who signed the stamp's executables (verified by the registry), and whether the owner has proven
-        to be that publisher."""
-        rows = self.db.query("SELECT publisher, COUNT(*) AS n FROM files WHERE stamp_id = ? AND publisher IS NOT NULL "
-                             "GROUP BY publisher", (sid,))
-        if not rows:
-            return {}
-        rows.sort(key=lambda r: (-int(r["n"]), r["publisher"]))
-        names = self.proven_names(oid)   # read once, however many publishers signed (0.7)
-        signed = [{**json.loads(r["publisher"]), "files": r["n"]} for r in rows[:20]]
-        for s_ in signed:
-            s_["proven_by"] = self.publisher_proof(oid, s_["publisher"], names)
-            s_["is_owner"] = s_["proven_by"] is not None
-        # every publisher counts here, not only the 20 shown, as in the check map's records (0.7)
-        return {"signed_by": signed, "publisher_mismatch": any(not s_["is_owner"] for s_ in signed),
-                "signed_by_owner": signed_by_owner([r["publisher"] for r in rows], names)}
+    def _standing_changed(self, key: str, before: list[str], exclude: str | None = None) -> None:
+        """A key gives origin only while one account holds it. When that changes for the other holders, the log
+        says so under each of them, so that copies of their stamps' pages kept in a cache are dropped (edge.py)."""
+        after = self._key_holders(key)
+        if (len(before) == 1) == (len(after) == 1):
+            return
+        for o in sorted((set(before) & set(after)) - {exclude}):
+            self.log_append("owner.key_standing", o, {"key": key, "standing": len(after) == 1})
+
+    def withdraw_codesign_key(self, oid: str, key: str, by: str) -> bool:
+        """Forget that this owner proved a key. by: "owner" or "operator". When it was the owner's last key, the
+        publisher identity it gave goes too. Returns whether there was such a key."""
+        with self.db.transaction():
+            if not self.db.one("SELECT 1 AS x FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, key)):
+                return False
+            before = self._key_holders(key)
+            self.db.execute("DELETE FROM codesign_keys WHERE owner_id = ? AND key = ?", (oid, key))
+            self.db.execute("DELETE FROM codesign_pins WHERE owner_id = ? AND key = ?", (oid, key))   # given up
+            self.log_append("owner.key_withdrawn", oid, {"key": key, "by": by})
+            self._standing_changed(key, before)
+            if not self.db.one("SELECT 1 AS x FROM codesign_keys WHERE owner_id = ?", (oid,)):
+                for r in self.db.query("SELECT provider FROM identities WHERE owner_id = ? AND provider = 'publisher'",
+                                       (oid,)):
+                    self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, r["provider"]))
+                    self.log_append("owner.identity_erased", oid, {"provider": r["provider"]})
+        return True
+
+    def pin_key(self, key: str, oid: str) -> None:
+        """The operator decided that this owner holds the key (0.7.2): no other account can prove it while they do."""
+        with self.db.transaction():
+            self.db.execute("DELETE FROM codesign_pins WHERE key = ?", (key,))
+            self.db.execute("INSERT INTO codesign_pins (key, owner_id, at) VALUES (?, ?, ?)", (key, oid, now()))
+            self.log_append("owner.key_settled", oid, {"key": key})
+
+    def key_pin(self, key: str) -> str | None:
+        """The owner the operator decided holds this key, if any."""
+        r = self.db.one("SELECT owner_id FROM codesign_pins WHERE key = ?", (key,))
+        return r["owner_id"] if r else None
+
+    # how many owners proved the key of row k: one read with the rows that need it
+    _HOLDERS = "(SELECT COUNT(*) FROM codesign_keys k2 WHERE k2.key = k.key)"
+
+    def codesign_keys(self, oid: str) -> list[dict[str, Any]]:
+        """The code-signing keys this owner proved, oldest first, each with whether it gives origin: it does when
+        no other owner proved the same key. One read."""
+        rows = self.db.query(f"SELECT k.key, k.publisher, k.issuer, k.proven_at, {self._HOLDERS} AS holders "
+                             "FROM codesign_keys k WHERE k.owner_id = ? ORDER BY k.proven_at, k.key", (oid,))
+        return [{**{f: r[f] for f in ("key", "publisher", "issuer", "proven_at")}, "standing": int(r["holders"]) == 1}
+                for r in rows]
+
+    def codesign_standing(self, oids: Iterable[str]) -> dict[str, set[str]]:
+        """For each owner, the keys they proved that no other owner proved: the keys that give origin. One read for
+        every 900 owners."""
+        ids = list(dict.fromkeys(oids))
+        out: dict[str, set[str]] = {oid: set() for oid in ids}
+        for r in (self.db.in_batches(f"SELECT k.owner_id, k.key FROM codesign_keys k WHERE {self._HOLDERS} = 1 "
+                                     "AND k.owner_id IN ({IN})", ids) if ids else []):
+            out[r["owner_id"]].add(r["key"])
+        return out
+
+    # ------------------------------------------------------------ third-party files and confirmed origin (0.7.2)
+    def stamp_file_notes(self, sid: str) -> dict[str, Any]:
+        """What a stamp's page says about its files beyond the claim: the third-party files it lists, by the
+        publishers the registrant's copy of grantstamp read on them, and how many files an arbiter confirmed."""
+        out: dict[str, Any] = {}
+        # one read for both counts, and a second only when there are third-party files to name
+        row = self.db.one("SELECT SUM(CASE WHEN third_party = 1 THEN 1 ELSE 0 END) AS third, "
+                          "SUM(CASE WHEN origin IS NOT NULL THEN 1 ELSE 0 END) AS confirmed, "
+                          "SUM(CASE WHEN cond_key IS NOT NULL THEN 1 ELSE 0 END) AS cond "
+                          "FROM files WHERE stamp_id = ?", (sid,)) or {}
+        if int(row.get("third") or 0):
+            names = set()
+            for r in self.db.query("SELECT DISTINCT publisher FROM files WHERE stamp_id = ? AND third_party = 1 "
+                                   "AND publisher IS NOT NULL LIMIT 200", (sid,)):
+                try:
+                    who = json.loads(r["publisher"]).get("publisher")
+                except (TypeError, ValueError, AttributeError):
+                    who = None
+                if isinstance(who, str) and who:
+                    names.add(who[:200])
+            out["third_party"] = {"files": int(row["third"]), "publishers": sorted(names)[:20]}
+        if int(row.get("confirmed") or 0):
+            out["origin_confirmed_files"] = int(row["confirmed"])
+        if int(row.get("cond") or 0):   # registered over an earlier stamp: they count for copies the owner signed
+            out["signed_only_files"] = int(row["cond"])
+        return out
+
+    def set_origin(self, sid: str, shas: list[str], statement: str | None) -> int:
+        """Mark (or, with statement None, unmark) a stamp's claimed files with these exact hashes as confirmed by
+        an arbiter's statement, given by its digest. Returns how many files changed."""
+        n = 0
+        for sha in shas:
+            rows = self.db.query("SELECT id FROM files WHERE stamp_id = ? AND sha256 = ? AND COALESCE(third_party, 0) = 0",
+                                 (sid, sha))
+            for r in rows:
+                self.db.execute("UPDATE files SET origin = ? WHERE id = ?", (statement, r["id"]))
+                n += 1
+        return n
+
+    def claimed_shas(self, sid: str, shas: list[str]) -> set[str]:
+        """Which of these exact hashes the stamp claims: its files that are not third-party files."""
+        return {r["sha256"] for r in self.db.in_batches(
+            "SELECT DISTINCT sha256 FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})",
+            sorted(set(shas)), prefix=[sid])} if shas else set()
+
+    def add_origin_statement(self, sid: str, kid: str, act: str, jws: str, iat: int) -> None:
+        self.db.execute("INSERT INTO origin_statements (stamp_id, kid, act, jws, at, iat) VALUES (?, ?, ?, ?, ?, ?)",
+                        (sid, kid, act, jws, now(), iat))
+
+    def last_origin_iat(self, sid: str) -> int:
+        """When the newest statement applied to this stamp's origin was signed: an older one comes too late."""
+        r = self.db.one("SELECT MAX(iat) AS iat FROM origin_statements WHERE stamp_id = ?", (sid,))
+        return int(r["iat"] or 0) if r else 0
+
+    def origin_statements(self, sid: str) -> list[dict[str, Any]]:
+        return self.db.query("SELECT kid, act, jws, at FROM origin_statements WHERE stamp_id = ? ORDER BY id", (sid,))
 
     def case_for_stamp(self, sid: str) -> dict[str, Any] | None:
         """The case that currently affects a stamp: one under review after a notice, or the one that ended
@@ -1117,29 +1217,33 @@ class Store:
         added_bytes = 0
         with self.db.transaction():
             for e in files:
-                lay = {k: e.get(k) for k in SIM_LAYER_NAMES}
+                # a third-party file is listed, and carries no claim: no features, no procedures, no marker (0.7.2)
+                third = bool(e.get("third_party"))
+                lay = {k: (None if third else e.get(k)) for k in SIM_LAYER_NAMES}
+                own = {} if third else (e.get("recipes") or {})
                 fid = self.db.insert_returning_id(
                     "INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, chunks_s, chunks_k, "
-                    "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash, recipes, publisher) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash, recipes, publisher, "
+                    "third_party, cond_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (sid, owner_id, "", int(e.get("size", 0)), e.get("kind"),   # no path: a registry needs none
                      str(e["sha256"]).lower(),
                      *(x for k in SIM_LAYER_NAMES
                        for x in ((lay[k]["s"], len(lay[k]["h"])) if lay[k] else (None, None))),
-                     e.get("dhash"),
+                     None if third else e.get("dhash"),
                      json.dumps({rid: [int(lay_["s"]), len(lay_["h"])] for rid, lay_ in sorted(own.items())})
-                     if (own := e.get("recipes") or {}) else None,
-                     json.dumps(e["publisher_verified"]) if e.get("publisher_verified") else None),
+                     if own else None,
+                     json.dumps(e["signed_reported"], sort_keys=True) if e.get("signed_reported") else None,
+                     1 if third else 0, None if third else e.get("conditional_on")),
                 )
                 for rid in own:
                     self.db.execute("INSERT INTO stamp_recipes (stamp_id, digest) VALUES (?, ?) "
                                     "ON CONFLICT (stamp_id, digest) DO NOTHING", (sid, rid))
-                rows = [(lid, h, fid) for lid, h in feature_rows(e)]
+                rows = [] if third else [(lid, h, fid) for lid, h in feature_rows(e)]
                 self.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", rows)
                 n_feats += len(rows)
                 if ids is not None:
                     ids.append(fid)
-                for m in e.get("markers", []) or []:
+                for m in ([] if third else e.get("markers", []) or []):
                     if m == sid:
                         self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
                 if not e.get("member") and "!/" not in str(e.get("path", "")):   # a file inside an archive
@@ -1166,6 +1270,8 @@ class Store:
         an import of a stamp that moved here, whose files are older than this entry, so it dates nothing."""
         entry = self.log_append(COMMIT_KIND, sid, {"commit": {"root": root.hex(), "parts": parts}, "upload": upload,
                                                    **({"moved": True} if moved else {})})
+        # the first upload is the registration: every path that ranks matches breaks a tie by it (0.7.2)
+        self.db.execute("UPDATE stamps SET seq = ? WHERE id = ? AND seq IS NULL", (upload, sid))
         self.keep_commitment(upload, sid, seed, root, parts, file_ids, entry=entry["seq"])
         return entry
 
@@ -1528,18 +1634,3 @@ def rate_filter(hashes: list[int], s: int) -> list[int]:
 
 def u64(v: int) -> int:
     return i64_to_u64(v)
-
-
-def signed_by_owner(publishers: Iterable[str], names: list[tuple[str, str]]) -> bool:
-    """Whether a stamp's own files were signed by a publisher its owner proved to be, with that publisher's
-    certificate. publishers: the files' publisher records, as stored. One that does not read counts for nothing."""
-    from grantstamp.publisher import proof_level
-
-    for p in publishers:
-        try:
-            who = json.loads(p).get("publisher")
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if isinstance(who, str) and proof_level(who, names) == "publisher":
-            return True
-    return False

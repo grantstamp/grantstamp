@@ -9,7 +9,7 @@ import dataclasses
 
 import pytest
 
-from conftest import sqlite_only
+from conftest import confirm_origin, sqlite_only
 from grantstamp.crypto import generate_key, public_jwk
 from grantstamp.fingerprint import fingerprint
 from grantstamp.registries import Registry
@@ -51,6 +51,7 @@ def folder(tmp_path, name, files):
 def setup(pair, tmp_path):
     world, a, b = pair
     a_seq = a.upload(tmp_path, "courier")
+    confirm_origin({"app": a.app}, stamp_of(a, a_seq))    # an arbiter confirmed A's file (0.7.2), so A's own deny holds
     a.app.state.maps.refresh(force=True)                  # A's first map holds it
     _x, files = anchor(world, a)
     b_seq = b.upload(tmp_path, "courier")                 # the same bytes at B, after a beacon on a later block
@@ -124,14 +125,19 @@ def test_no_more_proofs_than_the_limit_and_a_publishers_file_is_left_alone(pair,
     got = check(path, regs, http)   # only B is tried as the earlier one, and B has no anchors
     assert got["decision"] == "ask" and not got["preceded"] and "anchors cannot be read" in got["order"][0]["why"]
 
-    def signed(*args, **kw):   # as if a matching stamp's owner had proven the publisher that signs the file
+    def signed(*args, **kw):   # as if the file were signed with a key a matching stamp's owner proved (0.7.2)
         res = real(*args, **kw)
         for m in res["matches"]:
-            m["publisher_match"] = True
+            m["origin"] = {"by": "key", "keys": ["ab" * 32]}
         return res
     monkeypatch.setattr(nodecheck, "check_any", signed)
-    got = check(path, regs, http)
-    assert got["decision"] == "ask" and "publisher" in got["order"][0]["why"]
+    got = check(path, regs, http)        # a match shows origin through some other file: this one still gets a proof
+    assert "origin rule" not in got["order"][0].get("why", "")
+    b_ = fingerprint(path)
+    for e in b_["files"]:                # the file itself is signed with that key: the origin rule decides it
+        e["signed_by"] = {"key": "ab" * 32}
+    got = nodecheck.check_registries(b_, "train", regs, http=http)
+    assert got["decision"] == "ask" and "origin rule" in got["order"][0]["why"]
 
 
 def test_the_command_line_names_a_stamp_set_aside_and_why_others_were_not(tmp_path, monkeypatch, capsys):

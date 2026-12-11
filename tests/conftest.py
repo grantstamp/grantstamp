@@ -125,6 +125,16 @@ def make_client(registry, key=None):
     return Client("http://testserver", key, http=registry["http"], solve_pow=True)
 
 
+def confirm_origin(registry, sid):
+    """What an arbiter's statement does (0.7.2), for tests that are about something else: every file the stamp
+    claims is marked as one whose origin an arbiter confirmed, so a byte-for-byte copy of it shows origin and its
+    owner's deny holds. test_origin.py tests the statements themselves."""
+    store = registry["app"].state.store
+    shas = [r["sha256"] for r in store.db.query(
+        "SELECT sha256 FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0", (sid,))]
+    store.set_origin(sid, shas, "sha256:" + "0" * 64)
+
+
 @pytest.fixture()
 def owner(registry):
     key = generate_key()
