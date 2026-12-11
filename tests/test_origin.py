@@ -360,6 +360,43 @@ def test_a_fingerprint_counts_for_the_first_owners_and_files_to_hold_it():
     many = {i: ("victim" if i == 7 else "flood") for i in range(1, MAX_HOLDERS + 900)}
     held = first_holders(many, many, 3)
     assert 7 in held and len(held) == MAX_HOLDERS                               # a flood comes after, and stops there
+    # files that count only for copies signed with their key are in a lane of their own, one for each key: they
+    # take no one's place, no one takes theirs, and a flood under one key leaves another key's files alone
+    assert first_holders(owner_of, owner_of, 3, {4: "k1"}) == [1, 2, 3, 4, 5]
+    assert first_holders(owner_of, owner_of, 3, {1: "k1", 2: "k1"}) == [1, 2, 3, 4]      # then b and c come first
+    flood = {i: "flood" for i in range(1, MAX_HOLDERS + 900)} | {MAX_HOLDERS + 950: "studio", MAX_HOLDERS + 960: "x"}
+    cond = {i: "kx" for i in range(1, MAX_HOLDERS + 900)} | {MAX_HOLDERS + 950: "ks"}
+    held = first_holders(flood, flood, 3, cond)
+    assert MAX_HOLDERS + 950 in held and MAX_HOLDERS + 960 in held and len(held) == MAX_HOLDERS + 2
+
+
+def test_accounts_that_took_a_publishers_files_first_cannot_keep_its_signed_copies_from_it(reg, tmp_path, ca,
+                                                                                        studio):
+    build = game(tmp_path, ca, studio, "build", "courier-engine")             # the studio's signed build
+    (build / "notes.txt").unlink()
+    taken = []
+    for k in range(2):          # two accounts take both first places, with a client that hides the signature
+        sq, _ = new_owner(reg, f"Squat {k}", identity=f"Jo Squatter {k}")
+        b = fingerprint(build, Options(cap=REF_CAP, signatures=True))
+        for e in b["files"]:
+            e.pop("signature", None)
+            e.pop("signed_by", None)
+        taken.append(sq.register(b, title=f"My Game {k}", policy=POLICY, exclusive=False)["stamp"]["id"])
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    mine = real.register(fingerprint(build, Options(cap=REF_CAP, signatures=True)), title="Courier", policy=POLICY)
+    assert mine["signed_only"] == 1
+    c = make_client(reg)
+    res = c.check(fingerprint(build / "game.exe"), use="decompile")             # a copy the studio signed
+    assert res["verdict"]["stamp"] == mine["stamp"]["id"] and res["verdict"]["decision"] == "deny"
+    assert receipt(res)["origin"] == {"by": "key", "key": key_of(build / "game.exe")}
+    changed = bytearray((build / "game.exe").read_bytes())
+    changed[700] ^= 1                         # a copy it did not sign follows the earlier stamps, and only asks
+    (tmp_path / "patched.exe").write_bytes(bytes(changed))
+    res = c.check(fingerprint(tmp_path / "patched.exe"), use="decompile")
+    assert res["verdict"]["stamp"] in taken and res["verdict"]["decision"] == "ask"
+    assert mine["stamp"]["id"] not in {m["stamp"]["id"] for m in res["matches"]}
 
 
 def test_third_party_files_neither_hold_nor_weaken_anything(reg, tmp_path, ca, studio):

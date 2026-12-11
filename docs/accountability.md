@@ -71,7 +71,7 @@ An owner whose stamp was suspended after a case cannot register the same content
 
 This means a party who stamps first holds the content until a case is decided. That is the cost of having no conflicting states, and the reason for the levels above and for the case process below. One exception: a publisher whose signed files someone else stamped first can still register them, once it has proven its key. They become *signed-only* files: each counts only for copies signed with the publisher's key, and for those copies the publisher's stamp decides. A copy the key did not sign, such as a patched one, still follows the earlier stamp, which can only make agents ask about it, until a case is decided. A signature sent with someone else's files works the same way, so it takes nothing from them: only the key's holder can sign a copy.
 
-Fingerprints count in the order they came to the registry. A fingerprint counts for the first two owners who hold it, and for at most their first 1,024 files. Later holders take nothing away from earlier ones, so opening accounts cannot erase anyone's match.
+Fingerprints count in the order they came to the registry. A fingerprint counts for the first two owners who hold it, and for at most their first 1,024 files. Later holders take nothing away from earlier ones, so opening accounts cannot erase anyone's match. Signed-only files are counted apart, for each key. So accounts that took a publisher's files first cannot keep its signed copies from it.
 
 ## Cases, notices and suspension
 

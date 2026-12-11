@@ -302,7 +302,8 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     oids = sorted({r["owner_id"] for r in stamp_rows})
     idents = store.identities_of(oids, at=now)   # as of the notice
     row_of = {int(r["id"]): r for r in file_rows}
-    holders = {layer: {v: set(first_holders(fids, owner_of, common_owners)) for v, fids in held.items()}
+    cond_of = {f: r["cond_key"] for f, r in row_of.items() if r["cond_key"]}
+    holders = {layer: {v: set(first_holders(fids, owner_of, common_owners, cond_of)) for v, fids in held.items()}
                for layer, held in holders.items()}
     ignored: dict[str, set[bytes]] = {layer: set() for layer in holders}   # every held feature counts for someone
     markers = {sealmap.marker_value(r["id"]): r["id"] for r in stamp_rows if r["listed"]}

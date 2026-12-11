@@ -237,8 +237,11 @@ def test_the_origin_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeyp
         assert via["verdict"]["stamp"] == reg["verdict"]["stamp"]
         decided = {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"], m["decision"]["origin"])
                    for m in reg["matches"]}
-        assert {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"], m["decision"]["origin"])
-                for m in via["matches"]} == decided
+        mapped = {m["stamp"]["id"]: (m["decision"]["action"], m["decision"]["via"], m["decision"]["origin"])
+                  for m in via["matches"]}
+        # the registry lists its first five matches and counts the rest: the map's are the same, in the same order
+        assert [m["stamp"]["id"] for m in via["matches"]][:5] == [m["stamp"]["id"] for m in reg["matches"]][:5]
+        assert len(mapped) == reg["matches_total"] and {s: mapped[s] for s in decided} == decided
         return reg, via
 
     k = publisher.read_pe(build("probe", "probe-").joinpath("game.exe").read_bytes())["key"]
@@ -295,6 +298,16 @@ def test_the_origin_rule_holds_through_maps_as_at_the_registry(tmp_path, monkeyp
     repack.write_bytes(P.sign_pe(body, *ca.issue("Repack Distributors LLC"), [ca.mid]))
     reg, via = both(repack)
     assert reg["verdict"]["decision"] == "ask" and via["matches"][0]["decision"]["via"] == "publisher"
+
+    # two accounts took the first places on a build with hidden signatures: the studio's signed copies are still its
+    sixth = build("sixth", "sixth-engine-")
+    for n in range(2):
+        other, _ = owner_at(p, f"Squat {n}", identity=f"Jo Squat {n}")
+        other.register(hidden(sixth), title=f"Sixth {n}", policy=policy, exclusive=False)
+    late = real.register(fingerprint(sixth, Options(cap=REF_CAP, signatures=True)), title="Sixth", policy=policy)
+    assert late["signed_only"] == 1
+    reg, via = both(sixth / "game.exe")
+    assert reg["verdict"]["stamp"] == late["stamp"]["id"] and reg["verdict"]["decision"] == "deny"
 
 
 def test_the_command_line_picks_the_own_registry_from_the_list(tmp_path, monkeypatch):

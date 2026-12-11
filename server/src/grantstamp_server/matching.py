@@ -67,21 +67,37 @@ class QueryError(ValueError):
     pass
 
 
-def first_holders(fids: Any, owner_of: dict[int, str], common_owners: int) -> list[int]:
+def first_holders(fids: Any, owner_of: dict[int, str], common_owners: int,
+                  cond_of: dict[int, str | None] | None = None) -> list[int]:
     """The files a feature or hash counts for, of the live files that hold it: in the order they came to this
     registry (by id), the files of the first common_owners - 1 owners, and at most MAX_HOLDERS of them (0.7.2).
-    The registry's matching and the check map's builder both use it, so a check through a map grades alike."""
+    The registry's matching and the check map's builder both use it, so a check through a map grades alike.
+
+    A file that counts only for copies signed with its key (cond_of) has a lane of its own, one for each key, of
+    at most MAX_HOLDERS files. It takes no owner's place, and no owner takes its place. Otherwise accounts that
+    took a publisher's files first, with a client that hid the signature, would keep its signed copies from it.
+    A key's lane is open only to an owner who proved that key, so a flood under one key leaves the others alone."""
+    cond_of = cond_of or {}
     owners: list[str] = []
     out: list[int] = []
+    plain = 0
+    per_key: dict[str, int] = {}
     for f in sorted(set(fids)):
+        k = cond_of.get(f)
+        if k:
+            if per_key.get(k, 0) < MAX_HOLDERS:
+                per_key[k] = per_key.get(k, 0) + 1
+                out.append(f)
+            continue
+        if plain >= MAX_HOLDERS:
+            continue
         o = owner_of[f]
         if o not in owners:
             if len(owners) >= common_owners - 1:
                 continue
             owners.append(o)
         out.append(f)
-        if len(out) >= MAX_HOLDERS:
-            break
+        plain += 1
     return out
 
 
@@ -192,7 +208,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     for sha in sorted({r["sha256"] for r in live_rows.values()}):
         held = [f for f, r in live_rows.items() if r["sha256"] == sha]
         by_sha[sha] = [live_rows[f] for f in first_holders(held, {f: live_rows[f]["owner_id"] for f in held},
-                                                             common_owners)]
+                                                             common_owners, {f: live_rows[f]["cond_key"] for f in held})]
     exact_rows = [r for rows in by_sha.values() for r in rows]
 
     # ------------------------------------------------------------ feature lookups
@@ -259,7 +275,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     for name, m in hits_by_layer.items():
         for h in list(m):
             held = [f for f in m[h] if f in meta and meta[f]["stamp_id"] in live_stamps]
-            m[h] = first_holders(held, {f: meta[f]["owner_id"] for f in held}, common_owners)
+            m[h] = first_holders(held, {f: meta[f]["owner_id"] for f in held}, common_owners,
+                                 {f: meta[f]["cond_key"] for f in held})
             if not m[h]:
                 del m[h]
 
