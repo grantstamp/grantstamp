@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.4 (unreleased)
+
+- **Plain text asks for shared content.** On a file the checker's client calls plain text, the code fingerprints (winnow) alone grade a match low at most. When strings or chunks agree on the same file, winnow counts in full. Code is matched as before. Tests cover both cases.
+
 ## 0.7.3 (2026-12-11)
 
 Stamp pages are on the website. Before, a stamp's card on grantstamp.io opened the stamp at registry.grantstamp.io. Every link from there stayed on the registry, which served its own copy of the whole site.

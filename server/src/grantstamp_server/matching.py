@@ -7,7 +7,8 @@ For every query file we collect evidence per registered file:
   chunks   share of content-defined chunks in common (either direction)
   strings  share of strings / literals in common (either direction)
   symbols  share of identifier-like strings in common (stricter thresholds)
-  winnow   share of code fingerprints in common (either direction)
+  winnow   share of code fingerprints in common (either direction). On a plain-text file it lifts a match
+           above low only when strings or chunks agree on the same pair (0.7.4, see PROSE_KINDS)
   dhash    Hamming distance between image hashes
   marker   an embedded marker or signed manifest naming the stamp
 
@@ -54,6 +55,12 @@ THRESHOLDS = {
     "recipe": {"high": (12, 0.6), "medium": (8, 0.35), "low": (8, 0.1)},
 }
 MAX_QUERY_RECIPES = 64
+# Winnow suits code: it turns every identifier into one token, so code survives renaming. In plain text most
+# words are identifiers, so winnow alone says little there. On a file the checker's client calls plain text, it
+# grades a pair low at most, unless strings or chunks agree on the same pair (fewest hits, least containment).
+# Code is graded as before (0.7.4).
+PROSE_KINDS = ("text",)
+CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
@@ -135,6 +142,7 @@ class QFile:
     recipes: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
     signer: str | None = None   # the key that signs the file, as the caller's client read it (0.7.2)
     signer_read: bool = False   # the caller's client read this file's signature, so no signer means none (0.7.2)
+    kind: str = ""              # the file's kind, as the caller's client detected it: "code", "text" and so on (0.7.4)
 
 
 def parse_query(bundle: dict[str, Any]) -> list[QFile]:
@@ -151,7 +159,8 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
             size = max(0, int(e.get("size") or 0))
         except (TypeError, ValueError) as exc:
             raise QueryError(f"file {i}: size must be a number") from exc
-        q = QFile(idx=i, path=str(e.get("path", ""))[:512], sha256=e["sha256"].lower(), size=size)
+        q = QFile(idx=i, path=str(e.get("path", ""))[:512], sha256=e["sha256"].lower(), size=size,
+                  kind=e["kind"][:16] if isinstance(e.get("kind"), str) else "")
         for name in SIM_LAYERS:
             lay = e.get(name)
             if not lay:
@@ -200,6 +209,12 @@ def _layer_band(layer: str, hits: int, c: float) -> str:
         if hits >= min_hits and c >= min_c:
             return band
     return "none"
+
+
+def _corroborated(ev: dict[str, Any]) -> bool:
+    """Strings or chunks agree on this pair, so winnow may count in plain text (0.7.4)."""
+    return any(name in ev and ev[name]["hits"] >= hits and ev[name]["c"] >= c
+               for name, (hits, c) in CORROBORATE.items())
 
 
 def _score(band: str, c: float) -> float:
@@ -396,6 +411,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         return per_stamp[sid]
 
     signer_of = {q.idx: q.signer for q in qfiles}
+    prose = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
     signer_read = {q.idx for q in qfiles if q.signer_read}
     # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
     # their key. A copy of them, or a changed one, that the key did not sign is then claimed by both. Bytes the key
@@ -418,6 +434,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
+                if name == "winnow" and qi in prose and RANK[b] > RANK["low"] and not _corroborated(ev):
+                    b = "low"   # winnow alone, in plain text (PROSE_KINDS)
                 if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
                     band, best_c = b, ev[name]["c"]
         if "dhash" in ev:
