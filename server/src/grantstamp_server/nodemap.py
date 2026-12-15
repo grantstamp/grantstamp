@@ -760,6 +760,8 @@ class MapService:
             return True
         if latest["notice"].get("key_id") != self.key.key_id():   # made before key ids, or under a rotated key
             return True
+        if latest["notice"].get("format") != sealmap.FORMAT:   # made by another version: 0.7.4, after a rollback
+            return True
         return self.changed_since(latest["seq"])
 
     def changed_since(self, seq: int) -> bool:

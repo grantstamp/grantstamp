@@ -681,6 +681,18 @@ def test_a_beacon_makes_no_new_map_and_a_change_does(reg, builds):
     assert maps.refresh(force=True)["generation"] == first["generation"] + 1
 
 
+def test_a_map_of_another_format_is_built_again(reg, builds, monkeypatch):
+    """The ninth review: back on 0.7.5 after a rollback, a registry kept serving 0.7.4's sealed2 map until something
+    new was logged, so checks through maps could not grade prose. A notice of another format asks for a new map."""
+    from grantstamp import sealmap
+    register(reg, builds)
+    maps = reg["maps"]
+    maps.refresh(force=True)
+    assert not maps.needs_build()
+    monkeypatch.setattr(sealmap, "FORMAT", "sealed-next")
+    assert maps.needs_build()
+
+
 def test_a_host_one_generation_ahead_of_the_log_is_still_used(reg, builds):
     register(reg, builds)
     reg["maps"].refresh(force=True)

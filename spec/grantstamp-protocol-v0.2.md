@@ -81,16 +81,20 @@ A client never sends a registry the folder's name or the files' names and paths.
 3. For every ASCII run containing `"`: match `"((?:[^"\\]|\\.){4,})"` (non-overlapping, left to right). Split each match's content on `\\(?:x[0-9A-Fa-f]{1,4}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|.)` and add the pieces.
 4. If the kind is not `code`, add the runs themselves.
 5. Normalise each candidate:
-   - replace every whitespace sequence with one space and trim
-   - reject it if shorter than 6
-   - truncate to 256 characters
-   - reject it if it has fewer than 4 ASCII letters
-   - reject it if 10 x (letters + digits + spaces) < 6 x length.
+    - replace every whitespace sequence with one space and trim
+    - reject it if shorter than 6
+    - truncate to 256 characters
+    - reject it if it has fewer than 4 ASCII letters
+    - reject it if 10 x (letters + digits + spaces) < 6 x length.
 6. Deduplicate. Features matching `^[A-Za-z_][A-Za-z0-9_.:$@]*$` form the `symbols` layer. The rest form `strings`. Both use `H("dm/str/v1", ascii bytes)`.
 
 The kind `code` is assigned to text files with these extensions: .c .h .cc .cpp .cxx .hpp .hh .hxx .inl .m .mm .cs .java .kt .kts .scala .go .rs .swift .js .jsx .ts .tsx .mjs .cjs .py .rb .php .lua .gd .hlsl .glsl .shader .cg .vert .frag .comp .asm .s .dart .zig .nim .v .sv .vhd .sql .sh .ps1 .pl .r.
 
 A file is `text` if its first 64 KiB contain no NUL byte and at least 95% of its first 8 KiB are 0x09, 0x0A, 0x0D, 0x20-0x7E or >= 0x80.
+
+The other kinds come from a file's first bytes, which are looked at first, in this order: `pe` (`MZ`), `elf` (7F `ELF`), `macho` (FE ED FA CE, FE ED FA CF, CE FA ED FE or CF FA ED FE, and CA FE BA BE unless the extension is .class, which makes it `java-class`), `xex` (`XEX2`), `dex` (`dex` 0A), `wasm` (00 `asm`), `zip` (`PK` 03 04), `tar` (`ustar` at offset 257) and `image` (89 `PNG` 0D 0A 1A 0A, FF D8 FF, `GIF87a`, `GIF89a`, `BM`, `RIFF` with `WEBP` at offset 8, or `DDS `). A file with none of them is `image` if its extension is .png, .jpg, .jpeg, .gif, .bmp, .webp, .tga, .tif, .tiff, .dds or .ico, and otherwise `code`, `text` or `binary`. An extension is the part of the name from its last dot, in lowercase, and a name that is only a dot and the rest has none.
+
+A file of kind `image` has no `strings` or `symbols` layer. From release 0.7.5, neither has a `zip` or `tar` file read as the file it is (Section 4.7).
 
 ### 4.3 Winnow (domain `dm/win/v1`)
 
@@ -117,19 +121,40 @@ Implementations SHOULD remove the published background features (`background_*_v
 
 ### 4.7 Prose (domain `dm/prose/v1`, added in release 0.7.5)
 
-A file has this layer when it is at most 8 MiB, is not of kind `code`, is not an executable whose header checks out, and its first 64 KiB, with every NUL byte left out, are not empty and pass the second test for `text` above: at least 95% of their first 8 KiB are 0x09, 0x0A, 0x0D, 0x20-0x7E or >= 0x80. An executable's header checks out when a file of kind `pe` holds `PE\0\0` at the offset its bytes 0x3C to 0x3F give (little-endian), or a file of kind `elf` has bytes 4 and 5 of 1 or 2 and byte 6 of 1. Otherwise magic bytes and NUL bytes, which decide a file's kind, do not decide this. A file that does not open as the archive its magic bytes name is fingerprinted as the file it is.
+A file has this layer when it is at most 8 MiB, is not of kind `code`, does not start as a program or an image of a known format, and its start reads as text.
 
-1. Leave out a leading FE FF or FF FE, the byte order marks of UTF-16, then every NUL byte.
+A file starts as a program or an image of a known format when it starts with a signature no text starts with: FE ED FA CE, FE ED FA CF, CE FA ED FE, CF FA ED FE or CA FE BA BE (Mach-O and Java class), `XEX2`, 00 `asm` (WebAssembly), 89 `PNG` 0D 0A 1A 0A, FF D8 FF (JPEG), `II*` 00 or `MM` 00 `*` (TIFF), or 00 00 01 00 (ICO). Some formats start with letters a text can start with too, so their header must check out:
+
+- `MZ` (PE): bytes 0x3C to 0x3F, little-endian, give an offset at which the first 64 KiB hold `PE` 00 00.
+- 7F `ELF`: bytes 4 and 5 are 1 or 2, and byte 6 is 1.
+- `dex` 0A: bytes 4 to 6 are ASCII digits, and byte 7 is 00.
+- `GIF87a` or `GIF89a`, in at least 13 bytes. If bit 7 of byte 10 is set, a global colour table of 3 * 2^(n+1) bytes follows byte 12, where n is the value of the low 3 bits of byte 10. Next comes either 0x21 and one of 0x01, 0xF9, 0xFE and 0xFF, or 0x2C. After 0x2C come 9 bytes, then a local colour table if bit 7 of the 9th is set, sized from its low 3 bits in the same way, and then a byte of 2 to 8.
+- `BM`: bytes 14 to 17, little-endian, give 12, 40, 52, 56, 64, 108 or 124.
+- `RIFF`, any 4 bytes and `WEBP`: bytes 12 to 15 are `VP8 `, `VP8L` or `VP8X`.
+- `DDS `: bytes 4 to 7 are 7C 00 00 00.
+
+A copy made to start as one of these is a disguise, which no look at a header tells from the real thing.
+
+A file's start reads as text when what is read below is not empty and at least 95% of it is text:
+
+- After FF FE or FE FF, the byte order marks of UTF-16: the characters that the 8 KiB after the mark decode to as in step 1, NUL left out. U+0001 to U+001F but tab, line feed and carriage return, U+007F to U+009F and U+FFFD are not text, and every other character is.
+- Otherwise, if the first 64 KiB hold no NUL byte: the first 8 KiB, where 0x09, 0x0A, 0x0D, 0x20-0x7E and 0x80-0xFF are text, so a text in any 8-bit encoding reads as text, as for `text` above.
+- Otherwise the NUL bytes must be at most 1% of the first 64 KiB, or all at even offsets, or all at odd offsets, as in UTF-16 without a byte order mark. Then the first 8 KiB of the first 64 KiB with every NUL byte left out, where 0x09, 0x0A, 0x0D, 0x20-0x7E and the bytes of well-formed UTF-8 sequences (the Unicode Standard, Section 3.9, Table 3-7) are text. NUL bytes are the mark of binary data, whose other bytes read as Latin-1 letters, so a file that holds them must read as ASCII or UTF-8 without them.
+
+A file of kind `zip` or `tar` is opened as that archive, and its members are fingerprinted as files of their own, while it keeps only its `sha256` and `markers`. The reference implementation opens archives with Python's `zipfile` and `tarfile`. It is fingerprinted as the file it is if it does not open, or if none of its members that hold any bytes can be read. A member left out for its size, past the count of members or as boilerplate counts as read.
+
+1. A file that starts with FF FE or FE FF is decoded as UTF-16 after the mark, little-endian after FF FE and big-endian after FE FF, as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair gives U+FFFD, and an odd last byte gives U+FFFD unless a lead surrogate just before it already gave one. Skip step 2 for it. Any other file loses every NUL byte, but a file that is markup by its name (step 3), which keeps them as a browser does. In the markup reading a NUL is an ordinary character. It is no letter, white space, `/` or `>`, so it starts nothing, and step 5 removes it.
 2. Decode as UTF-8. Each byte that is no part of a well-formed UTF-8 sequence (the Unicode Standard, Section 3.9, Table 3-7) is read as the Latin-1 character of that byte, where it stands.
 3. Markup. A file is markup if its name has the extension .html, .htm, .xhtml, .xht, .xml, .svg, .rss, .atom, .opf, .ncx, .xsl or .xslt (any case). A name that is only a dot and the extension has none. Its text is read left to right, much as the HTML tokenizer reads its data. White space below means tab, line feed, form feed, carriage return and space. Text is kept up to a `<`, and the `<` begins:
-   - `<!--`: a comment, which ends with the first `-->` or `--!>` after the `<!--`. `<!-->` and `<!--->` are comments of their own.
-   - `<![CDATA[`: only these nine characters, and the reading goes on after them.
-   - `</>`: only these three characters.
-   - `<` and an ASCII letter, or `</` and an ASCII letter: a tag. Its name runs from that letter to white space, `/` or `>`. Then come its attributes. Each takes its first character, whatever it is but white space, `/` and `>`, and runs on to white space, `/`, `>` or `=`. If optional white space, then `=`, follows, then after optional white space comes a value: from `"` or `'` to the next of the same quote, and otherwise to white space or `>`. White space and `/` may stand between attributes. The tag ends with the first `>` found where an attribute could begin.
-   - `<!`, `<?` or `</` otherwise: a declaration, which ends with the next `>`.
-   - anything else: nothing, and the `<` is kept.
+    - `<!--`: a comment, which ends with the first `-->` or `--!>` after the `<!--`. `<!-->` and `<!--->` are comments of their own.
+    - `<![CDATA[`: only these nine characters, and the reading goes on after them.
+    - `</>`: only these three characters.
+    - `<` and an ASCII letter, or `</` and an ASCII letter: a tag. Its name runs from that letter to white space, `/` or `>`. Then come its attributes. Each takes its first character, whatever it is but white space, `/` and `>`, and runs on to white space, `/`, `>` or `=`. If optional white space, then `=`, follows, then after optional white space comes a value: from `"` or `'` to the next of the same quote, and otherwise to white space or `>`. White space and `/` may stand between attributes. The tag ends with the first `>` found where an attribute could begin.
+    - `<!`, `<?` or `</` otherwise: a declaration, which ends with the next `>`.
+    - anything else: nothing, and the `<` is kept.
 
-   A comment, a declaration or a tag is removed. After a start tag named script or style (any ASCII case), everything up to its end tag, `<` and `/` and the name followed by white space, `/` or `>`, is removed with both tags. After one named title, textarea, xmp, iframe, noembed, noframes or noscript, the text up to its end tag is kept as it is, without reading markup in it, and both tags are removed. After one named plaintext, the rest is kept as it is. If a comment, a declaration, a tag or an element has no end, it and everything after it are kept as they are.
+    A comment, a declaration or a tag is removed. After a start tag named script or style (any ASCII case), everything up to its end tag, `<` and `/` and the name followed by white space, `/` or `>`, is removed with both tags. After one named title, textarea, xmp, iframe, noembed, noframes or noscript, the text up to its end tag is kept as it is, without reading markup in it, and both tags are removed. After one named plaintext, the rest is kept as it is. If a comment, a declaration, a tag or an element has no end, it and everything after it are kept as they are.
+
 4. In markup, decode character references as the HTML standard does in text. `&#` with decimal digits, or `&#x` or `&#X` with hexadecimal digits, each with an optional `;`, give the character of that number. Leading zeros count for nothing. 0, a surrogate and a number above 0x10FFFF give U+FFFD, and 0x80 to 0x9F give the characters Windows-1252 has there. Otherwise `&` and up to 32 characters other than tab, line feed, form feed, space, `<`, `&`, `#` and `;`, with an optional `;`, name a reference. If the HTML standard's table of named character references holds that name, it gives its characters. Otherwise the longest of its starts, of at least two characters, that the table holds gives its characters, and the rest stays. Anything else stays as written. Python's `html.unescape` reads references so too, except that it drops references to control characters and noncharacters, which step 5 removes in any case.
 5. Remove the control characters U+0000 to U+001F and U+007F to U+009F, the noncharacters U+FDD0 to U+FDEF and the last two code points of every plane, and the code points Unicode 17.0 lists as Default_Ignorable_Code_Point: U+00AD, U+034F, U+061C, U+115F to U+1160, U+17B4 to U+17B5, U+180B to U+180F, U+200B to U+200F, U+202A to U+202E, U+2060 to U+206F, U+3164, U+FE00 to U+FE0F, U+FEFF, U+FFA0, U+FFF0 to U+FFF8, U+1BCA0 to U+1BCA3, U+1D173 to U+1D17A and U+E0000 to U+E0FFF.
 6. Normalise. First, every character whose NFKD form begins with a character of general category M counts as a mark, and a run of more than 30 marks keeps its first 30, much as in the stream-safe text format of UAX #15. Then NFKC, then lowercase (Unicode default case conversion), then U+03C2 as U+03C3. Keep only characters whose general category is L or N, except the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, which show nothing.

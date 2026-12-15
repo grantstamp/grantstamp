@@ -134,13 +134,23 @@ def test_js_prose_matches_python(tmp_path):
     hidden.write_bytes(b"<!-- " + bytes(range(0x80, 0xc0)) * 300 + b" -->" + PROSE_SAMPLES["refs.html"].encode())
     files.append(hidden)
     body = PROSE_SAMPLES["plain.txt"]
-    for name, data in (("title.html", b"<title>" + bytes(range(0x80, 0x100)) * 40 + b"</title>" + body.encode()),
+    import prosecases
+
+    made = [(name, data) for name, data in prosecases.images() if name.split("-")[1] in ("4", "8")]
+    for name, data in made + [("title.html", b"<title>" + bytes(range(0x80, 0x100)) * 40 + b"</title>" + body.encode()),
                        ("magic-bm.txt", b"BM\n" + body.encode()), ("magic-pk.txt", b"PK\x03\x04" + body.encode()),
                        ("u16le.txt", b"\xff\xfe" + body.encode("utf-16-le")), ("u16be.txt", body.encode("utf-16-be")),
                        ("tool.py", b"def f():\n    return 1  # \x00 " + body.encode()),
                        ("game.exe", _pe(body.encode())), ("mz.txt", b"MZ" + body.encode()),
                        ("prog.elf", b"\x7fELF\x02\x01\x01" + bytes(9) + body.encode()), ("elf.txt", b"\x7fELF" + body.encode()),
-                       ("mixed.txt", b"caf\xe9 \xe2\x82A \xe0\xa0\xe0\xa0\x80 \xed\xa0\x80 \xc0\x80 \xf0\x9f\x98 " * 40)):
+                       ("mixed.txt", b"caf\xe9 \xe2\x82A \xe0\xa0\xe0\xa0\x80 \xed\xa0\x80 \xc0\x80 \xf0\x9f\x98 " * 40),
+                       ("nul-style.html", b"<p>Intro.</p><sty\x00le>" + body.encode() + b"</style>"),
+                       ("nul-end.html", b"<script>x</scr\x00ipt>" + body.encode() + b"</script><p>Outro.</p>"),
+                       ("u16-page.html", b"\xff\xfe" + ("<p>Intro.</p>\u733ctyle>" + body).encode("utf-16-le")),
+                       ("u16-be.txt", b"\xfe\xff" + body.encode("utf-16-be") + b"\x00"),
+                       ("dds.txt", b"DDS is a format. " + body.encode()), ("gif.txt", b"GIF89a format, ok?" + body.encode()),
+                       ("fake.gif", b"GIF89a" + bytes(7) + b"\x21\xf9" + body.encode()),
+                       ("dense-nul.txt", body.encode().replace(b"e", b"\x00"))]:
         f = tmp_path / name
         f.write_bytes(data)
         files.append(f)
@@ -179,7 +189,9 @@ def test_js_strips_markup_as_python_does(tmp_path):
               "</Script ", "</script/", "</style x", " ", "\t", "/", "<style", "</style", "x", "<![CDATA[", "]]>",
               "&amp;", "&#233;", "&eacute;", "&#xD800;", "\u0130", "\u017f", "\u013c", "<3", "< b", "<?", "<!x>", "</>",
               "'", '"', "=", "<a ", "<A b=", " c='", '"x>y"', "<xmp>", "</xmp>", "<title>", "</TITLE >", "<plaintext>",
-              "<textarea>", "</textarea>", "<p", "</p", "<!DOCTYPE", "\U0001d509", "<\U0001d509", "<a \U0001d509=", "\n"]
+              "<textarea>", "</textarea>", "<p", "</p", "<!DOCTYPE", "\U0001d509", "<\U0001d509", "<a \U0001d509=", "\n",
+              "\x00", "<\x00", "<sty\x00le>", "</scr\x00ipt>", "--\x00>", "<iframe>", "</iframe>", "<noembed>", "</noembed>",
+              "<noframes>", "</NOFRAMES>", "<noscript>", "</noscript x>"]
     rng = random.Random(4)
     cases = ["".join(rng.choice(pieces) for _ in range(rng.randint(0, 40))) for _ in range(3000)]
     (tmp_path / "cases.json").write_text(json.dumps(cases))
@@ -223,39 +235,46 @@ READ_SCRIPT = """
 import { readFileSync } from "node:fs";
 const mod = await import(process.argv[2]);
 const cases = JSON.parse(readFileSync(process.argv[3], "utf-8"));
+const hex = (text) => Buffer.from(text, "utf16le").toString("hex");
 console.log(JSON.stringify(cases.map((h) => {
   const bytes = Uint8Array.from(Buffer.from(h, "hex"));
-  const text = mod.decodeText(mod.rawBytes(bytes));
-  return [Buffer.from(text, "utf16le").toString("hex"), mod.readsAsText(mod.detect(bytes, "x.txt"), bytes.subarray(0, 65536))];
+  const head = bytes.subarray(0, 65536);
+  return [hex(mod.decodeFile(bytes)), hex(mod.decodeFile(bytes, true)), mod.binaryFormat(head), mod.textStart(head),
+          mod.readsAsText(mod.detect(bytes, "x.txt"), head)];
 })));
 """
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_js_reads_bytes_as_python_does(tmp_path):
-    """Each byte that is no part of valid UTF-8 reads as Latin-1, a UTF-16 byte order mark and NULs go, and the
-    same files get the prose layer, whatever their magic bytes (eighth review)."""
+    """Each byte that is no part of valid UTF-8 reads as Latin-1, a byte order mark makes UTF-16, NULs go but in
+    markup, and the same files get the prose layer: the same programs and images are known by their headers, and
+    the same starts read as text, with NUL bytes at any density and place (eighth and ninth reviews)."""
     import random
 
-    from grantstamp.fingerprint.filetypes import detect, reads_as_text
+    import prosecases
+    from grantstamp.fingerprint.filetypes import binary_format, detect, reads_as_text, text_start
 
     rng = random.Random(12)
     good = ["caf\u00e9", "\u4e2d", "\U0001d509", "abc ", "\ufffd", "\ufeff"]
     bad = [b"\x80", b"\xc0\x80", b"\xc2", b"\xe0\xa0", b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xf0\x9f\x98",
-           b"\xf4\x90\x80\x80", b"\xf5", b"\xff\xfe", b"\xfe\xff", b"\x00", b"BM", b"PK\x03\x04", b"MZ"]
+           b"\xf4\x90\x80\x80", b"\xf5", b"\xff\xfe", b"\xfe\xff", b"\x00", b"BM", b"PK\x03\x04", b"MZ", b"<", b">"]
     cases = []
     for _ in range(3000):
         parts = [rng.choice(good).encode() if rng.random() < 0.6 else rng.choice(bad) for _ in range(rng.randint(0, 25))]
         cases.append(b"".join(parts))
     cases += [bytes([a, b, c]) for a in (0xe0, 0xed, 0xf0, 0xf4) for b in (0x80, 0x9f, 0xa0, 0xbf) for c in (0x41, 0x80)]
+    cases += prosecases.heads(seed=22) + [data for _, data in prosecases.images()]
     (tmp_path / "cases.json").write_text(json.dumps([c.hex() for c in cases]))
     (tmp_path / "read.mjs").write_text(READ_SCRIPT)
     res = subprocess.run(["node", str(tmp_path / "read.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
                          capture_output=True, text=True, check=True)
-    for c, (js_text, js_reads) in zip(cases, json.loads(res.stdout)):
-        text = prose.decode(prose.raw_bytes(c))
-        assert bytes.fromhex(js_text).decode("utf-16-le", "surrogatepass") == text, c
-        assert js_reads == reads_as_text(detect(c[:65536], "x.txt"), c[:65536]), c
+    for c, (plain, markup, known, starts, reads) in zip(cases, json.loads(res.stdout)):
+        assert bytes.fromhex(plain).decode("utf-16-le", "surrogatepass") == prose.decode_file(c), c[:40]
+        assert bytes.fromhex(markup).decode("utf-16-le", "surrogatepass") == prose.decode_file(c, True), c[:40]
+        head = c[:65536]
+        assert (known, starts) == (binary_format(head), text_start(head)), c[:40]
+        assert reads == reads_as_text(detect(head, "x.txt"), head), c[:40]
 
 
 TABLES_SCRIPT = """
@@ -289,8 +308,8 @@ console.log(JSON.stringify(cases.map((h) => Buffer.from(mod.proseStream(Uint8Arr
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_js_decodes_bytes_as_python_does(tmp_path):
-    """Valid and invalid UTF-8 mixed: the browser's decoder and Python's agree on what is a character, and on
-    when a file is mostly not UTF-8."""
+    """Valid and invalid UTF-8 mixed: the browser's decoder and Python's agree on what is a character, and so on
+    the stream of letters and digits."""
     import random
 
     rng = random.Random(11)

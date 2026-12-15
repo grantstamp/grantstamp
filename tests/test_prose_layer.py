@@ -192,9 +192,12 @@ def test_markup_reads_references_and_comments_as_html_does():
         "<!-->" + words, "<!--->" + words + "<!-- x -->", "<!-- note --!>" + words + "<!-- -->",
         "<script>a()</script/>" + words + "<script>b()</script>", "<script>a()</script x>" + words + "<script></script>",
         "<style>p{}</style/>" + words + "<style></style>", "<b>" + words.replace(" ", "</b> <b>") + "</b>",
-    ]
+    ] + [f"<{tag}>{words}</{tag.upper()} >" for tag in ("title", "textarea", "xmp", "iframe", "noembed", "noframes",
+                                                         "noscript")]
     for page in spelled:
         assert prose.normalized(page.encode(), "page.html") == want, page[:60]
+    for tag in ("title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"):   # kept as written
+        assert prose.strip_markup(f"a<{tag} x='1'><i>b</i><!-- c --></{tag.upper()}>d") == "a<i>b</i><!-- c -->d", tag
     assert prose.references("&Acy;&acy; &notit; &amp &AMP; caf&eacute &#128; &#x8A; &nosuch;") == \
         "\u0410\u0430 \u00acit; & & caf\u00e9 \u20ac \u0160 &nosuch;"
     assert prose.references("&#" + "9" * 100_000 + ";&#x" + "f" * 100_000) == "\ufffd\ufffd"   # no long number made
@@ -227,7 +230,9 @@ def test_two_magic_bytes_or_a_nul_hide_no_text(tmp_path):
     text = _text(93, 900)
     want = set(prose.fingerprints(text.encode(), "a.txt"))
     for head, kind in ((b"BM\n", "image"), (b"PK\x03\x04", "zip"), (b"MZ", "pe"), (b"GIF89a\n", "image"),
-                       (b"\x00", "binary")):
+                       (b"\x00", "binary"), (b"DDS is a format. ", "image"), (b"dex\n", "dex"),
+                       (b"RIFF\x10\x00\x00\x00WEBPVP9 ", "image"), (b"GIF89a format, ok?", "image"),
+                       (b"\x7fELF\x02\x01\x02", "elf"), (b"XEX is a word, ", "text")):
         data = head + text.encode()
         entry = entry_from_bytes(data, "copy.txt")
         assert entry["kind"] == kind and len({int(h, 16) for h in entry["prose"]["h"]} & want) > 0.9 * len(want)
@@ -239,6 +244,142 @@ def test_two_magic_bytes_or_a_nul_hide_no_text(tmp_path):
     assert prose.normalized(text.encode("utf-16-be")) == prose.normalized(text.encode())
     assert "prose" not in entry_from_bytes(("def f(x):\n    return x  # " + text).encode(), "tool.py")
     assert "prose" not in entry_from_bytes(secrets.token_bytes(8192), "blob.bin")
+
+
+def test_images_fonts_and_other_binary_files_get_no_prose_layer(tmp_path):
+    """The ninth review: every byte from 0x80 counted as text, so small images, fonts and other binary files read
+    as text once their NULs were gone. Their palettes, pixels and tables read as Latin-1 letters, and unrelated
+    files of one format shared features: two icons matched high, and one owner's font blocked another author's
+    registration. A program or an image whose header checks out gets no layer, nor does a file whose many NUL bytes
+    are not those of UTF-16, nor one that reads as Latin-1 letters once its NULs are gone."""
+    from grantstamp.fingerprint.filetypes import binary_format
+    import prosecases
+
+    rng = random.Random(5)
+    made = prosecases.images()
+    for name, data in made:
+        assert "prose" not in entry_from_bytes(data, name), name
+        assert binary_format(data[:65536]) or name.endswith(".tga"), name
+    # by hand too, without Pillow: a GIF of the web palette, a light BMP, a font and a compiled terminal entry
+    web = bytes(v for r in range(6) for g in range(6) for b in range(6) for v in (r * 51, g * 51, b * 51))
+    gif = prosecases.gif(7, b"\x2c") [:13] + (web + bytes(768 - len(web))) + b"\x2c" + bytes(9) + b"\x02\x02\x4c\x01\x00;"
+    bmp = b"BM" + (54 + 3 * 64).to_bytes(4, "little") + bytes(4) + (54).to_bytes(4, "little") + (40).to_bytes(4, "little") \
+        + (8).to_bytes(4, "little") * 2 + b"\x01\x00\x18\x00" + bytes(24) + bytes(rng.randrange(240, 256) for _ in range(192))
+    encoding = "".join(f"dup {i} /glyph{i} put\n" for i in range(256)).encode()
+    clear = b"%!PS-AdobeFont-1.0: Test 001.001\n/Encoding 256 array\n" + encoding + b"readonly def\ncurrentfile eexec\n"
+    secret = bytes(rng.randrange(256) for _ in range(6000))
+    font = b"\x80\x01" + len(clear).to_bytes(4, "little") + clear + b"\x80\x02" + len(secret).to_bytes(4, "little") + secret
+    term = b"\x1a\x01" + bytes([30, 0, 40, 0, 15, 0, 200, 0, 0, 1, 0]) + b"adm3a|lsi adm3a\x00" + b"\x01\x00" * 20 \
+        + b"\xff\xff" * 300 + b"\x1b[%i%p1%d;%p2%dH\x00" * 40
+    fits = (b"SIMPLE  =                    T / conforms to FITS standard" + b" " * 24
+            + b"BITPIX  =                   16 / array data type" + b" " * 32) * 18
+    fits = fits[:2880] + b"".join(rng.randrange(0, 300).to_bytes(2, "big") for _ in range(4000))
+    for name, data in (("web.gif", gif), ("light.bmp", bmp), ("font.pfb", font), ("adm3a", term), ("sky.fits", fits)):
+        assert "prose" not in entry_from_bytes(data, name), name
+    assert binary_format(gif) and binary_format(bmp)
+    # a text with a few NULs, or in UTF-16 without its mark, keeps the layer
+    text = _text(41, 600)
+    want = set(prose.fingerprints(text.encode(), "a.txt"))
+    for data in (text.encode()[:500] + b"\x00" + text.encode()[500:], text.encode("utf-16-le"), text.encode("utf-16-be"),
+                 b"\x00\x00" + text.encode() + b"\x00"):
+        e = entry_from_bytes(data, "copy.txt")
+        assert {int(h, 16) for h in e["prose"]["h"]} == want
+
+
+def test_utf16_with_a_byte_order_mark_reads_as_its_utf8_would():
+    """The ninth review: UTF-16 lost its NULs and was read as UTF-8, so a character such as U+733C, whose bytes
+    are "<s", made a page's style start where a browser shows text, and a text in Chinese or Polish read as
+    other letters. A byte order mark now means UTF-16, decoded as a browser decodes it."""
+    from grantstamp.fingerprint.filetypes import reads_as_text, utf16_units
+
+    texts = ["\u4e2d\u6587\u7684\u6587\u672c\uff0c\u5c71\u9ad8\u6c34\u957f\u3002" * 120,
+             "Za\u017c\u00f3\u0142\u0107 g\u0119\u015bl\u0105 ja\u017a\u0144, " * 120,
+             "\u041c\u043e\u0441\u043a\u0432\u0430 \U0001d509 " * 200]
+    for t in texts:
+        for bom, enc in ((b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+            data = bom + t.encode(enc)
+            assert prose.normalized(data, "a.txt") == prose.normalized(t.encode(), "a.txt")
+            assert reads_as_text("binary", data[:65536])
+            assert entry_from_bytes(data, "a.txt")["prose"]["h"] == entry_from_bytes(t.encode(), "a.txt")["prose"]["h"]
+    assert utf16_units(b"\x00\xd8A\x00", False) == "\ufffdA"            # a lead surrogate alone
+    assert utf16_units(b"\x00\xdcA\x00\x00\xd8\x00\xdc", False) == "\ufffdA\U00010000"
+    assert utf16_units(b"A\x00\x00\xd8B", False) == "A\ufffd"             # one U+FFFD for both at the end
+    assert utf16_units(b"A\x00B", False) == "A\ufffd" and utf16_units(b"\xd8\x00\xdc\x00", True) == "\U00010000"
+    page = "<p>Intro.</p>\u733ctyle>" + _text(42, 300) + "<p>Outro.</p>"
+    assert prose.normalized(b"\xff\xfe" + page.encode("utf-16-le"), "a.html").endswith(
+        prose.normalized(_text(42, 300).encode() + b" Outro.", "a.txt"))
+
+
+def test_a_nul_in_markup_neither_hides_nor_starts_anything():
+    """The ninth review: NULs left out before the markup was read made "<sty" NUL "le>" a style, "<!-" NUL "-" and
+    "<" NUL "!--" comments, and so hid a copy a browser shows. Markup keeps its NULs as a browser does, as
+    characters that start nothing, and step 5 removes them. A NUL in an end tag no longer ends an element."""
+    copy = _text(43, 300)
+    want = prose.normalized(copy.encode(), "a.txt")
+    for page in (b"<p>Intro.</p><sty\x00le>%s</style>", b"<p>Intro.</p><scr\x00ipt>%s</script>",
+                 b"<p>Intro.</p><!-\x00- x>%s -->", b"<p>Intro.</p><\x00!-- x>%s -->",
+                 b"<p>Intro.</p><title>a</titl\x00e>%s</title>"):
+        got = prose.normalized(page % copy.encode(), "a.html")
+        assert want in got, page
+    for page in (b"<p>Intro.</p><script>x</scr\x00ipt>%s</script><p>Outro.</p>",
+                 b"<p>Intro.</p><!-- x --\x00>%s --><p>Outro.</p>"):
+        assert prose.normalized(page % copy.encode(), "a.html") == prose.normalized(b"Intro. Outro.", "a.txt"), page
+    # in plain text a NUL hides nothing, even inside a character
+    accented = ("L'\u00e9t\u00e9 \u00e0 la for\u00eat, o\u00f9 le c\u0153ur bat, ma\u00eetre et \u00e9l\u00e8ve. " * 30).encode()
+    split = re.sub(rb"([\xc3\xc5])([\x80-\xbf])", lambda m: m.group(1) + b"\x00" + m.group(2), accented)
+    assert split != accented and prose.normalized(split, "a.txt") == prose.normalized(accented, "a.txt")
+
+
+def test_an_archive_that_holds_a_text_but_no_member_is_read_as_the_file(tmp_path):
+    """The ninth review: a text after which an empty zip's directory was put, or after a tar header for an empty
+    member, opened as an archive with nothing in it, and lost every layer. And a corrupt member stopped the
+    whole fingerprint with an error. Now an archive none of whose members with bytes can be read is read as the
+    file it is, a corrupt member is skipped and counted, and an archive read as a file has no strings layer, as in
+    the browser checker."""
+    import io as io_
+    import tarfile
+
+    from grantstamp.fingerprint.bundle import entry_from_file
+
+    text = _text(44, 900).encode()
+    want = set(prose.fingerprints(text, "a.txt"))
+    head = tarfile.TarInfo("empty.txt")
+    tar_head = io_.BytesIO()
+    with tarfile.open(fileobj=tar_head, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        tf.addfile(head, io_.BytesIO(b""))
+    long = _text(46, 12000).encode()   # a tar header holds some 450 NULs: under 1% of the first 64 KiB
+    for name, data, body in (("eocd.txt", b"PK\x03\x04" + text + b"PK\x05\x06" + bytes(18), text),
+                             ("tarhead.txt", tar_head.getvalue()[:512] + long, long)):
+        f = tmp_path / name
+        f.write_bytes(data)
+        got = entry_from_file(f, name, Options())
+        assert len(got) == 1 and "strings" not in got[0] and "chunks" in got[0], name
+        found = set(prose.fingerprints(body, "a.txt"))
+        assert len({int(h, 16) for h in got[0]["prose"]["h"]} & found) > 0.9 * len(found), name
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("good.txt", text)
+        zf.writestr("broken.txt", _text(45, 900))
+    raw = bytearray(bad.read_bytes())
+    at = raw.index(b"broken.txt") + len(b"broken.txt") + 40   # into the compressed data of the second member
+    raw[at:at + 40] = bytes(40)
+    bad.write_bytes(bytes(raw))
+    opts = Options()
+    got = entry_from_file(bad, "bad.zip", opts)                      # zlib.error was not caught (0.7.4)
+    assert [e["path"] for e in got] == ["bad.zip", "bad.zip!/good.txt"] and opts.skipped == 1
+    alone = tmp_path / "alone.zip"
+    with zipfile.ZipFile(alone, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("only.txt", text)
+    raw = bytearray(alone.read_bytes())
+    raw[raw.index(text) + 100] ^= 1                                    # a bad CRC, the only member
+    alone.write_bytes(bytes(raw))
+    got = entry_from_file(alone, "alone.zip", Options())
+    assert len(got) == 1 and len({int(h, 16) for h in got[0]["prose"]["h"]} & want) > 0.9 * len(want)
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (folder / "bad.zip").write_bytes(bad.read_bytes())
+    (folder / "notes.txt").write_bytes(text)
+    assert len(fingerprint(folder)["files"]) == 3
 
 
 # The markup rules read word for word from the protocol, Section 4.7, as slowly as they are written. The client
@@ -334,11 +475,120 @@ def spec_strip(s: str) -> str:
     return "".join(out)
 
 
+# Which files get the layer, read word for word from the protocol, Section 4.7.
+_SPEC_SIGNATURES = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+                    b"XEX2", b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"\x00\x00\x01\x00")
+
+
+def _spec_table(b: bytes, at: int) -> int:
+    """The size of a colour table its packed byte at gives: 3 * 2^(n+1) if bit 7 is set, n its low 3 bits."""
+    return 3 * 2 ** ((b[at] & 7) + 1) if b[at] & 0x80 else 0
+
+
+def spec_known_format(b: bytes) -> bool:
+    u32 = int.from_bytes
+    if any(b[:len(sig)] == sig for sig in _SPEC_SIGNATURES):
+        return True
+    if b[:2] == b"MZ":
+        return len(b) >= 0x40 and b[:65536][u32(b[0x3C:0x40], "little"):][:4] == b"PE\x00\x00"
+    if b[:4] == b"\x7fELF":
+        return len(b) >= 7 and b[4] in (1, 2) and b[5] in (1, 2) and b[6] == 1
+    if b[:4] == b"dex\n":
+        return len(b) >= 8 and all(0x30 <= x <= 0x39 for x in b[4:7]) and b[7] == 0
+    if b[:6] in (b"GIF87a", b"GIF89a") and len(b) >= 13:
+        at = 13 + _spec_table(b, 10)
+        if len(b) > at + 1 and b[at] == 0x21:
+            return b[at + 1] in (0x01, 0xF9, 0xFE, 0xFF)
+        if len(b) > at + 9 and b[at] == 0x2C:
+            at += 10 + _spec_table(b, at + 9)
+            return len(b) > at and 2 <= b[at] <= 8
+        return False
+    if b[:2] == b"BM":
+        return len(b) >= 18 and u32(b[14:18], "little") in (12, 40, 52, 56, 64, 108, 124)
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return b[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
+    if b[:4] == b"DDS ":
+        return b[4:8] == b"\x7c\x00\x00\x00"
+    return False
+
+
+def spec_utf16(b: bytes, big: bool) -> str:
+    units = [int.from_bytes(b[i:i + 2], "big" if big else "little") for i in range(0, len(b) - 1, 2)]
+    out, i = [], 0
+    while i < len(units):
+        u = units[i]
+        if 0xD800 <= u <= 0xDBFF and i + 1 < len(units) and 0xDC00 <= units[i + 1] <= 0xDFFF:
+            out.append(chr(0x10000 + ((u - 0xD800) << 10) + units[i + 1] - 0xDC00))
+            i += 2
+        else:
+            out.append("\ufffd" if 0xD800 <= u <= 0xDFFF else chr(u))
+            i += 1
+    if len(b) % 2 and not (units and 0xD800 <= units[-1] <= 0xDBFF):
+        out.append("\ufffd")
+    return "".join(out)
+
+
+def _spec_utf8_size(b: bytes, i: int) -> int:
+    """The size of the well-formed UTF-8 sequence at i, by the Unicode Standard's Table 3-7, or 0."""
+    first, rest = b[i], b[i + 1:i + 4]
+    seconds = {0xE0: (0xA0, 0xBF), 0xED: (0x80, 0x9F), 0xF0: (0x90, 0xBF), 0xF4: (0x80, 0x8F)}
+    size = 1 if first < 0x80 else 2 if 0xC2 <= first <= 0xDF else 3 if 0xE0 <= first <= 0xEF else \
+        4 if 0xF0 <= first <= 0xF4 else 0
+    if size <= 1:
+        return size
+    lo, hi = seconds.get(first, (0x80, 0xBF))
+    ok = len(rest) >= size - 1 and lo <= rest[0] <= hi and all(0x80 <= x <= 0xBF for x in rest[1:size - 1])
+    return size if ok else 0
+
+
+def spec_reads_as_text(b: bytes) -> bool:
+    head = b[:65536]
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        chars = [c for c in spec_utf16(head[2:2 + 8192], head[0] == 0xFE) if c != "\x00"]
+        text = [c for c in chars if not ("\x01" <= c <= "\x1f" and c not in "\t\n\r" or "\x7f" <= c <= "\x9f"
+                                         or c == "\ufffd")]
+        return bool(chars) and 20 * len(text) >= 19 * len(chars)
+    if 0 not in head:
+        sample = head[:8192]
+        text = [x for x in sample if x in (9, 10, 13) or 0x20 <= x <= 0x7E or x >= 0x80]
+        return bool(sample) and 20 * len(text) >= 19 * len(sample)
+    even = any(head[i] == 0 for i in range(0, len(head), 2))
+    odd = any(head[i] == 0 for i in range(1, len(head), 2))
+    if 100 * head.count(0) > len(head) and even and odd:
+        return False
+    sample, text, i = bytes(x for x in head if x)[:8192], 0, 0
+    while i < len(sample):
+        size = _spec_utf8_size(sample, i)
+        if size > 1 or (size == 1 and (sample[i] in (9, 10, 13) or 0x20 <= sample[i] <= 0x7E)):
+            text += size
+        i += max(size, 1)
+    return bool(sample) and 20 * text >= 19 * len(sample)
+
+
+def test_which_files_get_the_layer_follows_the_protocol():
+    """The rules of Section 4.7 on which files get the layer, written from its words alone, against the client,
+    on images of every format, the first bytes of every format with and without a header that checks out, NUL
+    bytes at every density and place, and UTF-16 (ninth review)."""
+    from grantstamp.fingerprint.filetypes import binary_format, detect, reads_as_text, utf16_units
+    import prosecases
+
+    cases = prosecases.heads() + [data for _, data in prosecases.images()]
+    for c in cases:
+        assert binary_format(c[:65536]) == spec_known_format(c), c[:40]
+        want = not spec_known_format(c) and spec_reads_as_text(c)
+        assert reads_as_text(detect(c[:65536], "x.txt"), c[:65536]) == want, c[:40]
+        if c[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            assert utf16_units(c[2:], c[0] == 0xFE) == spec_utf16(c[2:], c[0] == 0xFE), c[:40]
+    assert not reads_as_text("code", b"plain words")
+
+
 PIECES = ["<!--", "-->", "--!>", "<!-->", "<!--->", "--", "-", "!", "<", ">", "<script", "<SCRIPT", "<Script",
           "</script", "</SCRIPT", " ", "\t", "/", "<style", "</style", "</Style ", "</script/", "</style x", "x", "ab",
           "<![CDATA[", "]]>", "&amp;", "\u0130", "\u017f", "<scripts", "\n", "<3", "< b", "<?", "<!x>", "</>", "'",
           '"', "=", "<a ", "<A b=", " c='", '"x>y"', "<xmp>", "</xmp>", "<title>", "</TITLE >", "<plaintext>",
-          "<textarea>", "</textarea>", "<p", "</p", "<!DOCTYPE", "\U0001d509"]
+          "<textarea>", "</textarea>", "<p", "</p", "<!DOCTYPE", "\U0001d509", "\x00", "<\x00", "<sty\x00le>",
+          "</scr\x00ipt>", "<iframe>", "</iframe>", "<noembed>", "</NOEMBED>", "<noframes x>", "</noframes>",
+          "<noscript>", "</noscript >"]
 
 
 def test_markup_is_stripped_as_the_rules_say_and_in_linear_time():

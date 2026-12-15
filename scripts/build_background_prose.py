@@ -13,8 +13,8 @@ Sources, each pinned to a commit so the list can be built again byte for byte:
 - The header and the licence around public domain books from Project Gutenberg, as GITenberg keeps them. Only
   features found in the boilerplate of at least MIN_BOOKS different books count, so no title or author does.
 - Placeholder text.
-- Runs of one byte, such as the zeros, the letters and the 0xFF bytes that binary formats pad with, as
-  the layer reads them. A file in such a format can read as text (eighth review).
+- Runs of one byte, as the layer reads them: a long row of the digit 0, of one letter, or of 0xFF bytes, which
+  read as the Latin-1 letter y with diaeresis. NUL bytes give none, as the layer drops them (eighth review).
 
 The list holds the selected features (prose.W), not every k-gram, so it stays small. A copy of one of these texts
 inside another file loses all its features but a few at each edge.

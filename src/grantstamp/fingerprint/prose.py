@@ -11,12 +11,17 @@ that two texts share gives them a fingerprint in common.
 
 The steps are protocol rules, so the browser checker (site/assets/grantstamp-check.js) gives the same features:
 
-1. Leave out a leading FE FF or FF FE, the byte order marks of UTF-16, and then every NUL byte. So a NUL hides
-   no text, and UTF-16 text in the Latin alphabets reads as it would in UTF-8 (seventh and eighth reviews).
+1. A file that starts with FF FE or FE FF, the byte order marks of UTF-16, is decoded as UTF-16 after the mark,
+   little- or big-endian, as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair
+   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). Any other
+   file loses every NUL byte, but a file that is markup by its name (step 3), which keeps them as a browser does,
+   as characters that start nothing, until step 5. So a NUL hides no text, and in markup it neither hides nor
+   starts anything (seventh to ninth reviews).
 2. Decode as UTF-8, and read each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that
    byte. Each byte is read where it stands, so no bytes put into a text, or into its markup, change how the rest
    of it reads (eighth review). A text in Latin-1 reads as Latin-1, but for pairs of bytes that happen to be
-   valid UTF-8, which real Latin-1 text almost never holds.
+   valid UTF-8, which real Latin-1 text almost never holds. UTF-16 without a byte order mark loses its NULs, so it
+   reads as its UTF-8 would only if all its characters are in Latin-1.
 3. Markup: a file whose name has a markup extension (MARKUP_EXTENSIONS) is read left to right, much as the HTML
    tokenizer reads its data (strip_markup), and loses its comments, declarations, tags, and script and style
    elements. A "<" counts only where a tag can begin, so one inside an attribute, a script or a style starts
@@ -69,6 +74,7 @@ from pathlib import PurePath
 import numpy as np
 
 from . import cdc
+from .filetypes import utf16_units
 from .sampling import DOMAIN_PROSE
 
 K = 32                       # bytes of letters and digits in a k-gram
@@ -121,11 +127,12 @@ def decode(data: bytes) -> str:
     return text.translate(_LATIN1) if _ESCAPED.search(text) else text
 
 
-def raw_bytes(data: bytes) -> bytes:
-    """The bytes the text is read from (step 1): no UTF-16 byte order mark at the start, and no NUL bytes."""
-    if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
-        data = data[2:]
-    return data.replace(b"\x00", b"")
+def decode_file(data: bytes, markup: bool = False) -> str:
+    """A file's bytes as text (steps 1 and 2): UTF-16 after its byte order mark, if it has one, or else UTF-8 as
+    decode() reads it, without NUL bytes unless it is markup."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return utf16_units(data[2:], data[0] == 0xFE)
+    return decode(data if markup or b"\x00" not in data else data.replace(b"\x00", b""))
 
 
 def is_markup(name: str = "") -> bool:
@@ -343,10 +350,11 @@ def normalize(text: str) -> str:
 
 
 def read(data: bytes, name: str = "") -> str:
-    """A file's text (steps 1 to 4): its bytes without byte order mark or NULs, decoded, and, if it is markup by
-    its name, without its markup and with its character references decoded."""
-    text = decode(raw_bytes(data))
-    return references(strip_markup(text)) if is_markup(name) else text
+    """A file's text (steps 1 to 4): its bytes decoded (decode_file) and, if it is markup by its name, without its
+    markup and with its character references decoded."""
+    if is_markup(name):
+        return references(strip_markup(decode_file(data, True)))
+    return decode_file(data)
 
 
 def normalized(data: bytes, name: str = "") -> bytes:

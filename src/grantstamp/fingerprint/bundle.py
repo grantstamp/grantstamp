@@ -89,7 +89,8 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
     view = data if n == size else memoryview(data)[:n]
     is_code = kind == "code"
     is_text = kind in ("code", "text")
-    if "strings" in opts.layers and kind != "image":
+    if "strings" in opts.layers and kind not in ("image", "zip", "tar"):   # an archive read as a file has none, as
+        # in the browser checker, which opens no archive (ninth review)
         specific, symbols = strings.split(strings.extract(view, is_code=is_code, is_text=is_text))
         lay = _layer(filter_layer("strings", strings.hashes(specific)), opts.cap)
         if lay:
@@ -227,51 +228,74 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
 
 
 def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]] | None:
-    """The members of an archive, as entries, or None if it does not open as one: then it is fingerprinted as the
-    file it is, so that a text that starts with an archive's magic bytes keeps its layers (eighth review)."""
+    """The members of an archive, as entries, or None if it does not open as one, or if no member with any bytes in
+    it can be read: then it is fingerprinted as the file it is, so that a text that starts with an archive's magic
+    bytes, or ends with an empty archive's directory, or follows the header of an empty member, keeps its layers
+    (eighth and ninth reviews). A member that fails to read, being corrupt, is skipped and counted, and the rest
+    are read. A member left out on purpose, too large, past the count or boilerplate, counts as read."""
     out: list[dict[str, Any]] = []
-    try:
-        if kind == "zip":
-            try:
-                zf = zipfile.ZipFile(path)
-            except (zipfile.BadZipFile, OSError, RuntimeError):
-                return None
-            with zf:
-                infos = [i for i in zf.infolist() if not i.is_dir()]
-                for info in infos[: opts.max_archive_members]:
-                    if info.file_size > opts.max_member_bytes:
-                        opts.skipped += 1
-                        continue
-                    if opts.boilerplate and is_boilerplate(info.filename):
-                        opts.excluded += 1
-                        continue
+    held = 0   # members with bytes in them, read or left out on purpose
+    if kind == "zip":
+        try:
+            zf = zipfile.ZipFile(path)
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+        except Exception:  # noqa: BLE001  (whatever the zip reader trips on, the file is read as it is)
+            return None
+        with zf:
+            for at, info in enumerate(infos):
+                if at >= opts.max_archive_members or info.file_size > opts.max_member_bytes:
+                    opts.skipped += 1
+                    held += info.file_size > 0
+                    continue
+                if opts.boilerplate and is_boilerplate(info.filename):
+                    opts.excluded += 1
+                    held += info.file_size > 0
+                    continue
+                try:
                     data = zf.read(info)
-                    out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
-                opts.skipped += max(0, len(infos) - opts.max_archive_members)
-        else:
-            try:
-                tf = tarfile.open(path)
-            except (tarfile.TarError, OSError, RuntimeError):
-                return None
-            with tf:
-                count = 0
-                for member in tf:
-                    if not member.isfile():
-                        continue
-                    if count >= opts.max_archive_members or member.size > opts.max_member_bytes:
-                        opts.skipped += 1
-                        continue
-                    if opts.boilerplate and is_boilerplate(member.name):
-                        opts.excluded += 1
-                        continue
+                except Exception:  # noqa: BLE001  (a corrupt member: zlib.error, a bad CRC, an odd name)
+                    opts.skipped += 1
+                    continue
+                if data:
+                    held += 1
+                out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
+    else:
+        try:
+            tf = tarfile.open(path)
+        except Exception:  # noqa: BLE001
+            return None
+        with tf:
+            count, members = 0, iter(tf)
+            while True:
+                try:
+                    member = next(members)
+                except StopIteration:
+                    break
+                except Exception:  # noqa: BLE001  (the archive breaks off: what was read stays)
+                    break
+                if not member.isfile():
+                    continue
+                if count >= opts.max_archive_members or member.size > opts.max_member_bytes:
+                    opts.skipped += 1
+                    held += member.size > 0
+                    continue
+                if opts.boilerplate and is_boilerplate(member.name):
+                    opts.excluded += 1
+                    held += member.size > 0
+                    continue
+                try:
                     fh = tf.extractfile(member)
-                    if fh is None:
-                        continue
-                    out.append(entry_from_bytes(fh.read(), f"{rel}!/{member.name}", opts))
-                    count += 1
-    except (zipfile.BadZipFile, tarfile.TarError, OSError, RuntimeError):
-        pass
-    return out
+                    data = fh.read() if fh is not None else None
+                except Exception:  # noqa: BLE001  (a member cut short)
+                    opts.skipped += 1
+                    continue
+                if data is None:
+                    continue
+                if data:
+                    held += 1
+                out.append(entry_from_bytes(data, f"{rel}!/{member.name}", opts))
+                count += 1
+    return out if held else None
 
 
 # Files that many projects carry word for word: licence texts, ignore lists, codes of conduct, empty package

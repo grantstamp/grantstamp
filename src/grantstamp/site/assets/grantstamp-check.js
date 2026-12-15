@@ -402,13 +402,118 @@ export function executable(kind, head) {
     head[6] === 1;
 }
 
-// Whether a file gets the prose layer, as filetypes.py has it: any file but code, or an executable whose header
-// checks out, whose first 64 KiB, without its NUL bytes, reads as text, whatever magic bytes it starts with (seventh
-// and eighth reviews).
+const BINARY_SIGNATURES = [[0xfe, 0xed, 0xfa, 0xce], [0xfe, 0xed, 0xfa, 0xcf], [0xce, 0xfa, 0xed, 0xfe],
+  [0xcf, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe], [0x58, 0x45, 0x58, 0x32], [0x00, 0x61, 0x73, 0x6d],
+  [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], [0xff, 0xd8, 0xff], [0x49, 0x49, 0x2a, 0x00], [0x4d, 0x4d, 0x00, 0x2a],
+  [0x00, 0x00, 0x01, 0x00]];
+const DIB_HEADERS = new Set([12, 40, 52, 56, 64, 108, 124]);   // the sizes of a BMP's information header
+const ascii = (str) => Array.from(str, (c) => c.charCodeAt(0));
+
+// Whether a file starts as a program or an image of a known format, as filetypes.py's binary_format has it: by a
+// signature no text starts with, or by a header that checks out after one a text can start with, such as "MZ", "BM"
+// or "GIF89a". Such a file gets no prose layer: its tables, palettes, pixels and metadata are no words of its own
+// (eighth and ninth reviews).
+export function binaryFormat(head) {
+  if (BINARY_SIGNATURES.some((sig) => startsWith(head, sig))) return true;
+  if (startsWith(head, [0x4d, 0x5a])) return executable("pe", head);
+  if (startsWith(head, [0x7f, 0x45, 0x4c, 0x46])) return executable("elf", head);
+  if (startsWith(head, ascii("dex\n"))) {
+    return head.length >= 8 && [4, 5, 6].every((i) => head[i] >= 0x30 && head[i] <= 0x39) && head[7] === 0;
+  }
+  if ((startsWith(head, ascii("GIF87a")) || startsWith(head, ascii("GIF89a"))) && head.length >= 13) {
+    let at = 13 + (head[10] & 0x80 ? 3 << ((head[10] & 7) + 1) : 0);   // after the global colour table
+    if (head[at] === 0x21) return [0x01, 0xf9, 0xfe, 0xff].includes(head[at + 1]);   // an extension, by its label
+    if (head[at] === 0x2c && head.length > at + 9) {   // an image: its LZW minimum code size
+      at += 10 + (head[at + 9] & 0x80 ? 3 << ((head[at + 9] & 7) + 1) : 0);
+      return head.length > at && head[at] >= 2 && head[at] <= 8;
+    }
+    return false;
+  }
+  if (startsWith(head, ascii("BM"))) {
+    return head.length >= 18 && DIB_HEADERS.has((head[14] | (head[15] << 8) | (head[16] << 16) | (head[17] << 24)) >>> 0);
+  }
+  if (startsWith(head, ascii("RIFF")) && startsWith(head, ascii("WEBP"), 8)) {
+    return ["VP8 ", "VP8L", "VP8X"].some((sig) => startsWith(head, ascii(sig), 12));
+  }
+  if (startsWith(head, ascii("DDS "))) return startsWith(head, [0x7c, 0x00, 0x00, 0x00], 4);
+  return false;
+}
+
+// Whether a file gets the prose layer, given its first 64 KiB, as filetypes.py has it: any file but code and a
+// program or an image whose format checks out, if its start reads as text.
 export function readsAsText(kind, head) {
-  if (kind === "code" || executable(kind, head)) return false;
-  const rest = head.includes(0) ? head.filter((b) => b !== 0) : head;
-  return rest.length > 0 && isText(rest);
+  return kind !== "code" && !binaryFormat(head) && textStart(head);
+}
+
+// UTF-16 as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair gives U+FFFD, and an
+// odd last byte too. Big-endian bytes are swapped and read as little-endian, which needs no other decoder.
+const UTF16LE = new TextDecoder("utf-16le", { ignoreBOM: true });
+export function utf16Units(bytes, big) {
+  if (!big) return UTF16LE.decode(bytes);
+  const swapped = new Uint8Array(bytes.length);
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    swapped[i] = bytes[i + 1];
+    swapped[i + 1] = bytes[i];
+  }
+  if (bytes.length & 1) swapped[bytes.length - 1] = bytes[bytes.length - 1];
+  return UTF16LE.decode(swapped);
+}
+
+// The length of the well-formed UTF-8 sequence that starts at i (the Unicode Standard, Table 3-7), or 0 if none does.
+function utf8Length(bytes, i) {
+  const n = bytes.length, b = bytes[i];
+  const cont = (k) => i + k < n && (bytes[i + k] & 0xc0) === 0x80;
+  if (b < 0x80) return 1;
+  if (b >= 0xc2 && b <= 0xdf) return cont(1) ? 2 : 0;
+  if (b >= 0xe0 && b <= 0xef) {
+    const lo = b === 0xe0 ? 0xa0 : 0x80, hi = b === 0xed ? 0x9f : 0xbf;
+    return i + 1 < n && bytes[i + 1] >= lo && bytes[i + 1] <= hi && cont(2) ? 3 : 0;
+  }
+  if (b >= 0xf0 && b <= 0xf4) {
+    const lo = b === 0xf0 ? 0x90 : 0x80, hi = b === 0xf4 ? 0x8f : 0xbf;
+    return i + 1 < n && bytes[i + 1] >= lo && bytes[i + 1] <= hi && cont(2) && cont(3) ? 4 : 0;
+  }
+  return 0;
+}
+
+// Whether a file's start reads as text, as filetypes.py's text_start has it: at least 95% of its first 8 KiB are
+// text. After a UTF-16 byte order mark, its characters but NUL count, and controls and U+FFFD are not text. Without
+// a NUL in the first 64 KiB, any 8-bit encoding passes, as isText has it. With NULs, they must be at most 1% of the
+// first 64 KiB, or all at even or all at odd places, as in UTF-16 without its mark, and then they are left out and
+// only ASCII text and well-formed UTF-8 count: NUL bytes are the mark of binary data (ninth review).
+export function textStart(head) {
+  if (head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))) {
+    let n = 0, bad = 0;
+    for (const ch of utf16Units(head.subarray(2, 8194), head[0] === 0xfe)) {
+      const c = ch.codePointAt(0);
+      if (c === 0) continue;
+      n++;
+      if ((c < 0x20 && c !== 9 && c !== 10 && c !== 13) || (c >= 0x7f && c <= 0x9f) || c === 0xfffd) bad++;
+    }
+    return n > 0 && 20 * bad <= n;
+  }
+  let nuls = 0, even = 0;
+  for (let i = 0; i < head.length; i++) {
+    if (head[i] === 0) {
+      nuls++;
+      if (!(i & 1)) even++;
+    }
+  }
+  if (nuls === 0) return head.length > 0 && isText(head);
+  if (100 * nuls > head.length && even !== nuls && even !== 0) return false;   // many, and not as in UTF-16
+  const sample = head.filter((b) => b !== 0).subarray(0, 8192);
+  let bad = 0;
+  for (let i = 0; i < sample.length;) {
+    const b = sample[i], len = utf8Length(sample, i);
+    if (len === 0) {
+      bad++;
+      i++;
+    } else {
+      if ((b < 0x20 && b !== 9 && b !== 10 && b !== 13) || b === 0x7f) bad++;
+      i += len;
+    }
+  }
+  return sample.length > 0 && 20 * bad <= sample.length;
 }
 
 export function detect(bytes, name) {
@@ -707,12 +812,13 @@ export function decodeText(bytes) {
   return s;
 }
 
-// The bytes a text is read from: no UTF-16 byte order mark at the start, and no NUL bytes.
-export function rawBytes(bytes) {
-  if (bytes.length >= 2 && ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe))) {
-    bytes = bytes.subarray(2);
+// A file's bytes as text, as prose.py's decode_file has it: UTF-16 after its byte order mark, if it has one, or else
+// UTF-8 as decodeText reads it, without NUL bytes unless it is markup, where a browser keeps them (ninth review).
+export function decodeFile(bytes, markup = false) {
+  if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
+    return utf16Units(bytes.subarray(2), bytes[0] === 0xfe);
   }
-  return bytes.includes(0) ? bytes.filter((b) => b !== 0) : bytes;
+  return decodeText(markup || !bytes.includes(0) ? bytes : bytes.filter((b) => b !== 0));
 }
 
 // Markup by its name only: a text that merely starts with "<" is read as it is (seventh review).
@@ -867,11 +973,11 @@ export function decodeReferences(text) {
   });
 }
 
-// A file's text: its bytes without byte order mark or NULs, decoded, and, if it is markup by its name, without
-// its markup and with its character references decoded.
+// A file's text: its bytes decoded (decodeFile) and, if it is markup by its name, without its markup and with its
+// character references decoded.
 export function readText(bytes, name) {
-  const text = decodeText(rawBytes(bytes));
-  return isMarkup(name) ? decodeReferences(stripMarkup(text)) : text;
+  if (isMarkup(name)) return decodeReferences(stripMarkup(decodeFile(bytes, true)));
+  return decodeFile(bytes);
 }
 
 // Control characters, default-ignorable code points and noncharacters removed: between a letter and its marks they
