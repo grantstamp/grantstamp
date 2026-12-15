@@ -6,8 +6,10 @@ winnow, and stamps and clients from before 0.7.5 still match through it.
 """
 
 import random
+import re
 import secrets
 import textwrap
+import time
 import zipfile
 
 import pytest
@@ -91,6 +93,30 @@ def test_markup_loses_its_tags_scripts_comments_and_references():
     assert prose.normalized(b"\xef\xbb\xbf \n<p>Hi there</p>", "x.txt") == b"hithere"
     assert prose.normalized(b"if a < b and c > d then stop", "note.txt") == b"ifabandcdthenstop"
     assert prose.normalized(b"&#0; &#xD800; &#1114112;", "a.xml") == b"0xd8001114112"   # no character: as written
+
+
+# The markup rules as regular expressions, as the protocol states them. The client removes the same spans in
+# one linear pass (prose._remove), so that a file of openings with no closing cannot make it slow.
+SPEC = [re.compile(r"<!--[\s\S]*?-->"), re.compile(r"<!\[CDATA\[|\]\]>"),
+        re.compile(r"<[Ss][Cc][Rr][Ii][Pp][Tt](?=[\t\n\f\r />])[\s\S]*?</[Ss][Cc][Rr][Ii][Pp][Tt][\t\n\f\r ]*>"),
+        re.compile(r"<[Ss][Tt][Yy][Ll][Ee](?=[\t\n\f\r />])[\s\S]*?</[Ss][Tt][Yy][Ll][Ee][\t\n\f\r ]*>"),
+        re.compile(r"<[^<>]*>")]
+PIECES = ["<!--", "-->", "--", "<", ">", "<script", "<SCRIPT", "<Script", "</script", "</SCRIPT", " ", "\t", "/",
+          "<style", "</style", "</Style ", "x", "ab", "<![CDATA[", "]]>", "&amp;", "\u0130", "\u017f", "<scripts", "\n"]
+
+
+def test_markup_is_stripped_as_the_rules_say_and_in_linear_time():
+    rng = random.Random(3)
+    for _ in range(5000):
+        text = "".join(rng.choice(PIECES) for _ in range(rng.randint(0, 40)))
+        want = text
+        for pattern in SPEC:
+            want = pattern.sub("", want)
+        assert prose.strip_markup(text) == prose._REF.sub(prose._reference, want), text
+    start = time.monotonic()
+    for hostile in ("<!--" * 400_000, "<script " * 250_000, "</script " * 250_000 + "<script>", "<style/" * 250_000):
+        prose.strip_markup(hostile)
+    assert time.monotonic() - start < 5
 
 
 def _rolling_reference(stream: bytes, k: int) -> list[int]:

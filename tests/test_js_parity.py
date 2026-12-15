@@ -116,3 +116,25 @@ def test_js_prose_matches_python(tmp_path):
         else:
             assert "prose" not in r["entry"] and "prose" not in py, f
     assert bytes.fromhex(js[str(tmp_path / "page.html")]["stream"]).startswith("caf\u00e9cr\u00e8me".encode())
+
+
+STRIP_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+console.log(JSON.stringify(JSON.parse(readFileSync(process.argv[3], "utf-8")).map((s) => mod.stripMarkup(s))));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_strips_markup_as_python_does(tmp_path):
+    import random
+
+    pieces = ["<!--", "-->", "<", ">", "<script", "<SCRIPT", "</script", "</Script ", " ", "\t", "/", "<style",
+              "</style", "x", "<![CDATA[", "]]>", "&amp;", "&#233;", "&eacute;", "&#xD800;", "\u0130", "\u017f"]
+    rng = random.Random(4)
+    cases = ["".join(rng.choice(pieces) for _ in range(rng.randint(0, 40))) for _ in range(3000)]
+    (tmp_path / "cases.json").write_text(json.dumps(cases))
+    (tmp_path / "strip.mjs").write_text(STRIP_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "strip.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
+                         capture_output=True, text=True, check=True)
+    assert json.loads(res.stdout) == [prose.strip_markup(c) for c in cases]

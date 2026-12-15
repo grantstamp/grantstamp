@@ -48,11 +48,10 @@ MAX_BYTES = 8 * 1024 * 1024  # longer files get no prose layer, as for winnow
 MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
                                ".xsl", ".xslt"})
 _LEAD = re.compile(r"[\t\n\f\r \ufeff]*<")
-_COMMENT = re.compile(r"<!--[\s\S]*?-->")
 _CDATA = re.compile(r"<!\[CDATA\[|\]\]>")
-_SCRIPT = re.compile(r"<[Ss][Cc][Rr][Ii][Pp][Tt](?=[\t\n\f\r />])[\s\S]*?</[Ss][Cc][Rr][Ii][Pp][Tt][\t\n\f\r ]*>")
-_STYLE = re.compile(r"<[Ss][Tt][Yy][Ll][Ee](?=[\t\n\f\r />])[\s\S]*?</[Ss][Tt][Yy][Ll][Ee][\t\n\f\r ]*>")
 _TAG = re.compile(r"<[^<>]*>")
+_SPACE = "\t\n\f\r "
+_ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}   # keeps every index where it was
 _REF = re.compile(r"&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));")
 _NOT_KEPT = re.compile(r"[\W_]+")   # in a str pattern, \w is str.isalnum() and "_": exactly categories L and N
 
@@ -79,9 +78,47 @@ def _reference(m: re.Match[str]) -> str:
     return chr(cp) if cp is not None else m.group(0)
 
 
+def _remove(text: str, opening: str, ends: str, closing: str, after: str) -> str:
+    """Remove each span from an opening to the first closing after it, left to right, in one pass. The opening
+    counts only when one of the characters in ends follows it, if ends is given. The closing is followed by any
+    characters of after, then ">" if after is given. Letters match in either ASCII case. With no closing after an
+    opening there is none after a later one either, so the rest stays. As a regular expression with a lazy
+    middle, but in linear time: a file of openings with no closing cannot make it slow."""
+    low = text.translate(_ASCII_LOWER)
+    out, at = [], 0
+    while True:
+        s = low.find(opening, at)
+        while s >= 0 and ends and (s + len(opening) >= len(low) or low[s + len(opening)] not in ends):
+            s = low.find(opening, s + 1)
+        if s < 0:
+            break
+        c = low.find(closing, s + len(opening))
+        end = -1
+        while c >= 0:
+            e = c + len(closing)
+            if not after:
+                end = e
+                break
+            while e < len(low) and low[e] in after:
+                e += 1
+            if e < len(low) and low[e] == ">":
+                end = e + 1
+                break
+            c = low.find(closing, c + 1)
+        if end < 0:
+            break
+        out.append(text[at:s])
+        at = end
+    out.append(text[at:])
+    return "".join(out)
+
+
 def strip_markup(text: str) -> str:
-    for pattern in (_COMMENT, _CDATA, _SCRIPT, _STYLE, _TAG):
-        text = pattern.sub("", text)
+    text = _remove(text, "<!--", "", "-->", "")
+    text = _CDATA.sub("", text)
+    text = _remove(text, "<script", _SPACE + "/>", "</script", _SPACE)
+    text = _remove(text, "<style", _SPACE + "/>", "</style", _SPACE)
+    text = _TAG.sub("", text)
     return _REF.sub(_reference, text)
 
 

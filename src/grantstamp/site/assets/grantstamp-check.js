@@ -29,11 +29,9 @@ const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt"]);
 const LEAD = /^[\t\n\f\r \ufeff]*</;
-const COMMENT = /<!--[\s\S]*?-->/g;
 const CDATA = /<!\[CDATA\[|\]\]>/g;
-const SCRIPT = /<[Ss][Cc][Rr][Ii][Pp][Tt](?=[\t\n\f\r \/>])[\s\S]*?<\/[Ss][Cc][Rr][Ii][Pp][Tt][\t\n\f\r ]*>/g;
-const STYLE = /<[Ss][Tt][Yy][Ll][Ee](?=[\t\n\f\r \/>])[\s\S]*?<\/[Ss][Tt][Yy][Ll][Ee][\t\n\f\r ]*>/g;
 const TAG = /<[^<>]*>/g;
+const SPACE = "\t\n\f\r ";
 const REF = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
 // the named character references of HTML 4, as Python's html.entities.name2codepoint holds them
@@ -240,8 +238,42 @@ export function isMarkup(text, name) {
   return MARKUP_EXTENSIONS.has(ext(name)) || LEAD.test(text);
 }
 
+// Remove each span from an opening to the first closing after it, left to right, in one pass, as prose.py does.
+// The opening counts only when a character of ends follows it, if ends is given. The closing is followed by any
+// characters of after, then ">" if after is given. Letters match in either ASCII case. Linear in the text.
+function removeSpans(text, opening, ends, closing, after) {
+  const low = text.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+  const out = [];
+  let at = 0;
+  for (;;) {
+    let s = low.indexOf(opening, at);
+    while (s >= 0 && ends && (s + opening.length >= low.length || !ends.includes(low[s + opening.length]))) {
+      s = low.indexOf(opening, s + 1);
+    }
+    if (s < 0) break;
+    let c = low.indexOf(closing, s + opening.length);
+    let end = -1;
+    while (c >= 0) {
+      let e = c + closing.length;
+      if (!after) { end = e; break; }
+      while (e < low.length && after.includes(low[e])) e++;
+      if (e < low.length && low[e] === ">") { end = e + 1; break; }
+      c = low.indexOf(closing, c + 1);
+    }
+    if (end < 0) break;
+    out.push(text.slice(at, s));
+    at = end;
+  }
+  out.push(text.slice(at));
+  return out.join("");
+}
+
 export function stripMarkup(text) {
-  for (const re of [COMMENT, CDATA, SCRIPT, STYLE, TAG]) text = text.replace(re, "");
+  text = removeSpans(text, "<!--", "", "-->", "");
+  text = text.replace(CDATA, "");
+  text = removeSpans(text, "<script", SPACE + "/>", "</script", SPACE);
+  text = removeSpans(text, "<style", SPACE + "/>", "</style", SPACE);
+  text = text.replace(TAG, "");
   return text.replace(REF, (whole, dec, hexa, named) => {
     let cp;
     if (named !== undefined) {
