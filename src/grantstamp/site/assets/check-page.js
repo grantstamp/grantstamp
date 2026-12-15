@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Grantstamp Authors
-import { fingerprintFile } from "./grantstamp-check.js?v=8c2ba7456e";
+import { fingerprintFile } from "./grantstamp-check.js?v=164458d01d";
 
 const $ = (s) => document.querySelector(s);
 const api = (window.GRANTSTAMP_API || "").replace(/\/$/, "");

@@ -286,6 +286,26 @@ def test_images_fonts_and_other_binary_files_get_no_prose_layer(tmp_path):
         assert {int(h, 16) for h in e["prose"]["h"]} == want
 
 
+def test_netpbm_images_and_utf16_xml_read_as_a_browser_shows_them():
+    """The tenth review: a light Netpbm image holds no NUL, so its pixels read as Latin-1 letters, and two unrelated
+    PGM files matched high. And XML in UTF-16 without a byte order mark, which a browser detects by "<?", kept its
+    NULs, so its tags read as words and two catalogues of one schema matched."""
+    from grantstamp.fingerprint.filetypes import binary_format, reads_as_text
+
+    rng = random.Random(6)
+    for head in (b"P5\n64 64\n255\n", b"P6 32 32 255\n", b"P5 # by hand\n64 64\n255\n", b"P2\n4 4\n255\n",
+                 b"P7\nWIDTH 64\nHEIGHT 64\nDEPTH 1\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\n"):
+        steps = b"".join(bytes([0xEE + (i // 700) % 8]) * rng.randint(60, 90) for i in range(4000))
+        assert binary_format(head + steps) and "prose" not in entry_from_bytes(head + steps, "a.pgm"), head
+    assert not binary_format(b"P1 is the first point of the plan. " * 30)
+    assert reads_as_text("text", b"P1 is the first point of the plan. " * 30)
+    page = '<?xml version="1.0" encoding="utf-16"?><catalogue><item>' + _text(47, 300) + "</item></catalogue>"
+    for enc in ("utf-16-le", "utf-16-be"):
+        assert prose.normalized(page.encode(enc), "a.xml") == prose.normalized(page.encode(), "a.xml")
+        assert prose.normalized(page.encode(enc), "a.svg") == prose.normalized(page.encode(), "a.svg")
+        assert b"xmlversion" in prose.normalized(page.encode(enc), "a.html")   # HTML does not detect it
+
+
 def test_utf16_with_a_byte_order_mark_reads_as_its_utf8_would():
     """The ninth review: UTF-16 lost its NULs and was read as UTF-8, so a character such as U+733C, whose bytes
     are "<s", made a page's style start where a browser shows text, and a text in Chinese or Polish read as
@@ -305,6 +325,9 @@ def test_utf16_with_a_byte_order_mark_reads_as_its_utf8_would():
     assert utf16_units(b"\x00\xdcA\x00\x00\xd8\x00\xdc", False) == "\ufffdA\U00010000"
     assert utf16_units(b"A\x00\x00\xd8B", False) == "A\ufffd"             # one U+FFFD for both at the end
     assert utf16_units(b"A\x00B", False) == "A\ufffd" and utf16_units(b"\xd8\x00\xdc\x00", True) == "\U00010000"
+    noise = random.Random(8)                     # random bytes after a mark read as private use characters, not text
+    assert not any(reads_as_text("binary", b"\xff\xfe" + bytes(noise.randrange(256) for _ in range(9000)))
+                   for _ in range(50))
     page = "<p>Intro.</p>\u733ctyle>" + _text(42, 300) + "<p>Outro.</p>"
     assert prose.normalized(b"\xff\xfe" + page.encode("utf-16-le"), "a.html").endswith(
         prose.normalized(_text(42, 300).encode() + b" Outro.", "a.txt"))
@@ -358,15 +381,21 @@ def test_an_archive_that_holds_a_text_but_no_member_is_read_as_the_file(tmp_path
         assert len({int(h, 16) for h in got[0]["prose"]["h"]} & found) > 0.9 * len(found), name
     bad = tmp_path / "bad.zip"
     with zipfile.ZipFile(bad, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("good.txt", text)
         zf.writestr("broken.txt", _text(45, 900))
+        zf.writestr("good.txt", text)
     raw = bytearray(bad.read_bytes())
-    at = raw.index(b"broken.txt") + len(b"broken.txt") + 40   # into the compressed data of the second member
+    at = raw.index(b"broken.txt") + len(b"broken.txt") + 40   # into the compressed data of the first member
     raw[at:at + 40] = bytes(40)
     bad.write_bytes(bytes(raw))
     opts = Options()
     got = entry_from_file(bad, "bad.zip", opts)                      # zlib.error was not caught (0.7.4)
-    assert [e["path"] for e in got] == ["bad.zip", "bad.zip!/good.txt"] and opts.skipped == 1
+    assert [e["path"] for e in got] == ["bad.zip", "bad.zip!/good.txt"] and opts.skipped == 1   # read on after it
+    for name, opts in (("big.txt", Options(max_member_bytes=100)), ("LICENSE", Options())):   # left out on purpose
+        kept = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(kept, "w") as zf:
+            zf.writestr(name, text)
+        got = entry_from_file(kept, kept.name, opts)
+        assert len(got) == 1 and set(got[0]) == {"path", "size", "kind", "sha256"}, name   # counted as read
     alone = tmp_path / "alone.zip"
     with zipfile.ZipFile(alone, "w", zipfile.ZIP_STORED) as zf:
         zf.writestr("only.txt", text)
@@ -477,7 +506,31 @@ def spec_strip(s: str) -> str:
 
 # Which files get the layer, read word for word from the protocol, Section 4.7.
 _SPEC_SIGNATURES = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
-                    b"XEX2", b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"\x00\x00\x01\x00")
+                    b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"\x00\x00\x01\x00")
+_SPEC_SPACE = b" \t\r\n"
+
+
+def _spec_netpbm(b: bytes) -> bool:
+    """Netpbm, from the protocol's words: P1 to P6 with their numbers, or P7 with ENDHDR."""
+    b = b[:65536]
+    if b[:2] == b"P7":
+        return len(b) > 2 and b[2] in _SPEC_SPACE and b"\nENDHDR\n" in b
+    i, n = 2, len(b)
+    for _ in range(2 if b[1:2] in (b"1", b"4") else 3):
+        j = i
+        while j < n and (b[j] in _SPEC_SPACE or b[j] == ord("#")):
+            if b[j] == ord("#"):
+                ends = [k for k in (b.find(b"\r", j), b.find(b"\n", j)) if k >= 0]
+                j = min(ends) if ends else n
+            else:
+                j += 1
+        k = j
+        while k < n and b[k] in b"0123456789":
+            k += 1
+        if j == i or k == j:
+            return False
+        i = k
+    return i < n and b[i] in _SPEC_SPACE
 
 
 def _spec_table(b: bytes, at: int) -> int:
@@ -493,6 +546,8 @@ def spec_known_format(b: bytes) -> bool:
         return len(b) >= 0x40 and b[:65536][u32(b[0x3C:0x40], "little"):][:4] == b"PE\x00\x00"
     if b[:4] == b"\x7fELF":
         return len(b) >= 7 and b[4] in (1, 2) and b[5] in (1, 2) and b[6] == 1
+    if b[:4] == b"XEX2":
+        return b[12:16] == bytes(4)
     if b[:4] == b"dex\n":
         return len(b) >= 8 and all(0x30 <= x <= 0x39 for x in b[4:7]) and b[7] == 0
     if b[:6] in (b"GIF87a", b"GIF89a") and len(b) >= 13:
@@ -509,6 +564,8 @@ def spec_known_format(b: bytes) -> bool:
         return b[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
     if b[:4] == b"DDS ":
         return b[4:8] == b"\x7c\x00\x00\x00"
+    if b[:1] == b"P" and b[1:2] in (b"1", b"2", b"3", b"4", b"5", b"6", b"7"):
+        return _spec_netpbm(b)
     return False
 
 
@@ -545,8 +602,10 @@ def spec_reads_as_text(b: bytes) -> bool:
     head = b[:65536]
     if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
         chars = [c for c in spec_utf16(head[2:2 + 8192], head[0] == 0xFE) if c != "\x00"]
+        private = ((0xE000, 0xF8FF), (0xF0000, 0x10FFFF), (0xFDD0, 0xFDEF))
         text = [c for c in chars if not ("\x01" <= c <= "\x1f" and c not in "\t\n\r" or "\x7f" <= c <= "\x9f"
-                                         or c == "\ufffd")]
+                                         or c == "\ufffd" or any(a <= ord(c) <= z for a, z in private)
+                                         or ord(c) % 0x10000 in (0xFFFE, 0xFFFF))]
         return bool(chars) and 20 * len(text) >= 19 * len(chars)
     if 0 not in head:
         sample = head[:8192]
@@ -580,6 +639,9 @@ def test_which_files_get_the_layer_follows_the_protocol():
         if c[:2] in (b"\xff\xfe", b"\xfe\xff"):
             assert utf16_units(c[2:], c[0] == 0xFE) == spec_utf16(c[2:], c[0] == 0xFE), c[:40]
     assert not reads_as_text("code", b"plain words")
+    for name in ("tool.py", "deploy.PS1", "main.c"):   # code saved as UTF-16 keeps winnow alone (tenth review)
+        assert not reads_as_text("binary", b"\xff\xfe" + "def f(x):\n    return x\n".encode("utf-16-le") * 40, name)
+    assert reads_as_text("binary", b"\xff\xfe" + "words of a note\n".encode("utf-16-le") * 40, "notes.txt")
 
 
 PIECES = ["<!--", "-->", "--!>", "<!-->", "<!--->", "--", "-", "!", "<", ">", "<script", "<SCRIPT", "<Script",

@@ -15,7 +15,7 @@ TEXT = ("It was the best of times, it was the worst of times, it was the age of 
 SIGNATURES = [b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
               b"XEX2", b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"\x00\x00\x01\x00",
               b"MZ", b"\x7fELF", b"dex\n", b"GIF87a", b"GIF89a", b"BM", b"RIFF", b"DDS ", b"PK\x03\x04", b"\xff\xfe",
-              b"\xfe\xff"]
+              b"\xfe\xff", b"P1", b"P2", b"P3", b"P4", b"P5", b"P6", b"P7", b"P8", b"<\x00?\x00", b"\x00<\x00?"]
 
 
 def pe(at: int, payload: bytes = b"", sig: bytes = b"PE\x00\x00") -> bytes:
@@ -62,7 +62,7 @@ def images() -> list[tuple[str, bytes]]:
             im.putdata(px)
             for fmt, mode, kw in (("GIF", "P", {}), ("PNG", "RGB", {}), ("BMP", "RGB", {}), ("TIFF", "RGB", {}),
                                   ("ICO", "RGBA", {}), ("WEBP", "RGB", {}), ("JPEG", "RGB", {}), ("DDS", "RGBA", {}),
-                                  ("TGA", "RGB", {})):
+                                  ("TGA", "RGB", {}), ("PPM", "RGB", {}), ("PPM", "L", {}), ("PPM", "1", {})):
                 pic = im.convert("P", palette=Image.Palette.WEB) if mode == "P" else im.convert(mode)
                 if fmt == "PNG":
                     info = PngImagePlugin.PngInfo()
@@ -75,7 +75,8 @@ def images() -> list[tuple[str, bytes]]:
                     pic.save(buf, fmt, **kw)
                 except (OSError, KeyError, ValueError):
                     continue
-                out.append((f"{fmt.lower()}-{size}-{'light' if light else 'dark'}.{fmt.lower()}", buf.getvalue()))
+                kind = {"L": "pgm", "1": "pbm"}.get(mode, fmt.lower()) if fmt == "PPM" else fmt.lower()
+                out.append((f"{kind}-{size}-{'light' if light else 'dark'}.{kind}", buf.getvalue()))
     return out
 
 
@@ -108,6 +109,25 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
     for chunk in (b"VP8 ", b"VP8L", b"VP8X", b"VP8x", b"ABCD", b"VP8"):
         cases.append(b"RIFF\x10\x00\x00\x00WEBP" + chunk + text)
     cases += [b"RIFF\x10\x00\x00\x00WAVEfmt " + text, b"RIFF is a container. " + text]
+    # Netpbm: numbers after white space and comments, or not; P7 with ENDHDR, or not; texts that start with P1
+    light = bytes(rng.randrange(200, 256) for _ in range(300))
+    for head in (b"P5\n4 3\n255\n", b"P6 4 3 255 ", b"P5\t4\r3\n255\r", b"P5 # made by hand\n4 3\n# max\n255\n",
+                 b"P5#c\n4 3 255\n", b"P4 16 16\n", b"P1\n2 2\n", b"P2 2 2 255\n", b"P3\n2 2\n255\n", b"P5 4 3 255",
+                 b"P5 4 3\n", b"P5 4 x 255\n", b"P5\n4 3 255x", b"P54 3 255\n", b"P5 # no end", b"P7\nWIDTH 2\nENDHDR\n",
+                 b"P7 WIDTH 2 ENDHDR\n", b"P7\nENDHDR", b"P8 4 3 255\n", b"P1 is the first point. ", b"P2P networks "):
+        cases += [head + light, head + text]
+    cases += [b"XEX2" + bytes(12) + light, b"XEX2" + bytes([0, 0, 0, 1]) * 2 + b"\x00\x00\x00\x01" + light,
+              b"XEX2 is the executable format. " + text]
+    # samples of exactly 8 KiB: what lies past them decides nothing (tenth review's mutants)
+    cases += [b"\xff\xfe" + ("a" * 4096 + "\x01" * 4096).encode("utf-16-le"), b"a" * 8192 + b"\x01" * 8192,
+              ("a" * 4096 + "\u00e9" * 4096).encode("utf-16-le"), ("a" * 4096 + "\u00e9" * 4096).encode("utf-16-be"),
+              b"a" * 70000 + b"\x00", b"\xe9t\xe9 " * 5000 + b"\x00", (b"\xe9t\xe9 " * 5000)[:20000] + b"\x00" + b"a" * 9000]
+    # random code units after a mark, private use and noncharacters among them
+    for _ in range(60):
+        units = [rng.randrange(0x10000) for _ in range(rng.randint(1, 3000))]
+        cases.append(b"\xff\xfe" + b"".join(u.to_bytes(2, "little") for u in units))
+    cases.append(b"\xff\xfe" + ("\ue000" * 100 + "text " * 200).encode("utf-16-le"))
+    cases.append(b"\xff\xfe" + ("\ufdd0\uffff" * 50 + "text " * 200).encode("utf-16-le"))
     for size in (b"\x7c\x00\x00\x00", b"\x7c\x00\x00\x01", b"is a", b"\x7c"):
         cases.append(b"DDS " + size + text)
     # NUL bytes: few, many, on even places, on odd places, in runs

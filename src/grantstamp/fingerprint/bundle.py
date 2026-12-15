@@ -107,7 +107,7 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         lay = _layer(winnow.fingerprints(text), opts.cap)
         if lay:
             entry["winnow"] = lay
-    if "prose" in opts.layers and n <= prose.MAX_BYTES and reads_as_text(kind, bytes(view[:65536])):
+    if "prose" in opts.layers and n <= prose.MAX_BYTES and reads_as_text(kind, bytes(view[:65536]), name):
         # the words of plain text, whatever their case, spacing or line breaks (0.7.5). Winnow stays too, so that
         # stamps and clients from before 0.7.5 still match through it
         lay = _layer(filter_layer("prose", prose.fingerprints(bytes(view), name)), opts.cap)
@@ -230,9 +230,11 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
 def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]] | None:
     """The members of an archive, as entries, or None if it does not open as one, or if no member with any bytes in
     it can be read: then it is fingerprinted as the file it is, so that a text that starts with an archive's magic
-    bytes, or ends with an empty archive's directory, or follows the header of an empty member, keeps its layers
-    (eighth and ninth reviews). A member that fails to read, being corrupt, is skipped and counted, and the rest
-    are read. A member left out on purpose, too large, past the count or boilerplate, counts as read."""
+    bytes, or ends with an empty archive's directory, or follows the header of an empty member, is read with it
+    (eighth and ninth reviews). It then gets the prose layer if its start reads as text, which some 450 NULs of a
+    tar header allow only before a text of some 45 KB or more. A member that fails to read, being corrupt, is
+    skipped and counted, and the rest are read. A member left out on purpose, too large, past the count or
+    boilerplate, counts as read."""
     out: list[dict[str, Any]] = []
     held = 0   # members with bytes in them, read or left out on purpose
     if kind == "zip":

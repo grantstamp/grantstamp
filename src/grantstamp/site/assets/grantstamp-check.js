@@ -27,6 +27,7 @@ const MARK_RUN = 30;   // combining marks in a row that NFKC sees (UAX #15 allow
 const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt"]);
+const HTML_EXTENSIONS = new Set([".html", ".htm"]);   // the other markup is read as XML, which detects UTF-16 by "<?"
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -403,20 +404,23 @@ export function executable(kind, head) {
 }
 
 const BINARY_SIGNATURES = [[0xfe, 0xed, 0xfa, 0xce], [0xfe, 0xed, 0xfa, 0xcf], [0xce, 0xfa, 0xed, 0xfe],
-  [0xcf, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe], [0x58, 0x45, 0x58, 0x32], [0x00, 0x61, 0x73, 0x6d],
+  [0xcf, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe], [0x00, 0x61, 0x73, 0x6d],
   [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], [0xff, 0xd8, 0xff], [0x49, 0x49, 0x2a, 0x00], [0x4d, 0x4d, 0x00, 0x2a],
   [0x00, 0x00, 0x01, 0x00]];
+const NETPBM_SPACE = [0x20, 0x09, 0x0d, 0x0a];
 const DIB_HEADERS = new Set([12, 40, 52, 56, 64, 108, 124]);   // the sizes of a BMP's information header
 const ascii = (str) => Array.from(str, (c) => c.charCodeAt(0));
 
 // Whether a file starts as a program or an image of a known format, as filetypes.py's binary_format has it: by a
-// signature no text starts with, or by a header that checks out after one a text can start with, such as "MZ", "BM"
-// or "GIF89a". Such a file gets no prose layer: its tables, palettes, pixels and metadata are no words of its own
-// (eighth and ninth reviews).
+// signature no text starts with, or by a header that checks out after one a text can start with, such as "MZ", "BM",
+// "GIF89a" or "P1". Such a file gets no prose layer: its tables, palettes, pixels and metadata are no words of its
+// own (eighth to tenth reviews).
 export function binaryFormat(head) {
   if (BINARY_SIGNATURES.some((sig) => startsWith(head, sig))) return true;
   if (startsWith(head, [0x4d, 0x5a])) return executable("pe", head);
   if (startsWith(head, [0x7f, 0x45, 0x4c, 0x46])) return executable("elf", head);
+  if (startsWith(head, ascii("XEX2"))) return head.length >= 16 && head[12] === 0 && head[13] === 0 && head[14] === 0 &&
+    head[15] === 0;
   if (startsWith(head, ascii("dex\n"))) {
     return head.length >= 8 && [4, 5, 6].every((i) => head[i] >= 0x30 && head[i] <= 0x39) && head[7] === 0;
   }
@@ -430,19 +434,52 @@ export function binaryFormat(head) {
     return false;
   }
   if (startsWith(head, ascii("BM"))) {
-    return head.length >= 18 && DIB_HEADERS.has((head[14] | (head[15] << 8) | (head[16] << 16) | (head[17] << 24)) >>> 0);
+    const size = (head[14] | (head[15] << 8) | (head[16] << 16) | (head[17] << 24)) >>> 0;
+    return head.length >= 18 && DIB_HEADERS.has(size);
   }
   if (startsWith(head, ascii("RIFF")) && startsWith(head, ascii("WEBP"), 8)) {
     return ["VP8 ", "VP8L", "VP8X"].some((sig) => startsWith(head, ascii(sig), 12));
   }
   if (startsWith(head, ascii("DDS "))) return startsWith(head, [0x7c, 0x00, 0x00, 0x00], 4);
+  if (head.length >= 2 && head[0] === 0x50 && head[1] >= 0x31 && head[1] <= 0x37) return netpbm(head);
   return false;
 }
 
-// Whether a file gets the prose layer, given its first 64 KiB, as filetypes.py has it: any file but code and a
-// program or an image whose format checks out, if its start reads as text.
-export function readsAsText(kind, head) {
-  return kind !== "code" && !binaryFormat(head) && textStart(head);
+// A Netpbm image, as filetypes.py's _netpbm has it: P1 to P6 with two numbers (P1, P4) or three after white space
+// and comments, and white space after the last, or P7 with white space after it and a line ENDHDR (tenth review).
+function netpbm(head) {
+  const n = head.length;
+  if (head[1] === 0x37) {
+    if (n < 3 || !NETPBM_SPACE.includes(head[2])) return false;
+    const want = ascii("\nENDHDR\n");
+    for (let i = 0; i + want.length <= n; i++) if (startsWith(head, want, i)) return true;
+    return false;
+  }
+  let at = 2;
+  const count = head[1] === 0x31 || head[1] === 0x34 ? 2 : 3;
+  for (let k = 0; k < count; k++) {
+    const start = at;
+    while (at < n && (NETPBM_SPACE.includes(head[at]) || head[at] === 0x23)) {
+      if (head[at] === 0x23) {
+        while (at < n && head[at] !== 0x0d && head[at] !== 0x0a) at++;
+      } else {
+        at++;
+      }
+    }
+    if (at === start) return false;
+    const digits = at;
+    while (at < n && head[at] >= 0x30 && head[at] <= 0x39) at++;
+    if (at === digits) return false;
+  }
+  return at < n && NETPBM_SPACE.includes(head[at]);
+}
+
+// Whether a file gets the prose layer, given its first 64 KiB, as filetypes.py has it: any file but code, of kind
+// code or with a name that has one of its extensions, and a program or an image whose format checks out, if its
+// start reads as text.
+export function readsAsText(kind, head, name = "") {
+  if (kind === "code" || CODE_EXTENSIONS.has(ext(name))) return false;
+  return !binaryFormat(head) && textStart(head);
 }
 
 // UTF-16 as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair gives U+FFFD, and an
@@ -477,7 +514,8 @@ function utf8Length(bytes, i) {
 }
 
 // Whether a file's start reads as text, as filetypes.py's text_start has it: at least 95% of its first 8 KiB are
-// text. After a UTF-16 byte order mark, its characters but NUL count, and controls and U+FFFD are not text. Without
+// text. After a UTF-16 byte order mark, its characters but NUL count, and controls, U+FFFD, private use characters
+// and noncharacters are not text, so random bytes after a mark do not read as text (tenth review). Without
 // a NUL in the first 64 KiB, any 8-bit encoding passes, as isText has it. With NULs, they must be at most 1% of the
 // first 64 KiB, or all at even or all at odd places, as in UTF-16 without its mark, and then they are left out and
 // only ASCII text and well-formed UTF-8 count: NUL bytes are the mark of binary data (ninth review).
@@ -488,7 +526,9 @@ export function textStart(head) {
       const c = ch.codePointAt(0);
       if (c === 0) continue;
       n++;
-      if ((c < 0x20 && c !== 9 && c !== 10 && c !== 13) || (c >= 0x7f && c <= 0x9f) || c === 0xfffd) bad++;
+      if ((c < 0x20 && c !== 9 && c !== 10 && c !== 13) || (c >= 0x7f && c <= 0x9f) || c === 0xfffd ||
+          (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000 || (c >= 0xfdd0 && c <= 0xfdef) ||
+          (c & 0xfffe) === 0xfffe) bad++;
     }
     return n > 0 && 20 * bad <= n;
   }
@@ -812,11 +852,15 @@ export function decodeText(bytes) {
   return s;
 }
 
-// A file's bytes as text, as prose.py's decode_file has it: UTF-16 after its byte order mark, if it has one, or else
-// UTF-8 as decodeText reads it, without NUL bytes unless it is markup, where a browser keeps them (ninth review).
-export function decodeFile(bytes, markup = false) {
+// A file's bytes as text, as prose.py's decode_file has it: UTF-16 after its byte order mark, if it has one, or from
+// its first byte if it is XML that starts with "<?" in UTF-16, as XML detects it, or else UTF-8 as decodeText reads
+// it, without NUL bytes unless it is markup, where a browser keeps them (ninth and tenth reviews).
+export function decodeFile(bytes, markup = false, xml = false) {
   if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
     return utf16Units(bytes.subarray(2), bytes[0] === 0xfe);
+  }
+  if (xml && (startsWith(bytes, [0x3c, 0x00, 0x3f, 0x00]) || startsWith(bytes, [0x00, 0x3c, 0x00, 0x3f]))) {
+    return utf16Units(bytes, bytes[0] === 0);
   }
   return decodeText(markup || !bytes.includes(0) ? bytes : bytes.filter((b) => b !== 0));
 }
@@ -976,7 +1020,7 @@ export function decodeReferences(text) {
 // A file's text: its bytes decoded (decodeFile) and, if it is markup by its name, without its markup and with its
 // character references decoded.
 export function readText(bytes, name) {
-  if (isMarkup(name)) return decodeReferences(stripMarkup(decodeFile(bytes, true)));
+  if (isMarkup(name)) return decodeReferences(stripMarkup(decodeFile(bytes, true, !HTML_EXTENSIONS.has(ext(name)))));
   return decodeFile(bytes);
 }
 
@@ -1166,7 +1210,7 @@ export async function fingerprintBytes(bytes, name, { onProgress } = {}) {
     if (sh.length) entry.strings = subsample(sh, QUERY_CAP);
     if (yh.length) entry.symbols = subsample(yh, QUERY_CAP);
   }
-  if (bytes.length <= PROSE_MAX_BYTES && readsAsText(kind, bytes.subarray(0, 65536))) {
+  if (bytes.length <= PROSE_MAX_BYTES && readsAsText(kind, bytes.subarray(0, 65536), name)) {
     const ph = await proseHashes(bytes, name);
     if (ph.length) entry.prose = subsample(ph, QUERY_CAP);
   }

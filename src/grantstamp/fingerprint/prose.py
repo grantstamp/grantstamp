@@ -13,15 +13,16 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
 
 1. A file that starts with FF FE or FE FF, the byte order marks of UTF-16, is decoded as UTF-16 after the mark,
    little- or big-endian, as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair
-   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). Any other
-   file loses every NUL byte, but a file that is markup by its name (step 3), which keeps them as a browser does,
-   as characters that start nothing, until step 5. So a NUL hides no text, and in markup it neither hides nor
-   starts anything (seventh to ninth reviews).
+   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). So is an XML
+   file, markup by its name but not .html or .htm, that starts with "<?" in UTF-16, from its first byte, as XML 1.0
+   (Appendix F) and browsers detect it (tenth review). Any other file loses every NUL byte, but a file that is
+   markup by its name (step 3), which keeps them as a browser does, as characters that start nothing, until step 5.
+   So a NUL hides no text, and in markup it neither hides nor starts anything (seventh to ninth reviews).
 2. Decode as UTF-8, and read each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that
    byte. Each byte is read where it stands, so no bytes put into a text, or into its markup, change how the rest
    of it reads (eighth review). A text in Latin-1 reads as Latin-1, but for pairs of bytes that happen to be
-   valid UTF-8, which real Latin-1 text almost never holds. UTF-16 without a byte order mark loses its NULs, so it
-   reads as its UTF-8 would only if all its characters are in Latin-1.
+   valid UTF-8, which real Latin-1 text almost never holds. A plain text in UTF-16 without a byte order mark
+   loses its NULs, so it reads as its UTF-8 would only if all its characters are in Latin-1.
 3. Markup: a file whose name has a markup extension (MARKUP_EXTENSIONS) is read left to right, much as the HTML
    tokenizer reads its data (strip_markup), and loses its comments, declarations, tags, and script and style
    elements. A "<" counts only where a tag can begin, so one inside an attribute, a script or a style starts
@@ -86,6 +87,7 @@ MARK_RUN = 30                # combining marks in a row that NFKC sees (UAX #15 
 
 MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
                                ".xsl", ".xslt"})
+XML_EXTENSIONS = MARKUP_EXTENSIONS - {".html", ".htm"}   # read as XML, which detects UTF-16 by "<?"
 _SPACE = "\t\n\f\r "
 _FILLERS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0"))   # Hangul fillers: letters that show nothing
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}   # keeps every index where it was
@@ -127,11 +129,14 @@ def decode(data: bytes) -> str:
     return text.translate(_LATIN1) if _ESCAPED.search(text) else text
 
 
-def decode_file(data: bytes, markup: bool = False) -> str:
-    """A file's bytes as text (steps 1 and 2): UTF-16 after its byte order mark, if it has one, or else UTF-8 as
-    decode() reads it, without NUL bytes unless it is markup."""
+def decode_file(data: bytes, markup: bool = False, xml: bool = False) -> str:
+    """A file's bytes as text (steps 1 and 2): UTF-16 after its byte order mark, if it has one, or from its first
+    byte if it is XML that starts with "<?" in UTF-16, or else UTF-8 as decode() reads it, without NUL bytes unless
+    it is markup."""
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return utf16_units(data[2:], data[0] == 0xFE)
+    if xml and data[:4] in (b"<\x00?\x00", b"\x00<\x00?"):
+        return utf16_units(data, data[0] == 0)
     return decode(data if markup or b"\x00" not in data else data.replace(b"\x00", b""))
 
 
@@ -353,7 +358,7 @@ def read(data: bytes, name: str = "") -> str:
     """A file's text (steps 1 to 4): its bytes decoded (decode_file) and, if it is markup by its name, without its
     markup and with its character references decoded."""
     if is_markup(name):
-        return references(strip_markup(decode_file(data, True)))
+        return references(strip_markup(decode_file(data, True, PurePath(name).suffix.lower() in XML_EXTENSIONS)))
     return decode_file(data)
 
 

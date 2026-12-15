@@ -64,6 +64,9 @@ def register(r, builds, name="release", title="Starfall Courier", listed=True, f
 
 
 def test_hosts_answer_as_the_registry_does(reg, builds):
+    limits = reg["app"].state.settings.limits   # ten anonymous checks spend about 31 of the 30 tokens a minute holds,
+    for name in limits:                         # so the last one passed or not by how long the others took
+        limits[name] = 10 ** 6
     sid = register(reg, builds)["id"]
     reg["maps"].refresh(force=True)
     anon = make_client(reg)

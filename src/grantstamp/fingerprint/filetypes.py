@@ -55,24 +55,27 @@ def executable(kind: str, head: bytes) -> bool:
 
 
 _BINARY_SIGNATURES = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
-                      b"\xca\xfe\xba\xbe", b"XEX2", b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff",
-                      b"II*\x00", b"MM\x00*", b"\x00\x00\x01\x00")
+                      b"\xca\xfe\xba\xbe", b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00",
+                      b"MM\x00*", b"\x00\x00\x01\x00")
 _DIB_HEADERS = (12, 40, 52, 56, 64, 108, 124)   # the sizes of a BMP's information header
 
 
 def binary_format(head: bytes) -> bool:
-    """Whether a file starts as a program or an image of a known format: a Mach-O, Java class, XEX2, WebAssembly,
-    PNG, JPEG, TIFF or ICO file by its signature, which no text starts with, or a PE, ELF, DEX, GIF, BMP, WebP or DDS
-    file whose header checks out, so that a text that only starts with the same letters, such as "MZ", "BM" or
-    "GIF89a", is not taken for one (eighth review). Such a file gets no prose layer: its tables, palettes, pixels
-    and metadata are no words of its own, and two such files share them (ninth review). A copy deliberately made
-    to start as one is a disguise, which no look at a header can tell from the real thing."""
+    """Whether a file starts as a program or an image of a known format: a Mach-O, Java class, WebAssembly, PNG,
+    JPEG, TIFF or ICO file by its signature, which no text starts with, or a PE, ELF, XEX2, DEX, GIF, BMP, WebP, DDS
+    or Netpbm file whose header checks out, so that a text that only starts with the same letters, such as "MZ",
+    "BM", "GIF89a" or "P1", is not taken for one (eighth and tenth reviews). Such a file gets no prose layer: its
+    tables, palettes, pixels and metadata are no words of its own, and two such files share them (ninth and tenth
+    reviews). A copy deliberately made to start as one is a disguise, which no look at a header can tell from the
+    real thing."""
     if head.startswith(_BINARY_SIGNATURES):
         return True
     if head[:2] == b"MZ":
         return executable("pe", head)
     if head[:4] == b"\x7fELF":
         return executable("elf", head)
+    if head[:4] == b"XEX2":   # an Xbox 360 program: its reserved field is zero
+        return head[12:16] == b"\x00\x00\x00\x00"
     if head[:4] == b"dex\n":
         return head[4:7].isdigit() and head[7:8] == b"\x00"
     if head[:6] in (b"GIF87a", b"GIF89a") and len(head) >= 13:
@@ -89,15 +92,48 @@ def binary_format(head: bytes) -> bool:
         return head[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
     if head[:4] == b"DDS ":
         return head[4:8] == b"\x7c\x00\x00\x00"
+    if head[:1] == b"P" and head[1:2] in (b"1", b"2", b"3", b"4", b"5", b"6", b"7"):
+        return _netpbm(head)
     return False
 
 
-def reads_as_text(kind: str, head: bytes) -> bool:
+_NETPBM_SPACE = b" \t\r\n"
+
+
+def _netpbm(head: bytes) -> bool:
+    """A Netpbm image (tenth review): P1 to P6 with two numbers (P1, P4) or three (the others) after white space and
+    comments, a "#" to the next carriage return or line feed, and white space after the last. P7 (PAM) with white
+    space after it and a line ENDHDR. A light one holds no NUL, and its pixels read as Latin-1 letters."""
+    if head[1:2] == b"7":
+        return head[2:3] in (b"\r", b"\n", b" ", b"\t") and b"\nENDHDR\n" in head
+    at = 2
+    for _ in range(2 if head[1:2] in (b"1", b"4") else 3):
+        start = at
+        while at < len(head) and (head[at] in _NETPBM_SPACE or head[at] == 0x23):
+            if head[at] == 0x23:   # a comment, to the next carriage return or line feed
+                while at < len(head) and head[at] not in b"\r\n":
+                    at += 1
+            else:
+                at += 1
+        if at == start:
+            return False
+        digits = at
+        while at < len(head) and 0x30 <= head[at] <= 0x39:
+            at += 1
+        if at == digits:
+            return False
+    return at < len(head) and head[at] in _NETPBM_SPACE
+
+
+def reads_as_text(kind: str, head: bytes, name: str = "") -> bool:
     """Whether a file gets the prose layer, given its first 64 KiB: any file but code and a program or an image whose
-    format checks out (binary_format), if its start reads as text (text_start). A NUL made a text binary, and two
+    format checks out (binary_format), if its start reads as text (text_start). Code is of kind code, or has a name
+    with one of its extensions, as code saved as UTF-16 has (tenth review). A NUL made a text binary, and two
     letters such as "BM" or "MZ" an image or a program, so either had hidden a copy from the prose layer (seventh
     and eighth reviews). Code keeps winnow, and a program or an image its own layers."""
-    return kind != "code" and not binary_format(head) and text_start(head)
+    if kind == "code" or PurePath(name).suffix.lower() in CODE_EXTENSIONS:
+        return False
+    return not binary_format(head) and text_start(head)
 
 
 _LONE = re.compile("[\ud800-\udfff]")   # a surrogate left alone once pairs are decoded
@@ -116,16 +152,21 @@ def utf16_units(data: bytes, big: bool) -> str:
 def text_start(head: bytes) -> bool:
     """Whether a file's start reads as text. Of its first 8 KiB, at least 95% must be text:
     - after a UTF-16 byte order mark, its characters but NUL, of which the C0 and C1 controls other than tab, line
-      feed and carriage return, and U+FFFD, are not text
+      feed and carriage return, U+FFFD, the private use characters and the noncharacters are not text, so random
+      bytes after a mark do not read as text (tenth review)
     - if the first 64 KiB hold no NUL byte, 0x09, 0x0A, 0x0D, 0x20 to 0x7E and every byte from 0x80 are text, so a
       text in any 8-bit encoding reads as text
-    - otherwise the NUL bytes must be at most 1% of the first 64 KiB, or all at even or all at odd places, as in
-      UTF-16 without a byte order mark, and with them left out, 0x09, 0x0A, 0x0D, 0x20 to 0x7E and the bytes of
-      well-formed UTF-8 sequences are text. NUL bytes are the mark of binary data, whose other bytes would read as
-      Latin-1 letters (ninth review), so a file that holds more must read as ASCII or UTF-8 without them."""
+    - otherwise, of the first 64 KiB with their NUL bytes left out, the first 8 KiB, where 0x09, 0x0A, 0x0D, 0x20
+      to 0x7E and the bytes of well-formed UTF-8 sequences of two to four bytes are text. And if the NULs are more
+      than 1% of the first 64 KiB, they must be all at even or all at odd places, as in UTF-16 without a byte order
+      mark. NUL bytes are the mark of binary data, whose other bytes would read as Latin-1 letters (ninth review),
+      so a file that holds any must read as ASCII or UTF-8 without them. A text in Latin-1 or another legacy
+      encoding does so only if almost all of it is ASCII."""
     if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
         chars = utf16_units(head[2:8194], head[0] == 0xFE).replace("\x00", "")
-        bad = sum(1 for c in chars if c < " " and c not in "\t\n\r" or "\x7f" <= c <= "\x9f" or c == "\ufffd")
+        bad = sum(1 for c in chars if c < " " and c not in "\t\n\r" or "\x7f" <= c <= "\x9f" or c == "\ufffd"
+                  or "\ue000" <= c <= "\uf8ff" or c >= "\U000f0000" or "\ufdd0" <= c <= "\ufdef"
+                  or (ord(c) & 0xFFFE) == 0xFFFE)
         return bool(chars) and 20 * bad <= len(chars)
     nuls = head.count(b"\x00")
     if not nuls:
