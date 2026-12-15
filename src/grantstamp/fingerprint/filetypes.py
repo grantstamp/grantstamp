@@ -43,6 +43,15 @@ def detect(head: bytes, name: str) -> str:
     return "binary"
 
 
+def reads_as_text(kind: str, head: bytes) -> bool:
+    """Whether a file gets the prose layer: plain text, or a file that would be plain text but for its NUL bytes.
+    A single NUL makes a file binary, and so would have hidden a text from the prose layer (seventh review)."""
+    if kind == "text":
+        return True
+    rest = head.replace(b"\x00", b"")
+    return kind == "binary" and bool(rest) and is_text(rest)
+
+
 def is_text(head: bytes) -> bool:
     if not head:
         return True

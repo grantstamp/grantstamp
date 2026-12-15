@@ -133,7 +133,7 @@ def test_entry_bundles():
 # ---------------------------------------------------------------- signed notes (C2SP and Go vectors)
 def test_the_c2sp_example_note_verifies():
     v = note.Verifier.from_vkey("example.com/foo+530d903a+AekyeRrm56hApGFkyQR4ZCbV54Id2LKaANYcrnKv3U2k")
-    signed = ("This is an example message.\n\n— example.com/foo Uw2QOkn8srV1yJGh2VYRlL1Tnagv1YEq6TfXppzi2ON"
+    signed = ("This is an example message.\n\n\u2014 example.com/foo Uw2QOkn8srV1yJGh2VYRlL1Tnagv1YEq6TfXppzi2ON"
               "ncAlTgK7Ztg1ERYNZXsYjOBH3mFXmRKuwHjG1Yu72IneyaQM=\n")
     text, names = note.verify_note(signed, [v])
     assert text == "This is an example message.\n" and names == {"example.com/foo"}
@@ -147,7 +147,7 @@ def test_signing_matches_the_go_reference_implementation():
     assert signer.verifier.vkey == "PeterNeumann+c74f20a3+ARpc2QcUPDhMQegwxbzhKqiBfsVkmqq/LDE4izWy10TW"
     text = "If you think cryptography is the answer to your problem,\nthen you don't know what your problem is.\n"
     assert note.sign_note(text, signer) == text + (
-        "\n— PeterNeumann x08go/ZJkuBS9UG/SffcvIAQxVBtiFupLLr8pAcElZInNIuGUgYN1FFYC2pZSNXgKvqfqdngotpRZb6KE6R"
+        "\n\u2014 PeterNeumann x08go/ZJkuBS9UG/SffcvIAQxVBtiFupLLr8pAcElZInNIuGUgYN1FFYC2pZSNXgKvqfqdngotpRZb6KE6R"
         "yyBwJnAM=\n")
 
 
@@ -246,7 +246,7 @@ def test_policy_groups_nest():
 
 
 def test_only_the_one_canonical_spelling_of_anything_is_accepted():
-    for bad in ("tile/١/000", "tile/0/000.p/٥", "tile/0/x١٢/000", "tile/01/000"):
+    for bad in ("tile/\u0661/000", "tile/0/000.p/\u0665", "tile/0/x\u0661\u0662/000", "tile/01/000"):
         with pytest.raises(ValueError):
             tlog.parse_tile_path(bad)
     assert note._unb64("AA==") == b"\x00"
@@ -257,7 +257,7 @@ def test_only_the_one_canonical_spelling_of_anything_is_accepted():
     ok = f"log {log.verifier.vkey}\n  # a comment line\n\tquorum none\n"
     assert note.Policy.parse(ok).quorum == "none"
     for bad in (f"log {log.verifier.vkey} # not a comment here\nquorum none\n",
-                f"log {log.verifier.vkey}\nquorum none\n",               # only space and tab separate words
+                f"log\u00a0{log.verifier.vkey}\nquorum none\n",               # only space and tab separate words
                 f"log {log.verifier.vkey}\r\nquorum none\n"):
         with pytest.raises(ValueError):
             note.Policy.parse(bad)

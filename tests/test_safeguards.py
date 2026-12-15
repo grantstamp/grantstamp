@@ -303,7 +303,7 @@ def test_owner_names_cannot_read_like_the_registry(registry):
     from grantstamp.crypto import generate_key
 
     for name in ("Identity checked by the registry operator", "Acme (publisher proven with a code-signing certificate)",
-                 "Domain verified: acme.example", "ACME — Not on record"):
+                 "Domain verified: acme.example", "ACME \u2014 Not on record"):
         with pytest.raises(RegistryError):
             make_client(registry, generate_key()).create_owner(name)
     assert make_client(registry, generate_key()).create_owner("Acme Verification Tools")["owner"]["id"]

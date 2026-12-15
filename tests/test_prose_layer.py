@@ -11,6 +11,7 @@ import re
 import secrets
 import textwrap
 import time
+import unicodedata
 import zipfile
 
 import pytest
@@ -84,7 +85,8 @@ def test_a_long_run_of_marks_keeps_its_first_thirty():
     assert prose.cap_marks("a" + "\u0301\uff9e" * 40) == "a" + "\u0301\uff9e" * 15
     assert prose.cap_marks("b" + "\u0e33\uff9f" * 20) == "b" + "\u0e33\uff9f" * 15
     zalgo = "".join(c + "\u0300\u0301\u0302\u0303\u0304" * 3 for c in _text(43, 400))
-    assert prose.normalized(zalgo.encode()) == prose.normalized(zalgo.encode())
+    uncapped = prose._NOT_KEPT.sub("", unicodedata.normalize("NFKC", zalgo).lower())
+    assert prose.normalized(zalgo.encode()) == uncapped.encode()   # runs of 15 marks: the cap changes nothing
     start = time.monotonic()
     assert prose.normalized(("a" + "\u0316\u0301" * (2 << 20)).encode()) == "\u00e1".encode()
     assert time.monotonic() - start < 5
@@ -95,6 +97,21 @@ def test_letters_that_show_nothing_are_dropped():
     for filler in ("\u115f", "\u1160", "\u3164", "\uffa0"):
         padded = "".join(c + (filler if i % 24 == 23 else "") for i, c in enumerate(text))
         assert prose.normalized(padded.encode()) == prose.normalized(text.encode()), hex(ord(filler))
+
+
+def test_characters_that_show_nothing_do_not_part_letters_from_their_marks():
+    """The seventh review: a combining grapheme joiner before each accent of a French text kept the accents from
+    composing, so it shared no fingerprint with the original. Controls and default-ignorable code points go."""
+    french = ("L'\u00e9t\u00e9 \u00e0 la for\u00eat, o\u00f9 le c\u0153ur bat, \u00e9l\u00e8ve et ma\u00eetre "
+              "parl\u00e8rent longtemps de la m\u00e9moire. ") * 30
+    plain = prose.normalized(french.encode())
+    decomposed = unicodedata.normalize("NFD", french)
+    for hidden in ("\u034f", "\ufe00", "\u200b", "\u00ad", "\u2060", "\x01", "\U000e0101", "\u180e"):
+        laced = "".join(hidden + c if unicodedata.combining(c) else c for c in decomposed)
+        assert prose.normalized(laced.encode()) == plain, hex(ord(hidden))
+    assert prose.drop_ignored("a\u200bb\u202ec\U000e0041d\x7fe\u00a0f") == "abcde\u00a0f"   # a no-break space shows
+    for a, b in prose.IGNORABLE:
+        assert prose.drop_ignored(chr(a) + chr(b)) == ""
 
 
 def test_compatibility_forms_fold_and_final_sigma_is_sigma():
@@ -137,22 +154,69 @@ def test_markup_loses_its_tags_scripts_comments_and_references():
     page = (b"<!DOCTYPE html><html><head><style>p { color: red }</style><script>var a = '<b>';</script></head>"
             b"<body><!-- a note --><p class='lead'>Caf&eacute; &amp; cr&#232;me &#x41;&bogus; it&apos;s</p>"
             b"<![CDATA[ kept ]]><SCRIPT type=x>gone()</script ></body></html>")
-    want = "caf\u00e9cr\u00e8meaits".encode() + b"kept"   # an unknown reference goes, XML's apos is read
+    want = "caf\u00e9cr\u00e8meabogusits".encode() + b"kept"   # a reference that names nothing stays as it is
     assert prose.normalized(page, "page.html") == want
-    assert prose.normalized(page, "page.txt") == want                 # it starts with "<", so it reads as markup
-    assert prose.normalized(b"\xef\xbb\xbf \n<p>Hi there</p>", "x.txt") == b"hithere"
-    assert prose.normalized(b"if a < b and c > d then stop", "note.txt") == b"ifabandcdthenstop"
-    assert prose.normalized(b"&#0; &#xD800; &#1114112; ok", "a.xml") == b"ok"   # naming no character: removed
+    assert prose.normalized(b"if a < b and c > d then stop", "note.html") == b"ifabandcdthenstop"   # no tag
+    assert prose.normalized(b"&#0; &#xD800; &#1114112; ok", "a.xml") == b"ok"   # naming no character: U+FFFD
+
+
+def test_a_text_that_starts_with_a_bracket_is_read_as_it_is():
+    """The seventh review: a "<" first and a ">" last made a plain-text copy one tag, so it lost every letter. Only
+    a markup name makes a file markup now."""
+    text = _text(91, 600)
+    copy = "<" + text + ">"
+    assert prose.normalized(copy.encode(), "copy.txt") == prose.normalized(text.encode(), "orig.txt")
+    assert prose.normalized(b"\xef\xbb\xbf \n<p>Hi there</p>", "x.txt") == b"phitherep"
+    page = b"<!DOCTYPE html><p>Hi there</p>"
+    assert prose.normalized(page, "x.txt") == b"doctypehtmlphitherep" and prose.normalized(page, "x.htm") == b"hithere"
+
+
+def test_markup_reads_references_and_comments_as_html_does():
+    """The seventh review: a browser shows each of these, and the layer once lost them. Leading zeros, a missing
+    semicolon, HTML5's names, the comments "<!-->" and "<!--->", a comment closed by "--!>", and script and style
+    end tags followed by "/" or by attributes."""
+    words = "the quick brown fox jumps over the lazy dog"
+    want = prose.normalized(words.encode(), "a.txt")
+    spelled = [
+        "".join(f"&#{'0' * 8}{ord(c)};" if c != " " else " " for c in words),
+        "".join(f"&#{ord(c)}" + (" " if c == " " else "") for c in words if c != " "),
+        "".join(f"&#x{'0' * 7}{ord(c):X};" if c != " " else " " for c in words),
+        "<!-->" + words, "<!--->" + words + "<!-- x -->", "<!-- note --!>" + words + "<!-- -->",
+        "<script>a()</script/>" + words + "<script>b()</script>", "<script>a()</script x>" + words + "<script></script>",
+        "<style>p{}</style/>" + words + "<style></style>", "<b>" + words.replace(" ", "</b> <b>") + "</b>",
+    ]
+    for page in spelled:
+        assert prose.normalized(page.encode(), "page.html") == want, page[:60]
+    assert prose.references("&Acy;&acy; &notit; &amp &AMP; caf&eacute &#128; &#x8A; &nosuch;") == \
+        "\u0410\u0430 \u00acit; & & caf\u00e9 \u20ac \u0160 &nosuch;"
+    assert prose.references("&#" + "9" * 100_000 + ";&#x" + "f" * 100_000) == "\ufffd\ufffd"   # no long number made
+    russian = ("\u041c\u043e\u0441\u043a\u0432\u0430 \u0441\u0442\u043e\u0438\u0442 \u043d\u0430 "
+               "\u0440\u0435\u043a\u0435. ") * 40
+    named = "".join({"\u041c": "&Mcy;", "\u043e": "&ocy;", "\u0441": "&scy;"}.get(c, c) for c in russian)
+    assert prose.normalized(named.encode(), "a.html") == prose.normalized(russian.encode(), "a.txt")
+
+
+def test_bytes_hidden_in_markup_do_not_decide_how_a_page_reads():
+    """The seventh review: invalid bytes in a comment switched a Russian page to Latin-1. The choice is made on
+    what is left once markup is gone."""
+    russian = ("<p>\u041c\u043e\u0441\u043a\u0432\u0430 \u0441\u0442\u043e\u0438\u0442 \u043d\u0430 "
+               "\u0440\u0435\u043a\u0435.</p>\n") * 40
+    page = russian.encode()
+    hidden = b"<!-- " + bytes(range(0x80, 0xc0)) * 600 + b" -->" + page
+    assert prose.normalized(hidden, "a.html") == prose.normalized(page, "a.html")
+    assert prose.normalized(page, "a.html").decode("utf-8").startswith("\u043c\u043e\u0441\u043a\u0432\u0430")
 
 
 # The markup rules as regular expressions, as the protocol states them. The client removes the same spans in
-# one linear pass (prose._remove), so that a file of openings with no closing cannot make it slow.
-SPEC = [re.compile(r"<!--[\s\S]*?-->"), re.compile(r"<!\[CDATA\[|\]\]>"),
-        re.compile(r"<[Ss][Cc][Rr][Ii][Pp][Tt](?=[\t\n\f\r />])[\s\S]*?</[Ss][Cc][Rr][Ii][Pp][Tt][\t\n\f\r ]*>"),
-        re.compile(r"<[Ss][Tt][Yy][Ll][Ee](?=[\t\n\f\r />])[\s\S]*?</[Ss][Tt][Yy][Ll][Ee][\t\n\f\r ]*>"),
-        re.compile(r"<[^<>]*>")]
-PIECES = ["<!--", "-->", "--", "<", ">", "<script", "<SCRIPT", "<Script", "</script", "</SCRIPT", " ", "\t", "/",
-          "<style", "</style", "</Style ", "x", "ab", "<![CDATA[", "]]>", "&amp;", "\u0130", "\u017f", "<scripts", "\n"]
+# linear passes, so that a file of openings with no closing cannot make it slow.
+_SCRIPT, _STYLE = "[Ss][Cc][Rr][Ii][Pp][Tt]", "[Ss][Tt][Yy][Ll][Ee]"
+SPEC = [re.compile(r"<!--(?:>|->|[\s\S]*?--!?>)"), re.compile(r"<!\[CDATA\[|\]\]>"),
+        re.compile(rf"<{_SCRIPT}(?=[\t\n\f\r />])[\s\S]*?</{_SCRIPT}(?=[\t\n\f\r />])[^>]*>"),
+        re.compile(rf"<{_STYLE}(?=[\t\n\f\r />])[\s\S]*?</{_STYLE}(?=[\t\n\f\r />])[^>]*>"),
+        re.compile(r"<[A-Za-z/!?][^<>]*>")]
+PIECES = ["<!--", "-->", "--!>", "<!-->", "<!--->", "--", "-", "!", "<", ">", "<script", "<SCRIPT", "<Script",
+          "</script", "</SCRIPT", " ", "\t", "/", "<style", "</style", "</Style ", "</script/", "</style x", "x", "ab",
+          "<![CDATA[", "]]>", "&amp;", "\u0130", "\u017f", "<scripts", "\n", "<3", "< b", "<?", "<!x>", "</>"]
 
 
 def test_markup_is_stripped_as_the_rules_say_and_in_linear_time():
@@ -162,11 +226,13 @@ def test_markup_is_stripped_as_the_rules_say_and_in_linear_time():
         want = text
         for pattern in SPEC:
             want = pattern.sub("", want)
-        assert prose.strip_markup(text) == prose._REF.sub(prose._reference, want), text
+        assert prose.strip_markup(text) == want, text
     start = time.monotonic()
-    for hostile in ("<!--" * 400_000, "<script " * 250_000, "</script " * 250_000 + "<script>", "<style/" * 250_000):
-        prose.strip_markup(hostile)
-    assert time.monotonic() - start < 5
+    for hostile in ("<!--" * 400_000, "<script " * 250_000, "</script " * 250_000 + "<script>", "<style/" * 250_000,
+                    "<!--a-->" * 250_000, "<!-- --!>" * 200_000, "<script>" + "</script" * 250_000,
+                    "<script>" + "</script " * 250_000, "&#" + "1" * 1_000_000, "&a" * 500_000):
+        prose.references(prose.strip_markup(hostile))
+    assert time.monotonic() - start < 10
 
 
 def _rolling_reference(stream: bytes, k: int) -> list[int]:
@@ -523,17 +589,90 @@ def test_padding_a_short_registration_claims_no_more(registry, owner, padded):
     assert RANK[_band(owner["client"], "copy.txt", SPEECH.upper().encode(), sid)] >= RANK["medium"]   # a copy still matches
 
 
-def test_a_sampled_count_must_clear_the_line_with_a_margin():
-    """hits * 2^s only estimates what is found in common when a side is sampled. A short passage could be lifted
-    over the line by a lucky sample or by a sampling rate the registrant states (third review)."""
+def test_a_sampled_count_is_not_scaled_up_to_the_line():
+    """What is found counts at the rate compared. Scaled up by that rate, with a margin for chance, it let a
+    registrant who knows which features a rate keeps choose a passage the scaled count lifted over the line
+    (seventh review)."""
     from grantstamp_server.matching import _prose_short
 
-    assert _prose_short(500, 0, 85, 0)                          # a registered text of 85 features: always short
-    assert _prose_short(99, 0, 150, 0) and not _prose_short(100, 0, 150, 0)   # unsampled: the count is exact
-    assert _prose_short(50, 1, 150, 0)                          # estimate 100, but it could be 80
-    assert _prose_short(67, 1, 150, 0) and not _prose_short(68, 1, 150, 0)   # three standard deviations clear
-    assert _prose_short(29, 2, 104, 0)                          # the third review's lucky passage: estimate 116
-    assert not _prose_short(200, 2, 4000, 0)
+    assert _prose_short(99) and not _prose_short(100)
+    assert _prose_short(70)    # the seventh review's chosen passage: 70 kept at 2^-1, scaled to 140
+
+
+def _kept(rate: int, n: int, seed: int) -> list[int]:
+    """n made-up features that a sampling rate of 2^-rate keeps."""
+    rng = random.Random(seed)
+    return sorted({rng.getrandbits(64 - rate) for _ in range(n + 64)})[:n]
+
+
+def _dropped(rate: int, n: int, seed: int) -> list[int]:
+    """n made-up features that a sampling rate of 2^-rate drops."""
+    rng = random.Random(seed)
+    return sorted({rng.getrandbits(64 - rate) | (1 << 63) for _ in range(n + 64)})[:n]
+
+
+def _hex(hs) -> list[str]:
+    return [f"{h:016x}" for h in sorted(set(hs))]
+
+
+@needs_server
+def test_a_passage_chosen_for_the_features_a_rate_keeps_claims_nothing_in_a_sampled_check(registry, owner):
+    """The seventh review: which features a rate keeps is public. Out of a long text, a registrant picked a passage
+    of 97 features of which a rate of 2^-1 keeps 70, where 48 are expected, and padded it past 100. A check of a
+    text over 1.4 MiB that quotes it is sampled at that rate, and the count scaled up, 140, cleared the line with
+    its margin: high. Counted as found, 70 is short of 100."""
+    passage = _kept(1, 70, 11) + _dropped(1, 31, 12)
+    entry = _entry(_text(71, 400).encode(), "passage.txt", register=True)
+    entry["prose"] = {"s": 0, "n": len(passage), "h": _hex(passage)}
+    sid = owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                   policy={"preset": "standard", "contact": "legal@starfall.example"})["stamp"]["id"]
+    check = _entry(_text(72, 400).encode(), "big.txt")
+    check["prose"] = {"s": 1, "n": 70000, "h": _hex(_kept(1, 33000, 13) + passage)}
+    for client, worst in ((owner["client"], "low"), (make_client(registry), "none")):
+        got = [m for m in client.check({"kind": "file", "files": [check]})["matches"] if m["stamp"]["id"] == sid]
+        assert RANK[max((m["band"] for m in got), key=RANK.get, default="none")] <= RANK[worst]
+
+
+@needs_server
+def test_an_excerpt_of_a_sampled_stamp_keeps_its_share_and_a_copier_cannot_register_it(registry, owner):
+    """The seventh review: when the registered side set the rate, the sixth review's margin took the whole checked
+    share low. An excerpt that is all the passage then fell from high to medium, and a copier could register it
+    as its own, since only high conflicts. Only the part found is taken low now."""
+    from grantstamp.client import RegistryError
+
+    found = _kept(2, 22, 21)                    # what a rate of 2^-2 keeps of an excerpt of 88 features
+    excerpt = found + _dropped(2, 66, 22)
+    entry = _entry(_text(81, 400).encode(), "book.txt", register=True)
+    entry["prose"] = {"s": 2, "n": 140000, "h": _hex(_kept(2, 33000, 23) + found)}
+    sid = owner["client"].register({"kind": "file", "files": [entry]}, title="Book", version="1",
+                                   policy={"preset": "standard", "contact": "legal@starfall.example"})["stamp"]["id"]
+    check = _entry(_text(82, 400).encode(), "excerpt.txt")
+    check["prose"] = {"s": 0, "n": len(excerpt), "h": _hex(excerpt)}
+    got = [m for m in owner["client"].check({"kind": "file", "files": [check]})["matches"]
+           if m["stamp"]["id"] == sid]
+    assert got and max(RANK[m["band"]] for m in got) == RANK["high"]
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    claim = _entry(_text(82, 400).encode(), "excerpt.txt", register=True)
+    claim["prose"] = check["prose"]
+    with pytest.raises(RegistryError) as err:
+        copier.register({"kind": "file", "files": [claim]}, title="Excerpt", version="1",
+                        policy={"preset": "standard", "contact": "me@copier.example"})
+    assert err.value.status == 409
+
+
+@needs_server
+def test_a_dry_run_refuses_what_the_registration_would(owner):
+    """The seventh review: the dry run answered before the rate check, so it accepted a bundle the registration
+    then refused. Every upload checks its files first."""
+    from grantstamp.client import RegistryError
+
+    entry = _entry(LUCKY.encode(), "passage.txt", register=True)
+    entry["prose"] = {"s": 2, "n": 120, "h": _hex(_kept(2, 30, 31))}
+    with pytest.raises(RegistryError) as err:
+        owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                 policy={"preset": "standard", "contact": "legal@starfall.example"}, dry_run=True)
+    assert err.value.status == 400 and "sampling rate" in str(err.value)
 
 
 LUCKY = " ".join(_text(5002, 320).split()[:300])   # 85 features, of which 29 survive sampling at 2^-2 (expected 21)

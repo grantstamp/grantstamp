@@ -273,7 +273,7 @@ def footer(root: str) -> str:
                  'touch a file. Owners say what they allow.</p></div>')
     return (f'<footer>\n  <div class="engrave" aria-hidden="true"></div>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
             f'aria-label="Site">{"".join(cols)}</nav></div>\n{gift(root)}'
-            '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source '
+            '    <div class="legal"><p>\u00a9 2026 The Grantstamp Authors. Grantstamp\u2122 is an open-source '
             'project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
             '<p class="build" data-build>registry and site versions load here</p></div>\n  </div>\n</footer>\n'
             f'<script src="{root}assets/site.js" defer></script>')
@@ -513,20 +513,32 @@ def markdown_version() -> str:
 
 
 def source_headings(md_text: str) -> int:
-    """Second- and third-level headings outside fenced code: as many as the page must show."""
+    """Second- and third-level headings outside fenced code, as Python-Markdown reads them: as many as the page must
+    show. "##Heading" is one, and so is a line of a paragraph's first line underlined with dashes."""
     count, fence = 0, ""
-    for line in md_text.splitlines():
+    lines = md_text.splitlines()
+    for i, line in enumerate(lines):
         m = re.match(r"(`{3,}|~{3,})", line)
         if m and (not fence or m.group(1).startswith(fence)):
             fence = "" if fence else m.group(1)
             continue
-        if not fence and re.match(r"#{2,3} ", line):
+        if fence:
+            continue
+        if re.match(r"#{2,3}(?!#)", line):
+            count += 1
+        elif (re.fullmatch(r"-+ *", line) and i and lines[i - 1].strip() and (i == 1 or not lines[i - 2].strip())
+              and not re.match(r"#|\s|[-*+] |\d+\. |\||>", lines[i - 1])):
             count += 1
     return count
 
 
-RAW_ELEMENT = re.compile(r"</?(?:script|style|title|textarea|template|iframe|noembed|noframes|noscript|select|xmp|"
-                         r"plaintext)\b", re.I)   # elements a browser shows nothing after, or reads text into
+# what Python-Markdown writes, with the extensions render() uses, and elements that show what they hold. Anything
+# else on a page, such as details, dialog or noscript, or an attribute made of words, is text it read as HTML
+MARKDOWN_TAGS = frozenset({"a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "dd", "del", "div", "dl",
+                           "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img",
+                           "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "small", "span", "strong",
+                           "sub", "sup", "table", "tbody", "td", "th", "thead", "tr", "u", "ul", "var"})
+MARKDOWN_ATTRS = frozenset({"align", "alt", "class", "height", "href", "id", "src", "style", "title", "width"})
 OPEN_END_TAG = re.compile(r"`[^`\n]*</[A-Za-z][\w.:-]*(?![\w.:-])(?!\s*/?>)[^`\n]*`")
 
 
@@ -550,17 +562,23 @@ def _shown_words(body: str) -> list[str]:
 def lost_content(md_text: str, body: str, heads: list) -> str:
     """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held an
     unfinished closing tag, such as one of a script element, for raw HTML and dropped the rest of the page. So no
-    code span may hold one, every section must be there, no element may be on the page that a browser shows
-    nothing after (the docs have none), and the last words of the source's last block, rendered alone, must be
-    among the page's last words."""
+    code span may hold one, every section must be there, the page may hold no element or attribute that Markdown
+    does not write and no comment that never closes, and the last words of the source's last block, rendered
+    alone, must be among the page's last words."""
     for line in _prose_lines(md_text):
         if OPEN_END_TAG.search(line):
             return f"a code span holds an unfinished closing tag, which Markdown reads as HTML: {line.strip()[:80]}"
     shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(md_text)
     if shown != want:
         return f"{want} sections in the Markdown, {shown} on the page"
-    if RAW_ELEMENT.search(body):
-        return "an element on the page that a browser shows nothing after: Markdown read text as HTML"
+    for m in re.finditer(r"</?([A-Za-z][\w-]*)([^>]*)>?", body):
+        name = m.group(1).lower()
+        attrs = {a.lower() for a in re.findall(r"""([^\s"'=/<>]+)(?=\s*=|\s|/|$)""", re.sub(r'"[^"]*"|\'[^\']*\'', " ",
+                                                                                         m.group(2)))}
+        if name not in MARKDOWN_TAGS or not attrs <= MARKDOWN_ATTRS:
+            return f"an element Markdown does not write, so it read text as HTML: {m.group(0)[:60]}"
+    if re.search(r"<!--(?![\s\S]*?-->)", body):
+        return "a comment that never closes: a browser shows nothing after it"
     blocks = re.split(r"\n\s*\n", md_text.strip())
     refs = "\n".join(re.findall(r"(?m)^ {0,3}\[[^\]]+\]:.*$", md_text))   # so reference links render as links
     words = _shown_words(body)[-40:]

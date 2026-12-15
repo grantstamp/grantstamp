@@ -1127,7 +1127,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         Features are what fills the database. Per-owner ceilings alone would not stop someone who
         opens many accounts, so unverified owners also share one pool.
         """
-        check_leaves(files)   # every upload passes here
+        # every upload checked its files with check_leaves before anything else (seventh review: a dry run answered
+        # before this point, so it accepted what the registration then refused)
         verified = store.owner_verified(oid)
         max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
         max_feats = s.quota_features_verified if verified else s.quota_features_unverified
@@ -1940,6 +1941,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     for e in b["files"]):
                 raise HTTPException(400, f"each upload holds at most {MAX_FILES_PER_UPLOAD} files, each with a 64-hex sha256")
         files = [f for b in got["bundles"] for f in b["files"]]
+        check_leaves(files)
         new_recipes: dict[str, Any] = {}
         for b in got["bundles"]:
             new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
@@ -2326,6 +2328,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
+        check_leaves(files)   # before the dry run and the search for conflicts, which run on them
         sent = digest_json(bundle)   # before the registry adds anything: what the owner can show again later
         listed = data.get("listed", True) is not False
         exclusive = data.get("exclusive", True) is not False
@@ -2398,6 +2401,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for e in files:
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
+        check_leaves(files)
         sent = digest_json({"files": files, "recipes": data.get("recipes")})
         expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
         try:
@@ -3317,7 +3321,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                 "The page you asked for does not exist."), status_code=404)
         return await http_exception_handler(request, exc)
 
-    # Answer HEAD wherever GET is served, as HTTP requires (RFC 9110 §9.3.2).
+    # Answer HEAD wherever GET is served, as HTTP requires (RFC 9110, Section 9.3.2).
     # Uptime monitors and link checkers send HEAD; the server drops the body.
     for route in app.routes:
         if isinstance(route, APIRoute) and "GET" in route.methods:

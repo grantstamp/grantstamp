@@ -38,7 +38,7 @@ from .. import recipes as recipes_mod
 from .. import manifest as manifest_mod
 from ..markers import find_markers
 from . import cdc, prose, strings, winnow
-from .filetypes import detect
+from .filetypes import detect, reads_as_text
 from .image import HAVE_PIL, IMAGE_EXTENSIONS, dhash_path
 from .background import filter_layer
 from .sampling import subsample
@@ -106,7 +106,7 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         lay = _layer(winnow.fingerprints(text), opts.cap)
         if lay:
             entry["winnow"] = lay
-    if "prose" in opts.layers and kind == "text" and n <= prose.MAX_BYTES:
+    if "prose" in opts.layers and n <= prose.MAX_BYTES and reads_as_text(kind, bytes(view[:65536])):
         # the words of plain text, whatever their case, spacing or line breaks (0.7.5). Winnow stays too, so that
         # stamps and clients from before 0.7.5 still match through it
         lay = _layer(filter_layer("prose", prose.fingerprints(bytes(view), name)), opts.cap)

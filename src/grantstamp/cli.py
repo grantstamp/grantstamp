@@ -1321,7 +1321,7 @@ def cmd_audit(args):
         out(rep, True)
         sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
     lg = rep["log"]
-    print(f"log: OK, {lg['entries']} entries chain to the signed head {lg['head'][:16]}…")
+    print(f"log: OK, {lg['entries']} entries chain to the signed head {lg['head'][:16]}\u2026")
     w = rep["witness"]
     if w is None:
         print("witness: skipped (pass --witness FILE_OR_URL to compare against saved log heads)")

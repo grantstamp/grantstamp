@@ -53,7 +53,8 @@ THRESHOLDS = {
     "strings": {"high": (20, 0.6), "medium": (6, 0.3), "low": (10, 0.1)},
     "winnow": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
     # letters and digits of plain text: about 46 features for each KiB, and none shared by chance (0.7.5). High
-    # asks for 20, some 430 letters, so a sentence or two that two texts share is never more than medium
+    # asks for 20, some 330 letters or 440 characters of text, so a sentence or two that two texts share is never
+    # more than medium
     "prose": {"high": (20, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
     # identifier-like strings: shared by everything that links the same library
     "symbols": {"high": (60, 0.7), "medium": (25, 0.45), "low": (20, 0.15)},
@@ -67,14 +68,18 @@ MAX_QUERY_RECIPES = 64
 # Code is graded as before (0.7.4). When both files of a pair carry the prose layer and nothing agrees with winnow,
 # winnow is left out of the pair: prose is the evidence that fits plain text (0.7.5). Stamps and clients from
 # before 0.7.5 keep the rule above.
-# When the registered file holds fewer than PROSE_MIN_REF prose features, some 2 KiB of text, or fewer than that
-# are found in common, the registered file's own side of the prose layer counts at most PROSE_SHORT_C: low at
-# most. Otherwise a passage anyone could register first, such as a common notice or a famous speech, would claim
-# through prose every text that quotes it (found in review, 15 December 2026). Other layers keep their own rules:
-# a rule across layers was tried and dropped, since a registrant can send no prose layer (fifth review). Padding a registration does not lift the line, since it looks
-# at what was found (second review). When either side is sampled, the count found in common is an estimate, so
-# it must clear the line by PROSE_MARGIN standard deviations (third review). A checked file that is mostly that
-# passage still matches by its own side.
+# When fewer than PROSE_MIN_REF prose features are found in common, some 2 KiB of text, the registered file's own
+# side of the prose layer counts at most PROSE_SHORT_C: low at most. Otherwise a passage anyone could register
+# first, such as a common notice or a famous speech, would claim through prose every text that quotes it (found in
+# review, 15 December 2026). Other layers keep their own rules: a rule across layers was tried and dropped, since a
+# registrant can send no prose layer (fifth review). The line is on what was found, so padding a registration does
+# not lift it (second review). What was found is counted at the rate the two files are compared at, and never
+# scaled up to the line: which features a rate keeps is public, so a registrant can pick, out of a long text, a
+# passage whose features a rate keeps far more often than chance (seventh review). So inside a check large enough
+# to be sampled, a registered text needs PROSE_MIN_REF features found at the check's rate. A checked file that is
+# mostly the passage still matches by its own side. When the registered side set the rate and little was found,
+# the part found is taken PROSE_MARGIN standard deviations low in the checked file's share (sixth review), and only
+# that part, so a checked file that is all the passage keeps its share (seventh review).
 PROSE_MIN_REF = 100
 PROSE_SHORT_C = 0.2
 PROSE_MARGIN = 3.0
@@ -86,16 +91,13 @@ def _lower(hits: int, p: float) -> float:
     return max(0.0, hits - PROSE_MARGIN * math.sqrt(hits * (1 - p)))
 
 
-def _prose_short(hits: int, s: int, kf: int, sf: int) -> bool:
-    """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF).
-    hits are counted at the rate 2^-s, so hits * 2^s estimates the features found in common. With binomial
-    sampling its standard deviation is sqrt(hits * (1 - p)) / p, where p = 2^-s."""
-    if kf * 2 ** sf < PROSE_MIN_REF:
-        return True
-    if s == 0:
-        return hits < PROSE_MIN_REF
-    p = 2.0 ** -s
-    return _lower(hits, p) / p < PROSE_MIN_REF
+def _prose_short(hits: int) -> bool:
+    """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF). hits
+    are counted at the rate compared. They are not scaled up by that rate: a registrant who knows which features it
+    keeps could choose a passage that the scaled count lifts over the line."""
+    return hits < PROSE_MIN_REF
+
+
 CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
@@ -404,11 +406,14 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 rn = kf / (2 ** (s - sf)) if kf else 0
                 c_q = hits / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
-                short = name == "prose" and _prose_short(hits, s, kf, sf)
+                short = name == "prose" and _prose_short(hits)
                 if short and sf > sq:
                     # the registered side set the rate, and little was found: the few features it kept may be lucky
-                    # ones, which would raise the checked file's share too (sixth review). Large finds keep theirs.
-                    c_q = _lower(hits, 2.0 ** (sq - s)) / qn
+                    # ones, which would raise the checked file's share too (sixth review). Only the part found is
+                    # taken low, so a checked file that is all the passage keeps its share (seventh review). Large
+                    # finds keep theirs.
+                    low = _lower(hits, 2.0 ** (sq - s))
+                    c_q = low / (low + qn - hits) if low > 0 else 0.0
                 c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
                 ev = evidence[(q.idx, f)]
                 ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}
