@@ -77,6 +77,8 @@ Each feature counts once for each registered file, however often an upload liste
 | dhash | Hamming distance <= 4 | <= 10 | none |
 | exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7), among the files the hash counts for (see above). |
 
+Winnow suits code. On a file the checker's client calls plain text (`kind: text`), winnow alone grades a pair **low** at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4).
+
 Per stamp:
 
 - the band is the best pair

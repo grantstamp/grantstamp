@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.4 (2026-12-15)
+
+- **Plain text asks for shared content.** The code fingerprints (winnow) turn every identifier into one token, so code survives renaming. In plain text most words are identifiers, so winnow alone matched texts that share little more than their punctuation. On a file the checker's client calls plain text, winnow alone now grades a match low at most. When strings or chunks agree on the same file, winnow counts in full. Code is matched as before. Tests cover both cases.
+- **Measured.** In the lab's corpus of 494 items, clean items flagged fell from 134 of 150 to 14, and 97% of third-party parts are still found. Some changed copies of a text, lowercased or rewrapped, now match low. A fingerprint layer for prose that keeps the words is planned next.
+
 ## 0.7.3 (2026-12-11)
 
 Stamp pages are on the website. Before, a stamp's card on grantstamp.io opened the stamp at registry.grantstamp.io. Every link from there stayed on the registry, which served its own copy of the whole site.
