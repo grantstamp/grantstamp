@@ -43,13 +43,24 @@ def detect(head: bytes, name: str) -> str:
     return "binary"
 
 
+def executable(kind: str, head: bytes) -> bool:
+    """Whether a file is an executable whose header checks out: a PE whose DOS header points to its signature
+    "PE\\0\\0", or an ELF whose identification bytes give a class and a byte order of 1 or 2, and version 1."""
+    if kind == "pe" and len(head) >= 0x40:
+        at = int.from_bytes(head[0x3C:0x40], "little")
+        return head[at:at + 4] == b"PE\x00\x00"
+    return kind == "elf" and len(head) >= 7 and head[4] in (1, 2) and head[5] in (1, 2) and head[6] == 1
+
+
 def reads_as_text(kind: str, head: bytes) -> bool:
-    """Whether a file gets the prose layer: plain text, or a file that would be plain text but for its NUL bytes.
-    A single NUL makes a file binary, and so would have hidden a text from the prose layer (seventh review)."""
-    if kind == "text":
-        return True
+    """Whether a file gets the prose layer: any file but code, or an executable whose header checks out, whose first
+    64 KiB, without its NUL bytes, read as text. A NUL made a text binary, and two letters such as "BM" or "MZ" an
+    image or a program, so either hid a copy from the prose layer (seventh and eighth reviews). Code keeps winnow,
+    and an executable its own layers: two programs signed with one certificate share its text."""
+    if kind == "code" or executable(kind, head):
+        return False
     rest = head.replace(b"\x00", b"")
-    return kind == "binary" and bool(rest) and is_text(rest)
+    return bool(rest) and is_text(rest)
 
 
 def is_text(head: bytes) -> bool:

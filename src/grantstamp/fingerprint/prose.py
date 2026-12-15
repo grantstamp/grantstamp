@@ -11,29 +11,29 @@ that two texts share gives them a fingerprint in common.
 
 The steps are protocol rules, so the browser checker (site/assets/grantstamp-check.js) gives the same features:
 
-1. Markup: a file whose name ends like markup (MARKUP_EXTENSIONS) loses, in its bytes read as Latin-1, its
-   comments, its CDATA markers, its script and style elements and its tags, in that order, much as HTML reads
-   them. A comment runs from "<!--" to the first "-->" or "--!>" after it, and "<!-->" and "<!--->" are comments
-   of their own. A script or style element runs from "<script" or "<style", followed by white space, "/" or ">",
-   to the first "</script" or "</style" followed by one of those, and on to the next ">". A tag runs from "<" and
-   an ASCII letter, "/", "!" or "?" to the next ">", with no "<" between. Letters match in either ASCII case. With
-   no end after an opening, the rest stays. A text that merely starts with "<" is not markup: a reader of a plain
-   text file sees what it holds (seventh review).
-2. Decode what is left as UTF-8, each maximal invalid sequence replaced by U+FFFD, as Python and the WHATWG
-   decoder both do. Count the replacements the decoder made: every U+FFFD less those the bytes hold as EF BF BD.
-   If they outnumber the other characters from U+0080 up, a U+FFFD written in the text included, the text is
-   mostly not UTF-8: decode it as Latin-1 instead, one character for each byte. So neither a stray byte nor
-   U+FFFD written into a text switches it to Latin-1, and bytes hidden in markup decide nothing.
-3. In markup, decode character references as HTML does in text, and as Python's html.unescape does: "&#" and
-   decimal digits, or "&#x" and hex digits, each with an optional ";", give the character of that number. 0, a
-   surrogate and a number above 0x10FFFF give U+FFFD, and 0x80 to 0x9F the character Windows-1252 has there. A
-   name gives what HTML's table (html.entities.html5) holds for it, or else for the longest name it starts with,
-   then the rest of it. Anything else stays as it is.
-4. Remove the control characters (U+0000 to U+001F and U+007F to U+009F) and the default-ignorable code points
-   (IGNORABLE, Unicode's Default_Ignorable_Code_Point), characters that show nothing, such as zero-width spaces,
-   the combining grapheme joiner and variation selectors. Between a letter and its marks they would keep them
-   from composing (seventh review).
-5. Normalise. A character whose NFKD form begins with a combining mark (general category M) counts as a mark,
+1. Leave out a leading FE FF or FF FE, the byte order marks of UTF-16, and then every NUL byte. So a NUL hides
+   no text, and UTF-16 text in the Latin alphabets reads as it would in UTF-8 (seventh and eighth reviews).
+2. Decode as UTF-8, and read each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that
+   byte. Each byte is read where it stands, so no bytes put into a text, or into its markup, change how the rest
+   of it reads (eighth review). A text in Latin-1 reads as Latin-1, but for pairs of bytes that happen to be
+   valid UTF-8, which real Latin-1 text almost never holds.
+3. Markup: a file whose name has a markup extension (MARKUP_EXTENSIONS) is read left to right, much as the HTML
+   tokenizer reads its data (strip_markup), and loses its comments, declarations, tags, and script and style
+   elements. A "<" counts only where a tag can begin, so one inside an attribute, a script or a style starts
+   nothing (eighth review). A text that merely starts with "<" is not markup: a reader of a plain-text file
+   sees what it holds (seventh review).
+4. In markup, decode character references as HTML does in text: "&#" and decimal digits, or "&#x" and hex
+   digits, each with an optional ";", give the character of that number. 0, a surrogate and a number above
+   0x10FFFF give U+FFFD, and 0x80 to 0x9F the character Windows-1252 has there. A name gives what HTML's table
+   (html.entities.html5) holds for it, or else for the longest name it starts with, then the rest of it. Anything
+   else stays as it is. Python's html.unescape reads them so too, except that it drops references to control
+   characters and noncharacters, which step 5 drops in any case.
+5. Remove the control characters (U+0000 to U+001F and U+007F to U+009F), the default-ignorable code points
+   (IGNORABLE, Unicode's Default_Ignorable_Code_Point) and the noncharacters (U+FDD0 to U+FDEF, and the last
+   two code points of every plane), characters that show nothing, such as zero-width spaces, the combining
+   grapheme joiner and variation selectors. Between a letter and its marks they would keep them from composing
+   (seventh and eighth reviews).
+6. Normalise. A character whose NFKD form begins with a combining mark (general category M) counts as a mark,
    and a run of more than MARK_RUN of them keeps its first MARK_RUN, much as in Unicode's stream-safe text format
    (UAX #15). Then NFKC, then lowercase, then final sigma as sigma. Keep only the characters whose Unicode general
    category is a letter or a number (L or N), except the Hangul fillers, letters that show nothing. Marks are
@@ -41,11 +41,11 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    in a run of more than MARK_RUN of U+0E33 or U+0EB3, which carry a letter, how many of those letters stay. No
    normaliser can be made slow by a long run of marks, nor by characters that NFKC turns into marks, such as
    the halfwidth sound marks U+FF9E and U+FF9F.
-6. Encode as UTF-8, and keep the first MAX_STREAM bytes. Every run of K bytes is a k-gram. Its selection hash is
+7. Encode as UTF-8, and keep the first MAX_STREAM bytes. Every run of K bytes is a k-gram. Its selection hash is
    the rolling hash of the chunking layer (cdc.py) over those K bytes: sum of T[b] * P^j, mod 2^32. In every
    window of W k-grams in a row, the leftmost smallest is selected. With fewer than W k-grams, they are all one
    window. Fewer than K bytes give none.
-7. A selected k-gram's feature is the first 8 bytes of SHA-256("dm/prose/v1" || 0x00 || its K bytes), as for
+8. A selected k-gram's feature is the first 8 bytes of SHA-256("dm/prose/v1" || 0x00 || its K bytes), as for
    every layer (sampling.py). Each distinct k-gram is hashed once.
 
 Time and memory are bounded: windows are taken in slices, a run of equal k-grams, such as a long row of one
@@ -80,8 +80,6 @@ MARK_RUN = 30                # combining marks in a row that NFKC sees (UAX #15 
 
 MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
                                ".xsl", ".xslt"})
-_CDATA = re.compile(r"<!\[CDATA\[|\]\]>")
-_TAG = re.compile(r"<[A-Za-z/!?][^<>]*>")
 _SPACE = "\t\n\f\r "
 _FILLERS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0"))   # Hangul fillers: letters that show nothing
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}   # keeps every index where it was
@@ -97,22 +95,41 @@ IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x11
              (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
              (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
              (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
-_IGNORED = re.compile("[\x00-\x1f\x7f-\x9f" + "".join(f"\\U{a:08x}-\\U{b:08x}" for a, b in IGNORABLE) + "]+")
+# noncharacters: U+FDD0 to U+FDEF, and the last two code points of every plane
+NONCHARACTERS = ((0xFDD0, 0xFDEF),) + tuple((p << 16 | 0xFFFE, p << 16 | 0xFFFF) for p in range(17))
+_IGNORED = re.compile("[\x00-\x1f\x7f-\x9f" + "".join(f"\\U{a:08x}-\\U{b:08x}"
+                                                     for a, b in IGNORABLE + NONCHARACTERS) + "]+")
+_ESCAPED = re.compile("[\udc80-\udcff]")   # bytes surrogateescape kept: no part of a valid UTF-8 sequence
+_LATIN1 = {0xDC00 + b: b for b in range(0x80, 0x100)}
+_LETTER = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_NAME_END = frozenset("\t\n\f\r />")      # what ends a tag's name
+_BETWEEN = frozenset("\t\n\f\r /")        # what may stand between a tag's attributes
+_ATTR_END = frozenset("\t\n\f\r />=")     # what ends an attribute's name, after its first character
+_VALUE_END = frozenset("\t\n\f\r >")      # what ends a value without quotes
+_WHITE = frozenset("\t\n\f\r ")
+_DROPPED = frozenset({"script", "style"})   # their text is never shown
+# their text is read as it is, without markup in it: a browser shows it as text, or in a title, or not at all
+_KEPT = frozenset({"title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"})
 _NOT_KEPT = re.compile(r"[\W_]+")   # in a str pattern, \w is str.isalnum() and "_": exactly categories L and N
 _LONG_RUN = re.compile(r"[^\x00-\x7f]{%d,}" % (MARK_RUN + 1))   # every long run of marks is inside one of these
 _MARKS: tuple[frozenset[str], re.Pattern[str]] | None = None
 
 
 def decode(data: bytes) -> str:
-    text = data.decode("utf-8", errors="replace")
-    made = text.count("\ufffd") - data.count(b"\xef\xbf\xbd")   # each EF BF BD decodes to a U+FFFD of the file
-    if made > 0 and made > len(text) - len(text.encode("ascii", "ignore")) - made:
-        return data.decode("latin-1")
-    return text
+    """UTF-8, and each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that byte (step 2)."""
+    text = data.decode("utf-8", errors="surrogateescape")
+    return text.translate(_LATIN1) if _ESCAPED.search(text) else text
+
+
+def raw_bytes(data: bytes) -> bytes:
+    """The bytes the text is read from (step 1): no UTF-16 byte order mark at the start, and no NUL bytes."""
+    if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        data = data[2:]
+    return data.replace(b"\x00", b"")
 
 
 def is_markup(name: str = "") -> bool:
-    """Markup by its name only (step 1)."""
+    """Markup by its name only (step 3)."""
     return PurePath(name).suffix.lower() in MARKUP_EXTENSIONS
 
 
@@ -143,85 +160,152 @@ def _reference(m: re.Match[str]) -> str:
 
 
 def references(text: str) -> str:
-    """Character references decoded (step 3)."""
+    """Character references decoded (step 4)."""
     return _REF.sub(_reference, text) if "&" in text else text
 
 
-def _strip_comments(text: str) -> str:
-    """Each comment removed, left to right, in one pass (step 1). Each closing is looked for at most once from
-    where the last search stopped, so a file of openings cannot make it slow."""
-    out, at = [], 0
-    found = {"-->": -2, "--!>": -2}   # where each closing was last found, -1 when there is none further on
+class _Ahead:
+    """The next place of a string at or after a position, each search remembered: a later search from further on
+    reuses it while it still holds, so the searches of one reading take time in step with the text."""
 
-    def closing(pat: str, frm: int) -> int:
-        c = found[pat]
-        if c == -1 or c >= frm:
-            return c
-        found[pat] = c = text.find(pat, frm)
-        return c
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.last: dict[str, tuple[int, int]] = {}
 
+    def __call__(self, pat: str, frm: int) -> int:
+        got = self.last.get(pat)
+        if got is not None and got[0] <= frm and (got[1] < 0 or got[1] >= frm):
+            return got[1]
+        at = self.text.find(pat, frm)
+        self.last[pat] = (frm, at)
+        return at
+
+
+def _tag_end(text: str, p: int, ahead: _Ahead) -> int:
+    """From p, the first character of a tag's name: the place of the ">" that ends the tag, or -1 if none does. The
+    name runs to white space, "/" or ">". Then each attribute: a name that runs to white space, "/", ">" or "="
+    after its first character, then, after optional white space, "=" and white space, a value to the matching
+    quote, or, without quotes, to white space or ">"."""
+    n = len(text)
+    while p < n and text[p] not in _NAME_END:
+        p += 1
     while True:
-        s = text.find("<!--", at)
-        if s < 0:
+        while p < n and text[p] in _BETWEEN:
+            p += 1
+        if p >= n:
+            return -1
+        if text[p] == ">":
+            return p
+        p += 1
+        while p < n and text[p] not in _ATTR_END:
+            p += 1
+        e = p
+        while e < n and text[e] in _WHITE:
+            e += 1
+        if e < n and text[e] == "=":
+            p = e + 1
+            while p < n and text[p] in _WHITE:
+                p += 1
+            if p < n and text[p] in "\"'":
+                close = ahead(text[p], p + 1)
+                if close < 0:
+                    return -1
+                p = close + 1
+            else:
+                while p < n and text[p] not in _VALUE_END:
+                    p += 1
+
+
+def _end_tag(low: str, name: str, frm: int) -> int:
+    """Where the end tag of an element of raw text begins: "</" and its name, followed by white space, "/" or ">"."""
+    pat = "</" + name
+    at = low.find(pat, frm)
+    while at >= 0 and (at + len(pat) >= len(low) or low[at + len(pat)] not in _NAME_END):
+        at = low.find(pat, at + 1)
+    return at
+
+
+def strip_markup(text: str) -> str:
+    """Markup read left to right, much as the HTML tokenizer reads its data (step 3). A "<" begins:
+    - "<!--": a comment, to the first "-->" or "--!>" after it. "<!-->" and "<!--->" are comments of their own.
+    - "<![CDATA[": only the marker goes, and what follows is read on.
+    - "<!" or "<?" otherwise, or "</" with neither a letter nor ">" after it: a declaration, to the next ">".
+    - "</>": nothing, and it goes.
+    - "<" or "</" and an ASCII letter: a tag, to the ">" that ends it (_tag_end).
+    - anything else: nothing, and it stays.
+    After a start tag of script or style, everything up to its end tag goes with it. After one of the elements of
+    _KEPT, the text up to its end tag stays as it is, unread, and both tags go. After plaintext, the rest stays as
+    it is. Letters of names match in either ASCII case. What has no end, a comment, a tag or an element, stays as
+    it is, with everything after it. Each part of the text is read once."""
+    low = text.translate(_ASCII_LOWER)
+    ahead = _Ahead(text)
+    n, out, at, i = len(text), [], 0, 0
+    while True:
+        j = text.find("<", i)
+        if j < 0 or j + 1 >= n:
             break
-        b = s + 4
-        if text.startswith(">", b):
-            end = b + 1
-        elif text.startswith("->", b):
-            end = b + 2
-        else:
-            ends = [c + len(pat) for pat in ("-->", "--!>") if (c := closing(pat, b)) >= 0]
-            if not ends:
+        c = text[j + 1]
+        keep_from = -1   # an element whose text stays: from here
+        if text.startswith("!--", j + 1):
+            if text.startswith(">", j + 4):
+                end = j + 5
+            elif text.startswith("->", j + 4):
+                end = j + 6
+            else:
+                ends = [x + len(pat) for pat in ("-->", "--!>") if (x := ahead(pat, j + 4)) >= 0]
+                if not ends:
+                    break
+                end = min(ends)
+        elif text.startswith("![CDATA[", j + 1):
+            end = j + 9
+        elif c in "!?" or (c == "/" and j + 2 < n and text[j + 2] != ">" and text[j + 2] not in _LETTER):
+            x = ahead(">", j + 2)
+            if x < 0:
                 break
-            end = min(ends)
-        out.append(text[at:s])
-        at = end
+            end = x + 1
+        elif c == "/" and j + 2 < n and text[j + 2] == ">":
+            end = j + 3
+        elif c in _LETTER or c == "/":
+            first = j + 1 if c in _LETTER else j + 2
+            x = _tag_end(text, first, ahead)
+            if x < 0:
+                break
+            end = x + 1
+            if c in _LETTER:
+                stop = first
+                while stop < n and text[stop] not in _NAME_END:
+                    stop += 1
+                name = low[first:stop]
+                if name == "plaintext":
+                    out.append(text[at:j])
+                    at = end
+                    break
+                if name in _DROPPED or name in _KEPT:
+                    b = _end_tag(low, name, end)
+                    y = _tag_end(text, b + 2, ahead) if b >= 0 else -1
+                    if y < 0:
+                        break
+                    if name in _KEPT:
+                        keep_from = end
+                    keep_to, end = b, y + 1
+        else:
+            i = j + 1
+            continue
+        out.append(text[at:j])
+        if keep_from >= 0:
+            out.append(text[keep_from:keep_to])
+        at = i = end
     out.append(text[at:])
     return "".join(out)
 
 
-def _strip_raw(text: str, low: str, tag: str) -> tuple[str, str]:
-    """Each script or style element removed, left to right, in one pass (step 1). low is text in ASCII lower case,
-    index for index, and comes back the same way. Linear in the text."""
-    opening, closing, after = "<" + tag, "</" + tag, _SPACE + "/>"
-    texts, lows, at = [], [], 0
-    while True:
-        s = low.find(opening, at)
-        while s >= 0 and (s + len(opening) >= len(low) or low[s + len(opening)] not in after):
-            s = low.find(opening, s + 1)
-        if s < 0:
-            break
-        c = low.find(closing, s + len(opening))
-        while c >= 0 and (c + len(closing) >= len(low) or low[c + len(closing)] not in after):
-            c = low.find(closing, c + 1)
-        e = low.find(">", c + len(closing)) if c >= 0 else -1
-        if e < 0:
-            break
-        texts.append(text[at:s])
-        lows.append(low[at:s])
-        at = e + 1
-    texts.append(text[at:])
-    lows.append(low[at:])
-    return "".join(texts), "".join(lows)
-
-
-def strip_markup(text: str) -> str:
-    """Comments, CDATA markers, script and style elements, and tags removed, in that order (step 1). text is the
-    file's bytes as Latin-1, so what is left encodes back to them."""
-    text = _CDATA.sub("", _strip_comments(text))
-    low = text.translate(_ASCII_LOWER)
-    for tag in ("script", "style"):
-        text, low = _strip_raw(text, low, tag)
-    return _TAG.sub("", text)
-
-
 def drop_ignored(text: str) -> str:
-    """Control characters and default-ignorable code points removed (step 4)."""
+    """Control characters, default-ignorable code points and noncharacters removed (step 5)."""
     return _IGNORED.sub("", text)
 
 
 def _marks() -> tuple[frozenset[str], re.Pattern[str]]:
-    """The characters that count as marks (step 3), by this Python's Unicode data, and a run of more than MARK_RUN
+    """The characters that count as marks (step 6), by this Python's Unicode data, and a run of more than MARK_RUN
     of them. Built once, when first needed, in about 0.2 seconds. None is below U+0300."""
     global _MARKS
     if _MARKS is None:
@@ -243,7 +327,7 @@ def _marks() -> tuple[frozenset[str], re.Pattern[str]]:
 
 
 def cap_marks(text: str) -> str:
-    """A run of more than MARK_RUN marks keeps its first MARK_RUN (step 3). Marks are not ASCII, so only a long run
+    """A run of more than MARK_RUN marks keeps its first MARK_RUN (step 6). Marks are not ASCII, so only a long run
     of characters above ASCII needs a look, and only one that holds a mark needs more."""
     if _LONG_RUN.search(text) is None:
         return text
@@ -252,18 +336,17 @@ def cap_marks(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    """Letters and digits only (steps 4 and 5): no controls or default-ignorables, then NFKC and lowercasing, with
-    final sigma as sigma, and no Hangul fillers."""
+    """Letters and digits only (steps 5 and 6): no controls, default-ignorables or noncharacters, then NFKC and
+    lowercasing, with final sigma as sigma, and no Hangul fillers."""
     return _NOT_KEPT.sub("", unicodedata.normalize("NFKC", cap_marks(drop_ignored(text))).lower()
                          .replace("\u03c2", "\u03c3").translate(_FILLERS))
 
 
 def read(data: bytes, name: str = "") -> str:
-    """A file's text (steps 1 to 3): markup stripped from its bytes, by its name, then decoded, then its
-    character references."""
-    if not is_markup(name):
-        return decode(data)
-    return references(decode(strip_markup(data.decode("latin-1")).encode("latin-1")))
+    """A file's text (steps 1 to 4): its bytes without byte order mark or NULs, decoded, and, if it is markup by
+    its name, without its markup and with its character references decoded."""
+    text = decode(raw_bytes(data))
+    return references(strip_markup(text)) if is_markup(name) else text
 
 
 def normalized(data: bytes, name: str = "") -> bytes:

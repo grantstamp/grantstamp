@@ -106,12 +106,14 @@ def test_characters_that_show_nothing_do_not_part_letters_from_their_marks():
               "parl\u00e8rent longtemps de la m\u00e9moire. ") * 30
     plain = prose.normalized(french.encode())
     decomposed = unicodedata.normalize("NFD", french)
-    for hidden in ("\u034f", "\ufe00", "\u200b", "\u00ad", "\u2060", "\x01", "\U000e0101", "\u180e"):
+    for hidden in ("\u034f", "\ufe00", "\u200b", "\u00ad", "\u2060", "\x01", "\U000e0101", "\u180e", "\ufdd0",
+                   "\U0010fffe", "\ufffe"):
         laced = "".join(hidden + c if unicodedata.combining(c) else c for c in decomposed)
         assert prose.normalized(laced.encode()) == plain, hex(ord(hidden))
     assert prose.drop_ignored("a\u200bb\u202ec\U000e0041d\x7fe\u00a0f") == "abcde\u00a0f"   # a no-break space shows
-    for a, b in prose.IGNORABLE:
+    for a, b in prose.IGNORABLE + prose.NONCHARACTERS:
         assert prose.drop_ignored(chr(a) + chr(b)) == ""
+    assert len(prose.NONCHARACTERS) == 18 and prose.drop_ignored("\ufdcf\ufdf0\ufffd") == "\ufdcf\ufdf0\ufffd"
 
 
 def test_compatibility_forms_fold_and_final_sigma_is_sigma():
@@ -122,20 +124,27 @@ def test_compatibility_forms_fold_and_final_sigma_is_sigma():
     assert prose.normalize("snake_case and x\u00b2 + y_2") == "snakecaseandx2y2"      # underscores are not letters
 
 
-def test_bytes_that_are_mostly_not_utf8_read_as_latin1_and_a_stray_byte_changes_nothing():
+def test_bytes_that_are_not_utf8_read_as_latin1_where_they_stand():
+    """Each byte that is no part of a valid UTF-8 sequence reads as its Latin-1 character, and every valid sequence
+    as UTF-8. So a Latin-1 text reads as Latin-1, and no bytes put into a text change how the rest of it reads: a
+    whole page once switched to Latin-1 for bytes in a part a browser never shows (eighth review)."""
     assert prose.normalized(b"caf\xe9 cr\xe8me") == "caf\u00e9cr\u00e8me".encode()
     assert prose.normalized("caf\u00e9 cr\u00e8me".encode()) == "caf\u00e9cr\u00e8me".encode()
     han = "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(3000))
     rus = "\u041c\u043e\u0441\u043a\u0432\u0430 \u0441\u0442\u043e\u0438\u0442 \u043d\u0430 \u0440\u0435\u043a\u0435. " * 200
     for text in (han, rus):
         clean = prose.normalized(text.encode())
-        assert prose.normalized(text.encode() + b"\n\xa0\n") == clean           # one stray byte (found in review)
-        assert prose.normalized(b"\xff" + text.encode() + b"\xfe\x80") == clean
+        assert prose.normalized(text.encode() + b"\n\xa0\n") == clean            # a byte that is no letter
+        assert prose.normalized(b"\xff" + text.encode() + b"\xfe\x80") == "\u00ff".encode() + clean + "\u00fe".encode()
+        assert prose.normalized(bytes(range(0x80, 0x100)) * 400 + text.encode()).endswith(clean)
+    assert prose.decode(b"\xe2\x82A \xe0\xa0\xe0\xa0\x80 \xed\xa0\x80 \xc0\x80 \xf0\x9f\x98") == \
+        "\u00e2\x82A \u00e0\xa0\u0800 \u00ed\xa0\x80 \u00c0\x80 \u00f0\x9f\x98"
 
 
 def test_a_replacement_character_written_in_the_file_is_not_a_bad_byte():
     """U+FFFD written into a UTF-8 text, as scraped or once-damaged text has it, is a character of the file. It
-    once flipped the file to Latin-1, so a copy laced with it matched nothing (second review)."""
+    once flipped the file to Latin-1, so a copy laced with it matched nothing (second review). It shows no letter,
+    so it changes nothing."""
     damaged = "I don\ufffdt know what you mean, caf\u00e9 cr\u00e8me, \ufffdquoted\ufffd words. " * 40
     assert prose.decode(damaged.encode()) == damaged
     assert prose.normalized(damaged.encode()) == prose.normalized(damaged.replace("\ufffd", "").encode())
@@ -144,10 +153,9 @@ def test_a_replacement_character_written_in_the_file_is_not_a_bad_byte():
     assert prose.normalized(laced.encode()) == prose.normalized(text.encode())
     han = "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(2000))
     assert prose.normalized("\ufffd".join(han).encode()) == prose.normalized(han.encode())
-    # bytes that are not UTF-8 still decide it, and a literal U+FFFD counts on the UTF-8 side
-    assert prose.decode(b"caf\xe9 \xef\xbf\xbd") == "caf\ufffd \ufffd"
-    assert prose.decode(b"caf\xe9 cr\xe8me \xef\xbf\xbd") == "caf\u00e9 cr\u00e8me \u00ef\u00bf\u00bd"
-    assert prose.decode(b"\xe0\xef\xbf\xbd") == "\ufffd\ufffd"   # one replacement, one character of the file
+    # a U+FFFD in the file is one, and a byte that is not UTF-8 beside it reads as Latin-1
+    assert prose.decode(b"caf\xe9 \xef\xbf\xbd") == "caf\u00e9 \ufffd"
+    assert prose.decode(b"\xe0\xef\xbf\xbd") == "\u00e0\ufffd"
 
 
 def test_markup_loses_its_tags_scripts_comments_and_references():
@@ -197,40 +205,153 @@ def test_markup_reads_references_and_comments_as_html_does():
 
 
 def test_bytes_hidden_in_markup_do_not_decide_how_a_page_reads():
-    """The seventh review: invalid bytes in a comment switched a Russian page to Latin-1. The choice is made on
-    what is left once markup is gone."""
+    """The seventh and eighth reviews: invalid bytes in a comment, a title or a template switched a Russian page to
+    Latin-1. Each byte now reads where it stands, and what markup hides goes with it."""
     russian = ("<p>\u041c\u043e\u0441\u043a\u0432\u0430 \u0441\u0442\u043e\u0438\u0442 \u043d\u0430 "
                "\u0440\u0435\u043a\u0435.</p>\n") * 40
     page = russian.encode()
-    hidden = b"<!-- " + bytes(range(0x80, 0xc0)) * 600 + b" -->" + page
-    assert prose.normalized(hidden, "a.html") == prose.normalized(page, "a.html")
-    assert prose.normalized(page, "a.html").decode("utf-8").startswith("\u043c\u043e\u0441\u043a\u0432\u0430")
+    clean = prose.normalized(page, "a.html")
+    assert clean.decode("utf-8").startswith("\u043c\u043e\u0441\u043a\u0432\u0430")
+    junk = bytes(range(0x80, 0xc0)) * 600
+    assert prose.normalized(b"<!-- " + junk + b" -->" + page, "a.html") == clean
+    for wrap in (b"<title>%s</title>", b"<template>%s</template>", b"<div hidden>%s</div>"):
+        assert prose.normalized(wrap % junk + page, "a.html").endswith(clean), wrap
 
 
-# The markup rules as regular expressions, as the protocol states them. The client removes the same spans in
-# linear passes, so that a file of openings with no closing cannot make it slow.
-_SCRIPT, _STYLE = "[Ss][Cc][Rr][Ii][Pp][Tt]", "[Ss][Tt][Yy][Ll][Ee]"
-SPEC = [re.compile(r"<!--(?:>|->|[\s\S]*?--!?>)"), re.compile(r"<!\[CDATA\[|\]\]>"),
-        re.compile(rf"<{_SCRIPT}(?=[\t\n\f\r />])[\s\S]*?</{_SCRIPT}(?=[\t\n\f\r />])[^>]*>"),
-        re.compile(rf"<{_STYLE}(?=[\t\n\f\r />])[\s\S]*?</{_STYLE}(?=[\t\n\f\r />])[^>]*>"),
-        re.compile(r"<[A-Za-z/!?][^<>]*>")]
+def test_two_magic_bytes_or_a_nul_hide_no_text(tmp_path):
+    """The eighth review: "BM" first made a text an image, and "PK" and three bytes a zip that did not open, so
+    the copy had no prose layer. Any file but code whose start reads as text gets it, and a file that does not
+    open as an archive is read as the file it is. UTF-16 in the Latin alphabets reads as its UTF-8 would."""
+    from grantstamp.fingerprint.bundle import entry_from_file
+
+    text = _text(93, 900)
+    want = set(prose.fingerprints(text.encode(), "a.txt"))
+    for head, kind in ((b"BM\n", "image"), (b"PK\x03\x04", "zip"), (b"MZ", "pe"), (b"GIF89a\n", "image"),
+                       (b"\x00", "binary")):
+        data = head + text.encode()
+        entry = entry_from_bytes(data, "copy.txt")
+        assert entry["kind"] == kind and len({int(h, 16) for h in entry["prose"]["h"]} & want) > 0.9 * len(want)
+        f = tmp_path / f"copy-{kind}.txt"
+        f.write_bytes(data)
+        got = entry_from_file(f, f.name, Options())
+        assert len(got) == 1 and "prose" in got[0], kind
+    assert prose.normalized(b"\xff\xfe" + text.encode("utf-16-le")) == prose.normalized(text.encode())
+    assert prose.normalized(text.encode("utf-16-be")) == prose.normalized(text.encode())
+    assert "prose" not in entry_from_bytes(("def f(x):\n    return x  # " + text).encode(), "tool.py")
+    assert "prose" not in entry_from_bytes(secrets.token_bytes(8192), "blob.bin")
+
+
+# The markup rules read word for word from the protocol, Section 4.7, as slowly as they are written. The client
+# remembers its searches, so that a file of openings with no closing cannot make it slow.
+_WS = "\t\n\f\r "
+_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _spec_tag_end(s: str, p: int) -> int:
+    n = len(s)
+    while p < n and s[p] not in _WS + "/>":
+        p += 1
+    while True:
+        while p < n and s[p] in _WS + "/":
+            p += 1
+        if p >= n:
+            return -1
+        if s[p] == ">":
+            return p
+        p += 1
+        while p < n and s[p] not in _WS + "/>=":
+            p += 1
+        e = p
+        while e < n and s[e] in _WS:
+            e += 1
+        if e < n and s[e] == "=":
+            p = e + 1
+            while p < n and s[p] in _WS:
+                p += 1
+            if p < n and s[p] in "\"'":
+                p = s.find(s[p], p + 1)
+                if p < 0:
+                    return -1
+                p += 1
+            else:
+                while p < n and s[p] not in _WS + ">":
+                    p += 1
+
+
+def spec_strip(s: str) -> str:
+    low = s.translate(prose._ASCII_LOWER)
+    out, i, n = [], 0, len(s)
+    while i < n:
+        if s[i] != "<" or i + 1 >= n:
+            out.append(s[i])
+            i += 1
+            continue
+        nxt, end, keep = s[i + 1], -1, ""
+        if s.startswith("<!--", i):
+            if s.startswith("<!-->", i):
+                end = i + 5
+            elif s.startswith("<!--->", i):
+                end = i + 6
+            else:
+                ends = [x + len(c) for c in ("-->", "--!>") if (x := s.find(c, i + 4)) >= 0]
+                end = min(ends) if ends else -1
+        elif s.startswith("<![CDATA[", i):
+            end = i + 9
+        elif s.startswith("</>", i):
+            end = i + 3
+        elif nxt in _LETTERS or (nxt == "/" and i + 2 < n and s[i + 2] in _LETTERS):
+            first = i + 1 if nxt in _LETTERS else i + 2
+            x = _spec_tag_end(s, first)
+            end = x + 1 if x >= 0 else -1
+            if end >= 0 and nxt in _LETTERS:
+                stop = first
+                while stop < n and s[stop] not in _WS + "/>":
+                    stop += 1
+                name = low[first:stop]
+                if name == "plaintext":
+                    return "".join(out) + s[end:]
+                if name in ("script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"):
+                    b = low.find("</" + name, end)
+                    while b >= 0 and (b + 2 + len(name) >= n or low[b + 2 + len(name)] not in _WS + "/>"):
+                        b = low.find("</" + name, b + 1)
+                    y = _spec_tag_end(s, b + 2) if b >= 0 else -1
+                    if y < 0:
+                        end = -1
+                    else:
+                        keep = s[end:b] if name not in ("script", "style") else ""
+                        end = y + 1
+        elif nxt in "!?/":
+            x = s.find(">", i + 2)
+            end = x + 1 if x >= 0 else -1
+        else:
+            out.append("<")
+            i += 1
+            continue
+        if end < 0:   # no end: it and the rest stay
+            return "".join(out) + s[i:]
+        out.append(keep)
+        i = end
+    return "".join(out)
+
+
 PIECES = ["<!--", "-->", "--!>", "<!-->", "<!--->", "--", "-", "!", "<", ">", "<script", "<SCRIPT", "<Script",
           "</script", "</SCRIPT", " ", "\t", "/", "<style", "</style", "</Style ", "</script/", "</style x", "x", "ab",
-          "<![CDATA[", "]]>", "&amp;", "\u0130", "\u017f", "<scripts", "\n", "<3", "< b", "<?", "<!x>", "</>"]
+          "<![CDATA[", "]]>", "&amp;", "\u0130", "\u017f", "<scripts", "\n", "<3", "< b", "<?", "<!x>", "</>", "'",
+          '"', "=", "<a ", "<A b=", " c='", '"x>y"', "<xmp>", "</xmp>", "<title>", "</TITLE >", "<plaintext>",
+          "<textarea>", "</textarea>", "<p", "</p", "<!DOCTYPE", "\U0001d509"]
 
 
 def test_markup_is_stripped_as_the_rules_say_and_in_linear_time():
     rng = random.Random(3)
     for _ in range(5000):
         text = "".join(rng.choice(PIECES) for _ in range(rng.randint(0, 40)))
-        want = text
-        for pattern in SPEC:
-            want = pattern.sub("", want)
-        assert prose.strip_markup(text) == want, text
+        assert prose.strip_markup(text) == spec_strip(text), text
     start = time.monotonic()
     for hostile in ("<!--" * 400_000, "<script " * 250_000, "</script " * 250_000 + "<script>", "<style/" * 250_000,
                     "<!--a-->" * 250_000, "<!-- --!>" * 200_000, "<script>" + "</script" * 250_000,
-                    "<script>" + "</script " * 250_000, "&#" + "1" * 1_000_000, "&a" * 500_000):
+                    "<script>" + "</script " * 250_000, "&#" + "1" * 1_000_000, "&a" * 500_000,
+                    "<a b='" + "<a b=" * 300_000, '<a title="x>' * 200_000, "<a " + "b=c " * 400_000, "<xmp>" * 300_000,
+                    "<!x" * 400_000, "</ " * 400_000, "<title>" + "</title" * 300_000):
         prose.references(prose.strip_markup(hostile))
     assert time.monotonic() - start < 10
 

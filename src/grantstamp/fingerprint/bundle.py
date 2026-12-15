@@ -193,9 +193,10 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     out = [entry]
     if size == 0:
         return out
-    if kind in ("zip", "tar") and opts.archives:
+    members = _archive_members(path, rel, kind, opts) if kind in ("zip", "tar") and opts.archives else None
+    if members is not None:
         # the container gets exact identity and markers; members get every layer
-        out.extend(_archive_members(path, rel, kind, opts))
+        out.extend(members)
         with open(path, "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -225,11 +226,17 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     return out
 
 
-def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]]:
+def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]] | None:
+    """The members of an archive, as entries, or None if it does not open as one: then it is fingerprinted as the
+    file it is, so that a text that starts with an archive's magic bytes keeps its layers (eighth review)."""
     out: list[dict[str, Any]] = []
     try:
         if kind == "zip":
-            with zipfile.ZipFile(path) as zf:
+            try:
+                zf = zipfile.ZipFile(path)
+            except (zipfile.BadZipFile, OSError, RuntimeError):
+                return None
+            with zf:
                 infos = [i for i in zf.infolist() if not i.is_dir()]
                 for info in infos[: opts.max_archive_members]:
                     if info.file_size > opts.max_member_bytes:
@@ -242,7 +249,11 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
                     out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
                 opts.skipped += max(0, len(infos) - opts.max_archive_members)
         else:
-            with tarfile.open(path) as tf:
+            try:
+                tf = tarfile.open(path)
+            except (tarfile.TarError, OSError, RuntimeError):
+                return None
+            with tf:
                 count = 0
                 for member in tf:
                     if not member.isfile():

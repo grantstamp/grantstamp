@@ -13,6 +13,8 @@ Sources, each pinned to a commit so the list can be built again byte for byte:
 - The header and the licence around public domain books from Project Gutenberg, as GITenberg keeps them. Only
   features found in the boilerplate of at least MIN_BOOKS different books count, so no title or author does.
 - Placeholder text.
+- Runs of one byte, such as the zeros, the letters and the 0xFF bytes that binary formats pad with, as
+  the layer reads them. A file in such a format can read as text (eighth review).
 
 The list holds the selected features (prose.W), not every k-gram, so it stays small. A copy of one of these texts
 inside another file loses all its features but a few at each edge.
@@ -116,6 +118,9 @@ def main() -> None:
     feats |= common
     for text in PLACEHOLDERS:
         feats.update(prose.fingerprints(text.encode("utf-8"), "placeholder.txt"))
+    runs = {h for b in range(256) for h in prose.fingerprints(bytes([b]) * 256, "run.txt")}
+    print(f"runs of one byte: {len(runs)}, {len(runs - feats)} of them new")
+    feats |= runs
     out = Path(args.out) / "background_prose_v1.u64"
     out.write_bytes(b"".join(h.to_bytes(8, "big") for h in sorted(feats)))
     print(f"{out}: {len(feats)} prose features, k={prose.K}, w={prose.W}")

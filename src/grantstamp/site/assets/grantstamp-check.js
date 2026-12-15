@@ -27,8 +27,6 @@ const MARK_RUN = 30;   // combining marks in a row that NFKC sees (UAX #15 allow
 const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt"]);
-const CDATA = /<!\[CDATA\[|\]\]>/g;
-const TAG = /<[A-Za-z/!?][^<>]*>/g;
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -44,8 +42,20 @@ const WINDOWS_1252 = new Map([[0x80, 0x20ac], [0x82, 0x201a], [0x83, 0x192], [0x
 export const IGNORABLE = [[0x00ad, 0x00ad], [0x034f, 0x034f], [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5],
   [0x180b, 0x180f], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f],
   [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfff8], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff]];
-const IGNORED = new RegExp("[\\x00-\\x1f\\x7f-\\x9f" +
-  IGNORABLE.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("") + "]+", "gu");
+// noncharacters: U+FDD0 to U+FDEF, and the last two code points of every plane
+export const NONCHARACTERS = [[0xfdd0, 0xfdef]].concat(Array.from({ length: 17 }, (_, p) => [p * 0x10000 + 0xfffe,
+  p * 0x10000 + 0xffff]));
+const IGNORED = new RegExp("[\\x00-\\x1f\\x7f-\\x9f" + IGNORABLE.concat(NONCHARACTERS)
+  .map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("") + "]+", "gu");
+const NAME_END = "\t\n\f\r />";     // what ends a tag's name
+const BETWEEN = "\t\n\f\r /";       // what may stand between a tag's attributes
+const ATTR_END = "\t\n\f\r />=";    // what ends an attribute's name, after its first character
+const VALUE_END = "\t\n\f\r >";     // what ends a value without quotes
+const WHITE = "\t\n\f\r ";
+const DROPPED = new Set(["script", "style"]);   // their text is never shown
+// their text is read as it is, without markup in it: a browser shows it as text, or in a title, or not at all
+const KEPT = new Set(["title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"]);
+const isLetter = (c) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
 // HTML's named character references, as Python's html.entities.html5 holds them: name, then the code points of
 // what it stands for, in hex
 const HTML5_TABLE = (
@@ -381,12 +391,23 @@ export function isText(head) {
   return ok / m >= 0.95;
 }
 
-// Whether a file gets the prose layer, as filetypes.py has it: plain text, or a file that would be plain text but
-// for its NUL bytes (seventh review).
+// Whether a file is an executable whose header checks out, as filetypes.py has it: a PE whose DOS header points to
+// its signature "PE\0\0", or an ELF whose identification bytes give a class and a byte order of 1 or 2, and version 1.
+export function executable(kind, head) {
+  if (kind === "pe" && head.length >= 0x40) {
+    const at = (head[0x3c] | (head[0x3d] << 8) | (head[0x3e] << 16) | (head[0x3f] << 24)) >>> 0;
+    return at + 4 <= head.length && head[at] === 0x50 && head[at + 1] === 0x45 && head[at + 2] === 0 && head[at + 3] === 0;
+  }
+  return kind === "elf" && head.length >= 7 && (head[4] === 1 || head[4] === 2) && (head[5] === 1 || head[5] === 2) &&
+    head[6] === 1;
+}
+
+// Whether a file gets the prose layer, as filetypes.py has it: any file but code, or an executable whose header
+// checks out, whose first 64 KiB, without its NUL bytes, reads as text, whatever magic bytes it starts with (seventh
+// and eighth reviews).
 export function readsAsText(kind, head) {
-  if (kind === "text") return true;
-  if (kind !== "binary") return false;
-  const rest = head.filter((b) => b !== 0);
+  if (kind === "code" || executable(kind, head)) return false;
+  const rest = head.includes(0) ? head.filter((b) => b !== 0) : head;
   return rest.length > 0 && isText(rest);
 }
 
@@ -638,27 +659,60 @@ export function subsample(hashes, cap) {
   return { s, n: uniq.length, h: kept };
 }
 
-// UTF-8, each maximal invalid sequence replaced by U+FFFD. If the replacements the decoder made, every U+FFFD less
-// those the file holds as the bytes EF BF BD, outnumber the other characters from U+0080 up, the file is mostly
-// not UTF-8, so Latin-1 instead: one character for each byte.
+// UTF-8, and each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that byte, as
+// prose.py reads it with Python's surrogateescape. So no bytes put into a text change how the rest of it reads.
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export function decodeText(bytes) {
-  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-  let all = 0, wide = 0, literal = 0;
-  for (const ch of text) {
-    const c = ch.codePointAt(0);
-    if (c === 0xfffd) all++;
-    else if (c >= 0x80) wide++;
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    // some bytes are not UTF-8: read each sequence by hand
   }
-  for (let i = bytes.indexOf(0xef); i >= 0 && i + 2 < bytes.length; i = bytes.indexOf(0xef, i + 1)) {
-    if (bytes[i + 1] === 0xbf && bytes[i + 2] === 0xbd) literal++;
+  const n = bytes.length;
+  const units = new Uint16Array(n);
+  let o = 0;
+  for (let i = 0; i < n;) {
+    const b = bytes[i];
+    let cp = -1, len = 1;
+    const cont = (k) => i + k < n && (bytes[i + k] & 0xc0) === 0x80;
+    if (b < 0x80) {
+      cp = b;
+    } else if (b >= 0xc2 && b <= 0xdf) {
+      if (cont(1)) { cp = ((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f); len = 2; }
+    } else if (b >= 0xe0 && b <= 0xef) {
+      const lo = b === 0xe0 ? 0xa0 : 0x80, hi = b === 0xed ? 0x9f : 0xbf;
+      if (i + 1 < n && bytes[i + 1] >= lo && bytes[i + 1] <= hi && cont(2)) {
+        cp = ((b & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+        len = 3;
+      }
+    } else if (b >= 0xf0 && b <= 0xf4) {
+      const lo = b === 0xf0 ? 0x90 : 0x80, hi = b === 0xf4 ? 0x8f : 0xbf;
+      if (i + 1 < n && bytes[i + 1] >= lo && bytes[i + 1] <= hi && cont(2) && cont(3)) {
+        cp = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) | ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f);
+        len = 4;
+      }
+    }
+    if (cp < 0) {
+      units[o++] = b;   // no part of a valid sequence: its Latin-1 character
+    } else if (cp < 0x10000) {
+      units[o++] = cp;
+    } else {
+      units[o++] = 0xd800 + ((cp - 0x10000) >> 10);
+      units[o++] = 0xdc00 + ((cp - 0x10000) & 0x3ff);
+    }
+    i += cp < 0 ? 1 : len;
   }
-  const made = all - literal;
-  if (made > 0 && made > wide + literal) {
-    let s = "";
-    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-    return s;
+  let s = "";
+  for (let k = 0; k < o; k += 8192) s += String.fromCharCode.apply(null, units.subarray(k, Math.min(o, k + 8192)));
+  return s;
+}
+
+// The bytes a text is read from: no UTF-16 byte order mark at the start, and no NUL bytes.
+export function rawBytes(bytes) {
+  if (bytes.length >= 2 && ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe))) {
+    bytes = bytes.subarray(2);
   }
-  return text;
+  return bytes.includes(0) ? bytes.filter((b) => b !== 0) : bytes;
 }
 
 // Markup by its name only: a text that merely starts with "<" is read as it is (seventh review).
@@ -666,86 +720,56 @@ export function isMarkup(name) {
   return MARKUP_EXTENSIONS.has(ext(name));
 }
 
-// Each comment removed, left to right, in one pass, as prose.py does: from "<!--" to the first "-->" or "--!>"
-// after it, where "<!-->" and "<!--->" are comments of their own. Each closing is looked for at most once from
-// where the last search stopped, so a file of openings cannot make it slow.
-function stripComments(text) {
-  const out = [];
-  const found = new Map([["-->", -2], ["--!>", -2]]);
-  const closing = (pat, frm) => {
-    const c = found.get(pat);
-    if (c === -1 || c >= frm) return c;
-    const got = text.indexOf(pat, frm);
-    found.set(pat, got);
-    return got;
+// The next place of a string at or after a position, each search remembered, as prose.py's _Ahead.
+function aheadOf(text) {
+  const last = new Map();
+  return (pat, frm) => {
+    const got = last.get(pat);
+    if (got && got[0] <= frm && (got[1] < 0 || got[1] >= frm)) return got[1];
+    const at = text.indexOf(pat, frm);
+    last.set(pat, [frm, at]);
+    return at;
   };
-  let at = 0;
+}
+
+// From p, the first character of a tag's name: the place of the ">" that ends the tag, or -1, as prose.py's
+// _tag_end.
+function tagEnd(text, p, ahead) {
+  const n = text.length;
+  while (p < n && !NAME_END.includes(text[p])) p++;
   for (;;) {
-    const s = text.indexOf("<!--", at);
-    if (s < 0) break;
-    const b = s + 4;
-    let end;
-    if (text.startsWith(">", b)) end = b + 1;
-    else if (text.startsWith("->", b)) end = b + 2;
-    else {
-      const ends = [];
-      for (const pat of ["-->", "--!>"]) {
-        const c = closing(pat, b);
-        if (c >= 0) ends.push(c + pat.length);
+    while (p < n && BETWEEN.includes(text[p])) p++;
+    if (p >= n) return -1;
+    if (text[p] === ">") return p;
+    p++;
+    while (p < n && !ATTR_END.includes(text[p])) p++;
+    let e = p;
+    while (e < n && WHITE.includes(text[e])) e++;
+    if (e < n && text[e] === "=") {
+      p = e + 1;
+      while (p < n && WHITE.includes(text[p])) p++;
+      if (p < n && (text[p] === '"' || text[p] === "'")) {
+        const close = ahead(text[p], p + 1);
+        if (close < 0) return -1;
+        p = close + 1;
+      } else {
+        while (p < n && !VALUE_END.includes(text[p])) p++;
       }
-      if (!ends.length) break;
-      end = Math.min(...ends);
     }
-    out.push(text.slice(at, s));
-    at = end;
   }
-  out.push(text.slice(at));
-  return out.join("");
 }
 
-// Each script or style element removed, left to right, in one pass, as prose.py does. low is text in ASCII lower
-// case, index for index, and comes back the same way. Linear in the text.
-function stripRaw(text, low, tag) {
-  const opening = "<" + tag, closing = "</" + tag, after = SPACE + "/>";
-  const texts = [], lows = [];
-  let at = 0;
-  for (;;) {
-    let s = low.indexOf(opening, at);
-    while (s >= 0 && (s + opening.length >= low.length || !after.includes(low[s + opening.length]))) {
-      s = low.indexOf(opening, s + 1);
-    }
-    if (s < 0) break;
-    let c = low.indexOf(closing, s + opening.length);
-    while (c >= 0 && (c + closing.length >= low.length || !after.includes(low[c + closing.length]))) {
-      c = low.indexOf(closing, c + 1);
-    }
-    const e = c >= 0 ? low.indexOf(">", c + closing.length) : -1;
-    if (e < 0) break;
-    texts.push(text.slice(at, s));
-    lows.push(low.slice(at, s));
-    at = e + 1;
+function endTag(low, name, frm) {
+  const pat = "</" + name;
+  let at = low.indexOf(pat, frm);
+  while (at >= 0 && (at + pat.length >= low.length || !NAME_END.includes(low[at + pat.length]))) {
+    at = low.indexOf(pat, at + 1);
   }
-  texts.push(text.slice(at));
-  lows.push(low.slice(at));
-  return [texts.join(""), lows.join("")];
+  return at;
 }
 
-function asLatin1(bytes) {   // one character for each byte, 0x80 to 0x9F included
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-  return s;
-}
-
-function latin1Bytes(text) {   // the bytes of a string read as Latin-1
-  const out = new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
-  return out;
-}
-
-// Comments, CDATA markers, script and style elements, and tags removed, in that order. text is a file's bytes as
-// Latin-1, so what is left encodes back to them. Its ASCII lower case is made once, by a loop.
+// Markup read left to right, much as the HTML tokenizer reads its data, as prose.py's strip_markup.
 export function stripMarkup(text) {
-  text = stripComments(text).replace(CDATA, "");
   const codes = new Uint16Array(text.length);
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -753,8 +777,66 @@ export function stripMarkup(text) {
   }
   let low = "";
   for (let i = 0; i < codes.length; i += 8192) low += String.fromCharCode.apply(null, codes.subarray(i, i + 8192));
-  for (const tag of ["script", "style"]) [text, low] = stripRaw(text, low, tag);
-  return text.replace(TAG, "");
+  const ahead = aheadOf(text);
+  const n = text.length, out = [];
+  let at = 0, i = 0;
+  for (;;) {
+    const j = text.indexOf("<", i);
+    if (j < 0 || j + 1 >= n) break;
+    const c = text[j + 1];
+    let end, keepFrom = -1, keepTo = -1;
+    if (text.startsWith("!--", j + 1)) {
+      if (text.startsWith(">", j + 4)) end = j + 5;
+      else if (text.startsWith("->", j + 4)) end = j + 6;
+      else {
+        const ends = [];
+        for (const pat of ["-->", "--!>"]) {
+          const x = ahead(pat, j + 4);
+          if (x >= 0) ends.push(x + pat.length);
+        }
+        if (!ends.length) break;
+        end = Math.min(...ends);
+      }
+    } else if (text.startsWith("![CDATA[", j + 1)) {
+      end = j + 9;
+    } else if (c === "!" || c === "?" || (c === "/" && j + 2 < n && text[j + 2] !== ">" && !isLetter(text[j + 2]))) {
+      const x = ahead(">", j + 2);
+      if (x < 0) break;
+      end = x + 1;
+    } else if (c === "/" && j + 2 < n && text[j + 2] === ">") {
+      end = j + 3;
+    } else if (isLetter(c) || c === "/") {
+      const first = isLetter(c) ? j + 1 : j + 2;
+      const x = tagEnd(text, first, ahead);
+      if (x < 0) break;
+      end = x + 1;
+      if (isLetter(c)) {
+        let stop = first;
+        while (stop < n && !NAME_END.includes(text[stop])) stop++;
+        const name = low.slice(first, stop);
+        if (name === "plaintext") {
+          out.push(text.slice(at, j));
+          at = end;
+          break;
+        }
+        if (DROPPED.has(name) || KEPT.has(name)) {
+          const b = endTag(low, name, end);
+          const y = b >= 0 ? tagEnd(text, b + 2, ahead) : -1;
+          if (y < 0) break;
+          if (KEPT.has(name)) { keepFrom = end; keepTo = b; }
+          end = y + 1;
+        }
+      }
+    } else {
+      i = j + 1;
+      continue;
+    }
+    out.push(text.slice(at, j));
+    if (keepFrom >= 0) out.push(text.slice(keepFrom, keepTo));
+    at = i = end;
+  }
+  out.push(text.slice(at));
+  return out.join("");
 }
 
 function numeric(digits, base) {
@@ -785,14 +867,15 @@ export function decodeReferences(text) {
   });
 }
 
-// A file's text: markup stripped from its bytes, by its name, then decoded, then its character references.
+// A file's text: its bytes without byte order mark or NULs, decoded, and, if it is markup by its name, without
+// its markup and with its character references decoded.
 export function readText(bytes, name) {
-  if (!isMarkup(name)) return decodeText(bytes);
-  return decodeReferences(decodeText(latin1Bytes(stripMarkup(asLatin1(bytes)))));
+  const text = decodeText(rawBytes(bytes));
+  return isMarkup(name) ? decodeReferences(stripMarkup(text)) : text;
 }
 
-// Control characters and default-ignorable code points removed: between a letter and its marks they would keep
-// them from composing (seventh review).
+// Control characters, default-ignorable code points and noncharacters removed: between a letter and its marks they
+// would keep them from composing (seventh and eighth reviews).
 export function dropIgnored(text) {
   return text.replace(IGNORED, "");
 }

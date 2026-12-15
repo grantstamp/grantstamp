@@ -75,6 +75,14 @@ for (const f of process.argv.slice(3)) {
 console.log(JSON.stringify(out));
 """
 
+def _pe(payload: bytes) -> bytes:
+    """A PE whose header checks out, with a payload of text after it."""
+    head = bytearray(0x80)
+    head[:2] = b"MZ"
+    head[0x3C:0x40] = (0x80).to_bytes(4, "little")
+    return bytes(head) + b"PE\x00\x00" + bytes(260) + payload
+
+
 PROSE_SAMPLES = {
     "plain.txt": ("The OLD house, \u201cstood\u201d \u2014 at the END.\n\u03a3\u039f\u03a6\u039f\u03a3 \u03c3\u03bf\u03c6\u03cc\u03c2. "
                   "Stra\u00dfe \u0130stanbul \ufb01ne \u00bd \u2460 \u216b x\u00b2 caf\u00e9 cafe\u0301\n") * 30,
@@ -96,7 +104,13 @@ PROSE_SAMPLES = {
     "comments.htm": ("<!-->shown<!--->shown too<!-- hidden --!>after<script>x()</script/>between<script>y()</script x>"
                      "<style>p{}</style/>styled < 3 and <? pi ?> <!x> end</>\n") * 9,
     "hidden.txt": ("L'e\u034f\u0301te\u0301 a\u0300 la fore\u0302t, o\u200bu\u0300 \u00ad le c\u0153ur \x01\u0301bat, "
-                   "\U000e0101ma\u0302itre et \u2060e\u0301le\u0300ve. ") * 12,
+                   "\U000e0101ma\u0302itre et \u2060e\u0301le\u0300ve, e\ufdd0\u0301 \U0010fffe. ") * 12,
+    "tokens.html": ("<div title=\"<!--\">shown one<i title=\"-->\">two</i></div><style>/* <script> */</style>three"
+                    "<script>var s = '<!--';</script>four<xmp><!--</xmp>five<? pi < x > ?>six<a href=\"x>y\">seven</a>"
+                    "<title>T&amp;C</title><textarea><b>eight</b></textarea>nine < ten </> </ x> <3 <A B='c'>eleven"
+                    "</A ><!DOCTYPE z>twelve<p class=a\"b>thirteen\n") * 9,
+    "unclosed.htm": "<p>before the break <b title=\"oops>after it, all as written</b> and more words to read\n" * 9,
+    "plain.htm": "<p>head words <plaintext><p>all raw from here, tags and all</p> to the end of the file\n" * 9,
 }
 
 
@@ -119,6 +133,17 @@ def test_js_prose_matches_python(tmp_path):
     hidden = tmp_path / "hidden.html"   # bytes in a comment decide nothing (seventh review)
     hidden.write_bytes(b"<!-- " + bytes(range(0x80, 0xc0)) * 300 + b" -->" + PROSE_SAMPLES["refs.html"].encode())
     files.append(hidden)
+    body = PROSE_SAMPLES["plain.txt"]
+    for name, data in (("title.html", b"<title>" + bytes(range(0x80, 0x100)) * 40 + b"</title>" + body.encode()),
+                       ("magic-bm.txt", b"BM\n" + body.encode()), ("magic-pk.txt", b"PK\x03\x04" + body.encode()),
+                       ("u16le.txt", b"\xff\xfe" + body.encode("utf-16-le")), ("u16be.txt", body.encode("utf-16-be")),
+                       ("tool.py", b"def f():\n    return 1  # \x00 " + body.encode()),
+                       ("game.exe", _pe(body.encode())), ("mz.txt", b"MZ" + body.encode()),
+                       ("prog.elf", b"\x7fELF\x02\x01\x01" + bytes(9) + body.encode()), ("elf.txt", b"\x7fELF" + body.encode()),
+                       ("mixed.txt", b"caf\xe9 \xe2\x82A \xe0\xa0\xe0\xa0\x80 \xed\xa0\x80 \xc0\x80 \xf0\x9f\x98 " * 40)):
+        f = tmp_path / name
+        f.write_bytes(data)
+        files.append(f)
     script = tmp_path / "prose.mjs"
     script.write_text(PROSE_SCRIPT)
     res = subprocess.run(["node", str(script), JS.as_uri(), *map(str, files)], capture_output=True, text=True,
@@ -131,11 +156,9 @@ def test_js_prose_matches_python(tmp_path):
         assert r["hashes"] == [f"{h:016x}" for h in prose.fingerprints(data, str(f))], f
         # the browser sends what a Python check sends, before the registry drops background features
         py = entry_from_bytes(data, str(f))
-        assert r["entry"]["kind"] == py["kind"], f
-        if r["hashes"]:
+        assert r["entry"]["kind"] == py["kind"] and ("prose" in r["entry"]) == ("prose" in py), f
+        if "prose" in py:
             assert r["entry"]["prose"]["h"] == r["hashes"] == py["prose"]["h"], f
-        else:
-            assert "prose" not in r["entry"] and "prose" not in py, f
     assert bytes.fromhex(js[str(tmp_path / "page.html")]["stream"]).startswith("caf\u00e9cr\u00e8me".encode())
     assert js[str(nul)]["entry"]["kind"] == "binary" and js[str(nul)]["hashes"]
     assert js[str(hidden)]["stream"].endswith(js[str(tmp_path / "refs.html")]["stream"])
@@ -154,7 +177,9 @@ def test_js_strips_markup_as_python_does(tmp_path):
 
     pieces = ["<!--", "-->", "--!>", "<!-->", "<!--->", "-", "!", "<", ">", "<script", "<SCRIPT", "</script",
               "</Script ", "</script/", "</style x", " ", "\t", "/", "<style", "</style", "x", "<![CDATA[", "]]>",
-              "&amp;", "&#233;", "&eacute;", "&#xD800;", "\u0130", "\u017f", "\u013c", "<3", "< b", "<?", "<!x>", "</>"]
+              "&amp;", "&#233;", "&eacute;", "&#xD800;", "\u0130", "\u017f", "\u013c", "<3", "< b", "<?", "<!x>", "</>",
+              "'", '"', "=", "<a ", "<A b=", " c='", '"x>y"', "<xmp>", "</xmp>", "<title>", "</TITLE >", "<plaintext>",
+              "<textarea>", "</textarea>", "<p", "</p", "<!DOCTYPE", "\U0001d509", "<\U0001d509", "<a \U0001d509=", "\n"]
     rng = random.Random(4)
     cases = ["".join(rng.choice(pieces) for _ in range(rng.randint(0, 40))) for _ in range(3000)]
     (tmp_path / "cases.json").write_text(json.dumps(cases))
@@ -194,9 +219,49 @@ def test_js_reads_references_as_python_does(tmp_path):
     assert json.loads(res.stdout) == [prose.references(c) for c in cases]
 
 
+READ_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+const cases = JSON.parse(readFileSync(process.argv[3], "utf-8"));
+console.log(JSON.stringify(cases.map((h) => {
+  const bytes = Uint8Array.from(Buffer.from(h, "hex"));
+  const text = mod.decodeText(mod.rawBytes(bytes));
+  return [Buffer.from(text, "utf16le").toString("hex"), mod.readsAsText(mod.detect(bytes, "x.txt"), bytes.subarray(0, 65536))];
+})));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_reads_bytes_as_python_does(tmp_path):
+    """Each byte that is no part of valid UTF-8 reads as Latin-1, a UTF-16 byte order mark and NULs go, and the
+    same files get the prose layer, whatever their magic bytes (eighth review)."""
+    import random
+
+    from grantstamp.fingerprint.filetypes import detect, reads_as_text
+
+    rng = random.Random(12)
+    good = ["caf\u00e9", "\u4e2d", "\U0001d509", "abc ", "\ufffd", "\ufeff"]
+    bad = [b"\x80", b"\xc0\x80", b"\xc2", b"\xe0\xa0", b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xf0\x9f\x98",
+           b"\xf4\x90\x80\x80", b"\xf5", b"\xff\xfe", b"\xfe\xff", b"\x00", b"BM", b"PK\x03\x04", b"MZ"]
+    cases = []
+    for _ in range(3000):
+        parts = [rng.choice(good).encode() if rng.random() < 0.6 else rng.choice(bad) for _ in range(rng.randint(0, 25))]
+        cases.append(b"".join(parts))
+    cases += [bytes([a, b, c]) for a in (0xe0, 0xed, 0xf0, 0xf4) for b in (0x80, 0x9f, 0xa0, 0xbf) for c in (0x41, 0x80)]
+    (tmp_path / "cases.json").write_text(json.dumps([c.hex() for c in cases]))
+    (tmp_path / "read.mjs").write_text(READ_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "read.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
+                         capture_output=True, text=True, check=True)
+    for c, (js_text, js_reads) in zip(cases, json.loads(res.stdout)):
+        text = prose.decode(prose.raw_bytes(c))
+        assert bytes.fromhex(js_text).decode("utf-16-le", "surrogatepass") == text, c
+        assert js_reads == reads_as_text(detect(c[:65536], "x.txt"), c[:65536]), c
+
+
 TABLES_SCRIPT = """
 const mod = await import(process.argv[2]);
-console.log(JSON.stringify({ ignorable: mod.IGNORABLE, html5: Object.fromEntries(mod.html5Table()) }));
+console.log(JSON.stringify({ ignorable: mod.IGNORABLE, nonchars: mod.NONCHARACTERS,
+                             html5: Object.fromEntries(mod.html5Table()) }));
 """
 
 
@@ -210,6 +275,7 @@ def test_js_tables_are_pythons(tmp_path):
                          check=True)
     got = json.loads(res.stdout)
     assert [tuple(r) for r in got["ignorable"]] == list(prose.IGNORABLE)
+    assert [tuple(r) for r in got["nonchars"]] == list(prose.NONCHARACTERS)
     assert got["html5"] == html5
 
 
