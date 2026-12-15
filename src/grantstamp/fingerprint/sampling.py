@@ -48,7 +48,7 @@ def subsample(hashes: Iterable[int], cap: int) -> tuple[int, list[int], int]:
 
 def sampled_floor(cap: int) -> int:
     """The fewest different features a layer sampled to fit cap holds: half the cap, less six standard deviations
-    for chance (about 129,536 for a cap of 262,144)."""
+    for chance (32,000 for the check cap of 65,536, 129,536 for the registration cap of 262,144)."""
     return cap // 2 - 6 * math.isqrt(cap // 4)
 
 

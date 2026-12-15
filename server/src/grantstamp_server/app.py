@@ -57,7 +57,7 @@ from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normali
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
 from grantstamp import portable
-from grantstamp.fingerprint.bundle import REF_CAP
+from grantstamp.fingerprint.bundle import QUERY_CAP
 from grantstamp.fingerprint.sampling import sampled_floor, sampled_like_a_client
 
 from . import admin as admin_ops
@@ -1072,9 +1072,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                       and all(isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{16}", h) for h in lay["h"]))
                 if not ok:
                     raise HTTPException(400, "file.recipes: each entry needs s (0 to 63) and h (16-hex features)")
-                if not sampled_like_a_client((int(h, 16) for h in lay["h"]), lay["s"], REF_CAP):
+                if not sampled_like_a_client((int(h, 16) for h in lay["h"]), lay["s"], QUERY_CAP):
                     raise HTTPException(400, f"file.recipes: a sampling rate above 0 needs at least "
-                                             f"{sampled_floor(REF_CAP)} different features, each kept at that rate")
+                                             f"{sampled_floor(QUERY_CAP)} different features, each kept at that rate")
                 used.add(rid)
         new = {rid: doc for rid, doc in given.items() if rid in used and not store.recipe(rid)}
         missing = sorted(rid for rid in used if rid not in given and not store.recipe(rid))
@@ -1112,11 +1112,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     raise HTTPException(400, f"{k}: s (0 to 63) and h (features of 16 hex digits)")
                 if len(lay["h"]) > commit.MAX_LEAVES:
                     raise HTTPException(400, f"{k}: at most {commit.MAX_LEAVES} features in one file")
-                if not sampled_like_a_client((int(h, 16) for h in lay["h"]), lay["s"], REF_CAP):
+                if not sampled_like_a_client((int(h, 16) for h in lay["h"]), lay["s"], QUERY_CAP):
                     # a rate only a client that samples reaches (0.7.5 reviews): stated for a short text, it lifted
-                    # it past the short-text rule, and in any layer it made every comparison run at that rate
+                    # it past the short-text rule, and in any layer it made every comparison run at that rate. The
+                    # check cap, the smaller, since bundles made with it were always taken, and stamps move
                     raise HTTPException(400, f"{k}: a sampling rate above 0 needs at least "
-                                             f"{sampled_floor(REF_CAP)} different features, each kept at that rate")
+                                             f"{sampled_floor(QUERY_CAP)} different features, each kept at that rate")
             if e.get("dhash") is not None and not (isinstance(e["dhash"], str) and re.fullmatch(r"[0-9a-fA-F]{16}", e["dhash"])):
                 raise HTTPException(400, "dhash: 16 hex digits")
 

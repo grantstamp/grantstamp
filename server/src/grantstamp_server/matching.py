@@ -405,6 +405,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 c_q = hits / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
                 short = name == "prose" and _prose_short(hits, s, kf, sf)
+                if short and sf > sq:
+                    # the registered side set the rate, and little was found: the few features it kept may be lucky
+                    # ones, which would raise the checked file's share too (sixth review). Large finds keep theirs.
+                    c_q = _lower(hits, 2.0 ** (sq - s)) / qn
                 c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
                 ev = evidence[(q.idx, f)]
                 ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}

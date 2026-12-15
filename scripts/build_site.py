@@ -525,9 +525,9 @@ def source_headings(md_text: str) -> int:
     return count
 
 
-RAW_ELEMENT = re.compile(r"</?(?:script|style)\b", re.I)
-OPEN_END_TAG = re.compile(r"`[^`\n]*</[A-Za-z][\w-]*(?![\w-])(?!\s*/?>)[^`\n]*`")
-NOT_TEXT = re.compile(r"\s*(?:\[[^\]]+\]:\s|<!--|!\[[^\]]*\]\([^)]*\)\s*$)")   # link definitions, comments, images
+RAW_ELEMENT = re.compile(r"</?(?:script|style|title|textarea|template|iframe|noembed|noframes|noscript|select|xmp|"
+                         r"plaintext)\b", re.I)   # elements a browser shows nothing after, or reads text into
+OPEN_END_TAG = re.compile(r"`[^`\n]*</[A-Za-z][\w.:-]*(?![\w.:-])(?!\s*/?>)[^`\n]*`")
 
 
 def _prose_lines(md_text: str) -> list[str]:
@@ -543,29 +543,33 @@ def _prose_lines(md_text: str) -> list[str]:
     return out
 
 
+def _shown_words(body: str) -> list[str]:
+    return re.findall(r"[A-Za-z0-9]+", html.unescape(re.sub(r"<!--.*?-->|<[^>]+>", " ", body, flags=re.S)))
+
+
 def lost_content(md_text: str, body: str, heads: list) -> str:
     """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held an
     unfinished closing tag, such as one of a script element, for raw HTML and dropped the rest of the page. So no
-    code span may hold one, every section must be there, the source's last words must be among the page's last
-    words, and no script or style element may be on it: the docs have none, and one in a page means text was
-    read as HTML."""
-    lines = _prose_lines(md_text)
-    for line in lines:
+    code span may hold one, every section must be there, no element may be on the page that a browser shows
+    nothing after (the docs have none), and the last words of the source's last block, rendered alone, must be
+    among the page's last words."""
+    for line in _prose_lines(md_text):
         if OPEN_END_TAG.search(line):
             return f"a code span holds an unfinished closing tag, which Markdown reads as HTML: {line.strip()[:80]}"
     shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(md_text)
     if shown != want:
         return f"{want} sections in the Markdown, {shown} on the page"
     if RAW_ELEMENT.search(body):
-        return "a script or style element on the page: Markdown read text as HTML"
-    last = next((x for x in reversed(md_text.splitlines())   # the last line with words, code included, but not a fence
-                 if re.search(r"[A-Za-z0-9]", x) and not NOT_TEXT.match(x) and not re.match(r"\s*(?:`{3,}|~{3,})", x)),
-                "")
-    shown_last = re.sub(r"\]\([^)]*\)|\]\[[^\]]*\]", "]", last)   # link targets and reference labels show no words
-    tail = re.findall(r"[A-Za-z0-9]+", html.unescape(shown_last))[-3:]
-    words = re.findall(r"[A-Za-z0-9]+", html.unescape(re.sub(r"<[^>]+>", " ", body)))[-40:]
-    if tail and not any(words[i:i + len(tail)] == tail for i in range(len(words) - len(tail) + 1)):
-        return f"the page does not end with the source's last words: {' '.join(tail)}"
+        return "an element on the page that a browser shows nothing after: Markdown read text as HTML"
+    blocks = re.split(r"\n\s*\n", md_text.strip())
+    refs = "\n".join(re.findall(r"(?m)^ {0,3}\[[^\]]+\]:.*$", md_text))   # so reference links render as links
+    words = _shown_words(body)[-40:]
+    for block in reversed(blocks):   # the last block that shows words, as Markdown shows them
+        tail = _shown_words(render(block + "\n\n" + refs)[0])[-3:]
+        if tail:
+            if not any(words[i:i + len(tail)] == tail for i in range(len(words) - len(tail) + 1)):
+                return f"the page does not end with the source's last words: {' '.join(tail)}"
+            break
     return ""
 
 

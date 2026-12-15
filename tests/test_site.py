@@ -262,9 +262,11 @@ def test_a_page_that_markdown_cut_short_is_refused():
     sentinel = "These words must reach the page."
     lossy = ["- elements: `<script`, up to the next `</script` (either case).\n- tags.\n\n",
              "| pre | `</pre` then `>` |\n|---|---|\n| a | b |\n\n",
-             "An end tag such as `</a` may have no `>`.\n\n"]
+             "An end tag such as `</a` may have no `>`.\n\n",
+             "A page may hold <noscript> as text, and a browser then shows nothing after it.\n\n"]
     fine = ["A closing tag `</script>` ends it.\n\n", "See [the changelog][log].\n\n[log]: CHANGELOG.md\n\n",
-            "Caf&eacute; &amp; cr&egrave;me.\n\n<!-- a note -->\n\n", "A `</script >` tag.\n\n"]
+            "Caf&eacute; &amp; cr&egrave;me.\n\n<!-- a note -->\n\n", "A `</script >` tag.\n\n",
+            "Press <kbd>Enter</kbd> and see [![a badge](b.svg)](https://example.com).\n\n", "A `</xsl:template>` tag.\n\n"]
     for tail in lossy + fine:
         md = "# Page\n\n## First\n\nSome text.\n\n## Last\n\n" + tail + sentinel + "\n"
         body, heads = mod.render(md)

@@ -113,7 +113,7 @@ The ASCII string `GRANTSTAMP:1:<stamp id>` or its UTF-16LE form. A stamp ID is `
 
 ### 4.6 Background removal and sampling
 
-Implementations SHOULD remove the published background features (`background_*_v1.u64`) before sampling. A layer exceeding the cap (262,144 when registering, 65,536 when checking) MUST be sampled by increasing `s` until it fits. A registry refuses a registered layer, or an owner's procedure's features, stated at `s` above 0 unless it holds at least 129,536 different features, each kept at that rate: half the cap, less six standard deviations for chance, which a client that samples always has (release 0.7.5).
+Implementations SHOULD remove the published background features (`background_*_v1.u64`) before sampling. A layer exceeding the cap (262,144 when registering, 65,536 when checking) MUST be sampled by increasing `s` until it fits. A registry refuses a registered layer, or an owner's procedure's features, stated at `s` above 0 unless it holds at least 32,000 different features, each kept at that rate: half the check cap, less six standard deviations for chance, which a client that samples at either cap has (release 0.7.5).
 
 ### 4.7 Prose (domain `dm/prose/v1`, added in release 0.7.5)
 
@@ -130,7 +130,7 @@ Only files of kind `text`, of at most 8 MiB, have this layer.
 4. Encode as UTF-8 and keep the first 8 MiB. Every run of K = 32 bytes is a k-gram. Its selection hash is `sum_{j=0}^{31} T[b_{e-j}] * P^j mod 2^32`, where `e` is its last byte and `T` and `P` are those of Section 4.1. In every window of W = 32 consecutive k-grams, select the leftmost one with the smallest selection hash. If there are fewer than W k-grams, they form one window. Fewer than K bytes give no features.
 5. Each selected k-gram's feature is `H("dm/prose/v1", its K bytes)`.
 
-Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. Implementations agree on every character assigned up to the oldest Unicode version among them. A text with characters assigned later may normalise differently. A registry grades a pair of `text` files without winnow when both carry this layer and neither strings nor chunks agree. When the registered file holds fewer than 100 prose features, or fewer than 100 are found in common, it counts the registered file's own side of this layer at most 0.2. When either side is sampled, the count found in common is an estimate, and it must clear 100 by three standard deviations (`docs/04-implementation.md`).
+Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. Implementations agree on every character assigned up to the oldest Unicode version among them. A text with characters assigned later may normalise differently. A registry grades a pair of `text` files without winnow when both carry this layer and neither strings nor chunks agree. When the registered file holds fewer than 100 prose features, or fewer than 100 are found in common, it counts the registered file's own side of this layer at most 0.2. When either side is sampled, the count found in common is an estimate, and it must clear 100 by three standard deviations. When the registered side's rate is the coarser one and the count is short, the checked side's share is taken three standard deviations low (`docs/04-implementation.md`).
 
 ## 5. Policy
 

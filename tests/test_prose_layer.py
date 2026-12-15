@@ -619,18 +619,58 @@ def test_a_stated_rate_needs_as_many_different_features_as_a_client_keeps(owner)
 
 def test_a_client_that_samples_just_over_the_cap_passes_the_rate_check():
     """A text just over the cap keeps about half its features at the first rate, by chance a few less: 130,930 of
-    262,145 in the fifth review's case. Six standard deviations of room let every such client through."""
+    262,145 in the fifth review's case. Six standard deviations of room let every such client through. The
+    registry's floor is the check cap's, since bundles made with it were always taken (sixth review)."""
+    from grantstamp.fingerprint.bundle import QUERY_CAP
     from grantstamp.fingerprint.sampling import sampled_floor, sampled_like_a_client
 
     rng = random.Random(1)
     kept = set()
     while len(kept) < 130930:
         kept.add(rng.getrandbits(63))   # the top bit is zero: kept at rate 1
-    assert sampled_floor(REF_CAP) == 129536
+    assert sampled_floor(REF_CAP) == 129536 and sampled_floor(QUERY_CAP) == 32000
     assert sampled_like_a_client(kept, 1, REF_CAP)
     assert not sampled_like_a_client(list(kept)[:129535], 1, REF_CAP)
+    assert sampled_like_a_client(list(kept)[:32000], 1, QUERY_CAP)
+    assert not sampled_like_a_client(list(kept)[:31999], 1, QUERY_CAP)
     assert not sampled_like_a_client(list(kept)[:-1] + [1 << 63], 1, REF_CAP)   # one not kept at that rate
     assert sampled_like_a_client([5, 7], 0, REF_CAP)
+
+
+def _padded_at(rate: int, real: list[int], n: int, seed: int) -> list[str]:
+    """real's features kept at rate, and n made-up ones kept there too, as hex."""
+    rng = random.Random(seed)
+    fake = {rng.getrandbits(64 - rate) for _ in range(n + 64)}
+    return [f"{h:016x}" for h in sorted({h for h in real if keep(h, rate)} | set(list(fake)[:n]))]
+
+
+@needs_server
+def test_a_bundle_made_at_the_check_cap_still_registers(owner):
+    """Bundles made with the library's default options sample at the check cap, and were always taken; a stamp
+    registered that way must also move. The floor is the check cap's (sixth review)."""
+    entry = _entry(LUCKY.encode(), "passage.txt", register=True)
+    entry["prose"] = {"s": 1, "n": 70000, "h": _padded_at(1, [], 33000, 3)}
+    got = owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                   policy={"preset": "standard", "contact": "legal@starfall.example"})
+    assert got["stamp"]["id"]
+
+
+@needs_server
+def test_made_up_features_and_a_lucky_rate_do_not_raise_the_checked_share(registry, owner):
+    """The sixth review: a short passage registered at a stated rate of 2^-2, padded with 32,000 made-up features
+    to meet the floor, kept 29 of its 85 features there, where 21 are expected. An essay that is a third the
+    passage then showed a share of about 0.5, high, where 0.35 is true. With little found at the registrant's
+    rate, the checked side's share is taken three standard deviations low."""
+    feats = filter_layer("prose", prose.fingerprints(LUCKY.encode(), "x.txt"))
+    entry = _entry(LUCKY.encode(), "passage.txt", register=True)
+    entry["prose"] = {"s": 2, "n": 40000, "h": _padded_at(2, feats, 32000, 4)}
+    sid = owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                   policy={"preset": "standard",
+                                           "contact": "legal@starfall.example"})["stamp"]["id"]
+    for seed in range(8):
+        essay = (_text(300 + seed, 260) + "\n\n" + LUCKY + "\n\n" + _text(400 + seed, 260)).encode()
+        for client in (owner["client"], make_client(registry)):
+            assert RANK[_band(client, "essay.txt", essay, sid)] <= RANK["medium"], seed
 
 
 def prose_min_ref() -> int:
