@@ -4,8 +4,8 @@
 
 ```
 src/grantstamp/     client package `grantstamp` (Apache-2.0)
-  fingerprint/      bundle.py (files, folders, zip/tar), cdc.py, strings.py, winnow.py, image.py,
-                    sampling.py, background.py (+ background_*_v1.u64), filetypes.py
+  fingerprint/      bundle.py (files, folders, zip/tar), cdc.py, strings.py, winnow.py, prose.py,
+                    image.py, sampling.py, background.py (+ background_*_v1.u64), filetypes.py
   logs/             the log policies a release pins
   site/             the website: home, check, stamps (search), security, status, docs/<version>/,
                     assets/ (CSS, fonts, JS); built by scripts/build_site.py
@@ -26,14 +26,15 @@ bench/              run_bench.py + RESULTS.md (detection); load_bench.py + LOAD.
 examples/           demo.py (end-to-end story), toygame/ (sample C "game")
 integrations/       Claude Code, Claude Desktop, Cursor, VS Code configs; agent instructions;
                     join/ (the witness and mirror kits' pinned requirements)
-scripts/            build_site.py and build_art.py (the website), build_card.py, build_background.py,
+scripts/            build_site.py and build_art.py (the website), build_card.py, build_background.py and
+                    build_background_prose.py,
                     pin_image.py and pin_kit.py (installs pinned by hash), rebrand.py, announce.py
 spec/               grantstamp-protocol-v0.2.md, attestation.md
 ```
 
 ## Fingerprinting algorithms
 
-All feature hashes are `first 8 bytes of SHA-256(domain || 0x00 || data)`, read as a big-endian unsigned 64-bit integer. The domains are protocol constants: `dm/chunk/v1`, `dm/str/v1` and `dm/win/v1`.
+All feature hashes are `first 8 bytes of SHA-256(domain || 0x00 || data)`, read as a big-endian unsigned 64-bit integer. The domains are protocol constants: `dm/chunk/v1`, `dm/str/v1`, `dm/win/v1` and `dm/prose/v1`.
 
 **Content-defined chunking** (`cdc.py`):
 
@@ -54,13 +55,15 @@ The browser checker (`site/assets/grantstamp-check.js`) implements exactly the s
 
 **Winnowing** (`winnow.py`): tokenise and drop comments. Replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.
 
+**Prose** (`prose.py`, 0.7.5): plain-text files only. Decode as UTF-8, or as Latin-1 when the bytes are not UTF-8. Markup (by its name, or a first character of `<`) loses its comments, scripts, styles and tags, and its character references are decoded. Then NFKC, lowercase, and keep only letters and digits. Every run of 32 bytes of what is left is a k-gram. The chunking layer's rolling hash ranks them, and the leftmost smallest of every 32 in a row is kept, about 46 for each KiB of text. Its feature is the hash of its 32 bytes. Reflowing, lowercasing, other quotes and dashes, excerpts and a page of markup around a text keep its features. The rules are in the protocol, Section 4.7, and the browser checker follows them, proven by `tests/test_js_parity.py`.
+
 **dHash** (`image.py`, needs Pillow): convert to greyscale, resize to 9x8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.
 
 **Markers** (`markers.py`): `GRANTSTAMP:1:stamp_<16 chars>` in ASCII or UTF-16LE. `grantstamp marker <stamp> --lang c|cpp|csharp|rust|...` prints a snippet that keeps the notice in release builds (`__attribute__((used))`, `/include:` for MSVC, `AssemblyMetadata` for .NET, `#[used]` for Rust).
 
 **Sampling** (`sampling.py`): when a layer has more features than a cap (262,144 when registering, 65,536 when checking), keep only hashes whose top `s` bits are zero, increasing `s` until the count fits. Two sampled sets stay comparable: filter both to the larger `s`.
 
-**Background** (`background.py`): curated Windows/MSVC/runtime strings, plus every string and chunk seen in at least 5 (strings) or 3 (chunks) of 2,106 Linux system executables. This gives 66,758 string hashes and 375 chunk hashes, removed on both sides. Rebuild or extend it with `scripts/build_background.py`.
+**Background** (`background.py`): curated Windows/MSVC/runtime strings, plus every string and chunk seen in at least 5 (strings) or 3 (chunks) of 2,106 Linux system executables. This gives 66,758 string hashes and 375 chunk hashes, removed on both sides. Rebuild or extend it with `scripts/build_background.py`. Prose has its own list (0.7.5): 16,446 features of 57 common licences and 12 standard notices from the SPDX licence list, of the Project Gutenberg licence and header, and of placeholder text. `scripts/build_background_prose.py` builds it from sources pinned by commit.
 
 **Excludes**: `grantstamp register` skips common third-party runtimes (vcruntime, msvcp, steam_api, SDL2, libcef, UnityPlayer, ...) unless `--no-default-excludes` is passed. A fingerprint of a folder, for registering or checking, also leaves out files that many projects carry word for word: licence texts (`LICENSE`, `COPYING`), ignore lists (`.gitignore`), codes of conduct and empty package markers. A file fingerprinted on its own is kept.
 
@@ -73,11 +76,12 @@ Each feature counts once for each registered file, however often an upload liste
 | chunks | 4, 0.5 | 4, 0.2 | 8, 0.05 |
 | strings | 20, 0.6 | 6, 0.3 | 10, 0.1 |
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
+| prose | 10, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance <= 4 | <= 10 | none |
 | exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7), among the files the hash counts for (see above). |
 
-Winnow suits code. On a file the checker's client calls plain text (`kind: text`), winnow alone grades a pair **low** at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4).
+Winnow suits code. On a file the checker's client calls plain text (`kind: text`), winnow alone grades a pair **low** at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4). When both files of a plain-text pair carry the prose layer, winnow is left out of that pair, and prose grades it (0.7.5). Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them.
 
 Per stamp:
 

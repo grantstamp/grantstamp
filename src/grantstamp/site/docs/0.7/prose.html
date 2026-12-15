@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fingerprints for prose | Grantstamp 0.7 docs</title>
+<meta name="description" content="Fingerprints for prose: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css?v=c99fdb4f85">
+<script src="../../assets/config.js?v=322ef52dd6"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f3f3ef">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav class="primary" aria-label="Main"><details class="pop mega" name="hdr"><summary class="here">Docs<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="panel docs-menu"><div class="cols"><div class="col"><p class="grp-h">Start here</p><ul><li><a href="../../docs/0.7/index.html">Overview</a></li><li><a href="../../docs/0.7/problem.html">The problem</a></li><li><a href="../../docs/0.7/how-a-check-works.html">How a check works</a></li><li><a href="../../docs/0.7/how-trust-works.html">How trust works</a></li></ul><p class="grp-h">Protect your work</p><ul><li><a href="../../docs/0.7/owners.html">Register your first stamp</a></li><li><a href="../../docs/0.7/accountability.html">Who can stamp, and conflicts</a></li><li><a href="../../docs/0.7/origin.html">Origin before power</a></li></ul></div><div class="col"><p class="grp-h">For AI tools</p><ul><li><a href="../../docs/0.7/agents.html">Connect an AI tool</a></li><li><a href="../../docs/0.7/attestation.html">Attestation protocol</a></li></ul><p class="grp-h">Help run the network</p><ul><li><a href="../../docs/0.7/join.html">Run a mirror or a witness</a></li><li><a href="../../docs/0.7/run-a-registry.html">Run a registry</a></li></ul><p class="grp-h">Project</p><ul><li><a href="../../docs/0.7/roadmap.html">Roadmap</a></li><li><a href="../../docs/0.7/governance.html">How the project is run</a></li><li><a href="../../docs/0.7/changelog.html">Changelog</a></li></ul></div><div class="col"><p class="grp-h">Check our work</p><ul><li><a href="../../docs/0.7/verification.html">Verify a stamp yourself</a></li><li><a href="../../docs/0.7/mirrors-and-witnesses.html">Mirrors and witnesses</a></li><li><a href="../../docs/0.7/moves-anchors-arbiters.html">Moves, anchors and arbiters</a></li><li><a href="../../docs/0.7/more-than-one-registry.html">More than one registry</a></li><li><a href="../../docs/0.7/sealed-map.html">The sealed map</a></li><li><a href="../../docs/0.7/prose.html">Fingerprints for prose</a></li><li><a href="../../docs/0.7/order-proofs.html">Order proofs</a></li><li><a href="../../docs/0.7/post-quantum.html">Planning for quantum computers</a></li><li><a href="../../docs/0.7/threat-model.html">Threat model</a></li><li><a href="../../docs/0.7/solutions.html">Design decisions</a></li></ul></div><div class="col"><p class="grp-h">Reference</p><ul><li><a href="../../docs/0.7/architecture.html">Architecture</a></li><li><a href="../../docs/0.7/implementation.html">Implementation and API</a></li><li><a href="../../docs/0.7/cli.html">Command reference</a></li><li><a href="../../docs/0.7/protocol.html">Protocol specification</a></li></ul><p class="grp-h">Policies</p><ul><li><a href="../../docs/0.7/terms.html">Terms</a></li><li><a href="../../docs/0.7/privacy.html">Privacy</a></li><li><a href="../../docs/0.7/case-policy.html">Case policy</a></li></ul></div></div><p class="all"><a href="../../docs/0.7/contents.html">All pages and their sections</a><a href="../../docs/">Documentation home</a></p></div></details><a href="../../stamps.html">Stamps</a><a href="../../status.html">Status</a><a href="../../security.html">Security</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <button class="theme" type="button" data-theme-toggle aria-label="Use the dark theme" title="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.6a8.4 8.4 0 0 0 0 16.8z" fill="currentColor"/></svg></button>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><div class="grp" role="group" aria-label="Docs"><p class="grp-h" aria-hidden="true">Docs</p><a href="../../docs/0.7/index.html">Overview</a><a href="../../docs/0.7/how-a-check-works.html">How a check works</a><a href="../../docs/0.7/owners.html">Register your first stamp</a><a href="../../docs/0.7/agents.html">Connect an AI tool</a><a href="../../docs/0.7/join.html">Run a mirror or a witness</a><a href="../../docs/0.7/run-a-registry.html">Run a registry</a><a href="../../docs/0.7/contents.html">All pages</a></div><div class="grp" role="group" aria-label="More"><p class="grp-h" aria-hidden="true">More</p><a href="../../stamps.html">Stamps</a><a href="../../status.html">Status</a><a href="../../security.html">Security</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></div><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/prose.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/index.html">0.6</a></li><li><a href="../0.5/index.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <p class="all-pages"><a href="contents.html">All pages and their sections</a></p><h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="origin.html" data-slug="origin">Origin before power</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="prose.html" data-slug="prose" aria-current="page">Fingerprints for prose</a><ul class="sections"><li><a href="#why">Why</a></li><li><a href="#what-the-literature-says">What the literature says</a></li><li><a href="#the-layer">The layer</a></li><li><a href="#measured">Measured</a></li><li><a href="#compatibility">Compatibility</a></li><li><a href="#what-it-does-not-cover">What it does not cover</a></li></ul></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="post-quantum.html" data-slug="post-quantum">Planning for quantum computers</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li></ul>
+    </details>
+  </nav>
+  <details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><ol><li><a href="#why">Why</a></li><li><a href="#what-the-literature-says">What the literature says</a></li><li><a href="#the-layer">The layer</a></li><li><a href="#measured">Measured</a></li><li><a href="#compatibility">Compatibility</a></li><li><a href="#what-it-does-not-cover">What it does not cover</a></li></ol></nav></details>
+  <main id="main" class="prose">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Docs 0.7</a></li><li><a href="contents.html#check-our-work">Check our work</a></li><li><span aria-current="page">Fingerprints for prose</span></li></ol></nav>
+<!-- chrome:banner slug="prose" --><!-- /chrome:banner -->
+<h1 id="fingerprints-for-prose-075">Fingerprints for prose (0.7.5)<a class="anchor" href="#fingerprints-for-prose-075" title="Link to this section">#</a></h1>
+<p>Status: built on staging for 0.7.5. The lab measures it on its full corpus before it is released.</p>
+<h2 id="why">Why<a class="anchor" href="#why" title="Link to this section">#</a></h2>
+<p>Grantstamp's code layer, winnow, follows MOSS. It turns every name in code into one token, so code survives renaming. Up to 0.7.3 it ran on plain text too. In prose nearly every word is a name to it, so a text came down to its punctuation and the few English words that are also keywords of code. A long registered text holds nearly every such pattern, so short texts that had nothing to do with it matched it. In the lab's corpus of 494 items, 0.7.3 flagged 134 of the 150 clean items.</p>
+<p>0.7.4 capped winnow alone at low for plain text. That stopped the false alarms. It also let some changed copies of a text drop to low: lowercased, rewrapped, wrapped in a web page, or cut to an excerpt. Only winnow had caught those, and only because it cannot tell one sentence from another. Plain text needs a layer of its own, one that keeps the words.</p>
+<h2 id="what-the-literature-says">What the literature says<a class="anchor" href="#what-the-literature-says" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Winnowing</strong> (Schleimer, Wilkerson and Aiken, SIGMOD 2003). For text, the paper's first step removes whitespace and punctuation and lowercases the letters. Replacing names with a placeholder is described for software only. The noise threshold k should sit where matches become almost always interesting, and a slightly smaller k brings many obvious false positives. Their experiment on web pages used k = 50 characters and a window of 100.</li>
+<li><strong>Stopword n-grams</strong> (Stamatatos, JASIST 2011). Sequences of function words keep the shape of a sentence and help find paraphrase, in a comparison of two candidate documents. Winnow on prose was a crude form of this, with about a dozen words, far too few to tell texts apart across a registry.</li>
+<li><strong>Word n-grams</strong> (Barron-Cedeno and Rosso, ECIR 2009). Short word 2-grams and 3-grams gave the best recall against a reference corpus. A registry compares one file against everything it holds, and short grams raise the overlap that comes by chance.</li>
+</ul>
+<p>So the layer follows the winnowing paper's own recipe for text, with a k long enough that unrelated texts share nothing.</p>
+<h2 id="the-layer">The layer<a class="anchor" href="#the-layer" title="Link to this section">#</a></h2>
+<p>The rules are in the protocol, Section 4.7. In short:</p>
+<ol>
+<li>Decode the file as UTF-8, or as Latin-1 when its bytes are not UTF-8.</li>
+<li>If it is markup, by its name or because it starts with <code>&lt;</code>, remove its comments, scripts, styles and tags, and decode its character references. The paper calls for a front end per format, and this is the one for markup.</li>
+<li>Apply NFKC, lowercase, and keep only letters and digits.</li>
+<li>Every run of 32 bytes of what is left, in UTF-8, is a k-gram. The rolling hash of the chunking layer ranks them, and in every 32 k-grams in a row the leftmost smallest is kept. Its feature is the hash of its 32 bytes.</li>
+</ol>
+<p>Letters rather than words, so the layer works for scripts written without spaces. Bytes of UTF-8 rather than characters, so it uses the chunking layer's rolling hash and table, which run fast in Python and in a browser. About 2 in 33 k-grams are kept, some 46 for each KiB of text. Any run of 63 bytes that two texts share, about a dozen words, gives them a feature in common.</p>
+<p>A background list removes the features of texts that many files carry word for word: 57 common licences and their standard notices from the SPDX licence list, the Project Gutenberg licence and header, and placeholder text. <code>scripts/build_background_prose.py</code> builds it from sources pinned by commit.</p>
+<h2 id="measured">Measured<a class="anchor" href="#measured" title="Link to this section">#</a></h2>
+<p>A first prototype ran offline on 3,000-word passages of 23 public domain books, their changed copies, and 93 unrelated texts. Containment is measured in both directions, as the registry measures it.</p>
+<table tabindex="0">
+<thead>
+<tr>
+<th>k (letters)</th>
+<th>worst containment between unrelated texts</th>
+<th>reflowed, lowercased, other quotes, excerpts</th>
+<th>wrapped in HTML, markup kept</th>
+<th>interleaved with other text</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>16</td>
+<td>0.006</td>
+<td>1.00</td>
+<td>0.71 to 0.78</td>
+<td>0.92 to 0.94</td>
+</tr>
+<tr>
+<td>24</td>
+<td>0.003</td>
+<td>1.00</td>
+<td>0.64 to 0.72</td>
+<td>0.87 to 0.92</td>
+</tr>
+<tr>
+<td>32</td>
+<td>0, no feature shared</td>
+<td>1.00</td>
+<td>0.59 to 0.64</td>
+<td>0.85 to 0.89</td>
+</tr>
+<tr>
+<td>50</td>
+<td>0</td>
+<td>1.00</td>
+<td>0.43 to 0.53</td>
+<td>0.79 to 0.83</td>
+</tr>
+</tbody>
+</table>
+<p>At k = 32 unrelated texts shared no feature at all, and every reflowed, lowercased or excerpted copy matched in full. Markup loses most where tags sit between paragraphs, which is why the layer strips markup first. The lab measures the layer on its full corpus, with k of 24, 32 and 50 and windows of 16, 32 and 64, before the release.</p>
+<h2 id="compatibility">Compatibility<a class="anchor" href="#compatibility" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Bundles</strong> gain an optional <code>prose</code> layer. A client still sends winnow for plain text, so stamps from before 0.7.5 still match.</li>
+<li><strong>The registry</strong> stores the layer as layer 7, with its rate and count in two new columns. When both files of a plain-text pair carry prose, winnow is left out of that pair. Stamps and clients from before 0.7.5 have no prose, so the 0.7.4 rule covers them.</li>
+<li><strong>The check map</strong> has a new format, <code>sealed3</code>, whose file records give the prose layer's rate and count, and whose notice gives its shares. A client reads a map by the layers its format holds, and asks the token service for those only, so a <code>sealed2</code> map from an older registry still reads. A client from before 0.7.5 refuses a <code>sealed3</code> map, as a client from before 0.7.2 refused <code>sealed2</code>.</li>
+</ul>
+<h2 id="what-it-does-not-cover">What it does not cover<a class="anchor" href="#what-it-does-not-cover" title="Link to this section">#</a></h2>
+<ul>
+<li>Rewording, translation and summaries change the letters, so they do not match. That is a question of meaning, beyond fingerprints.</li>
+<li>A copied passage loses a few features at each edge.</li>
+<li>Runtimes agree on Unicode for every character assigned up to Unicode 15.1. A text in a script added later may fingerprint differently in a browser.</li>
+<li>A stamp registered before 0.7.5 has no prose layer until its owner registers its files again.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="sealed-map.html"><span>Previous</span>The sealed map</a><a class="next" href="order-proofs.html"><span>Next</span>Order proofs</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/design/0.7.5-prose.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="engrave" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js?v=53a1eec2c7" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js?v=de203711ad" defer></script>
+</body>
+</html>

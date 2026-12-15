@@ -32,7 +32,7 @@ TOKEN_BYTES = 16
 BLINDED_PER_CALL = 65_536   # elements in one call to a token service, as the service allows
 PADDED_AT_LEAST = 64        # each layer's count of blinded elements is padded to a power of two, at least this
 TOKEN_ANSWER_LIMIT = 32 << 20   # bytes: an answer for a full call, or 200,000 features sent as they are, is under 10 MB
-SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
+SIM_LAYERS = ("chunks", "strings", "winnow", "symbols", "prose")   # what a client sends: a map holds its format's
 WHOLE_MAP_BUNDLES = 64      # a map of up to this many bundles (16,384 tokens) is fetched whole by every check
 NOTICE_LIMIT = 1 << 20      # bytes: what a notice, or the pointer to it, can be at most
 BUNDLE_LIMIT = tlog.TILE_WIDTH * (2 + TOKEN_BYTES + sealmap.SEALED_EXTRA + 2 + sealmap.ITEM_BYTES * sealmap.MAX_ITEMS)
@@ -214,7 +214,7 @@ def open_map(opened: OpenedLog, hosts: Source, *, now: int | None = None, pointe
     if notice.get("token_bytes") != TOKEN_BYTES or notice.get("format") not in sealmap.FORMATS:
         raise MapError("unsupported map format: a newer grantstamp may read it")
     shares, common = notice.get("shares"), notice.get("common_owners")
-    if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.SIM_LAYERS) or \
+    if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.layers_of(notice["format"])) or \
             not all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1000 for v in shares.values()) or \
             not isinstance(common, int) or isinstance(common, bool) or common < 2:
         raise MapError("the notice does not say how its records open")
@@ -765,7 +765,7 @@ def check_notice(notice: Any) -> None:
             or notice.get("token_bytes") != TOKEN_BYTES:
         raise MapError("a notice of a format this grantstamp does not read")
     shares, common, sizes, digests = (notice.get(k) for k in ("shares", "common_owners", "sizes", "digests"))
-    if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.SIM_LAYERS) or \
+    if not isinstance(shares, dict) or sorted(shares) != sorted(sealmap.layers_of(notice["format"])) or \
             not all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1000 for v in shares.values()) or \
             not isinstance(common, int) or isinstance(common, bool) or common < 2:
         raise MapError("the notice does not say how its records open")
@@ -959,7 +959,7 @@ def _logged_map(opened: OpenedLog, m: int, notice: Any, index: Any, shares: dict
         raise MapError("the map's notice names a token key that is not one") from None
     if key_id != notice["key_id"]:
         raise MapError("the map's notice names a key id that is not its token key's")
-    if shares is not None and notice["shares"] != shares:
+    if shares is not None and notice["shares"] != sealmap.held_shares(shares, notice["format"]):
         raise MapError("the map's thresholds are not the ones this grantstamp grades with")
 
 

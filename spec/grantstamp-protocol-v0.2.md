@@ -45,6 +45,7 @@ A FileEntry has these fields:
 | `kind` | string | yes | `pe`, `elf`, `macho`, `xex`, `dex`, `wasm`, `java-class`, `zip`, `tar`, `image`, `code`, `text`, `binary` |
 | `sha256` | string | yes | 64 lowercase hex characters |
 | `chunks`, `strings`, `symbols`, `winnow` | Layer | no | similarity layers |
+| `prose` | Layer | no | from release 0.7.5, the prose layer of a `text` file (Section 4.7) |
 | `dhash` | string | no | 16 hex characters |
 | `markers` | [string] | no | stamp IDs found in embedded markers |
 | `manifest_hint` | object | no | `{"stamp", "owner"}` from a signed sidecar manifest |
@@ -113,6 +114,23 @@ The ASCII string `GRANTSTAMP:1:<stamp id>` or its UTF-16LE form. A stamp ID is `
 ### 4.6 Background removal and sampling
 
 Implementations SHOULD remove the published background features (`background_*_v1.u64`) before sampling. A layer exceeding the cap (262,144 when registering, 65,536 when checking) MUST be sampled by increasing `s` until it fits.
+
+### 4.7 Prose (domain `dm/prose/v1`, added in release 0.7.5)
+
+Only files of kind `text`, of at most 8 MiB, have this layer.
+
+1. Decode the bytes as UTF-8 if they are valid UTF-8. Otherwise decode them as Latin-1, one character for each byte.
+2. Markup. A file is markup if its name ends in .html, .htm, .xhtml, .xht, .xml, .svg, .rss, .atom, .opf, .ncx, .xsl or .xslt (any case), or if its first character other than U+0009, U+000A, U+000C, U+000D, U+0020 and U+FEFF is `<`. From markup, remove in this order, each left to right and without overlap:
+   - comments: `<!--` to the next `-->`
+   - CDATA markers: `<![CDATA[` and `]]>` (what is between them stays)
+   - script elements: `<script` (any case) followed by tab, line feed, form feed, carriage return, space, `/` or `>`, up to the next `</script` (any case), optional tabs, line feeds, form feeds, carriage returns and spaces, and `>`. The same for `style`.
+   - tags: `<`, any characters other than `<` and `>`, then `>`.
+   Then decode character references, each ending in a semicolon: `&#` with 1 to 7 decimal digits, `&#x` or `&#X` with 1 to 6 hexadecimal digits, and `&` with one of the 252 names of HTML 4 (case-sensitive). A reference to 0, to a surrogate or above U+10FFFF, or to an unknown name, stays as written.
+3. Normalise: NFKC, then lowercase (Unicode default case conversion), then U+03C2 as U+03C3. Keep only characters whose general category is L or N.
+4. Encode as UTF-8. Every run of K = 32 bytes is a k-gram. Its selection hash is `sum_{j=0}^{31} T[b_{e-j}] * P^j mod 2^32`, where `e` is its last byte and `T` and `P` are those of Section 4.1. In every window of W = 32 consecutive k-grams, select the leftmost one with the smallest selection hash. If there are fewer than W k-grams, they form one window. Fewer than K bytes give no features.
+5. Each selected k-gram's feature is `H("dm/prose/v1", its K bytes)`.
+
+Characters assigned after Unicode 15.1 may normalise differently in different runtimes. A registry grades a pair of `text` files without winnow when both carry this layer (`docs/04-implementation.md`).
 
 ## 5. Policy
 

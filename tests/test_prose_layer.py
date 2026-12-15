@@ -1,0 +1,364 @@
+"""The prose layer (0.7.5): the letters and digits of plain text, whatever their case, spacing or line breaks.
+
+It follows the winnowing paper's own recipe for text. A copy that was reflowed, lowercased, given other quotes,
+wrapped in a web page or cut to an excerpt keeps its fingerprints, and unrelated texts share none. Code keeps
+winnow, and stamps and clients from before 0.7.5 still match through it.
+"""
+
+import random
+import secrets
+import textwrap
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import FakeVerifier, make_client
+from grantstamp import checkmap, mirror, note, sealmap
+from grantstamp.crypto import generate_key
+from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint, prose
+from grantstamp.fingerprint.background import filter_layer, prose_set
+from grantstamp.fingerprint.cdc import _TABLE
+
+try:
+    from grantstamp_server import nodemap
+    from grantstamp_server.app import create_app
+    from grantstamp_server.config import Settings
+    from grantstamp_server.matching import SIM_LAYERS, THRESHOLDS
+    from grantstamp_server.nodecheck import check as node_check
+    from grantstamp_server.store import LAYER_COLUMNS, LAYER_IDS, SIM_LAYER_NAMES
+except ImportError:  # pragma: no cover
+    create_app = None
+
+RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
+SYLLABLES = ["ba", "do", "ke", "li", "mo", "nu", "ra", "si", "te", "vo", "wy", "zan", "ph", "qua", "rex", "tu"]
+GLUE = ["in", "for", "if", "and", "or", "not", "as", "with", "is", "from", "the", "of", "a", "to"]
+needs_server = pytest.mark.skipif(create_app is None, reason="grantstamp-server not installed")
+
+
+def _text(seed: int, words: int, width: int = 72) -> str:
+    """Made-up English-shaped prose: sentences of made-up words and common short words, in paragraphs, wrapped."""
+    rng = random.Random(seed)
+    paras, para, sentence = [], [], []
+    for _ in range(words):
+        sentence.append(rng.choice(GLUE) if rng.random() < 0.3 else
+                        "".join(rng.choice(SYLLABLES) for _ in range(rng.randint(1, 4))))
+        if len(sentence) > rng.randint(6, 20):
+            para.append(" ".join(sentence).capitalize() + rng.choice([".", ".", "?", ";", ","]))
+            sentence = []
+            if rng.random() < 0.15:
+                paras.append(" ".join(para))
+                para = []
+    paras.append(" ".join(para + [" ".join(sentence)]).strip())
+    return "\n\n".join(textwrap.fill(p, width) for p in paras if p)
+
+
+def _fp(text: str, name: str = "a.txt") -> set[int]:
+    return set(prose.fingerprints(text.encode("utf-8"), name))
+
+
+def _contained(a: set[int], b: set[int]) -> float:
+    return len(a & b) / len(a) if a else 0.0
+
+
+# ---------------------------------------------------------------- the rules
+def test_case_spacing_punctuation_and_line_breaks_do_not_matter():
+    a = prose.normalized(b"The Old House,\nstood -- at the end.")
+    b = prose.normalized("the old house \u201cstood\u201d \u2014 at\tthe   end".encode())
+    assert a == b == b"theoldhousestoodattheend"
+
+
+def test_compatibility_forms_fold_and_final_sigma_is_sigma():
+    assert prose.normalize("\ufb01ne \uff21\uff22\uff23 \u00bd \u216b") == "fineabc12xii"
+    assert prose.normalize("\u03a3\u039f\u03a6\u039f\u03a3") == prose.normalize("\u03c3\u03bf\u03c6\u03bf\u03c2") \
+        == "\u03c3\u03bf\u03c6\u03bf\u03c3"
+    assert prose.normalize("cafe\u0301 caf\u00e9") == "caf\u00e9caf\u00e9"           # combined either way
+    assert prose.normalize("snake_case and x\u00b2 + y_2") == "snakecaseandx2y2"      # underscores are not letters
+
+
+def test_bytes_that_are_not_utf8_read_as_latin1():
+    assert prose.normalized(b"caf\xe9 cr\xe8me") == "caf\u00e9cr\u00e8me".encode()
+    assert prose.normalized("caf\u00e9 cr\u00e8me".encode()) == "caf\u00e9cr\u00e8me".encode()
+
+
+def test_markup_loses_its_tags_scripts_comments_and_references():
+    page = (b"<!DOCTYPE html><html><head><style>p { color: red }</style><script>var a = '<b>';</script></head>"
+            b"<body><!-- a note --><p class='lead'>Caf&eacute; &amp; cr&#232;me &#x41;&bogus;</p>"
+            b"<![CDATA[ kept ]]><SCRIPT type=x>gone()</script ></body></html>")
+    want = "caf\u00e9cr\u00e8meabogus".encode() + b"kept"
+    assert prose.normalized(page, "page.html") == want
+    assert prose.normalized(page, "page.txt") == want                 # it starts with "<", so it reads as markup
+    assert prose.normalized(b"\xef\xbb\xbf \n<p>Hi there</p>", "x.txt") == b"hithere"
+    assert prose.normalized(b"if a < b and c > d then stop", "note.txt") == b"ifabandcdthenstop"
+    assert prose.normalized(b"&#0; &#xD800; &#1114112;", "a.xml") == b"0xd8001114112"   # no character: as written
+
+
+def _rolling_reference(stream: bytes, k: int) -> list[int]:
+    out = []
+    for j in range(len(stream) - k + 1):
+        h = 0
+        for b in stream[j:j + k]:
+            h = (h * 0x9E3779B1 + int(_TABLE[b])) & 0xFFFFFFFF
+        out.append(h)
+    return out
+
+
+def _select_reference(h: list[int], w: int) -> list[int]:
+    if not h:
+        return []
+    if len(h) <= w:
+        return [min(range(len(h)), key=lambda i: (h[i], i))]
+    return sorted({min(range(j, j + w), key=lambda i: (h[i], i)) for j in range(len(h) - w + 1)})
+
+
+def test_k_grams_and_their_selection_follow_the_rule():
+    rng = random.Random(5)
+    for _ in range(40):
+        stream = bytes(rng.choice(b"ab" if rng.random() < 0.5 else bytes(range(256))) for _ in range(rng.randint(0, 260)))
+        k, w = rng.choice([1, 3, 32]), rng.choice([1, 2, 32])
+        h = _rolling_reference(stream, k)
+        assert prose.rolling(stream, k).tolist() == h
+        assert prose.select(stream, k, w) == _select_reference(h, w)    # ties go to the leftmost
+    assert prose.fingerprints(b"a" * (prose.K - 1)) == []
+    assert len(prose.fingerprints(b"abcdefghij" * 4)) == 1              # fewer than W k-grams: one window
+
+
+def test_about_46_features_for_each_kib_of_text():
+    text = _text(1, 20000)
+    per_kib = len(_fp(text)) / (len(text.encode()) / 1024)
+    assert 36 <= per_kib <= 56
+
+
+def test_unrelated_texts_share_no_fingerprint():
+    fps = [_fp(_text(seed, 3000)) for seed in range(10, 16)]
+    for i in range(len(fps)):
+        for j in range(i + 1, len(fps)):
+            assert not fps[i] & fps[j]
+
+
+def test_reflowed_lowercased_requoted_wrapped_and_excerpted_copies_keep_their_fingerprints():
+    ref = _text(2, 4000)
+    fa = _fp(ref)
+    paras = ref.split("\n\n")
+    copies = {
+        "reflowed": textwrap.fill(" ".join(ref.split()), 45),
+        "lowercased": ref.lower(),
+        "requoted": ref.replace(",", " \u2014").replace(";", "\u2019;").replace("?", "\u201d?"),
+        "web page": "<html><body>" + "".join(f"<p>{p}</p>\n" for p in paras) + "</body></html>",
+    }
+    for how, copy in copies.items():
+        name = "copy.html" if how == "web page" else "copy.txt"
+        assert _contained(fa, _fp(copy, name)) >= 0.97, how
+    words = ref.split()
+    excerpt = _fp(" ".join(words[1500:1800]))
+    assert _contained(excerpt, fa) >= 0.9 and len(excerpt) >= 40
+
+
+def test_a_text_without_spaces_matches_too():
+    rng = random.Random(9)
+    han = "".join(chr(rng.randrange(0x4E00, 0x9FA5)) for _ in range(6000))
+    other = "".join(chr(random.Random(10).randrange(0x4E00, 0x9FA5)) for _ in range(6000))
+    fa = _fp(han)
+    assert _contained(_fp(han[2000:2600]), fa) >= 0.9
+    assert not fa & _fp(other)
+
+
+MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+
+
+def test_a_licence_inside_a_text_is_background():
+    assert len(prose_set()) > 10_000
+    lic = _fp(MIT)
+    assert len(lic & prose_set()) >= 0.8 * len(lic)
+    readme = "# Tidepool\n\n" + _text(3, 600) + "\n\n## Licence\n\nCopyright (c) 2026 Tide Pool\n\n" + MIT
+    entry = entry_from_bytes(readme.encode(), "README.md")
+    kept = {int(h, 16) for h in entry["prose"]["h"]}
+    assert not kept & prose_set() and len(kept & lic) <= 3            # a few at the licence's edges, at most
+    assert filter_layer("prose", sorted(lic)) == sorted(lic - prose_set())
+
+
+def test_plain_text_gets_a_prose_layer_and_code_and_binaries_none(tmp_path):
+    text = _text(4, 800).encode()
+    e = entry_from_bytes(text, "notes.txt")
+    assert e["kind"] == "text" and "prose" in e and "winnow" in e    # winnow stays, for stamps from before 0.7.5
+    code = entry_from_bytes(b"int main(void) { return 0; }\n" * 80, "main.c")
+    assert code["kind"] == "code" and "prose" not in code and "winnow" in code
+    assert "prose" not in entry_from_bytes(secrets.token_bytes(4096), "blob.bin")
+    site = tmp_path / "site.zip"
+    with zipfile.ZipFile(site, "w") as zf:                             # an archive's page reads by its own name
+        zf.writestr("site/index.html", b"<html><body><p>" + text + b"</p></body></html>")
+    page = [f for f in fingerprint(site)["files"] if f["path"].endswith("index.html")][0]
+    assert set(page["prose"]["h"]) == set(e["prose"]["h"])            # the page's words are the text's
+
+
+# ---------------------------------------------------------------- the registry
+def _entry(data: bytes, name: str, *, register: bool = False, old: bool = False) -> dict:
+    e = entry_from_bytes(data, name, Options(cap=REF_CAP) if register else Options())
+    if old:   # what a client from before 0.7.5 sends: no prose layer
+        e.pop("prose", None)
+    return e
+
+
+def _register(owner, name: str, data: bytes, old: bool = False) -> str:
+    bundle = {"kind": "file", "files": [_entry(data, name, register=True, old=old)]}
+    return owner["client"].register(bundle, title=name, version="1",
+                                    policy={"preset": "standard", "contact": "legal@starfall.example"})["stamp"]["id"]
+
+
+def _match(client, name: str, data: bytes, sid: str, old: bool = False) -> dict | None:
+    bundle = {"kind": "file", "files": [_entry(data, name, old=old)]}
+    got = [m for m in client.check(bundle)["matches"] if m["stamp"]["id"] == sid]
+    return max(got, key=lambda m: RANK[m["band"]]) if got else None
+
+
+def _band(client, name, data, sid, old=False) -> str:
+    m = _match(client, name, data, sid, old)
+    return m["band"] if m else "none"
+
+
+@needs_server
+def test_the_layer_lists_agree_everywhere():
+    from grantstamp import commit
+
+    assert SIM_LAYERS == SIM_LAYER_NAMES == sealmap.SIM_LAYERS == checkmap.SIM_LAYERS == commit.SIM_LAYERS
+    assert LAYER_IDS["prose"] == 7 and "prose_s, prose_k" in LAYER_COLUMNS and set(THRESHOLDS["prose"]) == \
+        {"high", "medium", "low"}
+    assert sealmap.FORMAT == "sealed3" and sealmap.LAYERS["sealed2"] == SIM_LAYERS[:4]
+
+
+@needs_server
+def test_a_lowercased_or_reflowed_copy_matches_high_again(registry, owner):
+    ref = _text(7, 3000)
+    sid = _register(owner, "book.txt", ref.encode())
+    agent = make_client(registry)
+    for copy in (ref.lower(), textwrap.fill(" ".join(ref.split()), 61)):
+        assert _band(agent, "copy.txt", copy.encode(), sid) == "high"
+    # what 0.7.4 gave the reflowed copy, whose every line changed: low at most, through winnow alone
+    reflowed = textwrap.fill(" ".join(ref.split()), 61).encode()
+    assert RANK[_band(owner["client"], "copy.txt", reflowed, sid, old=True)] <= RANK["low"]
+    seen = _match(owner["client"], "copy.txt", ref.lower().encode(), sid)
+    assert seen["evidence"]["layers"]["prose"] >= 0.95
+
+
+@needs_server
+def test_an_unrelated_text_does_not_match_and_an_excerpt_does(registry, owner):
+    ref = _text(8, 3000)
+    sid = _register(owner, "book.txt", ref.encode())
+    assert _band(owner["client"], "other.txt", _text(9, 1500).encode(), sid) == "none"   # winnow left out (0.7.5)
+    assert _band(owner["client"], "other.txt", _text(9, 1500).encode(), sid, old=True) == "low"   # 0.7.4: low
+    words = ref.split()
+    assert _band(make_client(registry), "quote.txt", " ".join(words[900:1200]).lower().encode(), sid) == "high"
+
+
+@needs_server
+def test_stamps_and_clients_from_before_075_still_match_as_before(registry, owner):
+    ref = _text(11, 3000)
+    old_sid = _register(owner, "old.txt", ref.encode(), old=True)       # registered by a client from before 0.7.5
+    agent = make_client(registry)
+    lines = ref.splitlines()
+    excerpt = "\n".join(lines[100:180]).encode()
+    assert RANK[_band(agent, "part.txt", excerpt, old_sid)] >= RANK["medium"]       # strings and winnow, as in 0.7.4
+    assert _band(agent, "same.txt", ref.encode(), old_sid) == "exact"
+    new_sid = _register(owner, "new.txt", _text(12, 3000).encode())
+    lines = _text(12, 3000).splitlines()
+    excerpt = "\n".join(lines[100:180]).encode()
+    assert RANK[_band(agent, "part.txt", excerpt, new_sid, old=True)] >= RANK["medium"]   # an old client, a new stamp
+
+
+@needs_server
+def test_code_with_renamed_identifiers_still_matches_through_winnow(registry, owner):
+    code = "\n".join(f"static int step_{i}(int total, const int *prices, int qty) {{\n"
+                     f"    for (int k = 0; k < qty; k++) {{ total += prices[k] * {i + 3}; }}\n"
+                     f"    return total - qty * {i % 7};\n}}\n" for i in range(40))
+    sid = _register(owner, "pricing.c", code.encode())
+    renamed = code.replace("total", "acc").replace("prices", "p").replace("qty", "n").replace("step_", "f")
+    assert RANK[_band(make_client(registry), "pricing.c", renamed.encode(), sid)] >= RANK["medium"]
+
+
+@needs_server
+def test_prose_features_are_stored_and_count_toward_an_owners_use(registry, owner):
+    store = registry["app"].state.store
+    before = store.owner_usage(owner["id"])["features"]
+    data = _text(13, 2000).encode()
+    entry = _entry(data, "book.txt", register=True)
+    sid = _register(owner, "book.txt", data)
+    rows = store.db.query("SELECT prose_s, prose_k, winnow_k FROM files WHERE stamp_id = ?", (sid,))
+    assert rows[0]["prose_k"] == len(entry["prose"]["h"]) and rows[0]["prose_s"] == entry["prose"]["s"] == 0
+    stored = store.db.one("SELECT COUNT(*) AS n FROM feats WHERE layer = 7")["n"]
+    assert stored == len(entry["prose"]["h"])
+    grown = store.owner_usage(owner["id"])["features"] - before
+    assert grown >= len(entry["prose"]["h"]) + len(entry["winnow"]["h"])
+
+
+# ---------------------------------------------------------------- the check map
+@pytest.fixture()
+def reg(tmp_path):
+    if create_app is None:
+        pytest.skip("grantstamp-server not installed")
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                        require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps"))
+    app = create_app(settings, verifier=FakeVerifier())
+    r = {"app": app, "http": TestClient(app), "maps": app.state.maps}
+    c = make_client(r, generate_key())
+    oid = c.create_owner("Starfall Studio", "legal@starfall.example", None)["owner"]["id"]
+    r["owner"] = {"client": c, "id": oid}
+    return r
+
+
+def via_hosts(reg, bundle, use="port"):
+    http = reg["http"]
+    return node_check(bundle, use, registry="http://testserver", log=mirror.Source("http://testserver/log", http=http),
+                      hosts=mirror.Source("http://testserver", http=http),
+                      policy=note.Policy.parse(http.get("/v1/log/policy").text), http=http, use_last_seen=False)
+
+
+def test_a_check_through_the_map_grades_prose_as_the_registry_does(reg):
+    ref = _text(14, 3000)
+    sid = _register(reg["owner"], "book.txt", ref.encode())
+    notice = reg["maps"].refresh(force=True)
+    assert notice["format"] == "sealed3" and notice["shares"]["prose"] == 6 and "prose" in notice["layers"]
+    copy = {"kind": "file", "files": [_entry(textwrap.fill(ref.lower(), 50).encode(), "copy.txt")]}
+    got = via_hosts(reg, copy)
+    want = make_client(reg).check(copy, use="port")
+    assert (got["verdict"]["band"], got["verdict"]["decision"]) == (want["verdict"]["band"], want["verdict"]["decision"])
+    assert got["verdict"]["band"] == "high" and [m["stamp"]["id"] for m in want["matches"]] == [sid]
+
+
+def test_a_map_from_before_075_still_reads_and_is_never_asked_for_prose(reg, monkeypatch):
+    """A registry from before 0.7.5 builds sealed2 maps, and its token service knows no prose layer. A check reads
+    such a map by the layers it holds, and asks for those only."""
+    old = sealmap.LAYERS["sealed2"]
+    monkeypatch.setattr(sealmap, "FORMAT", "sealed2")
+    monkeypatch.setattr(sealmap, "SIM_LAYERS", old)
+    monkeypatch.setattr(nodemap, "MAP_LAYERS", ("exact", *old))
+    monkeypatch.setattr(nodemap, "SIM_LAYER_NAMES", old)
+    ref = _text(15, 3000)
+    _register(reg["owner"], "book.txt", ref.encode())
+    notice = reg["maps"].refresh(force=True)
+    assert notice["format"] == "sealed2" and sorted(notice["shares"]) == sorted(old)
+    lines = ref.splitlines()
+    part = {"kind": "file", "files": [_entry("\n".join(lines[50:150]).encode(), "part.txt")]}
+    assert "prose" in part["files"][0]
+    asked = []
+    real = checkmap.ask_tokens
+
+    def spy(registry, epoch, feats, http, **kw):
+        asked.append(sorted(feats))
+        return real(registry, epoch, feats, http, **kw)
+
+    monkeypatch.setattr("grantstamp_server.nodecheck.ask_tokens", spy)
+    got = via_hosts(reg, part)
+    assert asked and all("prose" not in a for a in asked)
+    assert RANK[got["verdict"]["band"]] >= RANK["medium"]                # strings and winnow, as before

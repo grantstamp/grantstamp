@@ -12,6 +12,9 @@ common Windows/PE and runtime strings with features that appear in three or
 more distinct Linux system binaries (built by scripts/build_background.py).
 The registry also suppresses, at match time, features shared by three or more
 different owners.
+
+Prose (0.7.5) has a list of its own: the prose features of texts that many files carry word for word, such as
+common licences, the Project Gutenberg licence and placeholder text (built by scripts/build_background_prose.py).
 """
 
 from __future__ import annotations
@@ -98,19 +101,28 @@ def chunks_set() -> frozenset[int]:
     return frozenset(special) | _load("background_chunks_v1.u64")
 
 
-def is_background(layer: str, h: int) -> bool:
+@lru_cache(maxsize=1)
+def prose_set() -> frozenset[int]:
+    return _load("background_prose_v1.u64")
+
+
+def _set_of(layer: str) -> frozenset[int] | None:
     if layer in ("strings", "symbols"):
-        return h in strings_set()
+        return strings_set()
     if layer == "chunks":
-        return h in chunks_set()
-    return False
+        return chunks_set()
+    if layer == "prose":
+        return prose_set()
+    return None
+
+
+def is_background(layer: str, h: int) -> bool:
+    bg = _set_of(layer)
+    return bg is not None and h in bg
 
 
 def filter_layer(layer: str, hashes: list[int]) -> list[int]:
-    if layer in ("strings", "symbols"):
-        bg = strings_set()
-    elif layer == "chunks":
-        bg = chunks_set()
-    else:
+    bg = _set_of(layer)
+    if bg is None:
         return hashes
     return [h for h in hashes if h not in bg]

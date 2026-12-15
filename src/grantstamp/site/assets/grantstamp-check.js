@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Grantstamp Authors
-// Grantstamp in-browser fingerprinting: SHA-256, the strings layer and embedded
-// markers, computed exactly like the Python reference (grantstamp/fingerprint).
-// The file never leaves the browser; only these digests are sent.
+// Grantstamp in-browser fingerprinting: SHA-256, the strings layer, the prose layer
+// of plain text (0.7.5) and embedded markers, computed exactly like the Python
+// reference (grantstamp/fingerprint). The file never leaves the browser; only these
+// digests are sent.
 // Works in browsers and in Node 18+ (globalThis.crypto.subtle).
 
 const ASCII_RUN = /[\x20-\x7e]{6,}/g;
@@ -18,6 +19,49 @@ const SYMBOL = /^[A-Za-z_][A-Za-z0-9_.:$@]*$/;
 const MAX_LEN = 256;
 const QUERY_CAP = 65536;
 const STRING_DOMAIN = "dm/str/v1";
+// The prose layer (grantstamp/fingerprint/prose.py): letters and digits of plain text, k-grams of PROSE_K bytes,
+// the leftmost smallest of every PROSE_W in a row by the chunking layer's rolling hash.
+const PROSE_DOMAIN = "dm/prose/v1";
+export const PROSE_K = 32;
+export const PROSE_W = 32;
+const PROSE_MAX_BYTES = 8 * 1024 * 1024;
+const BUZ_P = 0x9e3779b1;
+const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
+  ".xsl", ".xslt"]);
+const LEAD = /^[\t\n\f\r \ufeff]*</;
+const COMMENT = /<!--[\s\S]*?-->/g;
+const CDATA = /<!\[CDATA\[|\]\]>/g;
+const SCRIPT = /<[Ss][Cc][Rr][Ii][Pp][Tt](?=[\t\n\f\r \/>])[\s\S]*?<\/[Ss][Cc][Rr][Ii][Pp][Tt][\t\n\f\r ]*>/g;
+const STYLE = /<[Ss][Tt][Yy][Ll][Ee](?=[\t\n\f\r \/>])[\s\S]*?<\/[Ss][Tt][Yy][Ll][Ee][\t\n\f\r ]*>/g;
+const TAG = /<[^<>]*>/g;
+const REF = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
+const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
+// the named character references of HTML 4, as Python's html.entities.name2codepoint holds them
+const ENTITIES = new Map((
+  "AElig:198,Aacute:193,Acirc:194,Agrave:192,Alpha:913,Aring:197,Atilde:195,Auml:196,Beta:914,Ccedil:199,Chi:935," +
+  "Dagger:8225,Delta:916,ETH:208,Eacute:201,Ecirc:202,Egrave:200,Epsilon:917,Eta:919,Euml:203,Gamma:915,Iacute:205," +
+  "Icirc:206,Igrave:204,Iota:921,Iuml:207,Kappa:922,Lambda:923,Mu:924,Ntilde:209,Nu:925,OElig:338,Oacute:211,Ocirc:212," +
+  "Ograve:210,Omega:937,Omicron:927,Oslash:216,Otilde:213,Ouml:214,Phi:934,Pi:928,Prime:8243,Psi:936,Rho:929," +
+  "Scaron:352,Sigma:931,THORN:222,Tau:932,Theta:920,Uacute:218,Ucirc:219,Ugrave:217,Upsilon:933,Uuml:220,Xi:926," +
+  "Yacute:221,Yuml:376,Zeta:918,aacute:225,acirc:226,acute:180,aelig:230,agrave:224,alefsym:8501,alpha:945,amp:38," +
+  "and:8743,ang:8736,aring:229,asymp:8776,atilde:227,auml:228,bdquo:8222,beta:946,brvbar:166,bull:8226,cap:8745," +
+  "ccedil:231,cedil:184,cent:162,chi:967,circ:710,clubs:9827,cong:8773,copy:169,crarr:8629,cup:8746,curren:164," +
+  "dArr:8659,dagger:8224,darr:8595,deg:176,delta:948,diams:9830,divide:247,eacute:233,ecirc:234,egrave:232,empty:8709," +
+  "emsp:8195,ensp:8194,epsilon:949,equiv:8801,eta:951,eth:240,euml:235,euro:8364,exist:8707,fnof:402,forall:8704," +
+  "frac12:189,frac14:188,frac34:190,frasl:8260,gamma:947,ge:8805,gt:62,hArr:8660,harr:8596,hearts:9829,hellip:8230," +
+  "iacute:237,icirc:238,iexcl:161,igrave:236,image:8465,infin:8734,int:8747,iota:953,iquest:191,isin:8712,iuml:239," +
+  "kappa:954,lArr:8656,lambda:955,lang:9001,laquo:171,larr:8592,lceil:8968,ldquo:8220,le:8804,lfloor:8970,lowast:8727," +
+  "loz:9674,lrm:8206,lsaquo:8249,lsquo:8216,lt:60,macr:175,mdash:8212,micro:181,middot:183,minus:8722,mu:956," +
+  "nabla:8711,nbsp:160,ndash:8211,ne:8800,ni:8715,not:172,notin:8713,nsub:8836,ntilde:241,nu:957,oacute:243,ocirc:244," +
+  "oelig:339,ograve:242,oline:8254,omega:969,omicron:959,oplus:8853,or:8744,ordf:170,ordm:186,oslash:248,otilde:245," +
+  "otimes:8855,ouml:246,para:182,part:8706,permil:8240,perp:8869,phi:966,pi:960,piv:982,plusmn:177,pound:163," +
+  "prime:8242,prod:8719,prop:8733,psi:968,quot:34,rArr:8658,radic:8730,rang:9002,raquo:187,rarr:8594,rceil:8969," +
+  "rdquo:8221,real:8476,reg:174,rfloor:8971,rho:961,rlm:8207,rsaquo:8250,rsquo:8217,sbquo:8218,scaron:353,sdot:8901," +
+  "sect:167,shy:173,sigma:963,sigmaf:962,sim:8764,spades:9824,sub:8834,sube:8838,sum:8721,sup:8835,sup1:185,sup2:178," +
+  "sup3:179,supe:8839,szlig:223,tau:964,there4:8756,theta:952,thetasym:977,thinsp:8201,thorn:254,tilde:732,times:215," +
+  "trade:8482,uArr:8657,uacute:250,uarr:8593,ucirc:251,ugrave:249,uml:168,upsih:978,upsilon:965,uuml:252,weierp:8472," +
+  "xi:958,yacute:253,yen:165,yuml:255,zeta:950,zwj:8205,zwnj:8204,")
+  .split(",").filter(Boolean).map((x) => { const [k, v] = x.split(":"); return [k, Number(v)]; }));
 
 export const CODE_EXTENSIONS = new Set([
   ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inl", ".m", ".mm",
@@ -182,6 +226,116 @@ export function subsample(hashes, cap) {
   return { s, n: uniq.length, h: kept };
 }
 
+export function decodeText(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    let s = "";   // Latin-1: one character for each byte
+    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return s;
+  }
+}
+
+export function isMarkup(text, name) {
+  return MARKUP_EXTENSIONS.has(ext(name)) || LEAD.test(text);
+}
+
+export function stripMarkup(text) {
+  for (const re of [COMMENT, CDATA, SCRIPT, STYLE, TAG]) text = text.replace(re, "");
+  return text.replace(REF, (whole, dec, hexa, named) => {
+    let cp;
+    if (named !== undefined) {
+      cp = ENTITIES.get(named);
+    } else {
+      cp = dec !== undefined ? parseInt(dec, 10) : parseInt(hexa, 16);
+      if (!(cp > 0 && cp <= 0x10ffff) || (cp >= 0xd800 && cp <= 0xdfff)) cp = undefined;
+    }
+    return cp === undefined ? whole : String.fromCodePoint(cp);
+  });
+}
+
+export function normalizeProse(text) {
+  return text.normalize("NFKC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(NOT_KEPT, "");
+}
+
+export function proseStream(bytes, name) {
+  let text = decodeText(bytes);
+  if (isMarkup(text, name)) text = stripMarkup(text);
+  return enc.encode(normalizeProse(text));
+}
+
+let BUZ = null;
+async function buzTable() {   // T[i]: the first 4 bytes of SHA-256("dm/buz/v1" || i), as the chunking layer has it
+  if (!BUZ) {
+    const prefix = enc.encode("dm/buz/v1");
+    const table = new Uint32Array(256);
+    await Promise.all(Array.from({ length: 256 }, async (_, i) => {
+      const buf = new Uint8Array(prefix.length + 1);
+      buf.set(prefix, 0);
+      buf[prefix.length] = i;
+      const d = await sha256(buf);
+      table[i] = ((d[0] << 24) | (d[1] << 16) | (d[2] << 8) | d[3]) >>> 0;
+    }));
+    BUZ = table;
+  }
+  return BUZ;
+}
+
+// The selection hash of each k-gram, by where it starts: sum of T[b] * P^j over its k bytes, mod 2^32.
+export function rolling(stream, table, k = PROSE_K) {
+  const n = stream.length - k + 1;
+  if (n <= 0) return new Uint32Array(0);
+  const out = new Uint32Array(n);
+  let top = 1;   // P^(k-1)
+  for (let j = 0; j < k - 1; j++) top = Math.imul(top, BUZ_P) >>> 0;
+  let x = 0;
+  for (let m = 0; m < k; m++) x = (Math.imul(x, BUZ_P) + table[stream[m]]) >>> 0;
+  out[0] = x;
+  for (let i = 1; i < n; i++) {
+    x = (Math.imul((x - Math.imul(table[stream[i - 1]], top)) | 0, BUZ_P) + table[stream[i + k - 1]]) >>> 0;
+    out[i] = x;
+  }
+  return out;
+}
+
+// Where the selected k-grams start: in every window of w in a row, the leftmost smallest.
+export function selectStarts(h, w = PROSE_W) {
+  const n = h.length;
+  if (n === 0) return [];
+  if (n <= w) {
+    let best = 0;
+    for (let i = 1; i < n; i++) if (h[i] < h[best]) best = i;
+    return [best];
+  }
+  const queue = new Int32Array(n);
+  let head = 0, tail = 0;
+  const picked = new Set();
+  for (let i = 0; i < n; i++) {
+    while (tail > head && h[queue[tail - 1]] > h[i]) tail--;   // an equal one earlier stays: leftmost first
+    queue[tail++] = i;
+    if (queue[head] <= i - w) head++;
+    if (i >= w - 1) picked.add(queue[head]);
+  }
+  return [...picked].sort((a, b) => a - b);
+}
+
+export async function proseHashes(bytes, name, { k = PROSE_K, w = PROSE_W } = {}) {
+  const stream = proseStream(bytes, name);
+  const starts = selectStarts(rolling(stream, await buzTable(), k), w);
+  const prefix = enc.encode(PROSE_DOMAIN + "\x00");
+  const one = async (s) => {
+    const buf = new Uint8Array(prefix.length + k);
+    buf.set(prefix, 0);
+    buf.set(stream.subarray(s, s + k), prefix.length);
+    return hex((await sha256(buf)).subarray(0, 8));
+  };
+  const out = new Set();
+  for (let i = 0; i < starts.length; i += 2000) {
+    for (const h of await Promise.all(starts.slice(i, i + 2000).map(one))) out.add(h);
+  }
+  return [...out].sort();
+}
+
 export async function fingerprintBytes(bytes, name, { onProgress } = {}) {
   const kind = detect(bytes, name);
   const entry = { path: name, size: bytes.length, kind, sha256: hex(await sha256(bytes)) };
@@ -204,6 +358,10 @@ export async function fingerprintBytes(bytes, name, { onProgress } = {}) {
     const yh = await hashAll(symbols);
     if (sh.length) entry.strings = subsample(sh, QUERY_CAP);
     if (yh.length) entry.symbols = subsample(yh, QUERY_CAP);
+  }
+  if (kind === "text" && bytes.length <= PROSE_MAX_BYTES) {
+    const ph = await proseHashes(bytes, name);
+    if (ph.length) entry.prose = subsample(ph, QUERY_CAP);
   }
   const markers = findMarkers(bytes);
   if (markers.length) entry.markers = markers;

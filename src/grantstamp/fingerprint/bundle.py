@@ -12,6 +12,7 @@ Layers per file:
   strings  printable strings / code literals (survives recompiling, porting, decompiling)
   symbols  identifier-like strings (API and symbol names; weaker evidence, stricter thresholds)
   winnow   normalised code k-grams (survives reformatting and renaming in source)
+  prose    letters and digits of plain text (survives reflowing, lowercasing and excerpting; 0.7.5)
   dhash    perceptual image hash (survives re-encoding and resizing)
   recipes  features from fingerprint procedures the owner defined (see grantstamp.recipes)
   markers  embedded Grantstamp marker ids (owner-inserted, cheap, strippable)
@@ -36,7 +37,7 @@ from .. import publisher as publisher_mod
 from .. import recipes as recipes_mod
 from .. import manifest as manifest_mod
 from ..markers import find_markers
-from . import cdc, strings, winnow
+from . import cdc, prose, strings, winnow
 from .filetypes import detect
 from .image import HAVE_PIL, IMAGE_EXTENSIONS, dhash_path
 from .background import filter_layer
@@ -47,7 +48,7 @@ REF_CAP = 262_144     # features kept per layer per file when registering
 QUERY_CAP = 65_536    # features sent per layer per file when checking
 WINNOW_MAX_BYTES = 8 * 1024 * 1024
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", ".idea", ".vs"}
-ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "dhash", "markers"})
+ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "prose", "dhash", "markers"})
 
 
 @dataclass
@@ -105,6 +106,12 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         lay = _layer(winnow.fingerprints(text), opts.cap)
         if lay:
             entry["winnow"] = lay
+    if "prose" in opts.layers and kind == "text" and n <= prose.MAX_BYTES:
+        # the words of plain text, whatever their case, spacing or line breaks (0.7.5). Winnow stays too, so that
+        # stamps and clients from before 0.7.5 still match through it
+        lay = _layer(filter_layer("prose", prose.fingerprints(bytes(view), name)), opts.cap)
+        if lay:
+            entry["prose"] = lay
     if "markers" in opts.layers:
         found = find_markers(view)
         if found:
@@ -382,10 +389,11 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
 
 
 def summarize(bundle: dict[str, Any]) -> dict[str, Any]:
-    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "dhash": 0, "markers": 0, "recipes": 0}
+    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "prose": 0, "dhash": 0, "markers": 0,
+              "recipes": 0}
     for e in bundle["files"]:
         layers["recipes"] += sum(len(lay["h"]) for lay in e.get("recipes", {}).values())
-        for k in ("chunks", "strings", "symbols", "winnow"):
+        for k in ("chunks", "strings", "symbols", "winnow", "prose"):
             if k in e:
                 layers[k] += len(e[k]["h"])
         if "dhash" in e:

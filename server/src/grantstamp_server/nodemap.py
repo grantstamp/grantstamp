@@ -57,7 +57,7 @@ from grantstamp.util import canonical_json, digest_json, i64_to_u64
 
 from .beacons import KIND as BEACON
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, first_holders
-from .store import LAYER_IDS, SIM_LAYER_NAMES, Store
+from .store import LAYER_COLUMNS, LAYER_IDS, SIM_LAYER_NAMES, Store
 
 logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -268,15 +268,14 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
     # a third-party file carries no claim, so the map leaves it out (0.7.2)
-    file_rows = sorted(db.in_batches("SELECT id, stamp_id, owner_id, sha256, size, chunks_s, chunks_k, strings_s, "
-                                     "strings_k, winnow_s, winnow_k, symbols_s, symbols_k, origin, cond_key FROM files "
-                                     "WHERE COALESCE(third_party, 0) = 0 AND stamp_id IN ({IN})", stamp_ids),
+    file_rows = sorted(db.in_batches(f"SELECT id, stamp_id, owner_id, sha256, size, {LAYER_COLUMNS}, origin, cond_key "
+                                     "FROM files WHERE COALESCE(third_party, 0) = 0 AND stamp_id IN ({IN})", stamp_ids),
                        key=lambda r: int(r["id"])) if stamp_ids else []
     owner_of = {int(r["id"]): r["owner_id"] for r in file_rows}
     names = {r["id"]: (r["id"] if r["listed"] else key.alias(epoch, r["id"])) for r in stamp_rows}
     sealer = Sealer(key.seal_secret, generation, salt)
     key_id = key.key_id()
-    shares = sealmap.thresholds(THRESHOLDS)
+    shares = sealmap.thresholds(THRESHOLDS, sealmap.FORMAT)
 
     # The files that hold each feature, layer by layer, by their ids.
     holders: dict[str, dict[bytes, set[int]]] = {layer: {} for layer in MAP_LAYERS}
@@ -285,13 +284,14 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
             holders["exact"].setdefault(bytes.fromhex(r["sha256"]), set()).add(int(r["id"]))
     layer_ids = [LAYER_IDS[n] for n in SIM_LAYER_NAMES]
     by_id = {v: k for k, v in LAYER_IDS.items()}
+    in_layers = ", ".join(str(i) for i in sorted(layer_ids))   # numbers from the code, never from a request
     if owner_of:   # count before loading anything, so a large registry is refused, not run out of memory
         count = sum(int(r["n"]) for r in db.in_batches(
-            "SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({IN}) AND layer IN (1, 2, 3, 5)", sorted(owner_of)))
+            f"SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})", sorted(owner_of)))
         if count > limit:
             raise RuntimeError(f"the map has {count} features, more than {limit} to build here. "
                                "Run `grantstamp admin build-map` on a machine with more memory.")
-        for f in db.in_batches("SELECT layer, h, file_id FROM feats WHERE file_id IN ({IN}) AND layer IN (1, 2, 3, 5)",
+        for f in db.in_batches(f"SELECT layer, h, file_id FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})",
                                sorted(owner_of)):
             if int(f["layer"]) not in layer_ids:
                 continue

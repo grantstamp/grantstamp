@@ -63,7 +63,8 @@ from . import arbiter as arbiter_mod
 from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, Store, file_parts, identity_level
+from .store import (COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, SIM_LAYER_NAMES, Store, file_parts,
+                    identity_level)
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 STAMP_PAGE = re.compile(r"/s/[a-z]{3,5}_[0-9a-z]{16}")   # a stamp's page, without its QR codes and badge
@@ -1036,7 +1037,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 third.add(i)
                 # nothing of it is stored but its hash, so the upload commits to nothing more (its root must be
                 # made again from what is stored, to open its leaves later)
-                for f in ("chunks", "strings", "winnow", "symbols", "dhash", "recipes", "markers"):
+                for f in (*SIM_LAYER_NAMES, "dhash", "recipes", "markers"):
                     e.pop(f, None)
         return third
 
@@ -1096,7 +1097,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             size = e.get("size", 0)
             if not isinstance(size, int) or isinstance(size, bool) or not 0 <= size < 2 ** 63:
                 raise HTTPException(400, "size: a whole number of bytes")
-            for k in ("chunks", "strings", "winnow", "symbols"):
+            for k in SIM_LAYER_NAMES:
                 lay = e.get(k)
                 if lay is None:
                     continue
@@ -1119,7 +1120,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         verified = store.owner_verified(oid)
         max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
         max_feats = s.quota_features_verified if verified else s.quota_features_unverified
-        new = sum(len(lay["h"]) for e in files or [] for k in ("chunks", "strings", "winnow", "symbols")
+        new = sum(len(lay["h"]) for e in files or [] for k in SIM_LAYER_NAMES
                   if isinstance(lay := e.get(k), dict) and isinstance(lay.get("h"), list))
         new += sum(len(lay["h"]) for e in files or [] if isinstance(e.get("recipes"), dict)
                    for lay in e["recipes"].values() if isinstance(lay, dict) and isinstance(lay.get("h"), list))

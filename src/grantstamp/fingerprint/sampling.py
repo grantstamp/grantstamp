@@ -20,6 +20,7 @@ from typing import Iterable
 DOMAIN_CHUNK = b"dm/chunk/v1"
 DOMAIN_STRING = b"dm/str/v1"
 DOMAIN_WINNOW = b"dm/win/v1"
+DOMAIN_PROSE = b"dm/prose/v1"
 
 MASK64 = (1 << 64) - 1
 

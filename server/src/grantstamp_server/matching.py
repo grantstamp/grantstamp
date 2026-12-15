@@ -9,6 +9,8 @@ For every query file we collect evidence per registered file:
   symbols  share of identifier-like strings in common (stricter thresholds)
   winnow   share of code fingerprints in common (either direction). On a plain-text file it lifts a match
            above low only when strings or chunks agree on the same pair (0.7.4, see PROSE_KINDS)
+  prose    share of prose fingerprints in common (either direction): the letters and digits of plain text,
+           whatever their case, spacing or line breaks (0.7.5)
   dhash    Hamming distance between image hashes
   marker   an embedded marker or signed manifest naming the stamp
 
@@ -37,18 +39,20 @@ from grantstamp.fingerprint.background import filter_layer
 from grantstamp.fingerprint.image import bands as dhash_bands, hamming
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import hex_to_u64, u64_to_i64, i64_to_u64
-from .store import LAYER_IDS, Store
+from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 BANDS = ("none", "low", "medium", "high", "exact")
 RANK = {b: i for i, b in enumerate(BANDS)}
 MAX_QUERY_FILES = 5000
-SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
+SIM_LAYERS = ("chunks", "strings", "winnow", "symbols", "prose")
 
 # (min hits, min containment) per band, per layer
 THRESHOLDS = {
     "chunks": {"high": (4, 0.5), "medium": (4, 0.2), "low": (8, 0.05)},
     "strings": {"high": (20, 0.6), "medium": (6, 0.3), "low": (10, 0.1)},
     "winnow": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
+    # letters and digits of plain text: about 46 features for each KiB, and none shared by chance (0.7.5)
+    "prose": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
     # identifier-like strings: shared by everything that links the same library
     "symbols": {"high": (60, 0.7), "medium": (25, 0.45), "low": (20, 0.15)},
     # features from a procedure the owner defined: the owner chose what counts, so ask for more of it
@@ -58,7 +62,8 @@ MAX_QUERY_RECIPES = 64
 # Winnow suits code: it turns every identifier into one token, so code survives renaming. In plain text most
 # words are identifiers, so winnow alone says little there. On a file the checker's client calls plain text, it
 # grades a pair low at most, unless strings or chunks agree on the same pair (fewest hits, least containment).
-# Code is graded as before (0.7.4).
+# Code is graded as before (0.7.4). When both files of a pair carry the prose layer, winnow is left out of it:
+# prose is the evidence that fits plain text (0.7.5). Stamps and clients from before 0.7.5 keep the rule above.
 PROSE_KINDS = ("text",)
 CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
@@ -305,9 +310,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     meta: dict[int, dict[str, Any]] = {}
     if candidate_fids:
         for r in db.in_batches(
-                "SELECT id, stamp_id, owner_id, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
-                "symbols_s, symbols_k, dhash, recipes, origin, cond_key, sha256, dispute_key "
-                "FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
+                f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
+                "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
     stamps: dict[str, dict[str, Any]] = {}
@@ -336,6 +340,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # ------------------------------------------------------------ per query file evidence
     # evidence[(q.idx, fid)] = dict
     evidence: dict[tuple[int, int], dict[str, Any]] = defaultdict(dict)
+    prosed = {q.idx for q in qfiles if q.kind in PROSE_KINDS and "prose" in q.layers}
     for q in qfiles:
         for r in (by_sha.get(q.sha256, []) if q.size >= MIN_EXACT_BYTES else []):
             ev = evidence[(q.idx, int(r["id"]))]
@@ -355,6 +360,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 fm = meta.get(f)
                 if not fm or fm["stamp_id"] not in stamps:
                     continue
+                if name == "winnow" and q.idx in prosed and int(fm["prose_k"] or 0) > 0:
+                    continue   # both carry prose: winnow alone matches unrelated plain text (0.7.5)
                 sf = int(fm[f"{name}_s"] or 0)
                 kf = int(fm[f"{name}_k"] or 0)
                 s = max(sq, sf)
@@ -411,7 +418,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         return per_stamp[sid]
 
     signer_of = {q.idx: q.signer for q in qfiles}
-    prose = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
+    plain = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
     signer_read = {q.idx for q in qfiles if q.signer_read}
     # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
     # their key. A copy of them, or a changed one, that the key did not sign is then claimed by both. Bytes the key
@@ -434,7 +441,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
-                if name == "winnow" and qi in prose and RANK[b] > RANK["low"] and not _corroborated(ev):
+                if name == "winnow" and qi in plain and RANK[b] > RANK["low"] and not _corroborated(ev):
                     b = "low"   # winnow alone, in plain text (PROSE_KINDS)
                 if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
                     band, best_c = b, ev[name]["c"]

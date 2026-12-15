@@ -24,6 +24,7 @@ Each part was tested against how it would fail. Where it holds, it stays. Where 
 | Strings (sentences, paths, format strings, literals) | recompiling, other compilers, stripping, porting, **decompiling** (decompiled C still contains the literals) | deliberate rewriting of all text |
 | Symbols (identifier-like strings) | the same | shared by everything linking the same library, so stricter thresholds |
 | Code winnowing (MOSS-style) | reformatting, renaming variables | rewriting the logic |
+| Prose (letters and digits of plain text, 0.7.5) | reflowing, lowercasing, other quotes and dashes, excerpts, a web page around it | rewording, translation |
 | Image dHash | re-encoding, resizing | heavy edits |
 | Embedded marker / signed manifest | anything that keeps strings | deliberate removal |
 

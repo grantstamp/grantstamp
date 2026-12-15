@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from grantstamp.fingerprint import strings
+from grantstamp.fingerprint import entry_from_bytes, prose, strings
 from grantstamp.fingerprint.filetypes import detect
 from grantstamp.fingerprint.sampling import DOMAIN_STRING, h64
 from grantstamp.markers import find_markers, marker
@@ -60,3 +60,59 @@ def test_js_matches_python(tmp_path, builds):
         assert r["symbols"] == py_symbols, f
         assert r["markers"] == find_markers(data), f
     assert js[str(utf)]["markers"] == [sid]
+
+
+PROSE_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+const out = [];
+for (const f of process.argv.slice(3)) {
+  const bytes = new Uint8Array(readFileSync(f));
+  const entry = await mod.fingerprintBytes(bytes, f);
+  out.push({ file: f, stream: Buffer.from(mod.proseStream(bytes, f)).toString("hex"),
+             hashes: await mod.proseHashes(bytes, f), entry });
+}
+console.log(JSON.stringify(out));
+"""
+
+PROSE_SAMPLES = {
+    "plain.txt": ("The OLD house, \u201cstood\u201d \u2014 at the END.\n\u03a3\u039f\u03a6\u039f\u03a3 \u03c3\u03bf\u03c6\u03cc\u03c2. "
+                  "Stra\u00dfe \u0130stanbul \ufb01ne \u00bd \u2460 \u216b x\u00b2 caf\u00e9 cafe\u0301\n") * 30,
+    "page.html": ("<!DOCTYPE html><html><head><style>p{color:red}</style><script type='x'>var a='<b>';</script>"
+                  "</head><body><!-- note --><p class=\"x\">Caf&eacute; &amp; cr&#232;me &#x1F600; &bogus; &#0;</p>"
+                  "<![CDATA[ raw <i>text</i> ]]><SCRIPT>bad()</script ></body></html>\n") * 12,
+    "lead.txt": "\ufeff  <not markup> yet it starts with a bracket, and has words enough for k-grams\n" * 6,
+    "hanzi.txt": "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(3000)),
+    "feed.xml": "<?xml version='1.0'?><rss><item><![CDATA[<p>Hello &lt;world&gt; feed</p>]]></item></rss>\n" * 9,
+    "astral.txt": "\U00010400\U00010428 Deseret and \U0001d509\U0001d52f mathematical letters \uff21\uff22 \uff76\uff80 " * 12,
+    "short.txt": "too short",
+}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_prose_matches_python(tmp_path):
+    files = []
+    for name, text in PROSE_SAMPLES.items():
+        f = tmp_path / name
+        f.write_text(text, encoding="utf-8")
+        files.append(f)
+    latin = tmp_path / "latin1.txt"
+    latin.write_bytes(b"Caf\xe9 cr\xe8me br\xfbl\xe9e and \x80\x81 bytes \xff that are not UTF-8, in a longer line " * 12)
+    files.append(latin)
+    script = tmp_path / "prose.mjs"
+    script.write_text(PROSE_SCRIPT)
+    res = subprocess.run(["node", str(script), JS.as_uri(), *map(str, files)], capture_output=True, text=True,
+                         check=True)
+    js = {r["file"]: r for r in json.loads(res.stdout)}
+    for f in files:
+        data = f.read_bytes()
+        r = js[str(f)]
+        assert r["stream"] == prose.normalized(data, str(f)).hex(), f
+        assert r["hashes"] == [f"{h:016x}" for h in prose.fingerprints(data, str(f))], f
+        # the browser sends what a Python check sends, before the registry drops background features
+        py = entry_from_bytes(data, str(f))
+        if r["hashes"]:
+            assert r["entry"]["prose"]["h"] == r["hashes"] and r["entry"]["kind"] == py["kind"] == "text", f
+        else:
+            assert "prose" not in r["entry"] and "prose" not in py, f
+    assert bytes.fromhex(js[str(tmp_path / "page.html")]["stream"]).startswith("caf\u00e9cr\u00e8me".encode())

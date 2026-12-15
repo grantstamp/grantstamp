@@ -42,7 +42,7 @@ from grantstamp.util import hex_to_u64, u64_to_i64
 from . import rules
 from .db import Database
 from .matching import MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, match, parse_query
-from .store import LAYER_IDS, Store
+from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
 __all__ = ["MapError", "check"]
@@ -59,8 +59,8 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
             if h in opened.files:
                 exact_by_handle[h] = sha
     feat_rows = []
-    for layer in SIM_LAYERS:
-        for value, t in zip(feats[layer], toks[layer]):
+    for layer in SIM_LAYERS:   # a map of an older format holds fewer layers: the check asked for those only
+        for value, t in zip(feats.get(layer, []), toks.get(layer, [])):
             for h in opened.holders.get(t, []):
                 if h in opened.files:
                     feat_rows.append((LAYER_IDS[layer], u64_to_i64(hex_to_u64(value)), h + 1))
@@ -74,11 +74,11 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
     for h, f in sorted(opened.files.items()):
         st = opened.stamps[f["stamp"]]
         # a size the exact rule lets through: the map has an exact entry only for a file of at least that size
-        db.execute("INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, chunks_s, chunks_k, strings_s, strings_k, "
-                   "winnow_s, winnow_k, symbols_s, symbols_k, third_party, origin, cond_key, dispute_key) "
-                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+        db.execute(f"INSERT INTO files (id, stamp_id, owner_id, path, size, sha256, {LAYER_COLUMNS}, third_party, "
+                   "origin, cond_key, dispute_key) "
+                   f"VALUES (?, ?, ?, '', {MIN_EXACT_BYTES}, ?, " + "?, " * (2 * len(SIM_LAYERS)) + "0, ?, ?, ?)",
                    (h + 1, st["name"], st["owner"], exact_by_handle.get(h, f"not-matched-{h}"),
-                    *[f["layers"][n][i] for n in SIM_LAYERS for i in (0, 1)],
+                    *[f["layers"].get(n, (0, 0))[i] for n in SIM_LAYERS for i in (0, 1)],
                     "map" if f.get("confirmed") else None, f.get("signed_only"), f.get("disputed")))
     if feat_rows:
         db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", feat_rows)
@@ -124,7 +124,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     # place that answered cannot withhold one afterwards
     opened = orderproof.OnceLog.of(open_log(log, policy, max_age=max_age if witnessed else None, last=last, now=now))
     view = open_map(opened, hosts, now=now)
-    if view.notice["shares"] != sealmap.thresholds(THRESHOLDS):   # else a record could stay shut on a real match
+    held = sealmap.layers_of(view.notice["format"])   # the layers this map holds: older formats hold fewer (0.7.5)
+    if view.notice["shares"] != sealmap.thresholds(THRESHOLDS, view.notice["format"]):   # else a record could stay shut on a real match
         raise MapError("the map's thresholds are not the ones this grantstamp grades with: update one of the two")
     try:
         qfiles = parse_query(bundle)   # the markers matching itself would read, read the same way
@@ -133,7 +134,7 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     qlist = bundle.get("files") or []
     named_stamps = {m for q in qfiles for m in q.markers} | {q.manifest_stamp for q in qfiles if q.manifest_stamp}
     marks = {sealmap.marker_value(m).hex(): m for m in sorted(named_stamps)}
-    feats = features(bundle)
+    feats = {layer: v for layer, v in features(bundle).items() if layer == "exact" or layer in held}
     feats["exact"] = sorted(set(feats["exact"]) | set(marks))   # asked for with the file hashes, unseen
     tokens = {} if tokens is None else tokens
     epoch = int(view.notice["epoch"])
