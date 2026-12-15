@@ -80,6 +80,11 @@ PROSE_MARGIN = 3.0
 PROSE_KINDS = ("text",)
 
 
+def _lower(hits: int, p: float) -> float:
+    """A count kept at the rate p, less PROSE_MARGIN standard deviations of it (binomial), at least 0."""
+    return max(0.0, hits - PROSE_MARGIN * math.sqrt(hits * (1 - p)))
+
+
 def _prose_short(hits: int, s: int, kf: int, sf: int) -> bool:
     """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF).
     hits are counted at the rate 2^-s, so hits * 2^s estimates the features found in common. With binomial
@@ -89,7 +94,7 @@ def _prose_short(hits: int, s: int, kf: int, sf: int) -> bool:
     if s == 0:
         return hits < PROSE_MIN_REF
     p = 2.0 ** -s
-    return (hits - PROSE_MARGIN * math.sqrt(hits * (1 - p))) / p < PROSE_MIN_REF
+    return _lower(hits, p) / p < PROSE_MIN_REF
 CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
@@ -397,6 +402,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                     continue
                 rn = kf / (2 ** (s - sf)) if kf else 0
                 c_q = hits / qn
+                if name == "prose" and s > sq:   # the registered side set the rate: its kept features may be lucky
+                    c_q = _lower(hits, 2.0 ** (sq - s)) / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
                 short = name == "prose" and _prose_short(hits, s, kf, sf)
                 c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
@@ -432,6 +439,22 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                     d = hamming(q.dhash, fm["dhash"])
                     if d <= 10:
                         evidence[(q.idx, f)]["dhash"] = d
+
+    # A short passage claims nothing it is quoted in, through any layer (0.7.5): when both files of a plain-text
+    # pair carry prose and prose finds the passage short, every layer counts the registered side at most
+    # PROSE_SHORT_C, as prose does. Whole lines (strings), winnow and owners' procedures such as word shingles
+    # otherwise claimed what prose would not (fourth review). The checked file's own side still counts in full.
+    by_idx = {q.idx: q for q in qfiles}
+    for (qi, f), ev in evidence.items():
+        fm = meta.get(f)
+        if qi not in prosed or not fm or not int(fm["prose_k"] or 0):
+            continue
+        sf = int(fm["prose_s"] or 0)
+        s = max(by_idx[qi].layers["prose"][0], sf)
+        if _prose_short(ev["prose"]["hits"] if "prose" in ev else 0, s, int(fm["prose_k"]), sf):
+            for e in ev.values():
+                if isinstance(e, dict) and "c_ref" in e:
+                    e["c"] = round(max(e["c_query"], min(e["c_ref"], PROSE_SHORT_C)), 4)
 
     # ------------------------------------------------------------ grade per pair, aggregate per stamp
     per_stamp: dict[str, dict[str, Any]] = {}

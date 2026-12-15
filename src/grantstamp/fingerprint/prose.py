@@ -25,7 +25,8 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    and a run of more than MARK_RUN of them keeps its first MARK_RUN, much as in Unicode's stream-safe text format
    (UAX #15). Then NFKC, then lowercase, then final sigma as sigma. Keep only the characters whose Unicode general
    category is a letter or a number (L or N), except the Hangul fillers, letters that show nothing. Marks are
-   never kept, so the cap changes at most which letter a base and more than MARK_RUN marks compose into. No
+   never kept, so the cap changes at most which letter a base and more than MARK_RUN marks compose into, and,
+   in a run of more than MARK_RUN of U+0E33 or U+0EB3, which carry a letter, how many of those letters stay. No
    normaliser can be made slow by a long run of marks, nor by characters that NFKC turns into marks, such as
    the halfwidth sound marks U+FF9E and U+FF9F.
 4. Encode as UTF-8, and keep the first MAX_STREAM bytes. Every run of K bytes is a k-gram. Its selection hash is

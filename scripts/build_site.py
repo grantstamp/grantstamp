@@ -526,17 +526,41 @@ def source_headings(md_text: str) -> int:
 
 
 RAW_ELEMENT = re.compile(r"</?(?:script|style)\b", re.I)
+OPEN_END_TAG = re.compile(r"`[^`\n]*</(?:script|style|textarea|pre)\b(?!>)[^`\n]*`", re.I)
+
+
+def _prose_lines(md_text: str) -> list[str]:
+    """The lines outside fenced code."""
+    out, fence = [], ""
+    for line in md_text.splitlines():
+        m = re.match(r"(`{3,}|~{3,})", line)
+        if m and (not fence or m.group(1).startswith(fence)):
+            fence = "" if fence else m.group(1)
+            continue
+        if not fence:
+            out.append(line)
+    return out
 
 
 def lost_content(md_text: str, body: str, heads: list) -> str:
-    """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held a
-    closing script tag for raw HTML and dropped the rest of the page. So every section must be there, and no
+    """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held an
+    unfinished closing tag of a script, style, textarea or pre element for raw HTML and dropped the rest of the
+    page. So no code span may hold one, every section must be there, the page's last words must be there, and no
     script or style element: the docs have none, and one in a page means text was read as HTML."""
+    lines = _prose_lines(md_text)
+    for line in lines:
+        if OPEN_END_TAG.search(line):
+            return f"a code span holds an unfinished closing tag, which Markdown reads as HTML: {line.strip()[:80]}"
     shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(md_text)
     if shown != want:
         return f"{want} sections in the Markdown, {shown} on the page"
     if RAW_ELEMENT.search(body):
         return "a script or style element on the page: Markdown read text as HTML"
+    last = next((x for x in reversed(lines) if re.search(r"[A-Za-z0-9]", x)), "")
+    tail = re.findall(r"[A-Za-z0-9]+", re.sub(r"\]\([^)]*\)", "]", last))[-3:]
+    words = re.findall(r"[A-Za-z0-9]+", html.unescape(re.sub(r"<[^>]+>", " ", body)))
+    if tail and not any(words[i:i + len(tail)] == tail for i in range(len(words) - len(tail) + 1)):
+        return f"the page's last words are not on it: {' '.join(tail)}"
     return ""
 
 

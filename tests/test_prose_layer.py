@@ -571,6 +571,62 @@ def test_a_registration_states_only_a_sampling_rate_it_needed(owner):
     assert err.value.status == 400 and "sampling rate" in str(err.value)
 
 
+POEM = "\n".join(f"{w} the {x} of morning light upon the {y} hills" for w, x, y in zip(
+    ["Behold", "Beneath", "Before", "Beyond", "Between", "Behind", "Below", "Beside", "Besides", "Betwixt",
+     "Across", "Along", "Among", "Around", "Against", "Amid", "Atop", "Within", "Without", "Upon", "Under", "Over"],
+    ["slow", "pale", "cold", "bright", "soft", "long", "thin", "deep", "wide", "late", "high", "low", "first",
+     "last", "warm", "grey", "gold", "faint", "clear", "still", "keen", "dim"],
+    ["far", "near", "green", "brown", "steep", "bare", "lone", "old", "wild", "blue", "dark", "pale", "round",
+     "tall", "red", "flat", "white", "black", "high", "cold", "soft", "dim"]))
+
+
+@needs_server
+def test_a_short_passage_claims_nothing_through_other_layers(registry, owner):
+    """Found in the fourth review: the cap held for prose only. A short speech registered with the word-shingles
+    procedure, and a short poem quoted with its line breaks, still claimed the essays that quote them, through
+    the procedure and through whole lines and winnow. Every layer of a short text pair now counts as prose does."""
+    from grantstamp import recipes as recipes_mod
+
+    shingles = recipes_mod.STANDARD["word-shingles"]
+    bundle = {"kind": "file", "files": [entry_from_bytes(SPEECH.encode(), "speech.txt",
+                                                         Options(cap=REF_CAP, recipes=(shingles,)))],
+              "recipes": {recipes_mod.digest(shingles): shingles}}
+    speech = owner["client"].register(bundle, title="Speech", version="1",
+                                      policy={"preset": "standard", "contact": "legal@starfall.example"})["stamp"]["id"]
+    poem = _register(owner, "poem.txt", POEM.encode())
+    for sid, quoted in ((speech, SPEECH), (poem, POEM)):
+        essay = (_text(5, 4000) + "\n\nIt reads:\n\n" + quoted + "\n\n" + _text(6, 12000)).encode()
+        for client, worst in ((owner["client"], "low"), (make_client(registry), "none")):
+            entry = entry_from_bytes(essay, "essay.txt", Options(recipes=tuple(client.recipes())))
+            got = [m for m in client.check({"kind": "file", "files": [entry]})["matches"] if m["stamp"]["id"] == sid]
+            assert RANK[max((m["band"] for m in got), key=RANK.get, default="none")] <= RANK[worst], sid
+    assert RANK[_band(owner["client"], "copy.txt", POEM.encode(), poem)] >= RANK["high"]   # a copy still matches
+
+
+def test_the_query_side_takes_a_margin_when_the_registered_side_sets_the_rate():
+    """A registrant who states a rate makes every check compare at it, and a passage whose features survive that
+    rate by luck looks a larger share of the checked text than it is (fourth review). The checked side's share is
+    then taken three standard deviations low."""
+    from grantstamp_server.matching import _lower
+
+    assert _lower(29, 0.25) < 21 - 1   # the third review's passage: 29 kept where 21 are expected, counted as 14
+    assert _lower(0, 0.5) == 0 and _lower(1, 0.5) == 0
+    assert _lower(47, 0.5) / 47 > 0.5   # a 2 KiB excerpt of a sampled book still counts as more than half
+
+
+@needs_server
+def test_a_stated_rate_needs_as_many_different_features_as_a_client_keeps(owner):
+    """65,536 copies of one feature passed a count of the list (fourth review). Different features count."""
+    from grantstamp.client import RegistryError
+
+    entry = _entry(LUCKY.encode(), "passage.txt", register=True)
+    entry["prose"] = {"s": 2, "n": 300000, "h": ["0000000000000001"] * (REF_CAP // 2)}
+    with pytest.raises(RegistryError) as err:
+        owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                 policy={"preset": "standard", "contact": "legal@starfall.example"})
+    assert err.value.status == 400 and "different features" in str(err.value)
+
+
 def prose_min_ref() -> int:
     from grantstamp_server import matching
 
