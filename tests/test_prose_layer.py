@@ -22,6 +22,7 @@ from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint, prose
 from grantstamp.fingerprint.background import filter_layer, prose_set
 from grantstamp.fingerprint.cdc import _TABLE
+from grantstamp.fingerprint.sampling import keep
 
 try:
     from grantstamp_server import nodemap
@@ -79,6 +80,9 @@ def test_a_long_run_of_marks_keeps_its_first_thirty():
     assert prose.cap_marks("a\u0301" * 50) == "a\u0301" * 50                  # marks between letters: no run
     astral = "\U0001d167\U0001d168" * 20 + "\U000e0100" * 10                      # marks outside the BMP
     assert prose.cap_marks("x" + astral) == "x" + astral[:30]
+    # characters that NFKD turns into marks count too: interleaved with marks they once kept a run going
+    assert prose.cap_marks("a" + "\u0301\uff9e" * 40) == "a" + "\u0301\uff9e" * 15
+    assert prose.cap_marks("b" + "\u0e33\uff9f" * 20) == "b" + "\u0e33\uff9f" * 15
     zalgo = "".join(c + "\u0300\u0301\u0302\u0303\u0304" * 3 for c in _text(43, 400))
     assert prose.normalized(zalgo.encode()) == prose.normalized(zalgo.encode())
     start = time.monotonic()
@@ -517,6 +521,54 @@ def test_padding_a_short_registration_claims_no_more(registry, owner, padded):
                           version="1", policy={"preset": "standard", "contact": "me@essayist.example"})
     assert got["stamp"]["id"] != sid
     assert RANK[_band(owner["client"], "copy.txt", SPEECH.upper().encode(), sid)] >= RANK["medium"]   # a copy still matches
+
+
+def test_a_sampled_count_must_clear_the_line_with_a_margin():
+    """hits * 2^s only estimates what is found in common when a side is sampled. A short passage could be lifted
+    over the line by a lucky sample or by a sampling rate the registrant states (third review)."""
+    from grantstamp_server.matching import _prose_short
+
+    assert _prose_short(500, 0, 85, 0)                          # a registered text of 85 features: always short
+    assert _prose_short(99, 0, 150, 0) and not _prose_short(100, 0, 150, 0)   # unsampled: the count is exact
+    assert _prose_short(50, 1, 150, 0)                          # estimate 100, but it could be 80
+    assert _prose_short(67, 1, 150, 0) and not _prose_short(68, 1, 150, 0)   # three standard deviations clear
+    assert _prose_short(29, 2, 104, 0)                          # the third review's lucky passage: estimate 116
+    assert not _prose_short(200, 2, 4000, 0)
+
+
+LUCKY = " ".join(_text(5002, 320).split()[:300])   # 85 features, of which 29 survive sampling at 2^-2 (expected 21)
+
+
+@needs_server
+def test_a_lucky_sample_does_not_lift_a_padded_passage(registry, owner):
+    count = lambda b: len(filter_layer("prose", prose.fingerprints(b, "x.txt")))   # noqa: E731
+    feats = filter_layer("prose", prose.fingerprints(LUCKY.encode(), "x.txt"))
+    assert len(feats) == 85 and sum(keep(h, 2) for h in feats) == 29
+    rng = random.Random(9)
+    filler = "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(2000))
+    data = next(d for d in ((LUCKY + "\n\n" + filler[:n]).encode() for n in range(0, 2000, 10)) if count(d) >= 104)
+    sid = _register(owner, "passage.txt", data)
+    essay = (_text(61, 12000) + "\n\n" + LUCKY + "\n\n" + _text(62, 12000)).encode()
+    entry = entry_from_bytes(essay, "essay.txt", Options(cap=2048))   # a check this long would be sampled
+    assert entry["prose"]["s"] == 2
+    for client, worst in ((owner["client"], "low"), (make_client(registry), "none")):
+        got = [m for m in client.check({"kind": "file", "files": [entry]})["matches"] if m["stamp"]["id"] == sid]
+        assert RANK[max((m["band"] for m in got), key=RANK.get, default="none")] <= RANK[worst]
+
+
+@needs_server
+def test_a_registration_states_only_a_sampling_rate_it_needed(owner):
+    """A short text registered at a stated rate of 2^-2 would have every check of a text that quotes it compared at
+    that rate, and its 29 kept features counted as 116 (third review). The registry refuses such a layer."""
+    from grantstamp.client import RegistryError
+
+    feats = filter_layer("prose", prose.fingerprints(LUCKY.encode(), "x.txt"))
+    entry = _entry(LUCKY.encode(), "passage.txt", register=True)
+    entry["prose"] = {"s": 2, "n": len(feats), "h": [f"{h:016x}" for h in feats if keep(h, 2)]}
+    with pytest.raises(RegistryError) as err:
+        owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                 policy={"preset": "standard", "contact": "legal@starfall.example"})
+    assert err.value.status == 400 and "sampling rate" in str(err.value)
 
 
 def prose_min_ref() -> int:

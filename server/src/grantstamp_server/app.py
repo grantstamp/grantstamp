@@ -57,6 +57,8 @@ from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normali
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
 from grantstamp import portable
+from grantstamp.fingerprint.bundle import REF_CAP
+from grantstamp.fingerprint.sampling import keep
 
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
@@ -1107,6 +1109,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     raise HTTPException(400, f"{k}: s (0 to 63) and h (features of 16 hex digits)")
                 if len(lay["h"]) > commit.MAX_LEAVES:
                     raise HTTPException(400, f"{k}: at most {commit.MAX_LEAVES} features in one file")
+                if k == "prose" and lay["s"] > 0 and (len(lay["h"]) < REF_CAP // 4
+                                                    or not all(keep(int(h, 16), lay["s"]) for h in lay["h"])):
+                    # a client samples only a layer above the cap, which leaves more than half of it at the rate
+                    # it reaches. A rate stated for a short text would lift it past the short-text rule
+                    # (matching.PROSE_MIN_REF), as the third review found.
+                    raise HTTPException(400, f"{k}: a sampling rate above 0 needs at least {REF_CAP // 4} features, "
+                                             "each kept at that rate")
             if e.get("dhash") is not None and not (isinstance(e["dhash"], str) and re.fullmatch(r"[0-9a-fA-F]{16}", e["dhash"])):
                 raise HTTPException(400, "dhash: 16 hex digits")
 

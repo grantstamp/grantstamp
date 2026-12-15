@@ -315,9 +315,25 @@ def asset_versions() -> dict[str, str]:
             for name in VERSIONED if (SITE / "assets" / name).exists()}
 
 
+CHECKER_IMPORT = re.compile(r'(from "\./)(grantstamp-check\.js)(?:\?v=[0-9a-f]+)?(")')
+
+
+def version_imports() -> int:
+    """The check page's script names the checker it imports with a hash of the checker's contents, as pages name
+    their scripts, so a browser never runs a new page against an old copy of the feature rules. This runs before
+    the pages are stamped, since the importer's own hash changes with it."""
+    v = hashlib.sha256((SITE / "assets" / "grantstamp-check.js").read_bytes()).hexdigest()[:10]
+    page = SITE / "assets" / "check-page.js"
+    old = page.read_text()
+    text = CHECKER_IMPORT.sub(lambda g: f"{g.group(1)}{g.group(2)}?v={v}{g.group(3)}", old)
+    if text != old:
+        page.write_text(text)
+    return int(text != old)
+
+
 def stamp_chrome() -> int:
     """Rewrite the header, footer and version switcher in every page. Returns how many files changed."""
-    changed = 0
+    changed = version_imports()
     versions_of = asset_versions()
     for page in sorted(SITE.rglob("*.html")):
         rel = page.relative_to(SITE)
@@ -509,6 +525,21 @@ def source_headings(md_text: str) -> int:
     return count
 
 
+RAW_ELEMENT = re.compile(r"</?(?:script|style)\b", re.I)
+
+
+def lost_content(md_text: str, body: str, heads: list) -> str:
+    """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held a
+    closing script tag for raw HTML and dropped the rest of the page. So every section must be there, and no
+    script or style element: the docs have none, and one in a page means text was read as HTML."""
+    shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(md_text)
+    if shown != want:
+        return f"{want} sections in the Markdown, {shown} on the page"
+    if RAW_ELEMENT.search(body):
+        return "a script or style element on the page: Markdown read text as HTML"
+    return ""
+
+
 def render(md_text: str) -> tuple[str, list[tuple[str, str, list[tuple[str, str]]]]]:
     """HTML for a page, and its headings: each second-level heading with the third-level ones under it."""
     import markdown
@@ -580,9 +611,9 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
         text = re.sub(r"\A# \d+\. ", "# ", text)                      # "# 3. Architecture" -> "# Architecture"
         text = re.sub(r"(?m)^(#{2,3}) \d+\.\d+ ", r"\1 ", text)       # "## 5.2 GitHub" -> "## GitHub"
         body, heads = render(text)
-        shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(text)
-        if shown != want:   # Markdown took something for raw HTML and dropped the rest of the page (0.7.5 review)
-            raise SystemExit(f"{current_src}: {want} sections in the Markdown, {shown} on the page")
+        problem = lost_content(text, body, heads)
+        if problem:   # Markdown took something for raw HTML and dropped the rest of the page (0.7.5 reviews)
+            raise SystemExit(f"{current_src}: {problem}")
         body = inline_diagrams(body, source, current_src)
         body = re.sub(r'(<a [^>]*href=")([^"#]*)(#[^"]*)?"', rewrite, body)
         body = body.replace("<table>", '<table tabindex="0">')

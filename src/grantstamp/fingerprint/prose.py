@@ -21,11 +21,13 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    elements and its tags, in that order. Then character references are decoded: numeric ones, and the named
    ones of HTML 4 and XML (html.entities.name2codepoint, and apos). A reference that names no character is
    removed.
-3. Normalise: a run of more than MARK_RUN combining marks (general category M) keeps its first MARK_RUN, as in
-   Unicode's stream-safe text format (UAX #15). Then NFKC, then lowercase, then final sigma as sigma. Keep only
-   the characters whose Unicode general category is a letter or a number (L or N), except the Hangul fillers,
-   letters that show nothing. Marks are never kept, so the cap changes nothing a reader sees, and no
-   normaliser can be made slow by a long run of them.
+3. Normalise. A character whose NFKD form begins with a combining mark (general category M) counts as a mark,
+   and a run of more than MARK_RUN of them keeps its first MARK_RUN, much as in Unicode's stream-safe text format
+   (UAX #15). Then NFKC, then lowercase, then final sigma as sigma. Keep only the characters whose Unicode general
+   category is a letter or a number (L or N), except the Hangul fillers, letters that show nothing. Marks are
+   never kept, so the cap changes at most which letter a base and more than MARK_RUN marks compose into. No
+   normaliser can be made slow by a long run of marks, nor by characters that NFKC turns into marks, such as
+   the halfwidth sound marks U+FF9E and U+FF9F.
 4. Encode as UTF-8, and keep the first MAX_STREAM bytes. Every run of K bytes is a k-gram. Its selection hash is
    the rolling hash of the chunking layer (cdc.py) over those K bytes: sum of T[b] * P^j, mod 2^32. In every
    window of W k-grams in a row, the leftmost smallest is selected. With fewer than W k-grams, they are all one
@@ -73,8 +75,8 @@ _FILLERS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0"))   # Hangul filler
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}   # keeps every index where it was
 _REF = re.compile(r"&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));")
 _NOT_KEPT = re.compile(r"[\W_]+")   # in a str pattern, \w is str.isalnum() and "_": exactly categories L and N
-_LONG_RUN = re.compile(r"[^\w\x00-\x7f]{%d,}" % (MARK_RUN + 1))   # every long run of marks is inside one of these
-_MARK_RUNS: re.Pattern[str] | None = None
+_LONG_RUN = re.compile(r"[^\x00-\x7f]{%d,}" % (MARK_RUN + 1))   # every long run of marks is inside one of these
+_MARKS: tuple[frozenset[str], re.Pattern[str]] | None = None
 
 
 def decode(data: bytes) -> str:
@@ -144,26 +146,35 @@ def strip_markup(text: str) -> str:
     return _REF.sub(_reference, text)
 
 
-def _mark_runs() -> re.Pattern[str]:
-    """A run of more than MARK_RUN marks, by this Python's Unicode data. Built once, when first needed."""
-    global _MARK_RUNS
-    if _MARK_RUNS is None:
+def _marks() -> tuple[frozenset[str], re.Pattern[str]]:
+    """The characters that count as marks (step 3), by this Python's Unicode data, and a run of more than MARK_RUN
+    of them. Built once, when first needed, in about 0.2 seconds. None is below U+0300."""
+    global _MARKS
+    if _MARKS is None:
+        found: list[int] = []
+        for c in range(0x300, 0x110000):
+            ch = chr(c)
+            if (unicodedata.category(ch)[0] == "M" or unicodedata.decomposition(ch)) \
+                    and unicodedata.category(unicodedata.normalize("NFKD", ch)[0])[0] == "M":
+                found.append(c)
         ranges: list[list[int]] = []
-        for c in range(0x80, 0x110000):
-            if unicodedata.category(chr(c))[0] == "M":
-                if ranges and ranges[-1][1] == c - 1:
-                    ranges[-1][1] = c
-                else:
-                    ranges.append([c, c])
-        marks = "".join(f"\\U{a:08x}" + (f"-\\U{b:08x}" if b > a else "") for a, b in ranges)
-        _MARK_RUNS = re.compile(f"([{marks}]{{{MARK_RUN}}})[{marks}]+")
-    return _MARK_RUNS
+        for c in found:
+            if ranges and ranges[-1][1] == c - 1:
+                ranges[-1][1] = c
+            else:
+                ranges.append([c, c])
+        cls = "".join(f"\\U{a:08x}" + (f"-\\U{b:08x}" if b > a else "") for a, b in ranges)
+        _MARKS = (frozenset(map(chr, found)), re.compile(f"([{cls}]{{{MARK_RUN}}})[{cls}]+"))
+    return _MARKS
 
 
 def cap_marks(text: str) -> str:
-    """A run of more than MARK_RUN combining marks keeps its first MARK_RUN (step 3). Marks are not ASCII and not
-    letters or digits, so only a long run of such characters needs a look."""
-    return _LONG_RUN.sub(lambda m: _mark_runs().sub(r"\1", m.group()), text)
+    """A run of more than MARK_RUN marks keeps its first MARK_RUN (step 3). Marks are not ASCII, so only a long run
+    of characters above ASCII needs a look, and only one that holds a mark needs more."""
+    if _LONG_RUN.search(text) is None:
+        return text
+    marks, runs = _marks()
+    return _LONG_RUN.sub(lambda m: m.group() if marks.isdisjoint(m.group()) else runs.sub(r"\1", m.group()), text)
 
 
 def normalize(text: str) -> str:

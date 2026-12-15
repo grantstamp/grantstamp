@@ -194,7 +194,7 @@ def test_js_caps_runs_of_marks_as_python_does(tmp_path):
 
     rng = random.Random(17)
     marks = ["\u0300", "\u0316", "\u0327", "\u05b0", "\u064b", "\u093c", "\u093e", "\u0e31", "\u20dd",
-             "\U0001d167", "\U000e0100", "\ufe20"]
+             "\U0001d167", "\U000e0100", "\ufe20", "\uff9e", "\uff9f", "\u0e33", "\u0eb3"]
     other = ["a", "Z", " ", "\u00e9", "\u4e2d", "\U0001d509", "\ufffd", "\n"]
     cases = []
     for _ in range(400):
@@ -236,3 +236,58 @@ def test_js_reads_a_line_of_megabytes(tmp_path):
     got = [json.loads(x) for x in res.stdout.splitlines()]
     want = [sorted(strings.extract(data, is_code=c, is_text=t)) for c, t in ((False, True), (True, True), (False, False))]
     assert got == want and all(got)
+
+
+SLOW_SCRIPT = """
+const mod = await import(process.argv[2]);
+const enc = new TextEncoder();
+const t = performance.now();
+for (const text of ["a" + "\\u0301\\u0316".repeat(250000), "a" + "\\u0301\\uff9e".repeat(200000)]) {
+  mod.proseStream(enc.encode(text), "x.txt");
+}
+console.log(((performance.now() - t) / 1000).toFixed(2));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_runs_of_marks_take_no_time(tmp_path):
+    """A megabyte of marks, or of marks and characters NFKC turns into marks, once took minutes in the browser."""
+    (tmp_path / "slow.mjs").write_text(SLOW_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "slow.mjs"), JS.as_uri()], capture_output=True, text=True, check=True)
+    assert float(res.stdout) < 5
+
+
+STRINGS_FUZZ_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+const cases = JSON.parse(readFileSync(process.argv[3], "utf-8"));
+const flags = [[false, true], [true, true], [false, false]];
+console.log(JSON.stringify(cases.map((h) => {
+  const b = Uint8Array.from(Buffer.from(h, "hex"));
+  return flags.map(([isCode, isText]) => [...mod.extractStrings(b, { isCode, isText })].sort());
+})));
+const t = performance.now();
+mod.extractStrings(new TextEncoder().encode('x "' + '\\\\"'.repeat(400000)), { isCode: true, isText: true });
+console.log(((performance.now() - t) / 1000).toFixed(2));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_finds_strings_as_python_does(tmp_path):
+    """Quotes, backslashes, NUL bytes and runs that end mid-escape: the browser's loops find what Python finds,
+    and a run of escaped quotes takes no time (third review)."""
+    import random
+
+    rng = random.Random(23)
+    alphabet = b'"\\ab Zx01_./\x00\n\xff'
+    cases = [bytes(rng.choice(alphabet) for _ in range(rng.randint(0, 200))).hex() for _ in range(3000)]
+    (tmp_path / "cases.json").write_text(json.dumps(cases))
+    (tmp_path / "fuzz.mjs").write_text(STRINGS_FUZZ_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "fuzz.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
+                         capture_output=True, text=True, check=True)
+    got, secs = res.stdout.splitlines()
+    want = [[sorted(strings.extract(bytes.fromhex(h), is_code=c, is_text=x)) for c, x in ((False, True), (True, True),
+                                                                                         (False, False))]
+            for h in cases]
+    assert json.loads(got) == want
+    assert float(secs) < 5

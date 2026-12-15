@@ -29,6 +29,7 @@ that the caller reports as signed with that same key.
 from __future__ import annotations
 
 import json
+import math
 import re
 
 from collections import defaultdict
@@ -66,14 +67,29 @@ MAX_QUERY_RECIPES = 64
 # Code is graded as before (0.7.4). When both files of a pair carry the prose layer and nothing agrees with winnow,
 # winnow is left out of the pair: prose is the evidence that fits plain text (0.7.5). Stamps and clients from
 # before 0.7.5 keep the rule above.
-# When fewer than PROSE_MIN_REF prose features are found in common, some 2 KiB of text, the registered file's own
-# side counts at most PROSE_SHORT_C: low at most. Otherwise a passage anyone could register first, such as a
-# common notice or a famous speech, would claim every text that quotes it (found in review, 15 December 2026).
-# The rule looks at what was found, not at the registered file's size, so padding a registration claims no more
-# (second review). A checked file that is mostly that passage still matches by its own side.
+# When the registered file holds fewer than PROSE_MIN_REF prose features, some 2 KiB of text, or fewer than that
+# are found in common, the registered file's own side counts at most PROSE_SHORT_C: low at most. Otherwise a
+# passage anyone could register first, such as a common notice or a famous speech, would claim every text that
+# quotes it (found in review, 15 December 2026). Padding a registration does not lift the line, since it looks
+# at what was found (second review). When either side is sampled, the count found in common is an estimate, so
+# it must clear the line by PROSE_MARGIN standard deviations (third review). A checked file that is mostly that
+# passage still matches by its own side.
 PROSE_MIN_REF = 100
 PROSE_SHORT_C = 0.2
+PROSE_MARGIN = 3.0
 PROSE_KINDS = ("text",)
+
+
+def _prose_short(hits: int, s: int, kf: int, sf: int) -> bool:
+    """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF).
+    hits are counted at the rate 2^-s, so hits * 2^s estimates the features found in common. With binomial
+    sampling its standard deviation is sqrt(hits * (1 - p)) / p, where p = 2^-s."""
+    if kf * 2 ** sf < PROSE_MIN_REF:
+        return True
+    if s == 0:
+        return hits < PROSE_MIN_REF
+    p = 2.0 ** -s
+    return (hits - PROSE_MARGIN * math.sqrt(hits * (1 - p))) / p < PROSE_MIN_REF
 CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
@@ -382,7 +398,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 rn = kf / (2 ** (s - sf)) if kf else 0
                 c_q = hits / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
-                short = name == "prose" and hits * 2 ** s < PROSE_MIN_REF   # found in common, at the full rate
+                short = name == "prose" and _prose_short(hits, s, kf, sf)
                 c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
                 ev = evidence[(q.idx, f)]
                 ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}

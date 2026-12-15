@@ -63,10 +63,44 @@ def normalize(s: str) -> str | None:
     return s
 
 
+def literals(run: str) -> list[str]:
+    """What LITERAL.finditer(run) finds, its group, in time in step with the run. Each part of a literal has one
+    reading, so a try from a quote either ends at an unescaped quote or fails. A try that ends at a quote too soon
+    is followed by a try from that quote: one from an escaped quote before it would read the same parts and end
+    there too. A try that reaches the end of the run read every later quote as escaped, and a try from any of them
+    would read the rest the same way, so the search stops. As a regular expression it took time that grows with
+    the square of such a run (third review)."""
+    out = []
+    n = len(run)
+    i = run.find('"')
+    while i >= 0:
+        j, count, end = i + 1, 0, -1
+        while j < n:
+            c = run[j]
+            if c == '"':
+                end = j
+                break
+            if c == "\\":
+                if j + 1 >= n:
+                    break
+                j += 2
+            else:
+                j += 1
+            count += 1
+        if end < 0:
+            break
+        if count >= 4:
+            out.append(run[i + 1:end])
+            i = run.find('"', end + 1)
+        else:
+            i = end
+    return out
+
+
 def _literal_segments(run: str) -> list[str]:
     out = []
-    for m in LITERAL.finditer(run):
-        for piece in ESCAPE.split(m.group(1)):
+    for lit in literals(run):
+        for piece in ESCAPE.split(lit):
             out.append(piece)
     return out
 

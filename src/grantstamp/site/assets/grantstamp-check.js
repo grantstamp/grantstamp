@@ -183,14 +183,16 @@ function* utf16Runs(text) {
   }
 }
 
-// "((?:[^"\\]|\\.){4,})", its group, in a run of printable ASCII. Each part has one reading, so a try either ends
-// at an unescaped quote or fails, and the next try starts at the next quote.
+// "((?:[^"\\]|\\.){4,})", its group, in a run of printable ASCII, as Python's strings.literals finds it. Each part
+// has one reading, so a try either ends at an unescaped quote or fails. A try that ends at a quote too soon is
+// followed by a try from that quote, and one that reaches the end of the run ends the search: a try from any later
+// quote would read the same parts. So the time grows in step with the run.
 function* literals(run) {
   for (let i = run.indexOf('"'); i >= 0;) {
-    let j = i + 1, count = 0, ok = false;
+    let j = i + 1, count = 0, end = -1;
     while (j < run.length) {
       const c = run.charCodeAt(j);
-      if (c === 34) { ok = count >= 4; break; }
+      if (c === 34) { end = j; break; }
       if (c === 92) {
         if (j + 1 >= run.length) break;
         j += 2;
@@ -199,11 +201,12 @@ function* literals(run) {
       }
       count++;
     }
-    if (ok) {
-      yield run.slice(i + 1, j);
-      i = run.indexOf('"', j + 1);
+    if (end < 0) return;
+    if (count >= 4) {
+      yield run.slice(i + 1, end);
+      i = run.indexOf('"', end + 1);
     } else {
-      i = run.indexOf('"', i + 1);
+      i = end;
     }
   }
 }
@@ -414,11 +417,12 @@ export function stripMarkup(text) {
   });
 }
 
-// A run of more than MARK_RUN combining marks keeps its first MARK_RUN, as in Unicode's stream-safe text format
-// (UAX #15), so NFKC never sees a longer one: on such a run it can take time that grows with the square of its
-// length. Marks are never kept in the stream. A loop, since a regular expression over a long run can exhaust
-// the stack.
-const IS_MARK = /^\p{M}$/u;
+// A character whose NFKD form begins with a combining mark (general category M) counts as a mark, and a run of
+// more than MARK_RUN of them keeps its first MARK_RUN, much as in Unicode's stream-safe text format (UAX #15). So
+// NFKC never sees a long run of marks: on one it can take time that grows with the square of its length. That
+// covers characters NFKC turns into marks, such as U+FF9E. Marks are never kept in the stream. A loop, since a
+// regular expression over a long run can exhaust the stack.
+const IS_MARK = /^\p{M}/u;
 let MARKS_BMP = null;
 const MARKS_ASTRAL = new Map();
 function isMark(cp) {
@@ -427,14 +431,14 @@ function isMark(cp) {
     if (!MARKS_BMP) {
       MARKS_BMP = new Uint8Array(0x10000);
       for (let c = 0x300; c < 0x10000; c++) {
-        if ((c < 0xd800 || c > 0xdfff) && IS_MARK.test(String.fromCharCode(c))) MARKS_BMP[c] = 1;
+        if ((c < 0xd800 || c > 0xdfff) && IS_MARK.test(String.fromCharCode(c).normalize("NFKD"))) MARKS_BMP[c] = 1;
       }
     }
     return MARKS_BMP[cp] === 1;
   }
   let got = MARKS_ASTRAL.get(cp);
   if (got === undefined) {
-    got = IS_MARK.test(String.fromCodePoint(cp));
+    got = IS_MARK.test(String.fromCodePoint(cp).normalize("NFKD"));
     if (MARKS_ASTRAL.size < 4096) MARKS_ASTRAL.set(cp, got);
   }
   return got;
