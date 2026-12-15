@@ -202,11 +202,11 @@
 <h3 id="prose-domain-dmprosev1-added-in-release-075">Prose (domain <code>dm/prose/v1</code>, added in release 0.7.5)<a class="anchor" href="#prose-domain-dmprosev1-added-in-release-075" title="Link to this section">#</a></h3>
 <p>Only files of kind <code>text</code>, of at most 8 MiB, have this layer.</p>
 <ol>
-<li>Decode the bytes as UTF-8 if they are valid UTF-8. Otherwise decode them as Latin-1, one character for each byte.</li>
+<li>Decode the bytes as UTF-8, replacing each invalid sequence with U+FFFD. If the replacements outnumber the other characters at or above U+0080, the file is mostly not UTF-8: decode it as Latin-1 instead, one character for each byte.</li>
 <li>Markup. A file is markup if its name ends in .html, .htm, .xhtml, .xht, .xml, .svg, .rss, .atom, .opf, .ncx, .xsl or .xslt (any case), or if its first character other than U+0009, U+000A, U+000C, U+000D, U+0020 and U+FEFF is <code>&lt;</code>. From markup, remove in this order, each left to right and without overlap:
    - comments: <code>&lt;!--</code> to the next <code>--&gt;</code>
    - CDATA markers: <code>&lt;![CDATA[</code> and <code>]]&gt;</code> (what is between them stays)
-   - script elements: <code>&lt;script</code> (any case) followed by tab, line feed, form feed, carriage return, space, <code>/</code> or <code>&gt;</code>, up to the next `</li>
+   - script elements: <code>&lt;script</code>, its ASCII letters in either case, followed by tab, line feed, form feed, carriage return, space, <code>/</code> or <code>&gt;</code>, up to the next `</li>
 </ol>
 <nav class="pager" aria-label="Previous and next page"><a class="prev" href="cli.html"><span>Previous</span>Command reference</a><a class="next" href="roadmap.html"><span>Next</span>Roadmap</a></nav>
     <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/spec/grantstamp-protocol-v0.2.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>

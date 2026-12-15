@@ -143,9 +143,13 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
         token_key = bytes.fromhex(named) if isinstance(named, str) else None
     except ValueError:
         raise MapError("the map's notice names a token key that is not one") from None
-    if (epoch, named) not in tokens:
-        tokens[(epoch, named)] = ask_tokens(registry, epoch, feats, http, token_key=token_key)
-    answer = tokens[(epoch, named)]
+    # an answer serves only maps that hold the same layers: a map of an older format is asked for fewer (0.7.5)
+    asked = (epoch, named, tuple(sorted(feats)))
+    if asked not in tokens:
+        tokens[asked] = ask_tokens(registry, epoch, feats, http, token_key=token_key)
+    answer = tokens[asked]
+    if not isinstance(answer.get("tokens"), dict) or any(layer not in answer["tokens"] for layer in feats):
+        raise MapError("the token answer lacks layers this map holds")
     if answer.get("key_id") != view.notice.get("key_id"):
         raise MapError("the host's map was made with a token key the registry no longer uses (it was rotated)")
     current = answer.get("generation")

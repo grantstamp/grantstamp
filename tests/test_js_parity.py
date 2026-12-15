@@ -86,6 +86,8 @@ PROSE_SAMPLES = {
     "feed.xml": "<?xml version='1.0'?><rss><item><![CDATA[<p>Hello &lt;world&gt; feed</p>]]></item></rss>\n" * 9,
     "astral.txt": "\U00010400\U00010428 Deseret and \U0001d509\U0001d52f mathematical letters \uff21\uff22 \uff76\uff80 " * 12,
     "short.txt": "too short",
+    "fillers.txt": "Hangul\u1160 fillers\u3164 show\u115f nothing\uffa0 at all, so they never count as letters here " * 9,
+    "apos.xhtml": "<html><body><p>It&apos;s the reader&apos;s own copy &bogus; &#0; of the text, kept whole</p></body></html>" * 9,
 }
 
 
@@ -96,6 +98,9 @@ def test_js_prose_matches_python(tmp_path):
         f = tmp_path / name
         f.write_text(text, encoding="utf-8")
         files.append(f)
+    stray = tmp_path / "stray.txt"   # one stray byte in a UTF-8 text changes nothing (found in review)
+    stray.write_bytes(PROSE_SAMPLES["hanzi.txt"].encode() + b"\n\xa0\n")
+    files.append(stray)
     latin = tmp_path / "latin1.txt"
     latin.write_bytes(b"Caf\xe9 cr\xe8me br\xfbl\xe9e and \x80\x81 bytes \xff that are not UTF-8, in a longer line " * 12)
     files.append(latin)
@@ -138,3 +143,35 @@ def test_js_strips_markup_as_python_does(tmp_path):
     res = subprocess.run(["node", str(tmp_path / "strip.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
                          capture_output=True, text=True, check=True)
     assert json.loads(res.stdout) == [prose.strip_markup(c) for c in cases]
+
+
+DECODE_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+const cases = JSON.parse(readFileSync(process.argv[3], "utf-8"));
+console.log(JSON.stringify(cases.map((h) => Buffer.from(mod.proseStream(Uint8Array.from(Buffer.from(h, "hex")), "x.txt")).toString("hex"))));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_decodes_bytes_as_python_does(tmp_path):
+    """Valid and invalid UTF-8 mixed: the browser's decoder and Python's agree on what is a character, and on
+    when a file is mostly not UTF-8."""
+    import random
+
+    rng = random.Random(11)
+    good = ["caf\u00e9", "\u4e2d\u6587", "\u041c\u043e", "\U0001d509", "abc ", "\u00ff\u0100"]
+    cases = []
+    for _ in range(1500):
+        parts = []
+        for _ in range(rng.randint(1, 30)):
+            if rng.random() < 0.7:
+                parts.append(rng.choice(good).encode())
+            else:
+                parts.append(bytes(rng.randrange(0x80, 0x100) for _ in range(rng.randint(1, 4))))
+        cases.append(b"".join(parts).hex())
+    (tmp_path / "cases.json").write_text(json.dumps(cases))
+    (tmp_path / "decode.mjs").write_text(DECODE_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "decode.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
+                         capture_output=True, text=True, check=True)
+    assert json.loads(res.stdout) == [prose.normalized(bytes.fromhex(c), "x.txt").hex() for c in cases]

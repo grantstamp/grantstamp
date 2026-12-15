@@ -85,7 +85,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 </ol>
 <p>The browser checker (<code>site/assets/grantstamp-check.js</code>) implements exactly the same rules, and <code>tests/test_js_parity.py</code> proves it bit for bit.</p>
 <p><strong>Winnowing</strong> (<code>winnow.py</code>): tokenise and drop comments. Replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.</p>
-<p><strong>Prose</strong> (<code>prose.py</code>, 0.7.5): plain-text files only. Decode as UTF-8, or as Latin-1 when the bytes are not UTF-8. Markup (by its name, or a first character of <code>&lt;</code>) loses its comments, scripts, styles and tags, and its character references are decoded. Then NFKC, lowercase, and keep only letters and digits. Every run of 32 bytes of what is left is a k-gram. The chunking layer's rolling hash ranks them, and the leftmost smallest of every 32 in a row is kept, about 46 for each KiB of text. Its feature is the hash of its 32 bytes. Reflowing, lowercasing, other quotes and dashes, excerpts and a page of markup around a text keep its features. The rules are in the protocol, Section 4.7, and the browser checker follows them, proven by <code>tests/test_js_parity.py</code>.</p>
+<p><strong>Prose</strong> (<code>prose.py</code>, 0.7.5): plain-text files only. Decode as UTF-8, or as Latin-1 when most of the bytes are not UTF-8, so a stray byte changes nothing. Markup (by its name, or a first character of <code>&lt;</code>) loses its comments, scripts, styles and tags, and its character references are decoded. Then NFKC, lowercase, and keep only letters and digits, but not the Hangul fillers, which show nothing. At most 8 MiB of what is left counts. Every run of 32 bytes of it is a k-gram. The chunking layer's rolling hash ranks them, and the leftmost smallest of every 32 in a row is kept, about 46 for each KiB of text. Its feature is the hash of its 32 bytes. Reflowing, lowercasing, other quotes and dashes, excerpts and a page of markup around a text keep its features. Time and memory grow with the file and nothing else: an 8 MiB file takes about a second and a few hundred MB. The rules are in the protocol, Section 4.7, and the browser checker follows them, proven by <code>tests/test_js_parity.py</code> for the texts it covers. Runtimes agree on every character assigned up to the oldest Unicode version among them: Python 3.10 knows Unicode 13.0.</p>
 <p><strong>dHash</strong> (<code>image.py</code>, needs Pillow): convert to greyscale, resize to 9x8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.</p>
 <p><strong>Markers</strong> (<code>markers.py</code>): <code>GRANTSTAMP:1:stamp_&lt;16 chars&gt;</code> in ASCII or UTF-16LE. <code>grantstamp marker &lt;stamp&gt; --lang c|cpp|csharp|rust|...</code> prints a snippet that keeps the notice in release builds (<code>__attribute__((used))</code>, <code>/include:</code> for MSVC, <code>AssemblyMetadata</code> for .NET, <code>#[used]</code> for Rust).</p>
 <p><strong>Sampling</strong> (<code>sampling.py</code>): when a layer has more features than a cap (262,144 when registering, 65,536 when checking), keep only hashes whose top <code>s</code> bits are zero, increasing <code>s</code> until the count fits. Two sampled sets stay comparable: filter both to the larger <code>s</code>.</p>
@@ -123,7 +123,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 </tr>
 <tr>
 <td>prose</td>
-<td>10, 0.5</td>
+<td>20, 0.5</td>
 <td>6, 0.25</td>
 <td>6, 0.1</td>
 </tr>
@@ -147,7 +147,8 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 </tr>
 </tbody>
 </table>
-<p>Winnow suits code. On a file the checker's client calls plain text (<code>kind: text</code>), winnow alone grades a pair <strong>low</strong> at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4). When both files of a plain-text pair carry the prose layer, winnow is left out of that pair, and prose grades it (0.7.5). Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them.</p>
+<p>Winnow suits code. On a file the checker's client calls plain text (<code>kind: text</code>), winnow alone grades a pair <strong>low</strong> at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4). When both files of a plain-text pair carry the prose layer, and neither strings nor chunks agree, winnow is left out of that pair, and prose grades it (0.7.5). Code in a file with an extension the client does not know as code keeps winnow when strings or chunks agree. Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them.</p>
+<p>A registered text with fewer than 100 prose features, about 2 KiB, counts at most 0.2 of its own side: low at most. A checked file that is mostly that text still matches by its own side. Otherwise anyone could register a common notice or a famous line first, and claim every text that quotes it.</p>
 <p>Per stamp:</p>
 <ul>
 <li>the band is the best pair</li>

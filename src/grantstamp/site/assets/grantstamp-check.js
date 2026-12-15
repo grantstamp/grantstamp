@@ -25,6 +25,7 @@ const PROSE_DOMAIN = "dm/prose/v1";
 export const PROSE_K = 32;
 export const PROSE_W = 32;
 const PROSE_MAX_BYTES = 8 * 1024 * 1024;
+const PROSE_MAX_STREAM = 8 * 1024 * 1024;   // bytes of letters and digits that count
 const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt"]);
@@ -34,7 +35,8 @@ const TAG = /<[^<>]*>/g;
 const SPACE = "\t\n\f\r ";
 const REF = /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
-// the named character references of HTML 4, as Python's html.entities.name2codepoint holds them
+const FILLERS = /[\u115f\u1160\u3164\uffa0]/g;   // Hangul fillers: letters that show nothing
+// the named character references of HTML 4, as Python's html.entities.name2codepoint holds them, and XML's apos
 const ENTITIES = new Map((
   "AElig:198,Aacute:193,Acirc:194,Agrave:192,Alpha:913,Aring:197,Atilde:195,Auml:196,Beta:914,Ccedil:199,Chi:935," +
   "Dagger:8225,Delta:916,ETH:208,Eacute:201,Ecirc:202,Egrave:200,Epsilon:917,Eta:919,Euml:203,Gamma:915,Iacute:205," +
@@ -59,7 +61,7 @@ const ENTITIES = new Map((
   "sup3:179,supe:8839,szlig:223,tau:964,there4:8756,theta:952,thetasym:977,thinsp:8201,thorn:254,tilde:732,times:215," +
   "trade:8482,uArr:8657,uacute:250,uarr:8593,ucirc:251,ugrave:249,uml:168,upsih:978,upsilon:965,uuml:252,weierp:8472," +
   "xi:958,yacute:253,yen:165,yuml:255,zeta:950,zwj:8205,zwnj:8204,")
-  .split(",").filter(Boolean).map((x) => { const [k, v] = x.split(":"); return [k, Number(v)]; }));
+  .split(",").filter(Boolean).map((x) => { const [k, v] = x.split(":"); return [k, Number(v)]; }).concat([["apos", 39]]));
 
 export const CODE_EXTENSIONS = new Set([
   ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inl", ".m", ".mm",
@@ -224,14 +226,22 @@ export function subsample(hashes, cap) {
   return { s, n: uniq.length, h: kept };
 }
 
+// UTF-8, each invalid sequence replaced by U+FFFD. If the replacements outnumber the other characters from U+0080
+// up, the file is mostly not UTF-8, so Latin-1 instead: one character for each byte.
 export function decodeText(bytes) {
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    let s = "";   // Latin-1: one character for each byte
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  let bad = 0, wide = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0);
+    if (c === 0xfffd) bad++;
+    else if (c >= 0x80) wide++;
+  }
+  if (bad && bad > wide) {
+    let s = "";
     for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
     return s;
   }
+  return text;
 }
 
 export function isMarkup(text, name) {
@@ -282,18 +292,40 @@ export function stripMarkup(text) {
       cp = dec !== undefined ? parseInt(dec, 10) : parseInt(hexa, 16);
       if (!(cp > 0 && cp <= 0x10ffff) || (cp >= 0xd800 && cp <= 0xdfff)) cp = undefined;
     }
-    return cp === undefined ? whole : String.fromCodePoint(cp);
+    return cp === undefined ? "" : String.fromCodePoint(cp);   // a reference that names no character goes
   });
 }
 
 export function normalizeProse(text) {
-  return text.normalize("NFKC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(NOT_KEPT, "");
+  return text.normalize("NFKC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(FILLERS, "").replace(NOT_KEPT, "");
 }
 
+// After NFKC every step works on one character at a time, so the text is taken in pieces, never splitting a
+// surrogate pair, and no more of it than fills the stream.
 export function proseStream(bytes, name) {
   let text = decodeText(bytes);
   if (isMarkup(text, name)) text = stripMarkup(text);
-  return enc.encode(normalizeProse(text));
+  text = text.normalize("NFKC");
+  const parts = [];
+  let size = 0;
+  for (let s = 0; s < text.length && size < PROSE_MAX_STREAM;) {
+    let e = Math.min(text.length, s + 1048576);
+    if (e < text.length && text.charCodeAt(e) >= 0xdc00 && text.charCodeAt(e) <= 0xdfff) e++;
+    const piece = enc.encode(text.slice(s, e).toLowerCase().replaceAll("\u03c2", "\u03c3").replace(FILLERS, "")
+      .replace(NOT_KEPT, ""));
+    parts.push(piece);
+    size += piece.length;
+    s = e;
+  }
+  const out = new Uint8Array(Math.min(size, PROSE_MAX_STREAM));
+  let at = 0;
+  for (const piece of parts) {
+    const take = Math.min(piece.length, out.length - at);
+    out.set(piece.subarray(0, take), at);
+    at += take;
+    if (at >= out.length) break;
+  }
+  return out;
 }
 
 let BUZ = null;
@@ -341,19 +373,25 @@ export function selectStarts(h, w = PROSE_W) {
   }
   const queue = new Int32Array(n);
   let head = 0, tail = 0;
-  const picked = new Set();
+  const picked = [];
   for (let i = 0; i < n; i++) {
     while (tail > head && h[queue[tail - 1]] > h[i]) tail--;   // an equal one earlier stays: leftmost first
     queue[tail++] = i;
     if (queue[head] <= i - w) head++;
-    if (i >= w - 1) picked.add(queue[head]);
+    if (i >= w - 1 && picked[picked.length - 1] !== queue[head]) picked.push(queue[head]);   // in order, once
   }
-  return [...picked].sort((a, b) => a - b);
+  return picked;
 }
 
 export async function proseHashes(bytes, name, { k = PROSE_K, w = PROSE_W } = {}) {
   const stream = proseStream(bytes, name);
-  const starts = selectStarts(rolling(stream, await buzTable(), k), w);
+  const picked = selectStarts(rolling(stream, await buzTable(), k), w);
+  const starts = [];   // a k-gram equal to the one picked just before it is not hashed again
+  for (let t = 0; t < picked.length; t++) {
+    let same = t > 0;
+    for (let j = 0; same && j < k; j++) same = stream[picked[t] + j] === stream[picked[t - 1] + j];
+    if (!same) starts.push(picked[t]);
+  }
   const prefix = enc.encode(PROSE_DOMAIN + "\x00");
   const one = async (s) => {
     const buf = new Uint8Array(prefix.length + k);

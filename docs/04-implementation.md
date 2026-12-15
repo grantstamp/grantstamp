@@ -55,7 +55,7 @@ The browser checker (`site/assets/grantstamp-check.js`) implements exactly the s
 
 **Winnowing** (`winnow.py`): tokenise and drop comments. Replace string literals with "S", identifiers (except keywords) with "I" and numbers with "N". Hash every 12-token k-gram and keep the minimum of every 8-hash window.
 
-**Prose** (`prose.py`, 0.7.5): plain-text files only. Decode as UTF-8, or as Latin-1 when the bytes are not UTF-8. Markup (by its name, or a first character of `<`) loses its comments, scripts, styles and tags, and its character references are decoded. Then NFKC, lowercase, and keep only letters and digits. Every run of 32 bytes of what is left is a k-gram. The chunking layer's rolling hash ranks them, and the leftmost smallest of every 32 in a row is kept, about 46 for each KiB of text. Its feature is the hash of its 32 bytes. Reflowing, lowercasing, other quotes and dashes, excerpts and a page of markup around a text keep its features. The rules are in the protocol, Section 4.7, and the browser checker follows them, proven by `tests/test_js_parity.py`.
+**Prose** (`prose.py`, 0.7.5): plain-text files only. Decode as UTF-8, or as Latin-1 when most of the bytes are not UTF-8, so a stray byte changes nothing. Markup (by its name, or a first character of `<`) loses its comments, scripts, styles and tags, and its character references are decoded. Then NFKC, lowercase, and keep only letters and digits, but not the Hangul fillers, which show nothing. At most 8 MiB of what is left counts. Every run of 32 bytes of it is a k-gram. The chunking layer's rolling hash ranks them, and the leftmost smallest of every 32 in a row is kept, about 46 for each KiB of text. Its feature is the hash of its 32 bytes. Reflowing, lowercasing, other quotes and dashes, excerpts and a page of markup around a text keep its features. Time and memory grow with the file and nothing else: an 8 MiB file takes about a second and a few hundred MB. The rules are in the protocol, Section 4.7, and the browser checker follows them, proven by `tests/test_js_parity.py` for the texts it covers. Runtimes agree on every character assigned up to the oldest Unicode version among them: Python 3.10 knows Unicode 13.0.
 
 **dHash** (`image.py`, needs Pillow): convert to greyscale, resize to 9x8, compare adjacent pixels to get 64 bits. Stored with four 16-bit bands for candidate lookup.
 
@@ -76,12 +76,14 @@ Each feature counts once for each registered file, however often an upload liste
 | chunks | 4, 0.5 | 4, 0.2 | 8, 0.05 |
 | strings | 20, 0.6 | 6, 0.3 | 10, 0.1 |
 | winnow | 10, 0.5 | 6, 0.25 | 6, 0.1 |
-| prose | 10, 0.5 | 6, 0.25 | 6, 0.1 |
+| prose | 20, 0.5 | 6, 0.25 | 6, 0.1 |
 | symbols | 60, 0.7 | 25, 0.45 | 20, 0.15 |
 | dhash | Hamming distance <= 4 | <= 10 | none |
 | exact | same SHA-256 gives **exact**, for a checked file of at least 1 KiB (0.6.6), registered as at least 1 KiB too (0.7), among the files the hash counts for (see above). |
 
-Winnow suits code. On a file the checker's client calls plain text (`kind: text`), winnow alone grades a pair **low** at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4). When both files of a plain-text pair carry the prose layer, winnow is left out of that pair, and prose grades it (0.7.5). Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them.
+Winnow suits code. On a file the checker's client calls plain text (`kind: text`), winnow alone grades a pair **low** at most. It counts in full when strings or chunks agree on the same pair, with at least 3 hits and 10% containment (0.7.4). When both files of a plain-text pair carry the prose layer, and neither strings nor chunks agree, winnow is left out of that pair, and prose grades it (0.7.5). Code in a file with an extension the client does not know as code keeps winnow when strings or chunks agree. Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them.
+
+A registered text with fewer than 100 prose features, about 2 KiB, counts at most 0.2 of its own side: low at most. A checked file that is mostly that text still matches by its own side. Otherwise anyone could register a common notice or a famous line first, and claim every text that quotes it.
 
 Per stamp:
 

@@ -27,7 +27,7 @@
 <main id="main" class="narrow">
   <div class="page-head">
     <h1>Check a file</h1>
-    <p class="lead">Find out whether a file matches a registered stamp before you work on it. The file stays in your browser. Only its SHA-256 and hashed strings go to the registry, not the file or its name.</p>
+    <p class="lead">Find out whether a file matches a registered stamp before you work on it. The file stays in your browser. Only its SHA-256, hashed strings and, for plain text, hashed runs of its letters go to the registry, not the file or its name.</p>
   </div>
   <div class="stack sheet checker">
     <div id="drop" class="drop">
@@ -53,7 +53,7 @@
     <p id="status" class="status" role="status" aria-live="polite"></p>
   </div>
   <div id="result" class="result" aria-live="polite" tabindex="-1"></div>
-  <p class="fine">The browser check compares exact hashes and strings. It does not run owners' own fingerprint procedures or read publisher signatures. Folders, archives and chunk-level matching need the command-line tool: <code>pip install grantstamp</code>, then <code>grantstamp check &lt;path&gt;</code>.</p>
+  <p class="fine">The browser check compares exact hashes, strings and the words of plain text. It does not run owners' own fingerprint procedures or read publisher signatures. Folders, archives and chunk-level matching need the command-line tool: <code>pip install grantstamp</code>, then <code>grantstamp check &lt;path&gt;</code>.</p>
 </main>
 <!-- chrome:footer -->
 <footer>
@@ -66,6 +66,6 @@
 </footer>
 <script src="assets/site.js?v=53a1eec2c7" defer></script>
 <!-- /chrome:footer -->
-<script type="module" src="assets/check-page.js?v=a830cbcb39"></script>
+<script type="module" src="assets/check-page.js?v=416b7aac1d"></script>
 </body>
 </html>

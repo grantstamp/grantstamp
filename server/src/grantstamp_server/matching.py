@@ -51,8 +51,9 @@ THRESHOLDS = {
     "chunks": {"high": (4, 0.5), "medium": (4, 0.2), "low": (8, 0.05)},
     "strings": {"high": (20, 0.6), "medium": (6, 0.3), "low": (10, 0.1)},
     "winnow": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
-    # letters and digits of plain text: about 46 features for each KiB, and none shared by chance (0.7.5)
-    "prose": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
+    # letters and digits of plain text: about 46 features for each KiB, and none shared by chance (0.7.5). High
+    # asks for 20, some 430 letters, so a sentence or two that two texts share is never more than medium
+    "prose": {"high": (20, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
     # identifier-like strings: shared by everything that links the same library
     "symbols": {"high": (60, 0.7), "medium": (25, 0.45), "low": (20, 0.15)},
     # features from a procedure the owner defined: the owner chose what counts, so ask for more of it
@@ -62,8 +63,15 @@ MAX_QUERY_RECIPES = 64
 # Winnow suits code: it turns every identifier into one token, so code survives renaming. In plain text most
 # words are identifiers, so winnow alone says little there. On a file the checker's client calls plain text, it
 # grades a pair low at most, unless strings or chunks agree on the same pair (fewest hits, least containment).
-# Code is graded as before (0.7.4). When both files of a pair carry the prose layer, winnow is left out of it:
-# prose is the evidence that fits plain text (0.7.5). Stamps and clients from before 0.7.5 keep the rule above.
+# Code is graded as before (0.7.4). When both files of a pair carry the prose layer and nothing agrees with winnow,
+# winnow is left out of the pair: prose is the evidence that fits plain text (0.7.5). Stamps and clients from
+# before 0.7.5 keep the rule above.
+# A registered text with fewer than PROSE_MIN_REF prose features, some 2 KiB, counts at most PROSE_SHORT_C of its
+# own side found in a checked file: low at most. Otherwise a sentence anyone could register first, such as a
+# common notice or a famous line, would claim every text that quotes it (found in review, 15 December 2026). A
+# checked file that is mostly that text still matches by its own side.
+PROSE_MIN_REF = 100
+PROSE_SHORT_C = 0.2
 PROSE_KINDS = ("text",)
 CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
@@ -360,8 +368,6 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 fm = meta.get(f)
                 if not fm or fm["stamp_id"] not in stamps:
                     continue
-                if name == "winnow" and q.idx in prosed and int(fm["prose_k"] or 0) > 0:
-                    continue   # both carry prose: winnow alone matches unrelated plain text (0.7.5)
                 sf = int(fm[f"{name}_s"] or 0)
                 kf = int(fm[f"{name}_k"] or 0)
                 s = max(sq, sf)
@@ -375,7 +381,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 rn = kf / (2 ** (s - sf)) if kf else 0
                 c_q = hits / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
-                c = max(c_q, c_r)
+                c = max(c_q, min(c_r, PROSE_SHORT_C) if name == "prose" and kf < PROSE_MIN_REF else c_r)
                 ev = evidence[(q.idx, f)]
                 ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}
         for rid, (sq, hs) in q.recipes.items():  # the same procedure on both sides, or nothing
@@ -441,8 +447,12 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
-                if name == "winnow" and qi in plain and RANK[b] > RANK["low"] and not _corroborated(ev):
-                    b = "low"   # winnow alone, in plain text (PROSE_KINDS)
+                if name == "winnow" and qi in plain and not _corroborated(ev):
+                    if qi in prosed and int(fm["prose_k"] or 0) > 0:
+                        del ev["winnow"]   # both carry prose, which speaks for plain text (0.7.5)
+                        continue
+                    if RANK[b] > RANK["low"]:
+                        b = "low"   # winnow alone, in plain text (PROSE_KINDS)
                 if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
                     band, best_c = b, ev[name]["c"]
         if "dhash" in ev:

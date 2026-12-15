@@ -4,11 +4,12 @@
 
 Plain text gets a fingerprint layer of its own, so a changed copy of a text matches again, and unrelated texts do not.
 
-- **A prose layer.** It keeps only the letters and digits of a plain-text file, lowercased, and fingerprints every run of 32 bytes of them, as the winnowing paper does for text. Reflowing, lowercasing, other quotes and dashes, excerpts and a web page around a text keep its fingerprints. Unrelated texts share none. Text without spaces, such as Chinese, works too. The rules are in the protocol, Section 4.7, and the browser checker computes the same features.
-- **Prose replaces winnow for plain text.** When both files of a plain-text pair carry the prose layer, winnow is left out of that pair. Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them, and a client still sends winnow for plain text, to match those stamps.
+- **A prose layer.** It keeps only the letters and digits of a plain-text file, lowercased, and fingerprints every run of 32 bytes of them, as the winnowing paper does for text. Reflowing, lowercasing, other quotes and dashes, excerpts and a web page around a text keep its fingerprints. Texts that share no passage share no fingerprints. Text without spaces, such as Chinese, works too. The rules are in the protocol, Section 4.7, and the browser checker computes the same features.
+- **Prose replaces winnow for plain text.** When both files of a plain-text pair carry the prose layer, and neither strings nor chunks agree, winnow is left out of that pair. Stamps and clients from before 0.7.5 have no prose layer, so the 0.7.4 rule still covers them, and a client still sends winnow for plain text, to match those stamps.
+- **A short text claims nothing it is quoted in.** A registered text under about 2 KiB counts only up to low when found inside a longer one, and a high prose match needs some 430 shared letters. Otherwise anyone could register a common notice or a famous line first, and claim every text that quotes it.
 - **Licences and other common texts count for no one.** A background list removes the prose features of 57 common licences, their standard notices, the Project Gutenberg licence and header, and placeholder text, on both sides.
 - **The check map holds prose.** A registry builds maps of the new format `sealed3`. A client reads a map by the layers its format holds and asks the token service for those only, so a `sealed2` map from an older registry still reads. A client from before 0.7.5 refuses a `sealed3` map, and a mirror on 0.7.4 keeps its last good copy until its kit moves to 0.7.5.
-- **The registry stores the layer** in two new columns, added when it starts. Prose features count toward an owner's fair-use limit, as other features do.
+- **The registry stores the layer** in two new columns, added when it starts. Prose features count toward an owner's fair-use limit, as other features do. For plain text, checks and registrations now carry about twice as many features.
 
 ## 0.7.4 (2026-12-15)
 

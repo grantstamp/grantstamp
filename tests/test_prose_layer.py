@@ -5,6 +5,7 @@ wrapped in a web page or cut to an excerpt keeps its fingerprints, and unrelated
 winnow, and stamps and clients from before 0.7.5 still match through it.
 """
 
+import hashlib
 import random
 import re
 import secrets
@@ -70,6 +71,13 @@ def test_case_spacing_punctuation_and_line_breaks_do_not_matter():
     assert a == b == b"theoldhousestoodattheend"
 
 
+def test_letters_that_show_nothing_are_dropped():
+    text = _text(30, 400)
+    for filler in ("\u115f", "\u1160", "\u3164", "\uffa0"):
+        padded = "".join(c + (filler if i % 24 == 23 else "") for i, c in enumerate(text))
+        assert prose.normalized(padded.encode()) == prose.normalized(text.encode()), hex(ord(filler))
+
+
 def test_compatibility_forms_fold_and_final_sigma_is_sigma():
     assert prose.normalize("\ufb01ne \uff21\uff22\uff23 \u00bd \u216b") == "fineabc12xii"
     assert prose.normalize("\u03a3\u039f\u03a6\u039f\u03a3") == prose.normalize("\u03c3\u03bf\u03c6\u03bf\u03c2") \
@@ -78,21 +86,27 @@ def test_compatibility_forms_fold_and_final_sigma_is_sigma():
     assert prose.normalize("snake_case and x\u00b2 + y_2") == "snakecaseandx2y2"      # underscores are not letters
 
 
-def test_bytes_that_are_not_utf8_read_as_latin1():
+def test_bytes_that_are_mostly_not_utf8_read_as_latin1_and_a_stray_byte_changes_nothing():
     assert prose.normalized(b"caf\xe9 cr\xe8me") == "caf\u00e9cr\u00e8me".encode()
     assert prose.normalized("caf\u00e9 cr\u00e8me".encode()) == "caf\u00e9cr\u00e8me".encode()
+    han = "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(3000))
+    rus = "\u041c\u043e\u0441\u043a\u0432\u0430 \u0441\u0442\u043e\u0438\u0442 \u043d\u0430 \u0440\u0435\u043a\u0435. " * 200
+    for text in (han, rus):
+        clean = prose.normalized(text.encode())
+        assert prose.normalized(text.encode() + b"\n\xa0\n") == clean           # one stray byte (found in review)
+        assert prose.normalized(b"\xff" + text.encode() + b"\xfe\x80") == clean
 
 
 def test_markup_loses_its_tags_scripts_comments_and_references():
     page = (b"<!DOCTYPE html><html><head><style>p { color: red }</style><script>var a = '<b>';</script></head>"
-            b"<body><!-- a note --><p class='lead'>Caf&eacute; &amp; cr&#232;me &#x41;&bogus;</p>"
+            b"<body><!-- a note --><p class='lead'>Caf&eacute; &amp; cr&#232;me &#x41;&bogus; it&apos;s</p>"
             b"<![CDATA[ kept ]]><SCRIPT type=x>gone()</script ></body></html>")
-    want = "caf\u00e9cr\u00e8meabogus".encode() + b"kept"
+    want = "caf\u00e9cr\u00e8meaits".encode() + b"kept"   # an unknown reference goes, XML's apos is read
     assert prose.normalized(page, "page.html") == want
     assert prose.normalized(page, "page.txt") == want                 # it starts with "<", so it reads as markup
     assert prose.normalized(b"\xef\xbb\xbf \n<p>Hi there</p>", "x.txt") == b"hithere"
     assert prose.normalized(b"if a < b and c > d then stop", "note.txt") == b"ifabandcdthenstop"
-    assert prose.normalized(b"&#0; &#xD800; &#1114112;", "a.xml") == b"0xd8001114112"   # no character: as written
+    assert prose.normalized(b"&#0; &#xD800; &#1114112; ok", "a.xml") == b"ok"   # naming no character: removed
 
 
 # The markup rules as regular expressions, as the protocol states them. The client removes the same spans in
@@ -137,16 +151,32 @@ def _select_reference(h: list[int], w: int) -> list[int]:
     return sorted({min(range(j, j + w), key=lambda i: (h[i], i)) for j in range(len(h) - w + 1)})
 
 
-def test_k_grams_and_their_selection_follow_the_rule():
+def test_k_grams_and_their_selection_follow_the_rule(monkeypatch):
     rng = random.Random(5)
-    for _ in range(40):
-        stream = bytes(rng.choice(b"ab" if rng.random() < 0.5 else bytes(range(256))) for _ in range(rng.randint(0, 260)))
-        k, w = rng.choice([1, 3, 32]), rng.choice([1, 2, 32])
-        h = _rolling_reference(stream, k)
-        assert prose.rolling(stream, k).tolist() == h
-        assert prose.select(stream, k, w) == _select_reference(h, w)    # ties go to the leftmost
+    for piece in (5, 7, 64, prose.SLICE):                                # windows are taken in slices of any size
+        monkeypatch.setattr(prose, "SLICE", piece)
+        for _ in range(40):
+            stream = bytes(rng.choice(b"ab" if rng.random() < 0.5 else bytes(range(256)))
+                           for _ in range(rng.randint(0, 260)))
+            k, w = rng.choice([1, 3, 32]), rng.choice([1, 2, 32])
+            h = _rolling_reference(stream, k)
+            assert prose.rolling(stream, k).tolist() == h
+            assert prose.select(stream, k, w) == _select_reference(h, w)    # ties go to the leftmost
+            want = sorted({int.from_bytes(hashlib.sha256(b"dm/prose/v1\x00" + stream[i:i + k]).digest()[:8], "big")
+                           for i in _select_reference(h, w)})
+            assert prose.features(stream, k, w) == want
     assert prose.fingerprints(b"a" * (prose.K - 1)) == []
     assert len(prose.fingerprints(b"abcdefghij" * 4)) == 1              # fewer than W k-grams: one window
+
+
+def test_hostile_texts_cost_time_and_memory_in_step_with_their_size():
+    """A run of one letter, and a character that NFKC makes 18 characters long, once took minutes and gigabytes
+    (found in review). Now each takes about a second, and the stream stops at 8 MiB."""
+    for data in (b"a" * (8 << 20), ("\ufdfa" * ((8 << 20) // 3)).encode(), ("ab" * (4 << 20)).encode()):
+        start = time.monotonic()
+        got = prose.fingerprints(data, "x.txt")
+        assert time.monotonic() - start < 30 and len(got) <= 4
+    assert len(prose.normalized(("\ufdfa" * ((8 << 20) // 3)).encode())) == prose.MAX_STREAM
 
 
 def test_about_46_features_for_each_kib_of_text():
@@ -335,6 +365,7 @@ def reg(tmp_path):
         pytest.skip("grantstamp-server not installed")
     settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
                         require_identity=False, map_enabled=True, map_dir=str(tmp_path / "maps"))
+    settings.limits["anonymous"] = 1_000_000   # a few checks of whole books through the token service
     app = create_app(settings, verifier=FakeVerifier())
     r = {"app": app, "http": TestClient(app), "maps": app.state.maps}
     c = make_client(r, generate_key())
@@ -388,3 +419,74 @@ def test_a_map_from_before_075_still_reads_and_is_never_asked_for_prose(reg, mon
     got = via_hosts(reg, part)
     assert asked and all("prose" not in a for a in asked)
     assert RANK[got["verdict"]["band"]] >= RANK["medium"]                # strings and winnow, as before
+
+
+NOTICE = ("All rights reserved. No part of this publication may be reproduced, stored in a retrieval system, or "
+          "transmitted, in any form or by any means, electronic, mechanical, photocopying, recording, or otherwise, "
+          "without the prior written permission of the publisher.")
+
+
+@needs_server
+def test_a_short_registered_text_claims_nothing_it_is_quoted_in(registry, owner):
+    """Found in review: a 40-word notice registered first graded high on every book that carries it, and blocked
+    their owners from registering them."""
+    sid = _register(owner, "notice.txt", NOTICE.encode())
+    book = ("A Novel\n\nCopyright 2026 The Novelist\n\n" + NOTICE + "\n\n" + _text(78, 20000)).encode()
+    assert RANK[_band(owner["client"], "novel.txt", book, sid)] <= RANK["low"]
+    assert _band(make_client(registry), "novel.txt", book, sid) == "none"          # anonymous callers see no low
+    author = make_client(registry, generate_key())
+    author.create_owner("Novelist", "me@novelist.example", None)
+    entry = _entry(book, "novel.txt", register=True)
+    got = author.register({"kind": "file", "files": [entry]}, title="Novel", version="1",
+                          policy={"preset": "standard", "contact": "me@novelist.example"})
+    assert got["stamp"]["id"] != sid                                             # not refused as a conflict
+    # a copy of the notice itself still matches it
+    assert RANK[_band(owner["client"], "copy.txt", NOTICE.lower().encode(), sid)] >= RANK["medium"]
+
+
+@needs_server
+@pytest.mark.parametrize("ext", [".cu", ".usf"])
+def test_renamed_code_in_a_file_the_client_calls_text_keeps_winnow(registry, owner, ext):
+    """Found in review: code with an extension outside CODE_EXTENSIONS is plain text to the client. Winnow still
+    counts in full there when strings agree, as in 0.7.4, though both files carry prose."""
+    src = "".join(f"__global__ void integrate_{i}(float *positions, const float *velocities, float delta, int count) {{\n"
+                  f"    int index = blockIdx.x * blockDim.x + threadIdx.x;\n"
+                  f"    if (index < count) {{ positions[index] += velocities[index] * delta * {i + 2}.0f; }}\n"
+                  f"    printf(\"integrate step {i} finished for the particle solver\\n\");\n}}\n\n" for i in range(40))
+    sid = _register(owner, "solver" + ext, src.encode())
+    renamed = src.replace("positions", "p").replace("velocities", "v").replace("delta", "dt").replace("index", "j")
+    e = _entry(renamed.encode(), "solver" + ext)
+    assert e["kind"] == "text" and "prose" in e
+    assert _band(make_client(registry), "solver" + ext, renamed.encode(), sid) == "high"
+
+
+def test_a_token_answer_never_serves_a_map_of_other_layers(reg, monkeypatch, tmp_path):
+    """Found in review: a host serving an older sealed2 map was asked for tokens without prose, failed later, and
+    the next host's sealed3 map was read with that answer, so prose dropped out."""
+    import time as clock
+
+    from grantstamp_server.nodecheck import check_any
+
+    http = reg["http"]
+    policy = note.Policy.parse(http.get("/v1/log/policy").text)
+    old = sealmap.LAYERS["sealed2"]
+    monkeypatch.setattr(sealmap, "FORMAT", "sealed2")
+    monkeypatch.setattr(sealmap, "SIM_LAYERS", old)
+    monkeypatch.setattr(nodemap, "MAP_LAYERS", ("exact", *old))
+    monkeypatch.setattr(nodemap, "SIM_LAYER_NAMES", old)
+    ref = _text(21, 3000)
+    _register(reg["owner"], "book.txt", ref.encode())
+    first = reg["maps"].refresh(force=True)
+    copy_dir = tmp_path / "mirror"
+    got = mirror.pull(mirror.Source("http://testserver/log", http=http), copy_dir, policy, registry="http://testserver")
+    assert first["format"] == "sealed2" and got.get("map_generation") == first["generation"]
+    monkeypatch.undo()                                                          # the registry moves to 0.7.5
+    assert reg["maps"].refresh(force=True)["format"] == "sealed3"
+    copy = {"kind": "file", "files": [_entry(textwrap.fill(ref.lower(), 50).encode(), "copy.txt")]}
+    here = (mirror.Source("http://testserver/log", http=http), mirror.Source("http://testserver", http=http))
+    alone = node_check(copy, "port", registry="http://testserver", log=here[0], hosts=here[1], policy=policy,
+                       http=http, use_last_seen=False)
+    stale = (mirror.Source(str(copy_dir), http=http), mirror.Source(str(copy_dir), http=http))
+    both = check_any(copy, "port", registry="http://testserver", candidates=[stale, here], policy=policy, http=http,
+                     use_last_seen=False, max_age=1, now=int(clock.time()) + 5)
+    assert alone["verdict"]["band"] == "high" and both["verdict"]["band"] == "high"
