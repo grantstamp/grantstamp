@@ -2665,7 +2665,7 @@
    "witnessed": 1797285632
   },
   {
-   "bitcoin": null,
+   "bitcoin": 980199,
    "file": "412.checkpoint",
    "root": "xuH+Dz/6MHeFjLKk2PGMAgaZwslfAyPH8fQo+1A+Gf0=",
    "saved": 1797289255,
@@ -2679,8 +2679,16 @@
    "saved": 1797292846,
    "size": 413,
    "witnessed": 1797292830
+  },
+  {
+   "bitcoin": null,
+   "file": "414.checkpoint",
+   "root": "e/09HGbzFabyISjF2W33i4LmGWF7PQTD1XHdwpDvGDg=",
+   "saved": 1797296447,
+   "size": 414,
+   "witnessed": 1797296430
   }
  ],
- "checked": 1797292846,
+ "checked": 1797296447,
  "log": "registry.grantstamp.io/log"
 }
