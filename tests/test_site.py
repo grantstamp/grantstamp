@@ -251,3 +251,21 @@ def test_each_listed_stamp_gets_a_page_with_its_title(tmp_path, monkeypatch):
     assert mod.stamp_pages("https://grantstamp.io", "https://registry.example") == 2
     page = (copy / "s" / "stamp_0k3x9m2q7v4r8t6w.html").read_text()
     assert '<table class="schedule">' not in page and "Registered by Starfall Studio on 11 Dec 2026." in page
+
+
+def test_a_page_that_markdown_cut_short_is_refused():
+    """Python-Markdown reads a code span that holds an unfinished closing tag as raw HTML and drops the rest of the
+    page, as it did to the protocol page in 0.7.5 (reviews). The build refuses such a page, and passes pages that
+    lose nothing."""
+    pytest.importorskip("markdown")
+    mod = _build_site()
+    sentinel = "These words must reach the page."
+    lossy = ["- elements: `<script`, up to the next `</script` (either case).\n- tags.\n\n",
+             "| pre | `</pre` then `>` |\n|---|---|\n| a | b |\n\n",
+             "An end tag such as `</a` may have no `>`.\n\n"]
+    fine = ["A closing tag `</script>` ends it.\n\n", "See [the changelog][log].\n\n[log]: CHANGELOG.md\n\n",
+            "Caf&eacute; &amp; cr&egrave;me.\n\n<!-- a note -->\n\n", "A `</script >` tag.\n\n"]
+    for tail in lossy + fine:
+        md = "# Page\n\n## First\n\nSome text.\n\n## Last\n\n" + tail + sentinel + "\n"
+        body, heads = mod.render(md)
+        assert bool(mod.lost_content(md, body, heads)) == (tail in lossy), tail

@@ -526,7 +526,8 @@ def source_headings(md_text: str) -> int:
 
 
 RAW_ELEMENT = re.compile(r"</?(?:script|style)\b", re.I)
-OPEN_END_TAG = re.compile(r"`[^`\n]*</(?:script|style|textarea|pre)\b(?!>)[^`\n]*`", re.I)
+OPEN_END_TAG = re.compile(r"`[^`\n]*</[A-Za-z][\w-]*(?![\w-])(?!\s*/?>)[^`\n]*`")
+NOT_TEXT = re.compile(r"\s*(?:\[[^\]]+\]:\s|<!--|!\[[^\]]*\]\([^)]*\)\s*$)")   # link definitions, comments, images
 
 
 def _prose_lines(md_text: str) -> list[str]:
@@ -544,9 +545,10 @@ def _prose_lines(md_text: str) -> list[str]:
 
 def lost_content(md_text: str, body: str, heads: list) -> str:
     """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held an
-    unfinished closing tag of a script, style, textarea or pre element for raw HTML and dropped the rest of the
-    page. So no code span may hold one, every section must be there, the page's last words must be there, and no
-    script or style element: the docs have none, and one in a page means text was read as HTML."""
+    unfinished closing tag, such as one of a script element, for raw HTML and dropped the rest of the page. So no
+    code span may hold one, every section must be there, the source's last words must be among the page's last
+    words, and no script or style element may be on it: the docs have none, and one in a page means text was
+    read as HTML."""
     lines = _prose_lines(md_text)
     for line in lines:
         if OPEN_END_TAG.search(line):
@@ -556,11 +558,14 @@ def lost_content(md_text: str, body: str, heads: list) -> str:
         return f"{want} sections in the Markdown, {shown} on the page"
     if RAW_ELEMENT.search(body):
         return "a script or style element on the page: Markdown read text as HTML"
-    last = next((x for x in reversed(lines) if re.search(r"[A-Za-z0-9]", x)), "")
-    tail = re.findall(r"[A-Za-z0-9]+", re.sub(r"\]\([^)]*\)", "]", last))[-3:]
-    words = re.findall(r"[A-Za-z0-9]+", html.unescape(re.sub(r"<[^>]+>", " ", body)))
+    last = next((x for x in reversed(md_text.splitlines())   # the last line with words, code included, but not a fence
+                 if re.search(r"[A-Za-z0-9]", x) and not NOT_TEXT.match(x) and not re.match(r"\s*(?:`{3,}|~{3,})", x)),
+                "")
+    shown_last = re.sub(r"\]\([^)]*\)|\]\[[^\]]*\]", "]", last)   # link targets and reference labels show no words
+    tail = re.findall(r"[A-Za-z0-9]+", html.unescape(shown_last))[-3:]
+    words = re.findall(r"[A-Za-z0-9]+", html.unescape(re.sub(r"<[^>]+>", " ", body)))[-40:]
     if tail and not any(words[i:i + len(tail)] == tail for i in range(len(words) - len(tail) + 1)):
-        return f"the page's last words are not on it: {' '.join(tail)}"
+        return f"the page does not end with the source's last words: {' '.join(tail)}"
     return ""
 
 

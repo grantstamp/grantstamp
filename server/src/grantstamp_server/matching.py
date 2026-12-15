@@ -68,9 +68,10 @@ MAX_QUERY_RECIPES = 64
 # winnow is left out of the pair: prose is the evidence that fits plain text (0.7.5). Stamps and clients from
 # before 0.7.5 keep the rule above.
 # When the registered file holds fewer than PROSE_MIN_REF prose features, some 2 KiB of text, or fewer than that
-# are found in common, the registered file's own side counts at most PROSE_SHORT_C: low at most. Otherwise a
-# passage anyone could register first, such as a common notice or a famous speech, would claim every text that
-# quotes it (found in review, 15 December 2026). Padding a registration does not lift the line, since it looks
+# are found in common, the registered file's own side of the prose layer counts at most PROSE_SHORT_C: low at
+# most. Otherwise a passage anyone could register first, such as a common notice or a famous speech, would claim
+# through prose every text that quotes it (found in review, 15 December 2026). Other layers keep their own rules:
+# a rule across layers was tried and dropped, since a registrant can send no prose layer (fifth review). Padding a registration does not lift the line, since it looks
 # at what was found (second review). When either side is sampled, the count found in common is an estimate, so
 # it must clear the line by PROSE_MARGIN standard deviations (third review). A checked file that is mostly that
 # passage still matches by its own side.
@@ -402,8 +403,6 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                     continue
                 rn = kf / (2 ** (s - sf)) if kf else 0
                 c_q = hits / qn
-                if name == "prose" and s > sq:   # the registered side set the rate: its kept features may be lucky
-                    c_q = _lower(hits, 2.0 ** (sq - s)) / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
                 short = name == "prose" and _prose_short(hits, s, kf, sf)
                 c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
@@ -439,22 +438,6 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                     d = hamming(q.dhash, fm["dhash"])
                     if d <= 10:
                         evidence[(q.idx, f)]["dhash"] = d
-
-    # A short passage claims nothing it is quoted in, through any layer (0.7.5): when both files of a plain-text
-    # pair carry prose and prose finds the passage short, every layer counts the registered side at most
-    # PROSE_SHORT_C, as prose does. Whole lines (strings), winnow and owners' procedures such as word shingles
-    # otherwise claimed what prose would not (fourth review). The checked file's own side still counts in full.
-    by_idx = {q.idx: q for q in qfiles}
-    for (qi, f), ev in evidence.items():
-        fm = meta.get(f)
-        if qi not in prosed or not fm or not int(fm["prose_k"] or 0):
-            continue
-        sf = int(fm["prose_s"] or 0)
-        s = max(by_idx[qi].layers["prose"][0], sf)
-        if _prose_short(ev["prose"]["hits"] if "prose" in ev else 0, s, int(fm["prose_k"]), sf):
-            for e in ev.values():
-                if isinstance(e, dict) and "c_ref" in e:
-                    e["c"] = round(max(e["c_query"], min(e["c_ref"], PROSE_SHORT_C)), 4)
 
     # ------------------------------------------------------------ grade per pair, aggregate per stamp
     per_stamp: dict[str, dict[str, Any]] = {}

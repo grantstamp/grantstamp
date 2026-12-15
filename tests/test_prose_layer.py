@@ -581,10 +581,11 @@ POEM = "\n".join(f"{w} the {x} of morning light upon the {y} hills" for w, x, y 
 
 
 @needs_server
-def test_a_short_passage_claims_nothing_through_other_layers(registry, owner):
-    """Found in the fourth review: the cap held for prose only. A short speech registered with the word-shingles
-    procedure, and a short poem quoted with its line breaks, still claimed the essays that quote them, through
-    the procedure and through whole lines and winnow. Every layer of a short text pair now counts as prose does."""
+def test_the_prose_layer_lifts_no_short_passage_whatever_else_matches(registry, owner):
+    """A short speech registered with the word-shingles procedure, and a short poem quoted with its line breaks: the
+    prose layer counts their own side at most 0.2 in essays that quote them. Whole lines, winnow and owners'
+    procedures follow their own rules, as in 0.7.4: a short passage can still claim through them (fourth and fifth
+    reviews), which the docs say."""
     from grantstamp import recipes as recipes_mod
 
     shingles = recipes_mod.STANDARD["word-shingles"]
@@ -596,35 +597,40 @@ def test_a_short_passage_claims_nothing_through_other_layers(registry, owner):
     poem = _register(owner, "poem.txt", POEM.encode())
     for sid, quoted in ((speech, SPEECH), (poem, POEM)):
         essay = (_text(5, 4000) + "\n\nIt reads:\n\n" + quoted + "\n\n" + _text(6, 12000)).encode()
-        for client, worst in ((owner["client"], "low"), (make_client(registry), "none")):
-            entry = entry_from_bytes(essay, "essay.txt", Options(recipes=tuple(client.recipes())))
-            got = [m for m in client.check({"kind": "file", "files": [entry]})["matches"] if m["stamp"]["id"] == sid]
-            assert RANK[max((m["band"] for m in got), key=RANK.get, default="none")] <= RANK[worst], sid
-    assert RANK[_band(owner["client"], "copy.txt", POEM.encode(), poem)] >= RANK["high"]   # a copy still matches
-
-
-def test_the_query_side_takes_a_margin_when_the_registered_side_sets_the_rate():
-    """A registrant who states a rate makes every check compare at it, and a passage whose features survive that
-    rate by luck looks a larger share of the checked text than it is (fourth review). The checked side's share is
-    then taken three standard deviations low."""
-    from grantstamp_server.matching import _lower
-
-    assert _lower(29, 0.25) < 21 - 1   # the third review's passage: 29 kept where 21 are expected, counted as 14
-    assert _lower(0, 0.5) == 0 and _lower(1, 0.5) == 0
-    assert _lower(47, 0.5) / 47 > 0.5   # a 2 KiB excerpt of a sampled book still counts as more than half
+        entry = entry_from_bytes(essay, "essay.txt", Options(recipes=tuple(owner["client"].recipes())))
+        got = [m for m in owner["client"].check({"kind": "file", "files": [entry]})["matches"] if m["stamp"]["id"] == sid]
+        assert got and all(m["evidence"]["layers"].get("prose", 0) <= 0.2 for m in got), sid
 
 
 @needs_server
 def test_a_stated_rate_needs_as_many_different_features_as_a_client_keeps(owner):
-    """65,536 copies of one feature passed a count of the list (fourth review). Different features count."""
+    """65,536 copies of one feature passed a count of the list (fourth review), and the check covered prose only
+    (fifth review). Different features count, in every layer and procedure."""
     from grantstamp.client import RegistryError
 
-    entry = _entry(LUCKY.encode(), "passage.txt", register=True)
-    entry["prose"] = {"s": 2, "n": 300000, "h": ["0000000000000001"] * (REF_CAP // 2)}
-    with pytest.raises(RegistryError) as err:
-        owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
-                                 policy={"preset": "standard", "contact": "legal@starfall.example"})
-    assert err.value.status == 400 and "different features" in str(err.value)
+    for layer in ("prose", "strings"):
+        entry = _entry(LUCKY.encode(), "passage.txt", register=True)
+        entry[layer] = {"s": 2, "n": 300000, "h": ["0000000000000001"] * (REF_CAP // 2)}
+        with pytest.raises(RegistryError) as err:
+            owner["client"].register({"kind": "file", "files": [entry]}, title="Passage", version="1",
+                                     policy={"preset": "standard", "contact": "legal@starfall.example"})
+        assert err.value.status == 400 and "different features" in str(err.value), layer
+
+
+def test_a_client_that_samples_just_over_the_cap_passes_the_rate_check():
+    """A text just over the cap keeps about half its features at the first rate, by chance a few less: 130,930 of
+    262,145 in the fifth review's case. Six standard deviations of room let every such client through."""
+    from grantstamp.fingerprint.sampling import sampled_floor, sampled_like_a_client
+
+    rng = random.Random(1)
+    kept = set()
+    while len(kept) < 130930:
+        kept.add(rng.getrandbits(63))   # the top bit is zero: kept at rate 1
+    assert sampled_floor(REF_CAP) == 129536
+    assert sampled_like_a_client(kept, 1, REF_CAP)
+    assert not sampled_like_a_client(list(kept)[:129535], 1, REF_CAP)
+    assert not sampled_like_a_client(list(kept)[:-1] + [1 << 63], 1, REF_CAP)   # one not kept at that rate
+    assert sampled_like_a_client([5, 7], 0, REF_CAP)
 
 
 def prose_min_ref() -> int:
