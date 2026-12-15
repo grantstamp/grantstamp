@@ -6,9 +6,6 @@
 // digests are sent.
 // Works in browsers and in Node 18+ (globalThis.crypto.subtle).
 
-const ASCII_RUN = /[\x20-\x7e]{6,}/g;
-const UTF16_RUN = /(?:[\x20-\x7e]\x00){6,}/g;
-const LITERAL = /"((?:[^"\\]|\\.){4,})"/g;
 const ESCAPE = /\\(?:x[0-9A-Fa-f]{1,4}|u[0-9A-Fa-f]{4}|[0-7]{1,3}|.)/;
 const MARKER = /GRANTSTAMP:1:(stamp_[0-9a-hjkmnp-tv-z]{16})/g;
 const MARKER16 = new RegExp(
@@ -26,6 +23,7 @@ export const PROSE_K = 32;
 export const PROSE_W = 32;
 const PROSE_MAX_BYTES = 8 * 1024 * 1024;
 const PROSE_MAX_STREAM = 8 * 1024 * 1024;   // bytes of letters and digits that count
+const MARK_RUN = 30;   // combining marks in a row that NFKC sees (UAX #15 allows 30)
 const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt"]);
@@ -120,8 +118,16 @@ export function detect(bytes, name) {
   return "binary";
 }
 
+// As Python's: spaces collapsed and trimmed, then the first MAX_LEN characters. Its input is printable ASCII, where
+// space is the only white space. A loop, so a run of megabytes costs no more than its first MAX_LEN characters.
 export function normalize(raw) {
-  let s = raw.replace(/\s+/g, " ").trim();
+  let s = "", gap = false;
+  for (let i = 0; i < raw.length && s.length <= MAX_LEN; i++) {
+    const c = raw.charCodeAt(i);
+    if (c === 32 || (c >= 9 && c <= 13)) { gap = s.length > 0; continue; }
+    if (gap) { s += " "; gap = false; }
+    s += raw[i];
+  }
   if (s.length < 6) return null;
   s = s.slice(0, MAX_LEN);
   let letters = 0, good = 0;
@@ -141,14 +147,74 @@ function latin1(bytes) {
   return new TextDecoder("windows-1252").decode(bytes);
 }
 
+// The matches of Python's regular expressions, found by loops: a regular expression over a run of megabytes can
+// exhaust the stack here.
+// [\x20-\x7e]{6,}
+function* asciiRuns(text) {
+  let start = -1;
+  for (let i = 0; i <= text.length; i++) {
+    const c = i < text.length ? text.charCodeAt(i) : -1;
+    if (c >= 0x20 && c <= 0x7e) {
+      if (start < 0) start = i;
+    } else if (start >= 0) {
+      if (i - start >= 6) yield text.slice(start, i);
+      start = -1;
+    }
+  }
+}
+
+// (?:[\x20-\x7e]\x00){6,}, its printable characters
+function* utf16Runs(text) {
+  for (let i = 0; i + 1 < text.length;) {
+    let j = i;
+    while (j + 1 < text.length) {
+      const c = text.charCodeAt(j);
+      if (c >= 0x20 && c <= 0x7e && text.charCodeAt(j + 1) === 0) j += 2;
+      else break;
+    }
+    if (j - i >= 12) {
+      let run = "";
+      for (let x = i; x < j; x += 2) run += text[x];
+      yield run;
+      i = j;
+    } else {
+      i++;
+    }
+  }
+}
+
+// "((?:[^"\\]|\\.){4,})", its group, in a run of printable ASCII. Each part has one reading, so a try either ends
+// at an unescaped quote or fails, and the next try starts at the next quote.
+function* literals(run) {
+  for (let i = run.indexOf('"'); i >= 0;) {
+    let j = i + 1, count = 0, ok = false;
+    while (j < run.length) {
+      const c = run.charCodeAt(j);
+      if (c === 34) { ok = count >= 4; break; }
+      if (c === 92) {
+        if (j + 1 >= run.length) break;
+        j += 2;
+      } else {
+        j++;
+      }
+      count++;
+    }
+    if (ok) {
+      yield run.slice(i + 1, j);
+      i = run.indexOf('"', j + 1);
+    } else {
+      i = run.indexOf('"', i + 1);
+    }
+  }
+}
+
 export function extractStrings(bytes, { isCode, isText: textFile }) {
   const text = latin1(bytes);
   const feats = new Set();
-  for (const m of text.matchAll(ASCII_RUN)) {
-    const run = m[0];
+  for (const run of asciiRuns(text)) {
     if (run.includes('"')) {
-      for (const lm of run.matchAll(LITERAL)) {
-        for (const piece of lm[1].split(ESCAPE)) {
+      for (const lit of literals(run)) {
+        for (const piece of lit.split(ESCAPE)) {
           const n = normalize(piece);
           if (n) feats.add(n);
         }
@@ -160,9 +226,7 @@ export function extractStrings(bytes, { isCode, isText: textFile }) {
     }
   }
   if (!textFile) {
-    for (const m of text.matchAll(UTF16_RUN)) {
-      let run = "";
-      for (let i = 0; i < m[0].length; i += 2) run += m[0][i];
+    for (const run of utf16Runs(text)) {
       const n = normalize(run);
       if (n) feats.add(n);
     }
@@ -194,6 +258,55 @@ async function sha256(bytes) {
   return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
 }
 
+// SHA-256 (FIPS 180-4) computed here, for the many short messages of the strings and prose layers: an await for
+// each would cost more than the hash. Returns the first 8 bytes as hex, as every layer keeps them.
+const K256 = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+const SHA_W = new Uint32Array(64);
+
+export function sha256Prefix8(bytes) {
+  const n = bytes.length;
+  const blocks = Math.ceil((n + 9) / 64);
+  const padded = new Uint8Array(blocks * 64);
+  padded.set(bytes, 0);
+  padded[n] = 0x80;
+  const bits = n * 8;
+  for (let i = 0; i < 6; i++) padded[padded.length - 1 - i] = Math.floor(bits / 2 ** (8 * i)) & 0xff;
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = SHA_W;
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) {
+      const j = off + 4 * i;
+      w[i] = (padded[j] << 24) | (padded[j + 1] << 16) | (padded[j + 2] << 8) | padded[j + 3];
+    }
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15], y = w[i - 2];
+      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const t1 = (h + S1 + ((e & f) ^ (~e & g)) + K256[i] + w[i]) | 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+    h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+  }
+  return (h0 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+}
+
 function hex(bytes) {
   let out = "";
   for (const b of bytes) out += b.toString(16).padStart(2, "0");
@@ -206,7 +319,7 @@ export async function stringHash(s) {
   const buf = new Uint8Array(prefix.length + body.length);
   buf.set(prefix, 0);
   buf.set(body, prefix.length);
-  return hex((await sha256(buf)).subarray(0, 8));
+  return sha256Prefix8(buf);
 }
 
 function keep(hexHash, s) {
@@ -226,17 +339,22 @@ export function subsample(hashes, cap) {
   return { s, n: uniq.length, h: kept };
 }
 
-// UTF-8, each invalid sequence replaced by U+FFFD. If the replacements outnumber the other characters from U+0080
-// up, the file is mostly not UTF-8, so Latin-1 instead: one character for each byte.
+// UTF-8, each maximal invalid sequence replaced by U+FFFD. If the replacements the decoder made, every U+FFFD less
+// those the file holds as the bytes EF BF BD, outnumber the other characters from U+0080 up, the file is mostly
+// not UTF-8, so Latin-1 instead: one character for each byte.
 export function decodeText(bytes) {
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-  let bad = 0, wide = 0;
+  let all = 0, wide = 0, literal = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0);
-    if (c === 0xfffd) bad++;
+    if (c === 0xfffd) all++;
     else if (c >= 0x80) wide++;
   }
-  if (bad && bad > wide) {
+  for (let i = bytes.indexOf(0xef); i >= 0 && i + 2 < bytes.length; i = bytes.indexOf(0xef, i + 1)) {
+    if (bytes[i + 1] === 0xbf && bytes[i + 2] === 0xbd) literal++;
+  }
+  const made = all - literal;
+  if (made > 0 && made > wide + literal) {
     let s = "";
     for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
     return s;
@@ -296,8 +414,59 @@ export function stripMarkup(text) {
   });
 }
 
+// A run of more than MARK_RUN combining marks keeps its first MARK_RUN, as in Unicode's stream-safe text format
+// (UAX #15), so NFKC never sees a longer one: on such a run it can take time that grows with the square of its
+// length. Marks are never kept in the stream. A loop, since a regular expression over a long run can exhaust
+// the stack.
+const IS_MARK = /^\p{M}$/u;
+let MARKS_BMP = null;
+const MARKS_ASTRAL = new Map();
+function isMark(cp) {
+  if (cp < 0x300) return false;
+  if (cp < 0x10000) {
+    if (!MARKS_BMP) {
+      MARKS_BMP = new Uint8Array(0x10000);
+      for (let c = 0x300; c < 0x10000; c++) {
+        if ((c < 0xd800 || c > 0xdfff) && IS_MARK.test(String.fromCharCode(c))) MARKS_BMP[c] = 1;
+      }
+    }
+    return MARKS_BMP[cp] === 1;
+  }
+  let got = MARKS_ASTRAL.get(cp);
+  if (got === undefined) {
+    got = IS_MARK.test(String.fromCodePoint(cp));
+    if (MARKS_ASTRAL.size < 4096) MARKS_ASTRAL.set(cp, got);
+  }
+  return got;
+}
+
+export function capMarks(text) {
+  const parts = [];
+  let run = 0, keepFrom = 0, dropping = false;
+  for (let i = 0; i < text.length;) {
+    const c = text.charCodeAt(i);
+    let cp = c, size = 1;
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const d = text.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { cp = ((c - 0xd800) << 10) + (d - 0xdc00) + 0x10000; size = 2; }
+    }
+    if (isMark(cp)) {
+      run++;
+      if (run === MARK_RUN + 1) { parts.push(text.slice(keepFrom, i)); dropping = true; }
+    } else {
+      if (dropping) { keepFrom = i; dropping = false; }
+      run = 0;
+    }
+    i += size;
+  }
+  if (!parts.length) return text;
+  if (!dropping) parts.push(text.slice(keepFrom));
+  return parts.join("");
+}
+
 export function normalizeProse(text) {
-  return text.normalize("NFKC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(FILLERS, "").replace(NOT_KEPT, "");
+  return capMarks(text).normalize("NFKC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(FILLERS, "")
+    .replace(NOT_KEPT, "");
 }
 
 // After NFKC every step works on one character at a time, so the text is taken in pieces, never splitting a
@@ -305,7 +474,7 @@ export function normalizeProse(text) {
 export function proseStream(bytes, name) {
   let text = decodeText(bytes);
   if (isMarkup(text, name)) text = stripMarkup(text);
-  text = text.normalize("NFKC");
+  text = capMarks(text).normalize("NFKC");
   const parts = [];
   let size = 0;
   for (let s = 0; s < text.length && size < PROSE_MAX_STREAM;) {
@@ -393,15 +562,12 @@ export async function proseHashes(bytes, name, { k = PROSE_K, w = PROSE_W } = {}
     if (!same) starts.push(picked[t]);
   }
   const prefix = enc.encode(PROSE_DOMAIN + "\x00");
-  const one = async (s) => {
-    const buf = new Uint8Array(prefix.length + k);
-    buf.set(prefix, 0);
-    buf.set(stream.subarray(s, s + k), prefix.length);
-    return hex((await sha256(buf)).subarray(0, 8));
-  };
+  const buf = new Uint8Array(prefix.length + k);
+  buf.set(prefix, 0);
   const out = new Set();
-  for (let i = 0; i < starts.length; i += 2000) {
-    for (const h of await Promise.all(starts.slice(i, i + 2000).map(one))) out.add(h);
+  for (const s of starts) {
+    buf.set(stream.subarray(s, s + k), prefix.length);
+    out.add(sha256Prefix8(buf));
   }
   return [...out].sort();
 }

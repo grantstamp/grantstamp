@@ -119,18 +119,18 @@ Implementations SHOULD remove the published background features (`background_*_v
 
 Only files of kind `text`, of at most 8 MiB, have this layer.
 
-1. Decode the bytes as UTF-8, replacing each invalid sequence with U+FFFD. If the replacements outnumber the other characters at or above U+0080, the file is mostly not UTF-8: decode it as Latin-1 instead, one character for each byte.
+1. Decode the bytes as UTF-8, replacing each maximal invalid subpart with U+FFFD, as the Unicode Standard (Section 3.9) and the WHATWG Encoding Standard do. Count the replacements made: every U+FFFD, less each occurrence of the bytes EF BF BD, which encode a U+FFFD of the file. If they outnumber the other characters at or above U+0080, a U+FFFD of the file included, the file is mostly not UTF-8: decode it as Latin-1 instead, one character for each byte.
 2. Markup. A file is markup if its name ends in .html, .htm, .xhtml, .xht, .xml, .svg, .rss, .atom, .opf, .ncx, .xsl or .xslt (any case), or if its first character other than U+0009, U+000A, U+000C, U+000D, U+0020 and U+FEFF is `<`. From markup, remove in this order, each left to right and without overlap:
    - comments: `<!--` to the next `-->`
    - CDATA markers: `<![CDATA[` and `]]>` (what is between them stays)
-   - script elements: `<script`, its ASCII letters in either case, followed by tab, line feed, form feed, carriage return, space, `/` or `>`, up to the next `</script` (either case), optional tabs, line feeds, form feeds, carriage returns and spaces, and `>`. The same for `style`.
+   - script elements: `<script`, its ASCII letters in either case, followed by tab, line feed, form feed, carriage return, space, `/` or `>`, up to the next `<` followed by `/script` (either case), optional tabs, line feeds, form feeds, carriage returns and spaces, and `>`. The same for `style`.
    - tags: `<`, any characters other than `<` and `>`, then `>`.
-   Then decode character references, each ending in a semicolon: `&#` with 1 to 7 decimal digits, `&#x` or `&#X` with 1 to 6 hexadecimal digits, and `&` with one of the 252 names of HTML 4 or the name `apos` (case-sensitive). A reference to 0, to a surrogate or above U+10FFFF, or to an unknown name, is removed.
-3. Normalise: NFKC, then lowercase (Unicode default case conversion), then U+03C2 as U+03C3. Keep only characters whose general category is L or N, except the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, which show nothing.
+   Then decode character references, each ending in a semicolon: `&#` with 1 to 7 decimal digits, `&#x` or `&#X` with 1 to 6 hexadecimal digits, and `&` with a name of 2 to 32 ASCII letters and digits that starts with a letter. One of the 252 names of HTML 4, or `apos`, gives its character (case-sensitive). A reference to 0, to a surrogate or above U+10FFFF, or with any other name, is removed. Anything else stays as written.
+3. Normalise. First, a run of more than 30 characters of general category M keeps its first 30, as in the stream-safe text format of UAX #15. Then NFKC, then lowercase (Unicode default case conversion), then U+03C2 as U+03C3. Keep only characters whose general category is L or N, except the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, which show nothing.
 4. Encode as UTF-8 and keep the first 8 MiB. Every run of K = 32 bytes is a k-gram. Its selection hash is `sum_{j=0}^{31} T[b_{e-j}] * P^j mod 2^32`, where `e` is its last byte and `T` and `P` are those of Section 4.1. In every window of W = 32 consecutive k-grams, select the leftmost one with the smallest selection hash. If there are fewer than W k-grams, they form one window. Fewer than K bytes give no features.
 5. Each selected k-gram's feature is `H("dm/prose/v1", its K bytes)`.
 
-Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. Implementations agree on every character assigned up to the oldest Unicode version among them. A text with characters assigned later may normalise differently. A registry grades a pair of `text` files without winnow when both carry this layer and neither strings nor chunks agree, and counts a short registered text only up to low on its own side (`docs/04-implementation.md`).
+Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. Implementations agree on every character assigned up to the oldest Unicode version among them. A text with characters assigned later may normalise differently. A registry grades a pair of `text` files without winnow when both carry this layer and neither strings nor chunks agree. When fewer than 100 prose features are found in common, it counts the registered file's own side at most 0.2 (`docs/04-implementation.md`).
 
 ## 5. Policy
 

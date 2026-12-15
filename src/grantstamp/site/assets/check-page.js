@@ -41,7 +41,7 @@ function render(res, bundle) {
   const f = bundle.files[0];
   const nHashes = (f.strings ? f.strings.h.length : 0) + (f.symbols ? f.symbols.h.length : 0);
   const nProse = f.prose ? f.prose.h.length : 0;   // hashed runs of a plain text's letters (0.7.5)
-  const sent = `${nHashes} string hashes, ${nProse ? `${nProse} hashes of its words, ` : ""}and 1 SHA-256`;
+  const sent = `${nHashes} string hashes, ${nProse ? `${nProse} hashes of runs of its letters, ` : ""}and 1 SHA-256`;
   const seal = top && (v.decision === "deny" || v.decision === "ask" || v.decision === "allow")
     ? `<svg class="seal" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="45" class="stamp-ink" stroke-width="4"/><circle cx="50" cy="50" r="35" class="stamp-ink" stroke-width="1.5"/><text x="50" y="47" text-anchor="middle" class="stamp-text" style="font-size:12px">${esc(v.band)}</text><text x="50" y="63" text-anchor="middle" class="stamp-id" style="font-size:9px">match</text></svg>`
     : "";

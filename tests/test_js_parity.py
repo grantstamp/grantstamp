@@ -88,6 +88,9 @@ PROSE_SAMPLES = {
     "short.txt": "too short",
     "fillers.txt": "Hangul\u1160 fillers\u3164 show\u115f nothing\uffa0 at all, so they never count as letters here " * 9,
     "apos.xhtml": "<html><body><p>It&apos;s the reader&apos;s own copy &bogus; &#0; of the text, kept whole</p></body></html>" * 9,
+    "fffd.txt": "I don\ufffdt know what \ufffdquoted\ufffd caf\u00e9 words mean, said the scraped page again. " * 9,
+    "zalgo.txt": "".join(c + "\u0300\u0316\u0301\u0327" * (i % 4) for i, c in enumerate("Zalgo text with marks on letters " * 20)),
+    "marks.txt": ("a" + "\u0316\u0301" * 50 + "c" + "\u0301" * 35 + "\u0327 e" + "\U0001d167" * 40 + " words follow ") * 9,
 }
 
 
@@ -160,7 +163,7 @@ def test_js_decodes_bytes_as_python_does(tmp_path):
     import random
 
     rng = random.Random(11)
-    good = ["caf\u00e9", "\u4e2d\u6587", "\u041c\u043e", "\U0001d509", "abc ", "\u00ff\u0100"]
+    good = ["caf\u00e9", "\u4e2d\u6587", "\u041c\u043e", "\U0001d509", "abc ", "\u00ff\u0100", "\ufffd"]
     cases = []
     for _ in range(1500):
         parts = []
@@ -175,3 +178,61 @@ def test_js_decodes_bytes_as_python_does(tmp_path):
     res = subprocess.run(["node", str(tmp_path / "decode.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
                          capture_output=True, text=True, check=True)
     assert json.loads(res.stdout) == [prose.normalized(bytes.fromhex(c), "x.txt").hex() for c in cases]
+
+
+MARKS_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+console.log(JSON.stringify(JSON.parse(readFileSync(process.argv[3], "utf-8")).map((s) => mod.capMarks(s))));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_caps_runs_of_marks_as_python_does(tmp_path):
+    """A run of more than 30 marks keeps its first 30, in both runtimes, whatever the marks and wherever the run."""
+    import random
+
+    rng = random.Random(17)
+    marks = ["\u0300", "\u0316", "\u0327", "\u05b0", "\u064b", "\u093c", "\u093e", "\u0e31", "\u20dd",
+             "\U0001d167", "\U000e0100", "\ufe20"]
+    other = ["a", "Z", " ", "\u00e9", "\u4e2d", "\U0001d509", "\ufffd", "\n"]
+    cases = []
+    for _ in range(400):
+        parts = []
+        for _ in range(rng.randint(1, 8)):
+            parts.append(rng.choice(other))
+            parts.append("".join(rng.choice(marks) for _ in range(rng.choice([0, 1, 29, 30, 31, 32, 60, 75]))))
+        cases.append("".join(parts))
+    (tmp_path / "cases.json").write_text(json.dumps(cases))
+    (tmp_path / "marks.mjs").write_text(MARKS_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "marks.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
+                         capture_output=True, text=True, check=True)
+    assert json.loads(res.stdout) == [prose.cap_marks(c) for c in cases]
+
+
+LONG_LINE_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+const bytes = new Uint8Array(readFileSync(process.argv[3]));
+for (const [isCode, isText] of [[false, true], [true, true], [false, false]]) {
+  const feats = [...mod.extractStrings(bytes, { isCode, isText })].sort();
+  console.log(JSON.stringify(feats));
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_reads_a_line_of_megabytes(tmp_path):
+    """One line of 8 MiB, with a long quoted string, and a long UTF-16 run: the browser's regular expressions once
+    ran out of stack on such runs (second review). Its loops find what Python's expressions find."""
+    words = b"words and spaces " * ((8 << 20) // 17)
+    data = (b'start "' + b"a quoted string that goes on " * 40000 + b'" then ' + words + b' "short" "\\" end'
+            + ("wide text " * 450000).encode("utf-16-le"))
+    f = tmp_path / "line.bin"
+    f.write_bytes(data)
+    (tmp_path / "line.mjs").write_text(LONG_LINE_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "line.mjs"), JS.as_uri(), str(f)], capture_output=True, text=True,
+                         check=True)
+    got = [json.loads(x) for x in res.stdout.splitlines()]
+    want = [sorted(strings.extract(data, is_code=c, is_text=t)) for c, t in ((False, True), (True, True), (False, False))]
+    assert got == want and all(got)

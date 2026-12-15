@@ -496,6 +496,19 @@ def markdown_version() -> str:
     return markdown.__version__
 
 
+def source_headings(md_text: str) -> int:
+    """Second- and third-level headings outside fenced code: as many as the page must show."""
+    count, fence = 0, ""
+    for line in md_text.splitlines():
+        m = re.match(r"(`{3,}|~{3,})", line)
+        if m and (not fence or m.group(1).startswith(fence)):
+            fence = "" if fence else m.group(1)
+            continue
+        if not fence and re.match(r"#{2,3} ", line):
+            count += 1
+    return count
+
+
 def render(md_text: str) -> tuple[str, list[tuple[str, str, list[tuple[str, str]]]]]:
     """HTML for a page, and its headings: each second-level heading with the third-level ones under it."""
     import markdown
@@ -567,6 +580,9 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
         text = re.sub(r"\A# \d+\. ", "# ", text)                      # "# 3. Architecture" -> "# Architecture"
         text = re.sub(r"(?m)^(#{2,3}) \d+\.\d+ ", r"\1 ", text)       # "## 5.2 GitHub" -> "## GitHub"
         body, heads = render(text)
+        shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(text)
+        if shown != want:   # Markdown took something for raw HTML and dropped the rest of the page (0.7.5 review)
+            raise SystemExit(f"{current_src}: {want} sections in the Markdown, {shown} on the page")
         body = inline_diagrams(body, source, current_src)
         body = re.sub(r'(<a [^>]*href=")([^"#]*)(#[^"]*)?"', rewrite, body)
         body = body.replace("<table>", '<table tabindex="0">')

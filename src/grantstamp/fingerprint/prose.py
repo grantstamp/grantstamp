@@ -11,16 +11,21 @@ that two texts share gives them a fingerprint in common.
 
 The steps are protocol rules, so the browser checker (site/assets/grantstamp-check.js) gives the same features:
 
-1. Decode the bytes as UTF-8, each invalid sequence replaced by U+FFFD. If the replacements outnumber the other
-   characters from U+0080 up, the file is mostly not UTF-8: decode it as Latin-1 instead, one character for each
-   byte. So a stray byte cannot switch a UTF-8 text to Latin-1.
+1. Decode the bytes as UTF-8, each maximal invalid sequence replaced by U+FFFD, as Python and the WHATWG decoder
+   both do. Count the replacements the decoder made: every U+FFFD less those the file holds as the bytes EF BF BD.
+   If they outnumber the other characters from U+0080 up, a U+FFFD in the file included, the file is mostly not
+   UTF-8: decode it as Latin-1 instead, one character for each byte. So neither a stray byte nor U+FFFD written
+   into a text switches it to Latin-1.
 2. Markup: a file whose name ends like markup (MARKUP_EXTENSIONS), or whose first character, after spaces, tabs,
    line breaks and a byte order mark, is "<", loses its comments, its CDATA markers, its script and style
    elements and its tags, in that order. Then character references are decoded: numeric ones, and the named
    ones of HTML 4 and XML (html.entities.name2codepoint, and apos). A reference that names no character is
    removed.
-3. Normalise: NFKC, then lowercase, then final sigma as sigma. Keep only the characters whose Unicode general
-   category is a letter or a number (L or N), except the Hangul fillers, letters that show nothing.
+3. Normalise: a run of more than MARK_RUN combining marks (general category M) keeps its first MARK_RUN, as in
+   Unicode's stream-safe text format (UAX #15). Then NFKC, then lowercase, then final sigma as sigma. Keep only
+   the characters whose Unicode general category is a letter or a number (L or N), except the Hangul fillers,
+   letters that show nothing. Marks are never kept, so the cap changes nothing a reader sees, and no
+   normaliser can be made slow by a long run of them.
 4. Encode as UTF-8, and keep the first MAX_STREAM bytes. Every run of K bytes is a k-gram. Its selection hash is
    the rolling hash of the chunking layer (cdc.py) over those K bytes: sum of T[b] * P^j, mod 2^32. In every
    window of W k-grams in a row, the leftmost smallest is selected. With fewer than W k-grams, they are all one
@@ -28,8 +33,9 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
 5. A selected k-gram's feature is the first 8 bytes of SHA-256("dm/prose/v1" || 0x00 || its K bytes), as for
    every layer (sampling.py). Each distinct k-gram is hashed once.
 
-Time and memory grow in step with the file, whatever it holds: windows are taken in slices, and a run of equal
-k-grams, such as a long row of one letter, is hashed once.
+Time and memory are bounded: windows are taken in slices, a run of equal k-grams, such as a long row of one
+letter, is hashed once, and the stream stops at MAX_STREAM. An ordinary 8 MiB text takes about a second and
+300 MB here. A text made to have as many k-grams selected as possible takes some 5 seconds and 700 MB.
 
 Unicode: Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. They agree on every
 character assigned up to the oldest of those. A text that uses characters assigned later may fingerprint
@@ -54,6 +60,7 @@ W = 32                       # k-grams in a window: about 2 / (W + 1) of them ar
 MAX_BYTES = 8 * 1024 * 1024  # longer files get no prose layer, as for winnow
 MAX_STREAM = 8 * 1024 * 1024  # bytes of letters and digits that count: NFKC can make a text longer
 SLICE = 1 << 20              # windows taken at a time, so memory stays small
+MARK_RUN = 30                # combining marks in a row that NFKC sees (UAX #15 allows 30)
 
 MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
                                ".xsl", ".xslt"})
@@ -66,12 +73,14 @@ _FILLERS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0"))   # Hangul filler
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}   # keeps every index where it was
 _REF = re.compile(r"&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));")
 _NOT_KEPT = re.compile(r"[\W_]+")   # in a str pattern, \w is str.isalnum() and "_": exactly categories L and N
+_LONG_RUN = re.compile(r"[^\w\x00-\x7f]{%d,}" % (MARK_RUN + 1))   # every long run of marks is inside one of these
+_MARK_RUNS: re.Pattern[str] | None = None
 
 
 def decode(data: bytes) -> str:
     text = data.decode("utf-8", errors="replace")
-    bad = text.count("\ufffd")
-    if bad and bad > len(text) - len(text.encode("ascii", "ignore")) - bad:
+    made = text.count("\ufffd") - data.count(b"\xef\xbf\xbd")   # each EF BF BD decodes to a U+FFFD of the file
+    if made > 0 and made > len(text) - len(text.encode("ascii", "ignore")) - made:
         return data.decode("latin-1")
     return text
 
@@ -135,9 +144,31 @@ def strip_markup(text: str) -> str:
     return _REF.sub(_reference, text)
 
 
+def _mark_runs() -> re.Pattern[str]:
+    """A run of more than MARK_RUN marks, by this Python's Unicode data. Built once, when first needed."""
+    global _MARK_RUNS
+    if _MARK_RUNS is None:
+        ranges: list[list[int]] = []
+        for c in range(0x80, 0x110000):
+            if unicodedata.category(chr(c))[0] == "M":
+                if ranges and ranges[-1][1] == c - 1:
+                    ranges[-1][1] = c
+                else:
+                    ranges.append([c, c])
+        marks = "".join(f"\\U{a:08x}" + (f"-\\U{b:08x}" if b > a else "") for a, b in ranges)
+        _MARK_RUNS = re.compile(f"([{marks}]{{{MARK_RUN}}})[{marks}]+")
+    return _MARK_RUNS
+
+
+def cap_marks(text: str) -> str:
+    """A run of more than MARK_RUN combining marks keeps its first MARK_RUN (step 3). Marks are not ASCII and not
+    letters or digits, so only a long run of such characters needs a look."""
+    return _LONG_RUN.sub(lambda m: _mark_runs().sub(r"\1", m.group()), text)
+
+
 def normalize(text: str) -> str:
     """Letters and digits only, after NFKC and lowercasing, with final sigma as sigma, and no Hangul fillers."""
-    return _NOT_KEPT.sub("", unicodedata.normalize("NFKC", text).lower().replace("\u03c2", "\u03c3")
+    return _NOT_KEPT.sub("", unicodedata.normalize("NFKC", cap_marks(text)).lower().replace("\u03c2", "\u03c3")
                          .translate(_FILLERS))
 
 
@@ -148,7 +179,7 @@ def normalized(data: bytes, name: str = "") -> bytes:
     text = decode(data)
     if is_markup(text, name):
         text = strip_markup(text)
-    text = unicodedata.normalize("NFKC", text)
+    text = unicodedata.normalize("NFKC", cap_marks(text))
     out, size = [], 0
     for s in range(0, len(text), SLICE):
         piece = _NOT_KEPT.sub("", text[s:s + SLICE].lower().replace("\u03c2", "\u03c3").translate(_FILLERS))
@@ -163,15 +194,18 @@ _POWERS: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
 
 def _powers(n: int) -> tuple[np.ndarray, np.ndarray]:
-    """P^i and P^-i, mod 2^32, for i < n."""
-    if n not in _POWERS:
-        if len(_POWERS) > 4:
-            _POWERS.clear()
+    """P^i and P^-i, mod 2^32, for i < n. Another thread may clear the cache at any time, so the pair returned is
+    the one found or made here."""
+    got = _POWERS.get(n)
+    if got is None:
         with np.errstate(over="ignore"):
             p = np.cumprod(np.concatenate([[np.uint32(1)], np.full(n - 1, cdc._P, dtype=np.uint32)]), dtype=np.uint32)
             q = np.cumprod(np.concatenate([[np.uint32(1)], np.full(n - 1, cdc._Q, dtype=np.uint32)]), dtype=np.uint32)
-        _POWERS[n] = (p, q)
-    return _POWERS[n]
+        got = (p, q)
+        if len(_POWERS) > 4:
+            _POWERS.clear()
+        _POWERS[n] = got
+    return got
 
 
 def rolling(stream: bytes, k: int = K) -> np.ndarray:
@@ -235,8 +269,9 @@ def features(stream: bytes, k: int = K, w: int = W) -> list[int]:
         return []
     grams = np.lib.stride_tricks.sliding_window_view(np.frombuffer(stream, dtype=np.uint8), k)
     new = np.ones(pos.shape[0], dtype=bool)
-    for s in range(1, pos.shape[0], SLICE // 4):
-        e = min(pos.shape[0], s + SLICE // 4)
+    step = max(1, SLICE // 4)
+    for s in range(1, pos.shape[0], step):
+        e = min(pos.shape[0], s + step)
         new[s:e] = (grams[pos[s:e]] != grams[pos[s - 1:e - 1]]).any(axis=1)
     base = hashlib.sha256(DOMAIN_PROSE + b"\x00")
     out = set()

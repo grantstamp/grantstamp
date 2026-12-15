@@ -71,6 +71,21 @@ def test_case_spacing_punctuation_and_line_breaks_do_not_matter():
     assert a == b == b"theoldhousestoodattheend"
 
 
+def test_a_long_run_of_marks_keeps_its_first_thirty():
+    """NFKC sees at most MARK_RUN marks in a row, as in Unicode's stream-safe format. A browser's normaliser took
+    time that grows with the square of such a run (second review). Marks are never kept, so text reads the same."""
+    run = "\u0301\u0316" * 40
+    assert prose.cap_marks("a" + run + "b" + run) == "a" + run[:30] + "b" + run[:30]
+    assert prose.cap_marks("a\u0301" * 50) == "a\u0301" * 50                  # marks between letters: no run
+    astral = "\U0001d167\U0001d168" * 20 + "\U000e0100" * 10                      # marks outside the BMP
+    assert prose.cap_marks("x" + astral) == "x" + astral[:30]
+    zalgo = "".join(c + "\u0300\u0301\u0302\u0303\u0304" * 3 for c in _text(43, 400))
+    assert prose.normalized(zalgo.encode()) == prose.normalized(zalgo.encode())
+    start = time.monotonic()
+    assert prose.normalized(("a" + "\u0316\u0301" * (2 << 20)).encode()) == "\u00e1".encode()
+    assert time.monotonic() - start < 5
+
+
 def test_letters_that_show_nothing_are_dropped():
     text = _text(30, 400)
     for filler in ("\u115f", "\u1160", "\u3164", "\uffa0"):
@@ -95,6 +110,23 @@ def test_bytes_that_are_mostly_not_utf8_read_as_latin1_and_a_stray_byte_changes_
         clean = prose.normalized(text.encode())
         assert prose.normalized(text.encode() + b"\n\xa0\n") == clean           # one stray byte (found in review)
         assert prose.normalized(b"\xff" + text.encode() + b"\xfe\x80") == clean
+
+
+def test_a_replacement_character_written_in_the_file_is_not_a_bad_byte():
+    """U+FFFD written into a UTF-8 text, as scraped or once-damaged text has it, is a character of the file. It
+    once flipped the file to Latin-1, so a copy laced with it matched nothing (second review)."""
+    damaged = "I don\ufffdt know what you mean, caf\u00e9 cr\u00e8me, \ufffdquoted\ufffd words. " * 40
+    assert prose.decode(damaged.encode()) == damaged
+    assert prose.normalized(damaged.encode()) == prose.normalized(damaged.replace("\ufffd", "").encode())
+    text = _text(41, 3000)
+    laced = "".join(c + ("\ufffd" if i % 20 == 19 else "") for i, c in enumerate(text))
+    assert prose.normalized(laced.encode()) == prose.normalized(text.encode())
+    han = "".join(chr(0x4E00 + (i * 7919) % 20000) for i in range(2000))
+    assert prose.normalized("\ufffd".join(han).encode()) == prose.normalized(han.encode())
+    # bytes that are not UTF-8 still decide it, and a literal U+FFFD counts on the UTF-8 side
+    assert prose.decode(b"caf\xe9 \xef\xbf\xbd") == "caf\ufffd \ufffd"
+    assert prose.decode(b"caf\xe9 cr\xe8me \xef\xbf\xbd") == "caf\u00e9 cr\u00e8me \u00ef\u00bf\u00bd"
+    assert prose.decode(b"\xe0\xef\xbf\xbd") == "\ufffd\ufffd"   # one replacement, one character of the file
 
 
 def test_markup_loses_its_tags_scripts_comments_and_references():
@@ -442,6 +474,55 @@ def test_a_short_registered_text_claims_nothing_it_is_quoted_in(registry, owner)
     assert got["stamp"]["id"] != sid                                             # not refused as a conflict
     # a copy of the notice itself still matches it
     assert RANK[_band(owner["client"], "copy.txt", NOTICE.lower().encode(), sid)] >= RANK["medium"]
+
+
+SPEECH = (   # public domain (1863): the kind of famous text anyone could register first
+    "Four score and seven years ago our fathers brought forth on this continent, a new nation, conceived in Liberty, "
+    "and dedicated to the proposition that all men are created equal. Now we are engaged in a great civil war, testing "
+    "whether that nation, or any nation so conceived and so dedicated, can long endure. We are met on a great "
+    "battle-field of that war. We have come to dedicate a portion of that field, as a final resting place for those who "
+    "here gave their lives that that nation might live. It is altogether fitting and proper that we should do this. "
+    "But, in a larger sense, we can not dedicate, we can not consecrate, we can not hallow this ground. The brave "
+    "men, living and dead, who struggled here, have consecrated it, far above our poor power to add or detract. The "
+    "world will little note, nor long remember what we say here, but it can never forget what they did here. It is for "
+    "us the living, rather, to be dedicated here to the unfinished work which they who fought here have thus far so "
+    "nobly advanced. It is rather for us to be here dedicated to the great task remaining before us, that from these "
+    "honored dead we take increased devotion to that cause for which they gave the last full measure of devotion, "
+    "that we here highly resolve that these dead shall not have died in vain, that this nation, under God, shall "
+    "have a new birth of freedom, and that government of the people, by the people, for the people, shall not "
+    "perish from the earth.")
+
+
+@needs_server
+@pytest.mark.parametrize("padded", [False, True])
+def test_padding_a_short_registration_claims_no_more(registry, owner, padded):
+    """Found in the second review: the cap was keyed on the registered file's size, so letters of filler that lifted
+    it to 100 features made the speech claim every essay that quotes it, and refuse their registration. The cap
+    now looks at what is found in common."""
+    count = lambda b: len(filter_layer("prose", prose.fingerprints(b, "x.txt")))   # noqa: E731
+    data = SPEECH.encode()
+    assert count(data) < prose_min_ref()
+    if padded:
+        rng = random.Random(4)
+        filler = "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(4000))
+        data = next(d for d in ((SPEECH + "\n\n" + filler[:n]).encode() for n in range(0, 4000, 20))
+                    if count(d) >= 2 * prose_min_ref())
+    sid = _register(owner, "speech.txt", data)
+    essay = (_text(5, 4000) + "\n\nAs Lincoln said:\n\n" + SPEECH + "\n\n" + _text(6, 12000)).encode()
+    assert RANK[_band(owner["client"], "essay.txt", essay, sid)] <= RANK["low"]
+    assert _band(make_client(registry), "essay.txt", essay, sid) == "none"
+    author = make_client(registry, generate_key())
+    author.create_owner("Essayist", "me@essayist.example", None)
+    got = author.register({"kind": "file", "files": [_entry(essay, "essay.txt", register=True)]}, title="Essay",
+                          version="1", policy={"preset": "standard", "contact": "me@essayist.example"})
+    assert got["stamp"]["id"] != sid
+    assert RANK[_band(owner["client"], "copy.txt", SPEECH.upper().encode(), sid)] >= RANK["medium"]   # a copy still matches
+
+
+def prose_min_ref() -> int:
+    from grantstamp_server import matching
+
+    return matching.PROSE_MIN_REF
 
 
 @needs_server
