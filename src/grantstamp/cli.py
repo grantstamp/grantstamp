@@ -477,15 +477,49 @@ def _terms_version(c) -> str | None:
     return _terms(c)[0]
 
 
-def _ask(question: str) -> bool | None:
-    """Whether the answer is yes. An answer piped in counts, as at a terminal. None when no answer can be read: no
-    input, or input that ends first. At a terminal, input that ends means no (seventeenth and eighteenth reviews)."""
-    if sys.stdin is None or sys.stdin.closed:
+def _waiting(stream: Any) -> bool:
+    """Whether input that is not a terminal can be read now, so that a pipe held open but never written cannot hang
+    the command (nineteenth review). A file or a device never waits. A pipe is read if it holds input within half a
+    second. Where that cannot be told, as for a pipe on Windows, it is read, as 0.7.4 did."""
+    import stat
+
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return True   # a stream in memory
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError:
+        return False
+    if stat.S_ISREG(mode) or stat.S_ISCHR(mode):
+        return True
+    try:
+        import select
+
+        return bool(select.select([fd], [], [], 0.5)[0])
+    except (OSError, ValueError):
+        return True
+
+
+def _ask(question: str, piped: bool = True) -> bool | None:
+    """Whether the answer is yes. An answer piped in counts, as at a terminal, unless ``piped`` is false. None when
+    no answer can be read: no input, input that ends first, input that cannot be read, or a pipe that holds none.
+    At a terminal, input that ends means no (seventeenth to nineteenth reviews)."""
+    stdin = sys.stdin
+    try:
+        if stdin is None or stdin.closed:
+            return None
+        tty = stdin.isatty()
+    except (OSError, ValueError):
+        return None
+    if not tty and (not piped or not _waiting(stdin)):
         return None
     try:
         return input(question).strip().lower() == "y"
     except EOFError:
-        return False if sys.stdin.isatty() else None
+        return False if tty else None
+    except (OSError, ValueError):   # input opened for writing only, as nohup leaves it, or closed meanwhile
+        return None
 
 
 def _accept_terms_interactively(c, accept: bool) -> str | None:
@@ -494,7 +528,7 @@ def _accept_terms_interactively(c, accept: bool) -> str | None:
         return None
     print(f"The registry's Terms: {url} (version {version}).\n"
           "You state that you own, or are authorised to register, what you stamp, and you answer for your claims.")
-    if accept or (sys.stdin.isatty() and input("Do you accept the Terms? [y/N] ").strip().lower() == "y"):
+    if accept or _ask("Do you accept the Terms? [y/N] ", piped=False):   # at a terminal only
         return version
     print("Terms not accepted: you can create the account, but not stamp until you run `grantstamp owner terms --accept`.")
     return None
@@ -1914,7 +1948,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "or your own JSON file (repeatable)")
     r.add_argument("--shared", action="store_true",
                    help="share the content with other owners who use the same policy (default: exclusive)")
-    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold. With no answer "
+                   "to read, registering as a co-owner needs it")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 

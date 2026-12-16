@@ -183,7 +183,19 @@ class QFile:
     kind: str = ""              # the file's kind, as the caller's client detected it: "code", "text" and so on (0.7.4)
 
 
-def parse_query(bundle: dict[str, Any]) -> list[QFile]:
+def _first_kept(name: str, raw: list[Any]) -> list[int]:
+    """The first feature of a layer that the background list keeps, read a slice at a time: enough to know that a
+    file carries the layer, for a search that leaves its evidence out (nineteenth review)."""
+    for start in range(0, len(raw), 512):
+        kept = filter_layer(name, [hex_to_u64(x) for x in raw[start:start + 512]])
+        if kept:
+            return kept[:1]
+    return []
+
+
+def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[QFile]:
+    """The files of a check. For a layer named in ``presence``, only whether the background list keeps any of its
+    features, which is all that a search that leaves the layer's evidence out needs."""
     if not isinstance(bundle, dict) or not isinstance(bundle.get("files"), list):
         raise QueryError("bundle.files must be a list")
     files = bundle["files"]
@@ -205,10 +217,12 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
                 continue
             try:
                 s = int(lay.get("s", 0))
-                hs = [hex_to_u64(x) for x in lay.get("h", [])][:262_144]
+                if name in presence:
+                    hs = _first_kept(name, list(lay.get("h", []))[:262_144])
+                else:
+                    hs = filter_layer(name, [hex_to_u64(x) for x in lay.get("h", [])][:262_144])
             except (ValueError, TypeError, AttributeError) as exc:
                 raise QueryError(f"file {i}: bad {name} layer") from exc
-            hs = filter_layer(name, hs)
             if hs:
                 q.layers[name] = (max(0, min(63, s)), sorted(set(hs)))
         own = e.get("recipes")
@@ -274,7 +288,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
     db = store.db
-    qfiles = parse_query(bundle)
+    qfiles = parse_query(bundle, presence=without)
     if not qfiles:
         return []
 

@@ -839,10 +839,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         still count as carrying prose, so winnow is left out of their plain-text pairs as in a check (eighteenth
         review). Stamps that only prose makes high are added to ``overlaps``, so that the newcomer sees them and
         their owners can be told (fifteenth review). That second search reads the prose layer, markers and manifest
-        hints, which lift any other evidence to high (sixteenth and seventeenth reviews). So a stamp is high in a
-        search of every layer exactly when it is high in one search or the other. The owner's own suspended stamps
-        are searched both ways. A folder's signed manifest counts as a check counts it, where the client sends it
-        as a hint. Each call decides its own files: evidence that adds up across files adds up within an upload.
+        hints, which lift any other evidence to high (sixteenth and seventeenth reviews). A folder's signed manifest
+        counts there as a check counts it, where the client sends it as a hint (eighteenth review). It refuses
+        nothing, as before: a component someone ships carries its owner's manifest, though its files may be left
+        out or signed by their publisher (nineteenth review). So a stamp is high in a search of every layer exactly
+        when it is high in one search or the other, but where a manifest alone lifts what the older layers find. The
+        owner's own suspended stamps are searched both ways. Each call decides its own files: evidence that adds up
+        across files adds up only within one upload.
 
         One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
         signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
@@ -876,17 +879,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 return {**f, "manifest_hint": {"stamp": m["stamp"], "owner": m.get("owner")}}
             return f
 
-        first = [hinted(f) for f in checked]
+        hinted_files = [hinted(f) for f in checked]
         # the prose layer alone, of the files whose layer holds features, so the second search costs about what
         # prose does (sixteenth review). With every file's markers and manifest hint: a marker lifts any other
         # evidence to high, so prose and a marker are high together (seventeenth review)
         lean = [(i, {k: f[k] for k in ("path", "sha256", "size", "kind", "prose", "signed_by", "markers",
                                        "manifest_hint") if k in f})
-                for i, f in enumerate(first)
+                for i, f in enumerate(hinted_files)
                 if (isinstance(f.get("prose"), dict) and f["prose"].get("h"))
                 or f.get("markers") or f.get("manifest_hint")]
         try:
-            found = match_all(first, statuses=("active", "suspended"), without=("prose",))
+            found = match_all(checked, statuses=("active", "suspended"), without=("prose",))
             wide = match_all([f for _, f in lean], statuses=("active", "suspended")) if lean else []
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
@@ -897,8 +900,23 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                            "confirmed_idx")}}
         mine = [r for r in found + wide if r["owner_id"] == oid and r["status"] == "suspended"]
 
-        def paths(r: dict[str, Any]) -> list[str]:
-            return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in r["evidence"].get("query_idx", [])][:20]
+        prose_found = {r["stamp_id"]: r for r in wide}
+
+        def places(r: dict[str, Any], with_prose: bool = False) -> list[int]:
+            """The newcomer's files that match a stamp: those with evidence, those whose marker or manifest names it
+            when one lifted it, and, for a stamp the first search found, those prose finds in it (nineteenth
+            review)."""
+            got = {i for i in r["evidence"].get("query_idx", []) if i < len(checked)}
+            if r["evidence"].get("marker") or r["evidence"].get("manifest"):
+                got |= {i for i, f in enumerate(hinted_files) if r["stamp_id"] in (f.get("markers") or [])
+                        or (r["evidence"].get("manifest") and (f.get("manifest_hint") or {}).get("stamp") == r["stamp_id"])}
+            w = prose_found.get(r["stamp_id"]) if with_prose else None
+            if w is not None:
+                got |= set(places(w))
+            return sorted(got)
+
+        def paths(r: dict[str, Any], with_prose: bool = False) -> list[str]:
+            return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in places(r, with_prose)][:20]
 
         for r in mine:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
@@ -939,8 +957,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             others.append({
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
-                "page": page_url(d["id"]), "matched_files": paths(r),
-                "matched_idx": [position[i] for i in r["evidence"].get("query_idx", []) if i < len(position)],
+                "page": page_url(d["id"]), "matched_files": paths(r, with_prose=True),
+                "matched_idx": [position[i] for i in places(r, with_prose=True) if i < len(position)],
                 "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                           "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 "conflict": why,
@@ -960,7 +978,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"], "via": "prose",
                     "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
                     "page": page_url(d["id"]), "matched_files": paths(r),
-                    "matched_idx": [position[i] for i in r["evidence"].get("query_idx", []) if i < len(position)],
+                    "matched_idx": [position[i] for i in places(r) if i < len(position)],
                     "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                               "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 })

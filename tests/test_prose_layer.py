@@ -1282,7 +1282,8 @@ def test_conflicts_are_searched_as_a_check_searches_without_prose(registry, owne
     with pytest.raises(RegistryError) as err:   # files without prose: as in 0.7.4, and as a check of them says
         newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True, old=True) for d, n in files]},
                           title="Old", version="1", policy=policy)
-    assert err.value.status == 409
+    assert err.value.status == 409   # the refusal names the notice, whose marker lifted the rest (nineteenth review)
+    assert err.value.detail["existing"][0]["matched_files"] == ["#0", "#1"]
     res = newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True) for d, n in files]},
                             title="New", version="1", policy=policy)
     assert res["stamp"]["id"] and res["overlaps"] == []
@@ -1316,6 +1317,107 @@ def test_a_folders_signed_manifest_counts_at_registration_as_in_a_check(registry
 
 
 @needs_server
+def test_a_components_manifest_lists_and_tells_but_refuses_nothing(registry, owner):
+    """A component someone ships carries its owner's manifest, though its files may be left out or signed by their
+    publisher. A manifest lifts any other evidence to high in a check. At registration it counts only to list a
+    stamp and tell its owner, through prose, so a program that shares a few lines with the component is not refused
+    because the component's manifest lies beside it (nineteenth review)."""
+    from grantstamp import manifest as manifest_mod
+
+    rng = random.Random(89)
+
+    def feats(n: int) -> list[str]:
+        return [f"{rng.getrandbits(64):016x}" for _ in range(n)]
+
+    shared = feats(400)
+    sdk = {"path": "sdk.dll", "sha256": "d1" * 32, "size": 400000, "kind": "pe", "strings": {"s": 0, "h": shared}}
+    policy = {"preset": "standard", "contact": "legal@starfall.example"}
+    sid = owner["client"].register({"kind": "folder", "files": [sdk]}, title="SDK", version="1",
+                                   policy=policy)["stamp"]["id"]
+    doc = manifest_mod.build(owner["key"], stamp_id=sid, owner_id=owner["id"], owner_name="Starfall Studio",
+                             registry="http://testserver", title="SDK")
+    own = {"path": "game.exe", "sha256": "e1" * 32, "size": 900000, "kind": "pe",
+           "strings": {"s": 0, "h": shared[:45] + feats(355)}}
+    newcomer = make_client(registry, generate_key())
+    newcomer.create_owner("Newcomer", "me@newcomer.example", None)
+    bundle = {"kind": "folder", "files": [_entry(json.dumps(doc).encode(), "grantstamp.json"), own]}
+
+    def band(files: list) -> str:
+        got = [m["band"] for m in newcomer.check({"kind": "folder", "files": files})["matches"] if m["stamp"]["id"] == sid]
+        return got[0] if got else "none"
+
+    assert band([own]) == "low" and band(bundle["files"]) == "high"
+    res = newcomer.register(bundle, title="Game", version="1", policy={"preset": "standard", "contact": "me@n.example"})
+    assert res["stamp"]["id"] and res["overlaps"] == []
+
+
+@needs_server
+def test_each_part_of_a_large_search_leaves_prose_out_too(registry, owner, monkeypatch):
+    """A registration of more files than one check holds is searched in parts. Each part leaves prose out of the
+    search for conflicts, as one search does: a reflowed copy is listed, never refused (nineteenth review)."""
+    from grantstamp_server import app as app_mod
+
+    t = _text(90, 3000)
+    sid = _register(owner, "x.txt", t.encode())
+    monkeypatch.setattr(app_mod, "MAX_QUERY_FILES", 1)   # a part for each file
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    bundle = {"kind": "folder", "files": [_entry(_text(91, 800).encode(), "own.txt", register=True),
+                                          _entry(textwrap.fill(" ".join(t.split()), 61).encode(), "copy.txt",
+                                                 register=True)]}
+    res = copier.register(bundle, title="Copy", version="1", policy={"preset": "standard", "contact": "me@c.example"})
+    assert [(x["stamp"], x["matched_files"]) for x in res["overlaps"]] == [(sid, ["#1"])]
+
+
+def test_a_search_that_leaves_prose_out_reads_only_whether_files_carry_it():
+    """The search for conflicts needs only whether the background list keeps any prose feature of a file, so it
+    reads a slice at a time and stops at the first one kept (nineteenth review)."""
+    from grantstamp.fingerprint.background import prose_array
+    from grantstamp_server.matching import parse_query
+
+    common = [f"{int(h):016x}" for h in prose_array()[:600]]
+    own = [f"{h:016x}" for h in sorted(_fp(_text(92, 800)))]
+    for hs, carries in ((common, False), (common + own, True)):
+        e = {"path": "#0", "sha256": "a" * 64, "size": 9000, "kind": "text", "prose": {"s": 0, "h": hs}}
+        q = parse_query({"files": [e]}, presence=("prose",))[0]
+        full = parse_query({"files": [e]})[0]
+        assert ("prose" in q.layers) is carries is ("prose" in full.layers)
+        assert not carries or len(q.layers["prose"][1]) == 1
+
+
+def test_the_command_line_never_hangs_or_fails_for_want_of_an_answer(monkeypatch, tmp_path, capsys):
+    """Input opened for writing only, as nohup leaves it, gives no answer and no error. A pipe held open but never
+    written gives none within a second. A file of answers is read. The Terms are accepted at a terminal only
+    (nineteenth review)."""
+    import os
+    import sys
+
+    from grantstamp import cli
+
+    write_only = open(os.devnull, "w")
+    monkeypatch.setattr(sys, "stdin", write_only)
+    assert cli._ask("Register anyway? [y/N] ") is None
+    r, w = os.pipe()
+    with os.fdopen(r) as held:
+        monkeypatch.setattr(sys, "stdin", held)
+        t0 = time.time()
+        assert cli._ask("Register anyway? [y/N] ") is None and time.time() - t0 < 5
+        os.write(w, b"n\n")
+        assert cli._ask("Register anyway? [y/N] ") is False
+    os.close(w)
+    answers = tmp_path / "answers"
+    answers.write_text("y\n")
+    with answers.open() as f:
+        monkeypatch.setattr(sys, "stdin", f)
+        assert cli._ask("Register anyway? [y/N] ") is True
+    with answers.open() as f:
+        monkeypatch.setattr(sys, "stdin", f)
+        assert cli._ask("Do you accept the Terms? [y/N] ", piped=False) is None
+    write_only.close()
+    capsys.readouterr()
+
+
+@needs_server
 def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, owner, monkeypatch):
     """An owner shares a stamp of two texts. A newcomer registers, shared under the same policy, an exact copy of
     one and a reflowed copy of the other, in two uploads. The stamp is a co-owner, as when one upload holds both
@@ -1337,8 +1439,8 @@ def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, ow
 
     files = [_entry(t1.encode(), "t1.txt", register=True), pe(1),
              _entry(textwrap.fill(" ".join(t2.split()), 61).encode(), "t2.txt", register=True), pe(2)]
-    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
-    for dry in (True, False):
+    for size, dry in ((4, True), (2, True), (2, False)):   # one upload or two: the same answer (nineteenth review)
+        monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", size)
         res = newcomer.register({"kind": "file", "files": files}, title="N", version="1", policy=policy,
                                 exclusive=False, dry_run=dry)
         assert [(x["stamp"], x["matched_files"]) for x in res["co_owners"]] == [(sid, ["#0", "#2"])]
