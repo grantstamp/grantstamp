@@ -171,7 +171,10 @@ def check_stamp(item: dict[str, Any], policy: note.Policy,
             raise MoveError(f"the owner's claim does not verify with this owner's keys here: {exc}. A stamp signed "
                             "with a key you have since replaced moves only to a registry that knew that key as "
                             "yours") from exc
-        sent = digest_json(bundle)
+        try:
+            sent = digest_json(bundle)
+        except (ValueError, RecursionError) as exc:   # what no registry stores (twenty-second review)
+            raise MoveError("an upload holds a value that cannot be digested") from exc
         if opening.get("sent") != sent or claimed.get("sent") != sent:
             raise MoveError("the upload differs from the one the owner signed and the log records")
         if claimed.get("files") != claims.files_digest(bundle["files"]):

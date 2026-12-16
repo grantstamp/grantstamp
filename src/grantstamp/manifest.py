@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from . import brand
 from .crypto import SignatureError, jws_sign, jws_verify
-from .util import now
+from .util import loads, now
 
 MANIFEST_TYP = "grantstamp-manifest+jws"
 FORMAT = "grantstamp.manifest/1"
@@ -62,7 +62,7 @@ def write(manifest: dict[str, Any], directory: str | Path) -> Path:
 def parse(data: bytes) -> dict[str, Any] | None:
     """Return the manifest dict if ``data`` looks like a Grantstamp manifest."""
     try:
-        doc = json.loads(data.decode("utf-8"))
+        doc = loads(data.decode("utf-8"))   # no fraction, NaN or deep nesting: a digest takes it (twenty-second review)
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(doc, dict) or doc.get("format") != FORMAT or not isinstance(doc.get("jws"), str):

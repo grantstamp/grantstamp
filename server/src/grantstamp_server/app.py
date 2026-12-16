@@ -158,6 +158,8 @@ def one_line(value: Any, field: str, most: int, *, required: bool = True) -> str
     """Owner-written text that the registry shows or passes on: one line, no control characters."""
     if value is None and not required:
         return None
+    if isinstance(value, (dict, list)):   # stored as sent, which a database cannot take (twenty-second review)
+        raise HTTPException(400, f"{field} must be a single line of text")
     raw = str(value)
     if CONTROL_CHARS.search(raw):
         raise HTTPException(400, f"{field} must be a single line of text")
@@ -1224,18 +1226,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if e.get("dhash") is not None and not (isinstance(e["dhash"], str) and re.fullmatch(r"[0-9a-fA-F]{16}", e["dhash"])):
                 raise HTTPException(400, "dhash: 16 hex digits")
             # fields stored or read as they come: wrong types failed a registration with 500 (twenty-first review)
-            if e.get("markers") is not None and not (isinstance(e["markers"], list)
-                                                     and all(isinstance(m, str) for m in e["markers"])):
+            # and a NUL or other control character, which PostgreSQL cannot store (twenty-second review)
+            if e.get("markers") is not None and not (isinstance(e["markers"], list) and all(
+                    isinstance(m, str) and len(m) <= 200 and not CONTROL_CHARS.search(m) for m in e["markers"])):
                 raise HTTPException(400, "markers: a list of stamp ids")
-            if e.get("kind") is not None and not isinstance(e["kind"], str):
+            if e.get("kind") is not None and not (isinstance(e["kind"], str) and len(e["kind"]) <= 40
+                                                  and not CONTROL_CHARS.search(e["kind"])):
                 raise HTTPException(400, "kind: a word, such as text or code")
 
     def digest_sent(obj: Any) -> str:
         """The digest of an upload as sent. Its numbers must be whole: a fraction has no single form in JSON."""
         try:
             return digest_json(obj)
-        except ValueError as exc:
-            raise HTTPException(400, f"the upload cannot be digested: {exc}") from exc
+        except (ValueError, RecursionError) as exc:   # nesting too deep for canonical JSON too (twenty-second review)
+            raise HTTPException(400, f"the upload cannot be digested: {exc or 'nested too deeply'}") from exc
 
     def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
         """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
@@ -2044,7 +2048,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "the stamp's policy differs from the one its registry holds now")
         try:
             policy = normalize_policy(item.get("policy"))
-        except PolicyError as exc:
+        except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
             raise HTTPException(400, str(exc)) from exc
         listed, exclusive = now_stamp.get("listed") is not False, now_stamp.get("exclusive") is not False
         title = one_line(got["title"], "title", 200) or ""
@@ -2434,7 +2438,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             one_line(data.get(field), field, most, required=False)
         try:
             policy = normalize_policy(data.get("policy"))
-        except PolicyError as exc:
+        except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
             raise HTTPException(400, str(exc)) from exc
         bundle = data.get("bundle") or {"files": []}
         files = bundle.get("files") if isinstance(bundle, dict) else None
@@ -2573,7 +2577,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         data = parse_json(body)
         try:
             policy = normalize_policy(data.get("policy"))
-        except PolicyError as exc:
+        except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
             raise HTTPException(400, str(exc)) from exc
         claim = take_claim(data, d["owner_id"], "policy", {"stamp": sid, "policy": digest_json(policy)})
         co_owners: list[dict[str, Any]] = []
@@ -2994,7 +2998,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.bump("checks")
         detailed = p.trust in ("trusted",)
         show_low = p.ptype != "anonymous"
-        qd = digest_json(bundle)
+        qd = digest_sent(bundle)
         owners_cache: dict[str, dict[str, Any]] = {}
         qlist = bundle.get("files", []) if isinstance(bundle, dict) else []
         # The key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature

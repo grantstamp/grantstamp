@@ -503,7 +503,7 @@ def _secret(question: str) -> str:
 
     try:
         return getpass.getpass(question)
-    except EOFError:
+    except (EOFError, OSError, ValueError, AttributeError, RuntimeError):   # input ended, closed or unreadable
         sys.exit("nothing was given")
 
 

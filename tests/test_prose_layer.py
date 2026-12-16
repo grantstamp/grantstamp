@@ -1355,6 +1355,56 @@ def test_a_refusal_names_only_the_files_of_the_search_that_decided_it(registry, 
 
 
 @needs_server
+def test_malformed_uploads_are_refused_with_400_never_500(registry, owner, monkeypatch):
+    """Every path that takes an upload refuses what it cannot store or digest with 400: at registration, at uploads
+    of more files and at checks, for fields of the wrong type, a NUL, which PostgreSQL cannot store, a fraction and
+    nesting too deep (twenty-first and twenty-second reviews)."""
+    from grantstamp.client import RegistryError
+
+    monkeypatch.setitem(registry["settings"].limits, "owner", 100_000)   # many uploads in a row
+
+    c = make_client(registry, generate_key())
+    c.create_owner("Newcomer", "me@newcomer.example", None)
+    policy = {"preset": "standard", "contact": "me@newcomer.example"}
+    own = _entry(_text(99, 600).encode(), "own.txt", register=True)
+    sid = c.register({"kind": "folder", "files": [own]}, title="Own", version="1", policy=policy)["stamp"]["id"]
+    deep: list = []
+    for _ in range(1500):
+        deep = [deep]
+    odd_files = ({**own, "markers": [sid, 5]}, {**own, "markers": ["st\u0000amp"]}, {**own, "kind": "te\u0000xt"},
+                 {**own, "kind": "x" * 41}, {**own, "extra": 1.5}, {**own, "extra": deep})
+    for odd in odd_files:
+        for path, body in (("/v1/stamps", {"title": "Odd", "policy": policy, "bundle": {"kind": "folder",
+                                                                                       "files": [odd]}}),
+                           (f"/v1/stamps/{sid}/files", {"files": [odd]})):
+            with pytest.raises(RegistryError) as err:
+                c._request("POST", path, body, sign=True)
+            assert err.value.status == 400, (path, sorted(odd), err.value.detail)
+    for field in ({"version": {"a": 1}}, {"kind": ["x"]}, {"description": [1]}, {"policy": "standard"},
+                  {"policy": {"preset": ["standard"]}}):
+        with pytest.raises(RegistryError) as err:
+            c._request("POST", "/v1/stamps", {"title": "Odd", "policy": policy, "bundle": {"kind": "folder",
+                                                                                         "files": [own]}, **field},
+                       sign=True)
+        assert err.value.status == 400, (field, err.value.detail)
+    with pytest.raises(RegistryError) as err:   # a check, anonymous
+        make_client(registry).check({"kind": "folder", "files": [{**own, "extra": 1.5}]})
+    assert err.value.status == 400
+
+
+def test_a_manifest_that_canonical_json_cannot_take_is_no_manifest():
+    """A folder's grantstamp.json with a fraction, NaN or nesting too deep reads as no manifest, so registering the
+    folder digests it and goes on (twenty-second review)."""
+    from grantstamp import manifest as manifest_mod
+
+    good = {"format": manifest_mod.FORMAT, "jws": "x.y.z", "stamp": "stamp_" + "0" * 16}
+    assert manifest_mod.parse(json.dumps(good).encode()) == good
+    for bad in ('{"format": "%s", "jws": "x", "n": 1.5}', '{"format": "%s", "jws": "x", "n": NaN}',
+                '{"format": "%s", "jws": "x", "n": ' + "[" * 3000 + "]" * 3000 + "}"):
+        assert manifest_mod.parse((bad % manifest_mod.FORMAT).encode()) is None
+
+
+@needs_server
 def test_the_command_line_registers_over_overlaps_as_the_answer_says(registry, owner, monkeypatch, tmp_path, capsys):
     """`grantstamp register` itself. At a terminal, n stops a registration over overlaps and y goes on. With no
     terminal it registers over overlaps and says so, and stops before registering as a co-owner unless --yes is
@@ -1431,6 +1481,11 @@ def test_the_trigger_asks_for_a_token_at_a_terminal_only(monkeypatch, capsys):
         with pytest.raises(SystemExit) as stop:
             cli.main(["trigger", "someone/somewhere"])
         assert said in str(stop.value.code)
+    for failure in (EOFError(), OSError(9, "Bad file descriptor"), AttributeError("readline")):
+        monkeypatch.setattr("getpass.getpass", lambda *a, failure=failure, **kw: (_ for _ in ()).throw(failure))
+        with pytest.raises(SystemExit) as stop:   # saving a token, with input that ends or cannot be read
+            cli.main(["trigger", "--set-token"])
+        assert "nothing" in str(stop.value.code)
     capsys.readouterr()
 
 
