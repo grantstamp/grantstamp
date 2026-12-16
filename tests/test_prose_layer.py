@@ -14,6 +14,7 @@ import time
 import unicodedata
 import zipfile
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -21,7 +22,7 @@ from conftest import FakeVerifier, make_client
 from grantstamp import checkmap, mirror, note, sealmap
 from grantstamp.crypto import generate_key
 from grantstamp.fingerprint import REF_CAP, Options, entry_from_bytes, fingerprint, prose
-from grantstamp.fingerprint.background import filter_layer, prose_set
+from grantstamp.fingerprint.background import filter_layer, prose_array
 from grantstamp.fingerprint.cdc import _TABLE
 from grantstamp.fingerprint.sampling import keep
 
@@ -312,6 +313,37 @@ def test_netpbm_images_and_utf16_xml_read_as_a_browser_shows_them():
     chinese = '<?xml version="1.0"?><doc>' + "\u4e2d\u6587\u7684\u6587\u672c\u3002" * 300 + "</doc>"
     assert reads_as_text("binary", chinese.encode("utf-16-le")[:65536], "a.xml")   # tested by its characters
     assert not reads_as_text("binary", chinese.encode("utf-16-le")[:65536], "a.txt")
+
+
+def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer():
+    """XML whose name says nothing of its format, such as a fontconfig file, read its tags and attribute values as
+    words, a DTD its licence comment, and build files and source maps of unrelated owners matched (eleventh
+    review). Markup is now known by its start, as browsers know it, but in a file named as plain text. Build files and
+    generated data are known by their names, as code is."""
+    from grantstamp.fingerprint.bundle import entry_from_bytes
+
+    conf = (b'<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n<fontconfig>\n'
+            + b'<match target="font"><edit name="hintstyle" mode="assign"><const>hintnone</const></edit></match>\n' * 40
+            + b"</fontconfig>\n")
+    assert "hintstyle" not in prose.read(conf, "25-wqy-zenhei.conf") and "hintstyle" in prose.read(conf, "a.txt")
+    dtd = (b"<!--\n  Licensed to the Apache Software Foundation (ASF) under one or more contributor license\n"
+           b"  agreements.\n-->\n<!ELEMENT office:document (office:meta?)>\n"
+           b"<!ATTLIST office:document office:version CDATA #IMPLIED>\n")
+    assert prose.read(dtd, "office.dtd").strip() == "" and prose.fingerprints(dtd * 20, "office.dtd") == []
+    readme = b'<p align="center"><img src="logo.png"></p>\n\n# A title\n\nWords of the project, <b>bold</b> or not.\n'
+    assert prose.read(readme, "README.md") == readme.decode()   # Markdown is read as it is (seventh review)
+    assert "img" not in prose.read(readme, "README") and "Words of the project" in prose.read(readme, "README")
+    page = "<!DOCTYPE html><html><body><p>Words of a page.</p></body></html>"
+    assert prose.read(b"\xff\xfe" + page.encode("utf-16-le"), "page.tmpl").strip() == "Words of a page."
+    assert prose.normalize(prose.read(b"\xef\xbb\xbf\n<?xml version='1.0'?><a b='c'>d</a>", "x.ui")) == "d"
+    assert "pre" in prose.read(b"<pre>words</pre>", "notes")   # browsers do not know HTML by <pre>
+    words = " ".join(f"word{i} and more words of a plain text" for i in range(400)).encode()
+    for name in ("Makefile", "src/CMakeLists.txt", "FindFoo.cmake", "app.js.map", "make.bat", "libfoo.la",
+                 "lm-rmsc.enc", "ls-R", "configure.ac", "Makefile.am", "Makefile.in", "aclocal.m4", "rules.mk",
+                 "GNUmakefile", "configure", "build.CMD", "ls-R-TEXLIVEDIST"):
+        assert "prose" not in entry_from_bytes(words, name), name
+    assert "prose" in entry_from_bytes(words, "notes.txt") and "prose" in entry_from_bytes(b"# " + words, "notes")
+    assert "prose" in entry_from_bytes(b"#!/bin/sh\n" + words, "notes")   # two letters hide no copy (eighth review)
 
 
 def test_numbers_hex_data_and_hashes_give_no_prose_feature():
@@ -658,6 +690,26 @@ def spec_reads_as_text(b: bytes, markup: bool = False) -> bool:
     return bool(sample) and 20 * text >= 19 * len(sample)
 
 
+def spec_starts_as_markup(b: bytes) -> bool:
+    """Section 4.7, step 3, from its words: the first 1024 bytes after a byte order mark of UTF-8 or UTF-16, or as
+    UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character. White space left
+    out, they start with "<?xml", or with a start by which browsers know HTML, case aside, and a space or ">"."""
+    if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        t = spec_utf16(b[2:1026], b[0] == 0xFE)
+    elif b[:6] in ("<?x".encode("utf-16-le"), "<?x".encode("utf-16-be")):
+        t = spec_utf16(b[:1024], b[0] == 0)
+    else:
+        t = "".join(map(chr, b[3:1027] if b[:3] == b"\xef\xbb\xbf" else b[:1024]))
+    t = t.lstrip(" \t\n\r\f")
+    if t[:5] == "<?xml":
+        return True
+    for p in ("<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A",
+              "<STYLE", "<TITLE", "<B", "<BODY", "<BR", "<P", "<!--"):
+        if "".join(c.upper() if "a" <= c <= "z" else c for c in t[:len(p)]) == p and t[len(p):len(p) + 1] in (" ", ">"):
+            return True
+    return False
+
+
 def test_which_files_get_the_layer_follows_the_protocol():
     """The rules of Section 4.7 on which files get the layer, written from its words alone, against the client,
     on images of every format, the first bytes of every format with and without a header that checks out, NUL
@@ -668,13 +720,14 @@ def test_which_files_get_the_layer_follows_the_protocol():
     cases = prosecases.heads() + [data for _, data in prosecases.images()]
     for c in cases:
         assert binary_format(c[:65536]) == spec_known_format(c), c[:40]
-        for name, markup in (("x.txt", False), ("x.svg", True), ("x.htm", True)):
+        for name, markup in (("x.txt", False), ("x.svg", True), ("x.htm", True), ("x.conf", spec_starts_as_markup(c)),
+                             ("notes", spec_starts_as_markup(c)), ("x.md", False)):
             want = not spec_known_format(c) and spec_reads_as_text(c, markup)
             assert reads_as_text(detect(c[:65536], name), c[:65536], name) == want, (name, c[:40])
         if c[:2] in (b"\xff\xfe", b"\xfe\xff"):
             assert utf16_units(c[2:], c[0] == 0xFE) == spec_utf16(c[2:], c[0] == 0xFE), c[:40]
     assert not reads_as_text("code", b"plain words")
-    for name in ("tool.py", "deploy.PS1", "main.c"):   # code saved as UTF-16 keeps winnow alone (tenth review)
+    for name in ("tool.py", "deploy.PS1", "main.c"):   # code saved as UTF-16 keeps its older layers (tenth review)
         assert not reads_as_text("binary", b"\xff\xfe" + "def f(x):\n    return x\n".encode("utf-16-le") * 40, name)
     assert reads_as_text("binary", b"\xff\xfe" + "words of a note\n".encode("utf-16-le") * 40, "notes.txt")
 
@@ -806,14 +859,15 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 
 
 def test_a_licence_inside_a_text_is_background():
-    assert len(prose_set()) > 10_000
+    common = set(prose_array().tolist())
+    assert len(common) > 300_000 and np.all(np.diff(prose_array()) > 0)
     lic = _fp(MIT)
-    assert len(lic & prose_set()) >= 0.8 * len(lic)
+    assert lic <= common                                              # a short licence gives all its k-grams
     readme = "# Tidepool\n\n" + _text(3, 600) + "\n\n## Licence\n\nCopyright (c) 2026 Tide Pool\n\n" + MIT
     entry = entry_from_bytes(readme.encode(), "README.md")
     kept = {int(h, 16) for h in entry["prose"]["h"]}
-    assert not kept & prose_set() and len(kept & lic) <= 3            # a few at the licence's edges, at most
-    assert filter_layer("prose", sorted(lic)) == sorted(lic - prose_set())
+    assert not kept & common and not kept & lic
+    assert filter_layer("prose", sorted(lic | {1, 2**64 - 1})) == [1, 2**64 - 1]
 
 
 def test_plain_text_gets_a_prose_layer_and_code_and_binaries_none(tmp_path):

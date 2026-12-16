@@ -14,13 +14,17 @@ The registry also suppresses, at match time, features shared by three or more
 different owners.
 
 Prose (0.7.5) has a list of its own: the prose features of texts that many files carry word for word, such as
-common licences, the Project Gutenberg licence and placeholder text (built by scripts/build_background_prose.py).
+every licence on the SPDX list, the notices that point to them, the headers tools write, the Project Gutenberg
+licence and placeholder text (built by scripts/build_background_prose.py). It holds some 321,000 features, so it is
+kept as a sorted array, 8 bytes a feature, and searched (eleventh review).
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
 from importlib import resources
+
+import numpy as np
 
 from .sampling import DOMAIN_CHUNK, DOMAIN_STRING, h64
 
@@ -102,8 +106,22 @@ def chunks_set() -> frozenset[int]:
 
 
 @lru_cache(maxsize=1)
-def prose_set() -> frozenset[int]:
-    return _load("background_prose_v1.u64")
+def prose_array() -> np.ndarray:
+    """The prose list as a sorted array of unsigned 64-bit features."""
+    try:
+        data = resources.files(__package__).joinpath("background_prose_v1.u64").read_bytes()
+    except (FileNotFoundError, OSError, ModuleNotFoundError):
+        data = b""
+    return np.sort(np.frombuffer(data[:len(data) & ~7], dtype=">u8").astype(np.uint64))
+
+
+def _in_prose(hashes: list[int]) -> list[bool]:
+    bg = prose_array()
+    if not len(bg) or not hashes:
+        return [False] * len(hashes)
+    want = np.array(hashes, dtype=np.uint64)
+    at = np.minimum(np.searchsorted(bg, want), len(bg) - 1)
+    return (bg[at] == want).tolist()
 
 
 def _set_of(layer: str) -> frozenset[int] | None:
@@ -111,17 +129,19 @@ def _set_of(layer: str) -> frozenset[int] | None:
         return strings_set()
     if layer == "chunks":
         return chunks_set()
-    if layer == "prose":
-        return prose_set()
     return None
 
 
 def is_background(layer: str, h: int) -> bool:
+    if layer == "prose":
+        return _in_prose([h])[0]
     bg = _set_of(layer)
     return bg is not None and h in bg
 
 
 def filter_layer(layer: str, hashes: list[int]) -> list[int]:
+    if layer == "prose":
+        return [h for h, common in zip(hashes, _in_prose(hashes)) if not common]
     bg = _set_of(layer)
     if bg is None:
         return hashes

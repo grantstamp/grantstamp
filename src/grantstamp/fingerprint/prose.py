@@ -13,21 +13,23 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
 
 1. A file that starts with FF FE or FE FF, the byte order marks of UTF-16, is decoded as UTF-16 after the mark,
    little- or big-endian, as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair
-   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). So is a file,
-   markup by its name, that starts with "<?x" in UTF-16, from its first byte, as browsers detect it in HTML and XML
-   alike (tenth and eleventh reviews). Any other file loses every NUL byte, but a file that is
-   markup by its name (step 3), which keeps them as a browser does, as characters that start nothing, until step 5.
+   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). So is markup
+   (step 3) that starts with "<?x" in UTF-16, from its first byte, as browsers detect it in HTML and XML alike
+   (tenth and eleventh reviews). Any other file loses every NUL byte, but markup, which keeps them as a browser
+   does, as characters that start nothing, until step 5.
    So a NUL hides no text, and in markup it neither hides nor starts anything (seventh to ninth reviews).
 2. Decode as UTF-8, and read each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that
    byte. Each byte is read where it stands, so no bytes put into a text, or into its markup, change how the rest
    of it reads (eighth review). A text in Latin-1 reads as Latin-1, but for pairs of bytes that happen to be
    valid UTF-8, which real Latin-1 text almost never holds. A plain text in UTF-16 without a byte order mark
    loses its NULs, so it reads as its UTF-8 would only if all its characters are in Latin-1.
-3. Markup: a file whose name has a markup extension (MARKUP_EXTENSIONS) is read left to right, much as the HTML
-   tokenizer reads its data (strip_markup), and loses its comments, declarations, tags, and script and style
-   elements. A "<" counts only where a tag can begin, so one inside an attribute, a script or a style starts
-   nothing (eighth review). A text that merely starts with "<" is not markup: a reader of a plain-text file
-   sees what it holds (seventh review).
+3. Markup: a file whose name has a markup extension (MARKUP_EXTENSIONS), or whose name is not that of plain text
+   (TEXT_EXTENSIONS) and that starts as browsers know HTML or XML in a file of unknown type (starts_as_markup), is
+   read left to right, much as the HTML tokenizer reads its data (strip_markup), and loses its comments,
+   declarations, tags, and script and style elements. A "<" counts only where a tag can begin, so one inside an
+   attribute, a script or a style starts nothing (eighth review). So an XML file named, say, .conf loses its tags
+   (eleventh review), but Markdown that starts with a tag is read as it is: a reader of a plain-text file sees
+   what it holds (seventh review).
 4. In markup, decode character references as HTML does in text: "&#" and decimal digits, or "&#x" and hex
    digits, each with an optional ";", give the character of that number. 0, a surrogate and a number above
    0x10FFFF give U+FFFD, and 0x80 to 0x9F the character Windows-1252 has there. A name gives what HTML's table
@@ -74,7 +76,7 @@ from html.entities import html5
 import numpy as np
 
 from . import cdc
-from .filetypes import MARKUP_EXTENSIONS, UTF16_XML, is_markup, utf16_units
+from .filetypes import MARKUP_EXTENSIONS, SNIFF, UTF16_XML, is_markup, utf16_units
 from .sampling import DOMAIN_PROSE
 
 K = 32                       # bytes of letters and digits in a k-gram
@@ -346,9 +348,9 @@ def normalize(text: str) -> str:
 
 
 def read(data: bytes, name: str = "") -> str:
-    """A file's text (steps 1 to 4): its bytes decoded (decode_file) and, if it is markup by its name, without its
-    markup and with its character references decoded."""
-    if is_markup(name):
+    """A file's text (steps 1 to 4): its bytes decoded (decode_file) and, if it is markup by its name or its start
+    (is_markup), without its markup and with its character references decoded."""
+    if is_markup(name, data[:SNIFF + 3]):
         return references(strip_markup(decode_file(data, True)))
     return decode_file(data)
 

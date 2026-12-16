@@ -55,13 +55,60 @@ def executable(kind: str, head: bytes) -> bool:
 
 
 MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
-                               ".xsl", ".xslt"})
+                               ".xsl", ".xslt", ".dtd", ".ent"})
+# Names of plain text, Markdown and the like: such a file is read as it is, whatever it starts with (seventh review)
+TEXT_EXTENSIONS = frozenset({".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".rst", ".adoc",
+                             ".asciidoc", ".org"})
 UTF16_XML = (b"<\x00?\x00x\x00", b"\x00<\x00?\x00x")   # "<?x" in UTF-16, by which browsers detect it
+# How browsers know HTML in a file of unknown type, case aside, each followed by a space or ">" (WHATWG MIME
+# Sniffing, 7.1). XML they know by "<?xml".
+HTML_STARTS = ("<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a",
+               "<style", "<title", "<b", "<body", "<br", "<p", "<!--")
+SNIFF = 1024   # bytes of a file's start that are looked at, after a byte order mark
+_UPPER = {c: c + 32 for c in range(0x41, 0x5B)}   # ASCII letters only, as the sniffing rules compare them
 
 
-def is_markup(name: str = "") -> bool:
-    """Markup by its name only (prose step 3)."""
-    return PurePath(name).suffix.lower() in MARKUP_EXTENSIONS
+def starts_as_markup(head: bytes) -> bool:
+    """Whether a file starts as browsers know HTML or XML in a file of unknown type (WHATWG MIME Sniffing, 7.1):
+    after white space, "<?xml", or one of HTML_STARTS with ASCII letters of either case, then a space or ">". Its
+    first SNIFF bytes are read after a byte order mark of UTF-8 or UTF-16, or as UTF-16 if they start with "<?x" in
+    UTF-16, or else one byte to a character (eleventh review)."""
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        start = utf16_units(head[2:2 + SNIFF], head[0] == 0xFE)
+    elif head[:6] in UTF16_XML:
+        start = utf16_units(head[:SNIFF], head[0] == 0)
+    else:
+        start = head[3 if head[:3] == b"\xef\xbb\xbf" else 0:][:SNIFF].decode("latin-1")
+    start = start.lstrip("\t\n\f\r ")
+    if start.startswith("<?xml"):
+        return True
+    low = start[:16].translate(_UPPER)
+    return any(low.startswith(p) and low[len(p):len(p) + 1] in (" ", ">") for p in HTML_STARTS)
+
+
+def is_markup(name: str = "", head: bytes = b"") -> bool:
+    """Markup by its name, or by its start (starts_as_markup) if its name is not that of plain text, so an XML
+    file named, say, .conf loses its tags too (prose step 3, eleventh review). Markdown that starts with a tag is
+    read as it is (seventh review)."""
+    ext = PurePath(name).suffix.lower()
+    return ext in MARKUP_EXTENSIONS or ext not in TEXT_EXTENSIONS and starts_as_markup(head)
+
+
+# Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
+# source maps, libtool's libraries, dvips' encodings and TeX's file indexes, ls-R and those named ls-R- and more
+# (eleventh review).
+NOT_PROSE_EXTENSIONS = frozenset({".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
+                                  ".am", ".ac"})
+NOT_PROSE_NAMES = frozenset({"makefile", "gnumakefile", "makefile.in", "cmakelists.txt", "configure", "ls-r"})
+
+
+def code_by_name(name: str) -> bool:
+    """Code by its name, for the prose layer: an extension of code (CODE_EXTENSIONS), of a build file or of
+    generated data (NOT_PROSE_EXTENSIONS), or the name of one (NOT_PROSE_NAMES, or a name that starts with "ls-R-"),
+    case aside."""
+    path = PurePath(name)
+    ext, base = path.suffix.lower(), path.name.lower()
+    return ext in CODE_EXTENSIONS or ext in NOT_PROSE_EXTENSIONS or base in NOT_PROSE_NAMES or base.startswith("ls-r-")
 
 
 _BINARY_SIGNATURES = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
@@ -140,13 +187,13 @@ def _netpbm(head: bytes) -> bool:
 
 def reads_as_text(kind: str, head: bytes, name: str = "") -> bool:
     """Whether a file gets the prose layer, given its first 64 KiB: any file but code and a program or an image whose
-    format checks out (binary_format), if its start reads as text (text_start). Code is of kind code, or has a name
-    with one of its extensions, as code saved as UTF-16 has (tenth review). A NUL made a text binary, and two
-    letters such as "BM" or "MZ" an image or a program, so either had hidden a copy from the prose layer (seventh
-    and eighth reviews). Code keeps winnow, and a program or an image its own layers."""
-    if kind == "code" or PurePath(name).suffix.lower() in CODE_EXTENSIONS:
+    format checks out (binary_format), if its start reads as text (text_start). Code is of kind code or has a name of
+    code (code_by_name), as code saved as UTF-16 has (tenth and eleventh reviews). A NUL made a text binary, and two letters such as "BM" or "MZ" an image or a program, so
+    either had hidden a copy from the prose layer (seventh and eighth reviews). Code keeps the layers it had before,
+    and so do a program and an image."""
+    if kind == "code" or code_by_name(name):
         return False
-    return not binary_format(head) and text_start(head, is_markup(name))
+    return not binary_format(head) and text_start(head, is_markup(name, head))
 
 
 _LONE = re.compile("[\ud800-\udfff]")   # a surrogate left alone once pairs are decoded

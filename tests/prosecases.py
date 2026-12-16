@@ -109,7 +109,7 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
     for chunk in (b"VP8 ", b"VP8L", b"VP8X", b"VP8x", b"ABCD", b"VP8"):
         cases.append(b"RIFF\x10\x00\x00\x00WEBP" + chunk + text)
     cases += [b"RIFF\x10\x00\x00\x00WAVEfmt " + text, b"RIFF is a container. " + text]
-    # Netpbm: numbers after white space and comments, or not; P7 with ENDHDR, or not; texts that start with P1
+    # Netpbm: numbers after white space and comments, or not. P7 with ENDHDR, or not. Texts that start with P1.
     light = bytes(rng.randrange(200, 256) for _ in range(300))
     for head in (b"P5\n4 3\n255\n", b"P6 4 3 255 ", b"P5\t4\r3\n255\r", b"P5 # made by hand\n4 3\n# max\n255\n",
                  b"P5#c\n4 3 255\n", b"P4 16 16\n", b"P1\n2 2\n", b"P2 2 2 255\n", b"P3\n2 2\n255\n", b"P5 4 3 255",
@@ -162,6 +162,15 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
         if rng.random() < 0.3:
             seq += bytes([rng.randrange(256)])
         cases.append((b"\xfe\xff" if big else b"\xff\xfe") + seq)
+    # starts by which browsers know markup, near misses, and scripts, which keep the layer (eleventh review)
+    for start in (b'<?xml version="1.0"?>', b"<?XML ", b"  \n\t<!DOCTYPE html>", b"<!doctype HTML ",
+                  b"<!DOCTYPE fontconfig>", b"<!-- note -->", b"<!--\n", b'<p align="center">', b"<P>", b"<pre>",
+                  b"<br/>", b"<b>", b"<a href=x>", b"<html", b"\xef\xbb\xbf<?xml ", b"\xef\xbb\xbf  <BODY>", b"#!/bin/sh\n",
+                  b"#! /usr/bin/env perl\n", b"# !not a script\n", b" #!/bin/sh\n", b"\x0b<?xml "):
+        cases.append(start + text)
+    for start in ("<?xml version='1.0'?>", "<html>", "<!DOCTYPE fontconfig>", " \n<?xml ", "<?xmlfoo"):
+        cases += [b"\xff\xfe" + (start + TEXT).encode("utf-16-le"), (start + TEXT).encode("utf-16-be"),
+                  (start + TEXT).encode("utf-16-le")]
     # bytes of every kind mixed, with and without NULs
     good = ["café", "中文", "\U0001d509", "abc ", "�", "﻿", "\n", "\t"]
     bad = [b"\x80", b"\xc0\x80", b"\xc2", b"\xe0\xa0", b"\xed\xa0\x80", b"\xf0\x9f\x98", b"\xf4\x90\x80\x80", b"\xff",

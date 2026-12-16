@@ -161,7 +161,17 @@ def test_js_prose_matches_python(tmp_path):
                        ("bits.xbm", b"#define a_width 8\nstatic char a_bits[] = {" + b", ".join(b"0x%02x" % (i % 7) for i in range(400)) + b"};"),
                        ("icon.xpm", b'/* XPM */\nstatic char *a[] = {"2 2 1 1", ". c #fff", "..", ".."};\n' + body.encode()),
                        ("foo.svg", ('<?foo?><svg><text>' + body + "</text></svg>").encode("utf-16-le")),
-                       ("hashes.txt", (body + " " + " ".join(["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] * 30)).encode())]:
+                       ("hashes.txt", (body + " " + " ".join(["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] * 30)).encode()),
+                       ("fonts.conf", ('<?xml version="1.0"?>\n<fontconfig><match><edit name="hintstyle">' + body
+                                       + "</edit></match></fontconfig>").encode()),
+                       ("office.dtd", b"<!--\n Licensed to the ASF.\n-->\n<!ELEMENT a (b)>\n" + body.encode()),
+                       ("README.md", ('<p align="center"><img src="x.png"></p>\n\n' + body).encode()),
+                       ("README", ('<p align="center"><img src="x.png"></p>\n\n' + body).encode()),
+                       ("page.tmpl", b"\xef\xbb\xbf  <!DOCTYPE HTML>\n<p>" + body.encode()),
+                       ("u16.page", b"\xfe\xff" + ("<HTML><p>" + body).encode("utf-16-be")),
+                       ("Makefile", body.encode()), ("app.js.map", body.encode()), ("run", b"#!/bin/sh\n" + body.encode()),
+                       ("ls-R", body.encode()), ("FindX.CMAKE", body.encode()), ("ls-R-TEXMFMAIN", body.encode()),
+                       ("ls-Rx", body.encode())]:
         f = tmp_path / name
         f.write_bytes(data)
         files.append(f)
@@ -252,7 +262,9 @@ console.log(JSON.stringify(cases.map((h) => {
   const head = bytes.subarray(0, 65536);
   return [hex(mod.decodeFile(bytes)), hex(mod.decodeFile(bytes, true)), mod.binaryFormat(head), mod.textStart(head),
           mod.textStart(head, true), mod.readsAsText(mod.detect(bytes, "x.txt"), head, "x.txt"),
-          mod.readsAsText(mod.detect(bytes, "x.svg"), head, "x.svg"), mod.readsAsText(mod.detect(bytes, "x.ps1"), head, "x.ps1")];
+          mod.readsAsText(mod.detect(bytes, "x.svg"), head, "x.svg"), mod.readsAsText(mod.detect(bytes, "x.ps1"), head, "x.ps1"),
+          mod.startsAsMarkup(head), mod.readsAsText(mod.detect(bytes, "x.conf"), head, "x.conf"),
+          hex(mod.readText(bytes, "x.conf")), hex(mod.readText(bytes, "x.md"))];
 })));
 """
 
@@ -261,11 +273,12 @@ console.log(JSON.stringify(cases.map((h) => {
 def test_js_reads_bytes_as_python_does(tmp_path):
     """Each byte that is no part of valid UTF-8 reads as Latin-1, a byte order mark makes UTF-16, NULs go but in
     markup, and the same files get the prose layer: the same programs and images are known by their headers, and
-    the same starts read as text, with NUL bytes at any density and place (eighth and ninth reviews)."""
+    the same starts read as text, with NUL bytes at any density and place (eighth and ninth reviews), and the same
+    starts are markup (eleventh review)."""
     import random
 
     import prosecases
-    from grantstamp.fingerprint.filetypes import binary_format, detect, reads_as_text, text_start
+    from grantstamp.fingerprint.filetypes import binary_format, detect, reads_as_text, starts_as_markup, text_start
 
     rng = random.Random(12)
     good = ["caf\u00e9", "\u4e2d", "\U0001d509", "abc ", "\ufffd", "\ufeff"]
@@ -281,7 +294,8 @@ def test_js_reads_bytes_as_python_does(tmp_path):
     (tmp_path / "read.mjs").write_text(READ_SCRIPT)
     res = subprocess.run(["node", str(tmp_path / "read.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
                          capture_output=True, text=True, check=True)
-    for c, (plain, markup, known, starts, mstarts, reads, mreads, code) in zip(cases, json.loads(res.stdout)):
+    for c, (plain, markup, known, starts, mstarts, reads, mreads, code, sniff, creads, conf, md) in zip(
+            cases, json.loads(res.stdout)):
         assert bytes.fromhex(plain).decode("utf-16-le", "surrogatepass") == prose.decode_file(c), c[:40]
         assert bytes.fromhex(markup).decode("utf-16-le", "surrogatepass") == prose.decode_file(c, True), c[:40]
         head = c[:65536]
@@ -289,6 +303,9 @@ def test_js_reads_bytes_as_python_does(tmp_path):
         assert reads == reads_as_text(detect(head, "x.txt"), head, "x.txt"), c[:40]
         assert mreads == reads_as_text(detect(head, "x.svg"), head, "x.svg"), c[:40]
         assert code is False and reads_as_text(detect(head, "x.ps1"), head, "x.ps1") is False, c[:40]
+        assert (sniff, creads) == (starts_as_markup(head), reads_as_text(detect(head, "x.conf"), head, "x.conf")), c[:40]
+        assert bytes.fromhex(conf).decode("utf-16-le", "surrogatepass") == prose.read(c, "x.conf"), c[:40]
+        assert bytes.fromhex(md).decode("utf-16-le", "surrogatepass") == prose.read(c, "x.md"), c[:40]
 
 
 TABLES_SCRIPT = """

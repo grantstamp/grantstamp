@@ -26,8 +26,22 @@ const PROSE_MAX_STREAM = 8 * 1024 * 1024;   // bytes of letters and digits that 
 const MARK_RUN = 30;   // combining marks in a row that NFKC sees (UAX #15 allows 30)
 const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
-  ".xsl", ".xslt"]);
+  ".xsl", ".xslt", ".dtd", ".ent"]);
+// Names of plain text, Markdown and the like: such a file is read as it is, whatever it starts with (seventh review)
+const TEXT_EXTENSIONS = new Set([".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".rst", ".adoc",
+  ".asciidoc", ".org"]);
 const UTF16_XML = [[0x3c, 0x00, 0x3f, 0x00, 0x78, 0x00], [0x00, 0x3c, 0x00, 0x3f, 0x00, 0x78]];   // "<?x" in UTF-16
+// How browsers know HTML in a file of unknown type, case aside, each followed by a space or ">" (WHATWG MIME
+// Sniffing, 7.1). XML they know by "<?xml".
+const HTML_STARTS = ["<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a",
+  "<style", "<title", "<b", "<body", "<br", "<p", "<!--"];
+const SNIFF = 1024;   // bytes of a file's start that are looked at, after a byte order mark
+// Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
+// source maps, libtool's libraries, dvips' encodings and TeX's file indexes, ls-R and those named ls-R- and more
+// (eleventh review).
+const NOT_PROSE_EXTENSIONS = new Set([".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
+  ".am", ".ac"]);
+const NOT_PROSE_NAMES = new Set(["makefile", "gnumakefile", "makefile.in", "cmakelists.txt", "configure", "ls-r"]);
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -476,11 +490,18 @@ function netpbm(head) {
 }
 
 // Whether a file gets the prose layer, given its first 64 KiB, as filetypes.py has it: any file but code, of kind
-// code or with a name that has one of its extensions, and a program or an image whose format checks out, if its
-// start reads as text.
+// code or with a name of code (codeByName), and a program or an image whose format checks out, if its start reads as
+// text.
 export function readsAsText(kind, head, name = "") {
-  if (kind === "code" || CODE_EXTENSIONS.has(ext(name))) return false;
-  return !binaryFormat(head) && textStart(head, isMarkup(name));
+  if (kind === "code" || codeByName(name)) return false;
+  return !binaryFormat(head) && textStart(head, isMarkup(name, head));
+}
+
+// Code by its name, for the prose layer, as filetypes.py's code_by_name has it: an extension of code, of a build
+// file or of generated data, or the name of one, or a name that starts with "ls-R-", case aside.
+export function codeByName(name) {
+  const e = ext(name), base = name.split("/").pop().toLowerCase();
+  return CODE_EXTENSIONS.has(e) || NOT_PROSE_EXTENSIONS.has(e) || NOT_PROSE_NAMES.has(base) || base.startsWith("ls-r-");
 }
 
 // UTF-16 as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair gives U+FFFD, and an
@@ -867,9 +888,33 @@ export function decodeFile(bytes, markup = false) {
   return decodeText(markup || !bytes.includes(0) ? bytes : bytes.filter((b) => b !== 0));
 }
 
-// Markup by its name only: a text that merely starts with "<" is read as it is (seventh review).
-export function isMarkup(name) {
-  return MARKUP_EXTENSIONS.has(ext(name));
+// Whether a file starts as browsers know HTML or XML in a file of unknown type, as filetypes.py's starts_as_markup
+// has it: after white space, "<?xml", or one of HTML_STARTS with ASCII letters of either case, then a space or ">".
+// Its first SNIFF bytes are read after a byte order mark of UTF-8 or UTF-16, or as UTF-16 if they start with "<?x"
+// in UTF-16, or else one byte to a character (eleventh review).
+export function startsAsMarkup(head) {
+  let start;
+  if (head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))) {
+    start = utf16Units(head.subarray(2, 2 + SNIFF), head[0] === 0xfe);
+  } else if (UTF16_XML.some((sig) => startsWith(head, sig))) {
+    start = utf16Units(head.subarray(0, SNIFF), head[0] === 0);
+  } else {
+    const at = startsWith(head, [0xef, 0xbb, 0xbf]) ? 3 : 0;
+    start = String.fromCharCode.apply(null, head.subarray(at, at + SNIFF));
+  }
+  let i = 0;
+  while (i < start.length && SPACE.includes(start[i])) i++;
+  start = start.slice(i);
+  if (start.startsWith("<?xml")) return true;
+  const low = start.slice(0, 16).replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return HTML_STARTS.some((p) => low.startsWith(p) && (low[p.length] === " " || low[p.length] === ">"));
+}
+
+// Markup by its name, or by its start (startsAsMarkup) if its name is not that of plain text, so an XML file named,
+// say, .conf loses its tags too (eleventh review). Markdown that starts with a tag is read as it is (seventh review).
+export function isMarkup(name, head = new Uint8Array(0)) {
+  const e = ext(name);
+  return MARKUP_EXTENSIONS.has(e) || (!TEXT_EXTENSIONS.has(e) && startsAsMarkup(head));
 }
 
 // The next place of a string at or after a position, each search remembered, as prose.py's _Ahead.
@@ -1019,10 +1064,10 @@ export function decodeReferences(text) {
   });
 }
 
-// A file's text: its bytes decoded (decodeFile) and, if it is markup by its name, without its markup and with its
-// character references decoded.
+// A file's text: its bytes decoded (decodeFile) and, if it is markup by its name or its start (isMarkup), without its
+// markup and with its character references decoded.
 export function readText(bytes, name) {
-  if (isMarkup(name)) return decodeReferences(stripMarkup(decodeFile(bytes, true)));
+  if (isMarkup(name, bytes.subarray(0, SNIFF + 3))) return decodeReferences(stripMarkup(decodeFile(bytes, true)));
   return decodeFile(bytes);
 }
 
