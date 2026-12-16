@@ -28,7 +28,8 @@ Sources, each pinned so the list can be built again byte for byte:
   packaging guide start a project with, with the lines of the guide's tutorial.
 - The header and the licence around public domain books from Project Gutenberg, as GITenberg keeps them. Only
   features found in the boilerplate of at least MIN_BOOKS different books count, so no title or author does.
-- Placeholder text.
+- Placeholder text: the classic Lorem ipsum paragraph, a pangram, and the 150 paragraphs of the lipsum package
+  (LIPSUM), each as a short text (thirteenth review).
 - Runs of one byte, as the layer reads them: a long row of one letter, or of 0xFF bytes, which read as the Latin-1
   letter y with diaeresis. NUL bytes give none, as the layer drops them (eighth review).
 
@@ -80,6 +81,10 @@ START = re.compile(rb"^\*\*\*\s*START OF[^\n]*$", re.M | re.I)
 END = re.compile(rb"^\*\*\*\s*END OF[^\n]*$", re.M | re.I)
 
 _RAW = "https://raw.githubusercontent.com"
+# The 150 paragraphs of the lipsum package, the dummy text lipsum.com wrote, which documents and examples use
+LIPSUM = (f"{_RAW}/PhelypeOleinik/lipsum/c01ed1ccf17592da089b1ab68a9c14626b513b99/lipsum-la.txt",
+          "ccfa64336d195fe29bc0eb41bb2f02d5685a257976a4122aae31d68fb0f27c38")
+_COVENANT = f"{_RAW}/EthicalSource/contributor_covenant/8d00b9180c88cc0ea63ee291c3a10b96d0f05c31/content/version"
 EXTERNAL = (   # url, SHA-256 of its bytes: texts many files carry that no SPDX template holds
     (f"{_RAW}/xiph/rav1e/v0.7.1/PATENTS", "7b14a70c194b19dbd0625e7eac839a63200f67484521ce5e8d8244b127e8907a"),
     (f"{_RAW}/python/cpython/v3.13.1/LICENSE", "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb"),
@@ -91,12 +96,9 @@ EXTERNAL = (   # url, SHA-256 of its bytes: texts many files carry that no SPDX 
      "01edac20612b1e590c1c1cfb02b7218c6adc7b0a944eda7a1e03aeee10725aed"),
     (f"{_RAW}/unicode-org/icu/release-73-2/icu4c/LICENSE",   # the last in the form ICU had from 58 to 73
      "f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416"),
-    (f"{_RAW}/EthicalSource/contributor_covenant/release/content/version/2/1/code_of_conduct.md",
-     "c1d88617e6d856a1c8de43e8dab307fd47500b07ec2047efcd5bd692e7dd5080"),
-    (f"{_RAW}/EthicalSource/contributor_covenant/release/content/version/2/0/code_of_conduct.md",
-     "9bf037243ebb606746c685f6cd6665714fc2239dd097385d9a2e5d4f95148fc2"),
-    (f"{_RAW}/EthicalSource/contributor_covenant/release/content/version/1/4/code-of-conduct.md",
-     "f7f12911b8c0b73321cc6c6b763b428d7736bcf5c4cf2eca2d81da933d79d852"),
+    (f"{_COVENANT}/2/1/code_of_conduct.md", "c1d88617e6d856a1c8de43e8dab307fd47500b07ec2047efcd5bd692e7dd5080"),
+    (f"{_COVENANT}/2/0/code_of_conduct.md", "9bf037243ebb606746c685f6cd6665714fc2239dd097385d9a2e5d4f95148fc2"),
+    (f"{_COVENANT}/1/4/code-of-conduct.md", "f7f12911b8c0b73321cc6c6b763b428d7736bcf5c4cf2eca2d81da933d79d852"),
 )
 FRONT_MATTER = re.compile(r"\A\+\+\+\n.*?\n\+\+\+\n", re.S)   # a static site's header, before a text
 MARKER = re.compile(r"(?m)^[ \t]*(?:\(?(?:\d{1,2}|[a-z]|[ivx]{1,5})[.)]|\d+(?:\.\d+)+\.?)[ \t]+")   # a list marker
@@ -510,23 +512,31 @@ def parse(s: str, i: int = 0, stop: str | None = None) -> tuple[list, int]:
 ROMAN = ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi")
 
 
-def marker(original: str, style: str) -> str:
-    """A list marker written in another style: its number as a number, a letter or a roman numeral. A marker that
-    is no single number, letter or roman numeral, such as "1.2.", stays as it is. A single "i", "v" or "x" counts
-    as a roman numeral."""
+def marker(original: str, style: str, letters: bool = False) -> str:
+    """A list marker written in another style: its number as a number, a letter or a roman numeral. A single i, v
+    or x counts as a roman numeral, or as a letter when letters is true, as in a list that runs from a to k. A
+    marker that is no number, letter or roman numeral of 1 to 16, such as "1.2.", "17." or "xx.", stays as it is
+    (thirteenth review)."""
     m = re.fullmatch(r"\s*\(?([0-9]{1,2}|[ivx]{1,5}|[a-z])[.)]?\s*", original.lower())
     if not m:
         return original
     v = m.group(1)
-    n = int(v) if v.isdigit() else ROMAN.index(v) + 1 if v in ROMAN else ord(v) - 96
+    if v.isdigit():
+        n = int(v)
+    elif len(v) == 1 and (letters or v not in ROMAN):
+        n = ord(v) - 96
+    elif v in ROMAN:
+        n = ROMAN.index(v) + 1
+    else:
+        return original
     if not 1 <= n <= len(ROMAN):
         return original
     return {"number": f"{n}.", "letter": f"({chr(96 + n)})", "roman": f"({ROMAN[n - 1]})"}[style]
 
 
-def render(nodes: list, bullets: str | bool, optional: bool) -> str:
-    """A template's text: its list markers as written (True), left out (False) or in a style of marker(), and its
-    optional parts or not."""
+def render(nodes: list, bullets: tuple[str, bool] | bool, optional: bool) -> str:
+    """A template's text: its list markers as written (True), left out (False) or in a style of marker() (a style
+    and whether a single i, v or x is a letter), and its optional parts or not."""
     out = []
     for n in nodes:
         if isinstance(n, str):
@@ -537,7 +547,7 @@ def render(nodes: list, bullets: str | bool, optional: bool) -> str:
         elif n.name != "bullet" or bullets is True:
             out.append(render(n.original, bullets, optional))
         elif bullets:
-            out.append(marker(render(n.original, True, optional), bullets))
+            out.append(marker(render(n.original, True, optional), *bullets))
     return "".join(out)
 
 
@@ -547,7 +557,8 @@ def forms(template: str) -> set[str]:
     nodes, end = parse(template)
     if end != len(template):
         raise ValueError(f"the template stops at {end} of {len(template)}")
-    return {render(nodes, b, o) for b in (True, False, "number", "letter", "roman") for o in (True, False)}
+    styles = [True, False] + [(s, letters) for s in ("number", "letter", "roman") for letters in (False, True)]
+    return {render(nodes, b, o) for b in styles for o in (True, False)}
 
 
 def external() -> list[str]:
@@ -598,6 +609,18 @@ def text_features(text: str, every: bool = False) -> set[int]:
     return set(prose.features(stream, prose.K, 1 if every or len(stream) <= SHORT else prose.W))
 
 
+def lipsum() -> list[str]:
+    """The paragraphs of LIPSUM, checked against its SHA-256. Each is a short text, so it gives every k-gram, and a
+    copy of any of them keeps only the features at its edges (thirteenth review)."""
+    import hashlib
+
+    url, digest = LIPSUM
+    data = fetch(url)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit(f"{url} changed: its SHA-256 is no longer {digest}")
+    return [p for p in re.split(r"\n\s*\n", prose.decode_file(data)) if p.strip()]
+
+
 def schemes(text: str) -> set[str]:
     """A text as written, with its addresses all "http://", and with them all "https://"."""
     return {text, text.replace("https://", "http://"), text.replace("http://", "https://")}
@@ -643,6 +666,9 @@ def main() -> None:
     feats |= common
     for text in PLACEHOLDERS:
         feats |= text_features(text)
+    for text in lipsum():
+        feats |= text_features(text)
+    print(f"placeholder text: {len(feats)} in all")
     runs = {h for b in range(256) for h in prose.fingerprints(bytes([b]) * 256, "run.txt")}
     print(f"runs of one byte: {len(runs)}, {len(runs - feats)} of them new")
     feats |= runs

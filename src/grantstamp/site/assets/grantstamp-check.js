@@ -32,17 +32,28 @@ const TEXT_EXTENSIONS = new Set([".txt", ".text", ".md", ".markdown", ".mdown", 
   ".mdx", ".rmd", ".qmd", ".rst", ".adoc", ".asciidoc", ".org"]);
 const UTF16_XML = [[0x3c, 0x00, 0x3f, 0x00, 0x78, 0x00], [0x00, 0x3c, 0x00, 0x3f, 0x00, 0x78]];   // "<?x" in UTF-16
 // How markup begins, in XML and in HTML, as filetypes.py's MARKUP_START has it: an XML declaration, a comment, a
-// document type declaration and white space, or a start tag (twelfth review).
-const MARKUP_START = /^(?:<\?xml|<!--|<![Dd][Oo][Cc][Tt][Yy][Pp][Ee][\t\n\f\r ]|<[A-Za-z][A-Za-z0-9._:-]*[\t\n\f\r \/>])/;
+// document type declaration and white space, one of the tags browsers know HTML by and a space or ">", or another
+// start tag with an attribute or with another tag after it (twelfth and thirteenth reviews).
+const HTML_TAGS = ["html", "head", "script", "iframe", "h1", "div", "font", "table", "a", "style", "title", "b", "body",
+  "br", "p"];
+const eitherCase = (word) => word.replace(/[a-z]/g, (c) => `[${c.toUpperCase()}${c}]`);
+const TAG_START = "<[A-Za-z][A-Za-z0-9._:-]*", WS = "[\\t\\n\\f\\r ]";
+const MARKUP_START = new RegExp("^(?:" + ["<\\?xml", "<!--", "<!" + eitherCase("doctype") + WS,
+  "<(?:" + HTML_TAGS.map(eitherCase).join("|") + ")[ >]",
+  TAG_START + WS + "+[A-Za-z_:][A-Za-z0-9._:-]*" + WS + "*=",
+  TAG_START + WS + "*\\/?>" + WS + "*<"].join("|") + ")");
 const SNIFF = 1445;   // bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a header
-// Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
-// source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates in PEM, and
-// TeX's file indexes, ls-R and those named ls-R- and more (eleventh and twelfth reviews).
+// Code and generated data known by their names, which get no prose layer though they are of kind text, as
+// filetypes.py has them: build files, source maps, libtool's libraries, dvips' encodings, METAFONT sources,
+// pkg-config files, certificates and keys, PostScript and font metrics, syntax definitions, Python packages'
+// metadata, TypeScript's configurations, and TeX's file indexes (eleventh, twelfth and thirteenth reviews).
 const NOT_PROSE_EXTENSIONS = new Set([".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
-  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr"]);
+  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr", ".key", ".pub", ".p7b", ".p7c", ".crl", ".ps", ".eps",
+  ".pro", ".afm", ".pfa", ".lang"]);
 const NOT_PROSE_NAMES = new Set(["makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
-  "config.status", "libtool", "ls-r"]);
-const NOT_PROSE_PREFIXES = ["ls-r-", "makefile."];
+  "config.status", "libtool", "ls-r", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "authorized_keys", "known_hosts",
+  "metadata", "pkg-info"]);
+const NOT_PROSE_PREFIXES = ["ls-r-", "makefile.", "tsconfig.", "jsconfig."];
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -500,10 +511,13 @@ export function readsAsText(kind, head, name = "") {
 
 // Code by its name, for the prose layer, as filetypes.py's code_by_name has it: an extension of code, of a build
 // file or of generated data, or the name of one, or a name that starts with one of NOT_PROSE_PREFIXES, case aside.
-// A name that ends with ".in", as a template of a file does, counts as the name without it.
+// A name that ends with ".in", as a template of a file does, counts as the name with each last ".in" taken off,
+// while more than ".in" is left. A loop, so no name runs deep (thirteenth review).
 export function codeByName(name) {
-  const e = ext(name), base = name.split("/").pop().toLowerCase();
-  if (base.endsWith(".in") && base.length > 3) return codeByName(name.slice(0, -3));
+  let base = name.split("/").pop().toLowerCase();
+  while (base.endsWith(".in") && base.length > 3) base = base.slice(0, -3);
+  const dot = base.lastIndexOf(".");
+  const e = dot > 0 ? base.slice(dot) : "";
   return CODE_EXTENSIONS.has(e) || NOT_PROSE_EXTENSIONS.has(e) || NOT_PROSE_NAMES.has(base) ||
     NOT_PROSE_PREFIXES.some((p) => base.startsWith(p));
 }

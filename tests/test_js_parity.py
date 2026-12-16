@@ -353,6 +353,7 @@ def test_js_knows_code_and_markup_by_name_as_python_does(tmp_path):
             names += [stem + e, stem + e.upper(), stem + e + ".in", stem + e + ".IN", stem + e + ".in.in"]
     for b in bases:
         names += [b, b.upper(), b + ".in", "dir/" + b, b.capitalize() + ".in", b + ".txt"]
+    names += ["..in", "..IN", "a..in.in", "x" + ".in" * 1500, "pkg/..IN", ".in", "a.", "a.b.", ".pem"]
     (tmp_path / "names.mjs").write_text(NAMES_SCRIPT)
     (tmp_path / "names.json").write_text(json.dumps(names))
     res = subprocess.run(["node", str(tmp_path / "names.mjs"), JS.as_uri(), str(tmp_path / "names.json")],

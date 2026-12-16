@@ -60,11 +60,26 @@ MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg"
 TEXT_EXTENSIONS = frozenset({".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mkdown",
                              ".mdx", ".rmd", ".qmd", ".rst", ".adoc", ".asciidoc", ".org"})
 UTF16_XML = (b"<\x00?\x00x\x00", b"\x00<\x00?\x00x")   # "<?x" in UTF-16, by which browsers detect it
+# The tags by which browsers know HTML in a file of unknown type (WHATWG MIME Sniffing, 7.1)
+HTML_TAGS = ("html", "head", "script", "iframe", "h1", "div", "font", "table", "a", "style", "title", "b", "body",
+             "br", "p")
+
+
+def _either_case(word: str) -> str:
+    return "".join(f"[{c.upper()}{c}]" if "a" <= c <= "z" else c for c in word)
+
+
+_TAG, _WS = r"<[A-Za-z][A-Za-z0-9._:-]*", r"[\t\n\f\r ]"
 # How markup begins, in XML and in HTML: an XML declaration, a comment, a document type declaration (ASCII letters
-# of either case) and white space, or a start tag, "<" and an ASCII letter, then ASCII letters, digits, ".", "-", "_"
-# or ":" up to white space, "/" or ">". Browsers know HTML in a file of unknown type by a few such tags (WHATWG MIME
-# Sniffing, 7.1), and an XML file may start with its root element (twelfth review).
-MARKUP_START = re.compile(r"<\?xml|<!--|<![Dd][Oo][Cc][Tt][Yy][Pp][Ee][\t\n\f\r ]|<[A-Za-z][A-Za-z0-9._:-]*[\t\n\f\r />]")
+# of either case) and white space, or one of HTML_TAGS (either case) and a space or ">". Or another start tag, "<"
+# and an ASCII letter, then ASCII letters, digits, ".", "-", "_" or ":", with an attribute or with another tag after
+# it, as an XML file may start with its root element (twelfth review). A start tag alone, as in "<nick> words" at
+# the start of a chat log, is not enough (thirteenth review).
+MARKUP_START = re.compile("|".join((
+    r"<\?xml", "<!--", "<!" + _either_case("doctype") + _WS,
+    "<(?:" + "|".join(_either_case(t) for t in HTML_TAGS) + ")[ >]",
+    _TAG + _WS + "+[A-Za-z_:][A-Za-z0-9._:-]*" + _WS + "*=",   # an attribute
+    _TAG + _WS + "*/?>" + _WS + "*<")))   # another tag after it
 SNIFF = 1445   # bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a resource header
 
 
@@ -91,24 +106,32 @@ def is_markup(name: str = "", head: bytes = b"") -> bool:
 
 
 # Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
-# source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates in PEM, and
-# TeX's file indexes, ls-R and those named ls-R- and more (eleventh and twelfth reviews).
+# source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates and keys,
+# PostScript and font metrics, whose glyph names unrelated files share, syntax definitions, whose keyword lists
+# they share, Python packages' metadata, whose classifiers they share, TypeScript's configurations, and TeX's file
+# indexes, ls-R and those named ls-R- (eleventh, twelfth and thirteenth reviews).
 NOT_PROSE_EXTENSIONS = frozenset({".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
-                                  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr"})
+                                  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr", ".key", ".pub", ".p7b",
+                                  ".p7c", ".crl", ".ps", ".eps", ".pro", ".afm", ".pfa", ".lang"})
 NOT_PROSE_NAMES = frozenset({"makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
-                             "config.status", "libtool", "ls-r"})
-NOT_PROSE_PREFIXES = ("ls-r-", "makefile.")
+                             "config.status", "libtool", "ls-r", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+                             "authorized_keys", "known_hosts", "metadata", "pkg-info"})
+NOT_PROSE_PREFIXES = ("ls-r-", "makefile.", "tsconfig.", "jsconfig.")
 
 
 def code_by_name(name: str) -> bool:
     """Code by its name, for the prose layer: an extension of code (CODE_EXTENSIONS), of a build file or of
     generated data (NOT_PROSE_EXTENSIONS), or the name of one (NOT_PROSE_NAMES, or a name that starts with one of
     NOT_PROSE_PREFIXES, such as Makefile.win), case aside. A name that ends with ".in", as a template of a file
-    does, such as Makefile.in or config.h.in, counts as the name without it (twelfth review)."""
-    path = PurePath(name)
-    ext, base = path.suffix.lower(), path.name.lower()
-    if base.endswith(".in") and len(base) > 3:
-        return code_by_name(str(path.with_name(path.name[:-3])))
+    does, such as Makefile.in or config.h.in, counts as the name with each last ".in" taken off, while more than
+    ".in" is left (twelfth review). The extension is what follows the last "." that does not start the name, as
+    the browser checker takes it. A loop on the name, not a path, so no name can make it fail (thirteenth
+    review)."""
+    base = PurePath(name).name.lower()
+    while base.endswith(".in") and len(base) > 3:
+        base = base[:-3]
+    dot = base.rfind(".")
+    ext = base[dot:] if dot > 0 else ""
     return (ext in CODE_EXTENSIONS or ext in NOT_PROSE_EXTENSIONS or base in NOT_PROSE_NAMES
             or base.startswith(NOT_PROSE_PREFIXES))
 

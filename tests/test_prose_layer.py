@@ -336,7 +336,11 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
     page = "<!DOCTYPE html><html><body><p>Words of a page.</p></body></html>"
     assert prose.read(b"\xff\xfe" + page.encode("utf-16-le"), "page.tmpl").strip() == "Words of a page."
     assert prose.normalize(prose.read(b"\xef\xbb\xbf\n<?xml version='1.0'?><a b='c'>d</a>", "x.ui")) == "d"
-    assert prose.read(b"<pre>words</pre>", "notes") == "words"   # any start tag, not only those browsers sniff
+    assert prose.read(b"<pre>words</pre>", "notes") == "<pre>words</pre>"   # a start tag alone is not enough
+    assert prose.normalize(prose.read(b"<pre>\n  <code>words</code></pre>", "notes")) == "words"   # another tag after it
+    assert prose.normalize(prose.read(b'<pre class="x">words</pre>', "notes")) == "words"   # or an attribute
+    log = b"<nick> words of a chat\n<other> more words\n" * 40   # a chat log reads the same under any name
+    assert prose.read(log, "chat.log") == prose.read(log, "chat.txt") == log.decode()
     assert prose.normalize(prose.read(b'<Project Sdk="Microsoft.NET.Sdk"><A>words</A></Project>', "x.csproj")) == "words"
     assert "abc" in prose.read(b"<abc@example.org> wrote words", "notes")   # no tag: "@" ends no name
     words = " ".join(f"word{i} and more words of a plain text" for i in range(400)).encode()
@@ -344,8 +348,13 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
                  "lm-rmsc.enc", "ls-R", "configure.ac", "Makefile.am", "Makefile.in", "aclocal.m4", "rules.mk",
                  "GNUmakefile", "configure", "build.CMD", "ls-R-TEXLIVEDIST", "rules.mak", "libfoo.lai",
                  "config.h.in", "FooConfig.cmake.in", "setup.py.in", "cmr10.mf", "cacert.pem", "ca-bundle.crt",
-                 "zlib.pc", "Makefile.win", "CMakeCache.txt", "config.status", "libtool", "META-INF/MANIFEST.MF"):
+                 "zlib.pc", "Makefile.win", "CMakeCache.txt", "config.status", "libtool", "META-INF/MANIFEST.MF",
+                 "server.key", "id_ed25519.pub", "id_rsa", "authorized_keys", "chain.p7b", "revoked.crl", "latin1.ps",
+                 "fig.eps", "texc.pro", "ptmr8a.afm", "font.pfa", "postscript.lang", "METADATA", "PKG-INFO",
+                 "tsconfig.json", "tsconfig.app.json", "jsconfig.json"):
         assert "prose" not in entry_from_bytes(words, name), name
+    for name in ("..in", "..IN", "a..in.in", "x" + ".in" * 1500, "pkg/..IN"):   # no name makes it fail (thirteenth review)
+        assert "prose" in entry_from_bytes(words, name), name[:20]
     assert "prose" in entry_from_bytes(words, "notes.txt") and "prose" in entry_from_bytes(b"# " + words, "notes")
     assert "prose" in entry_from_bytes(words, "README.in") and "prose" in entry_from_bytes(words, "notes.in")
     assert "prose" in entry_from_bytes(b"#!/bin/sh\n" + words, "notes")   # two letters hide no copy (eighth review)
@@ -698,7 +707,8 @@ def spec_reads_as_text(b: bytes, markup: bool = False) -> bool:
 def spec_starts_as_markup(b: bytes) -> bool:
     """Section 4.7, step 3, from its words: the first 1445 bytes after a byte order mark of UTF-8 or UTF-16, or as
     UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character without NULs. White
-    space left out, they start with "<?xml", "<!--", "<!DOCTYPE" (case aside) and white space, or a start tag."""
+    space left out, they start with "<?xml", "<!--", "<!DOCTYPE" (case aside) and white space, a tag browsers know
+    HTML by (case aside) and a space or ">", or another start tag with an attribute or with another tag after it."""
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
         t = spec_utf16(b[2:1447], b[0] == 0xFE)
     elif b[:6] in ("<?x".encode("utf-16-le"), "<?x".encode("utf-16-be")):
@@ -707,16 +717,47 @@ def spec_starts_as_markup(b: bytes) -> bool:
         t = "".join(chr(x) for x in (b[3:1448] if b[:3] == b"\xef\xbb\xbf" else b[:1445]) if x)
     t = t.lstrip(" \t\n\r\f")
     white = (" ", "\t", "\n", "\r", "\f")
+
+    def up(x: str) -> str:
+        return "".join(c.upper() if "a" <= c <= "z" else c for c in x)
+
+    def at(i: int) -> str:
+        return t[i:i + 1]
+
+    def name_char(c: str) -> bool:
+        return c != "" and c.isascii() and (c.isalnum() or c in "._:-")
+
     if t[:5] == "<?xml" or t[:4] == "<!--":
         return True
-    if "".join(c.upper() if "a" <= c <= "z" else c for c in t[:9]) == "<!DOCTYPE" and t[9:10] in white:
+    if up(t[:9]) == "<!DOCTYPE" and at(9) in white and at(9) != "":
         return True
-    if len(t) < 2 or t[0] != "<" or not ("a" <= t[1].lower() <= "z" and t[1].isascii()):
+    for tag in ("HTML", "HEAD", "SCRIPT", "IFRAME", "H1", "DIV", "FONT", "TABLE", "A", "STYLE", "TITLE", "B", "BODY",
+                "BR", "P"):
+        if at(0) == "<" and up(t[1:1 + len(tag)]) == tag and at(1 + len(tag)) in (" ", ">") and at(1 + len(tag)):
+            return True
+    if at(0) != "<" or not (at(1).isascii() and at(1).isalpha()):
         return False
     i = 2
-    while i < len(t) and t[i].isascii() and (t[i].isalnum() or t[i] in "._:-"):
+    while name_char(at(i)):
         i += 1
-    return t[i:i + 1] in white + ("/", ">") and t[i:i + 1] != ""
+    j = i
+    while at(j) != "" and at(j) in white:
+        j += 1
+    if j > i and at(j).isascii() and (at(j).isalpha() or at(j) in ("_", ":")):   # an attribute
+        k = j + 1
+        while name_char(at(k)):
+            k += 1
+        while at(k) != "" and at(k) in white:
+            k += 1
+        if at(k) == "=":
+            return True
+    k = j + (at(j) == "/")   # another tag after it
+    if at(k) != ">":
+        return False
+    k += 1
+    while at(k) != "" and at(k) in white:
+        k += 1
+    return at(k) == "<"
 
 
 def test_which_files_get_the_layer_follows_the_protocol():
@@ -894,6 +935,9 @@ def test_the_background_builder_reads_spdx_templates_and_counts_short_texts_whol
     assert [b.marker(m, s) for m in ("2.", "b.", "(ii)", "iv.", "1.2.", "a)") for s in ("number", "letter", "roman")] == [
         "2.", "(b)", "(ii)", "2.", "(b)", "(ii)", "2.", "(b)", "(ii)", "4.", "(d)", "(iv)", "1.2.", "1.2.", "1.2.",
         "1.", "(a)", "(i)"]
+    # a single i is roman 1, or the letter of 9 in a list from a to k, and what is no marker of 1 to 16 stays
+    assert [b.marker("i.", "number"), b.marker("i.", "number", True), b.marker("(x)", "letter", True)] == ["1.", "9.", "(x)"]
+    assert [b.marker(m, "roman") for m in ("xx.", "(xvii)", "vv)", "17.", "(q)")] == ["xx.", "(xvii)", "vv)", "17.", "(q)"]
     assert b.forms("plain words") == {"plain words"}
     assert b.MARKER.sub("", "1. One\n  2.1. Two\n(c) Three\n  iv) Four\nno. 5. Five") == "One\nTwo\nThree\nFour\nno. 5. Five"
     assert len({digest for _, digest in b.EXTERNAL}) == len(b.EXTERNAL) and all(
