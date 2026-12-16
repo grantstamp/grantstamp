@@ -174,7 +174,10 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
                   b"<!DOCTYPE\tsvg>", b"<!DOCTYPEsvg>", b"<!---->", b"<?xml", b"<", b"<fontconfig>\n  <dir>",
                   b"<project>\r\n<modelVersion>", b"<x/>\t<y/>", b"<x />", b"<x/ ><y>", b"<x  y = 1>", b"<x\n_y=1>",
                   b"<x :y='1'>", b"<x y>", b"<x y z=1>", b"<x -y=1>", b"<nick> hello", b"<nick>\n\n<other> hi",
-                  b"<bigaf>\n0 0", b"<P\t>", b"<ab>", b"<h1>", b"<H2>", b"<FONT >", b"<tables>", b"<br\n>"):
+                  b"<bigaf>\n0 0", b"<P\t>", b"<ab>", b"<h1>", b"<H2>", b"<FONT >", b"<tables>", b"<br\n>",
+                  b"<section>", b"<ARTICLE>", b"<template/>", b"<span>x", b"<em >", b"<selectedcontent>", b"<svg>",
+                  b"<math/>", b"<sections>", b"<input file>", b"<Search>", b"<h6>", b"<h7>", b"<sub/ >", b"<td/>x",
+                  b"<i>", b"<q/>", b"<u >"):
         cases.append(start + text)
     for start in ("<?xml version='1.0'?>", "<html>", "<!DOCTYPE fontconfig>", " \n<?xml ", "<?xmlfoo"):
         cases += [b"\xff\xfe" + (start + TEXT).encode("utf-16-le"), (start + TEXT).encode("utf-16-be"),

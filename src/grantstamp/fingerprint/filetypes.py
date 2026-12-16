@@ -63,6 +63,17 @@ UTF16_XML = (b"<\x00?\x00x\x00", b"\x00<\x00?\x00x")   # "<?x" in UTF-16, by whi
 # The tags by which browsers know HTML in a file of unknown type (WHATWG MIME Sniffing, 7.1)
 HTML_TAGS = ("html", "head", "script", "iframe", "h1", "div", "font", "table", "a", "style", "title", "b", "body",
              "br", "p")
+# The elements of HTML, as the HTML standard's section 4 has them, and svg and math (fourteenth review)
+HTML_ELEMENTS = (
+    "html", "head", "title", "base", "link", "meta", "style", "body", "article", "section", "nav", "aside", "h1", "h2",
+    "h3", "h4", "h5", "h6", "hgroup", "header", "footer", "address", "p", "hr", "pre", "blockquote", "ol", "ul", "menu",
+    "li", "dl", "dt", "dd", "figure", "figcaption", "main", "search", "div", "a", "em", "strong", "small", "s", "cite",
+    "q", "dfn", "abbr", "ruby", "rt", "rp", "data", "time", "code", "var", "samp", "kbd", "sub", "sup", "i", "b", "u",
+    "mark", "bdi", "bdo", "span", "br", "wbr", "ins", "del", "picture", "source", "img", "iframe", "embed", "object",
+    "video", "audio", "track", "map", "area", "table", "caption", "colgroup", "col", "tbody", "thead", "tfoot", "tr",
+    "td", "th", "form", "label", "input", "button", "select", "datalist", "optgroup", "option", "textarea", "output",
+    "progress", "meter", "fieldset", "legend", "selectedcontent", "details", "summary", "dialog", "script",
+    "noscript", "template", "slot", "canvas", "svg", "math")
 
 
 def _either_case(word: str) -> str:
@@ -71,13 +82,15 @@ def _either_case(word: str) -> str:
 
 _TAG, _WS = r"<[A-Za-z][A-Za-z0-9._:-]*", r"[\t\n\f\r ]"
 # How markup begins, in XML and in HTML: an XML declaration, a comment, a document type declaration (ASCII letters
-# of either case) and white space, or one of HTML_TAGS (either case) and a space or ">". Or another start tag, "<"
-# and an ASCII letter, then ASCII letters, digits, ".", "-", "_" or ":", with an attribute or with another tag after
-# it, as an XML file may start with its root element (twelfth review). A start tag alone, as in "<nick> words" at
-# the start of a chat log, is not enough (thirteenth review).
+# of either case) and white space, or one of HTML_TAGS (either case) and a space or ">". Or the start tag of an HTML
+# element (HTML_ELEMENTS, either case), "/>" or ">", as fragments of HTML start (fourteenth review). Or another
+# start tag, "<" and an ASCII letter, then ASCII letters, digits, ".", "-", "_" or ":", with an attribute or with
+# another tag after it, as an XML file may start with its root element (twelfth review). Another start tag alone,
+# as in "<nick> words" at the start of a chat log, is not enough (thirteenth review).
 MARKUP_START = re.compile("|".join((
     r"<\?xml", "<!--", "<!" + _either_case("doctype") + _WS,
     "<(?:" + "|".join(_either_case(t) for t in HTML_TAGS) + ")[ >]",
+    "<(?:" + "|".join(_either_case(t) for t in HTML_ELEMENTS) + ")/?>",
     _TAG + _WS + "+[A-Za-z_:][A-Za-z0-9._:-]*" + _WS + "*=",   # an attribute
     _TAG + _WS + "*/?>" + _WS + "*<")))   # another tag after it
 SNIFF = 1445   # bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a resource header
@@ -108,15 +121,18 @@ def is_markup(name: str = "", head: bytes = b"") -> bool:
 # Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
 # source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates and keys,
 # PostScript and font metrics, whose glyph names unrelated files share, syntax definitions, whose keyword lists
-# they share, Python packages' metadata, whose classifiers they share, TypeScript's configurations, and TeX's file
-# indexes, ls-R and those named ls-R- (eleventh, twelfth and thirteenth reviews).
+# they share, TypeScript's configurations, and TeX's file indexes, ls-R and those named ls-R- (eleventh, twelfth,
+# thirteenth and fourteenth reviews).
 NOT_PROSE_EXTENSIONS = frozenset({".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
                                   ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr", ".key", ".pub", ".p7b",
                                   ".p7c", ".crl", ".ps", ".eps", ".pro", ".afm", ".pfa", ".lang"})
 NOT_PROSE_NAMES = frozenset({"makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
                              "config.status", "libtool", "ls-r", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-                             "authorized_keys", "known_hosts", "metadata", "pkg-info"})
-NOT_PROSE_PREFIXES = ("ls-r-", "makefile.", "tsconfig.", "jsconfig.")
+                             "authorized_keys", "known_hosts", "tsconfig.json", "jsconfig.json"})
+NOT_PROSE_PREFIXES = ("ls-r-", "makefile.")
+# Python packages' metadata: a header of fields, whose classifiers unrelated packages share, and then the package's
+# description. The prose layer reads the description only (prose.read, fourteenth review).
+METADATA_NAMES = frozenset({"metadata", "pkg-info"})
 
 
 def code_by_name(name: str) -> bool:
@@ -126,10 +142,12 @@ def code_by_name(name: str) -> bool:
     does, such as Makefile.in or config.h.in, counts as the name with each last ".in" taken off, while more than
     ".in" is left (twelfth review). The extension is what follows the last "." that does not start the name, as
     the browser checker takes it. A loop on the name, not a path, so no name can make it fail (thirteenth
-    review)."""
+    review). The loop moves an end, so it takes time in proportion to the name (fourteenth review)."""
     base = PurePath(name).name.lower()
-    while base.endswith(".in") and len(base) > 3:
-        base = base[:-3]
+    end = len(base)
+    while end > 3 and base.endswith(".in", 0, end):
+        end -= 3
+    base = base[:end]
     dot = base.rfind(".")
     ext = base[dot:] if dot > 0 else ""
     return (ext in CODE_EXTENSIONS or ext in NOT_PROSE_EXTENSIONS or base in NOT_PROSE_NAMES

@@ -849,15 +849,22 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return k if k in own_keys else None
 
         conditional: dict[int, str] = {}
+        # Prose finds copies in checks, but does not by itself refuse a registration (0.7.5, fourteenth review):
+        # other owners' stamps are searched without the newcomer's prose layer, as a client before 0.7.5 sends it.
+        # Fourteen reviews found that data written as words and stock text the background list lacks still match
+        # across owners through prose. The owner's own suspended stamps are still searched with it.
+        plain = [{k: v for k, v in f.items() if k != "prose"} for f in checked]
         try:
-            found = match_all(checked, statuses=("active", "suspended"))
+            found = match_all(plain, statuses=("active", "suspended"))
+            mine = (match_all(checked, statuses=("suspended",))
+                    if any(d["status"] == "suspended" for d in store.stamps_for_owner(oid)) else [])
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
 
         def paths(r: dict[str, Any]) -> list[str]:
             return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in r["evidence"].get("query_idx", [])][:20]
 
-        for r in found:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
+        for r in mine:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
                 raise HTTPException(409, detail={
                     "error": "this content matches your own stamp, which was suspended after a case",
@@ -929,7 +936,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if len(files) <= MAX_QUERY_FILES:
             return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses)
         merged: dict[str, dict[str, Any]] = {}
-        lists = ("query_idx", "strong_idx", "exact_idx", "confirmed_idx")
+        lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx")
         for start in range(0, len(files), MAX_QUERY_FILES):
             part = match(store, {"files": files[start:start + MAX_QUERY_FILES]}, common_owners=s.common_owners,
                          statuses=statuses)
@@ -949,8 +956,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     m["band"] = r["band"]
         for m in merged.values():
             ev = m["evidence"]
-            if m["band"] == "medium" and (len(ev["strong_idx"]) >= 3 or ((ev.get("marker") or ev.get("manifest"))
-                                                                          and ev["query_idx"])):
+            # the files that corroborate, copies of one file once (0.7.5, as match() counts them)
+            support = {str(files[i].get("sha256") or "").lower() or i for i in ev["support_idx"] if i < len(files)}
+            if m["band"] == "medium" and (len(support) >= 3 or ((ev.get("marker") or ev.get("manifest"))
+                                                                and ev["query_idx"])):
                 m["band"] = "high"
         return sorted(merged.values(), key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"],
                                                       r["stamp_id"]))

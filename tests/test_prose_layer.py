@@ -336,9 +336,11 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
     page = "<!DOCTYPE html><html><body><p>Words of a page.</p></body></html>"
     assert prose.read(b"\xff\xfe" + page.encode("utf-16-le"), "page.tmpl").strip() == "Words of a page."
     assert prose.normalize(prose.read(b"\xef\xbb\xbf\n<?xml version='1.0'?><a b='c'>d</a>", "x.ui")) == "d"
-    assert prose.read(b"<pre>words</pre>", "notes") == "<pre>words</pre>"   # a start tag alone is not enough
-    assert prose.normalize(prose.read(b"<pre>\n  <code>words</code></pre>", "notes")) == "words"   # another tag after it
-    assert prose.normalize(prose.read(b'<pre class="x">words</pre>', "notes")) == "words"   # or an attribute
+    assert prose.read(b"<rule>words</rule>", "notes") == "<rule>words</rule>"   # another start tag alone is not enough
+    assert prose.normalize(prose.read(b"<rule>\n  <code>words</code></rule>", "notes")) == "words"   # another tag after
+    assert prose.normalize(prose.read(b'<rule class="x">words</rule>', "notes")) == "words"   # or an attribute
+    for frag in (b"<section>words</section>", b"<ARTICLE>words", b"<template/>words", b"<pre>words</pre>"):
+        assert prose.normalize(prose.read(frag, "frag.tmpl")) == "words", frag   # an element of HTML (fourteenth review)
     log = b"<nick> words of a chat\n<other> more words\n" * 40   # a chat log reads the same under any name
     assert prose.read(log, "chat.log") == prose.read(log, "chat.txt") == log.decode()
     assert prose.normalize(prose.read(b'<Project Sdk="Microsoft.NET.Sdk"><A>words</A></Project>', "x.csproj")) == "words"
@@ -350,9 +352,16 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
                  "config.h.in", "FooConfig.cmake.in", "setup.py.in", "cmr10.mf", "cacert.pem", "ca-bundle.crt",
                  "zlib.pc", "Makefile.win", "CMakeCache.txt", "config.status", "libtool", "META-INF/MANIFEST.MF",
                  "server.key", "id_ed25519.pub", "id_rsa", "authorized_keys", "chain.p7b", "revoked.crl", "latin1.ps",
-                 "fig.eps", "texc.pro", "ptmr8a.afm", "font.pfa", "postscript.lang", "METADATA", "PKG-INFO",
-                 "tsconfig.json", "tsconfig.app.json", "jsconfig.json"):
+                 "fig.eps", "texc.pro", "ptmr8a.afm", "font.pfa", "postscript.lang", "tsconfig.json", "jsconfig.json",
+                 "TSCONFIG.JSON.in"):
         assert "prose" not in entry_from_bytes(words, name), name
+    for name in ("tsconfig.app.json", "tsconfig.md", "jsconfig.notes"):   # only the names tsc and editors read
+        assert "prose" in entry_from_bytes(words, name), name
+    # a Python package's metadata gives the description after its header, and nothing of the header (fourteenth review)
+    meta = b"Metadata-Version: 2.1\nName: x\nClassifier: Programming Language :: Python :: 3\n\n" + words
+    for name in ("METADATA", "x-1.0.dist-info/METADATA", "PKG-INFO", "pkg-info"):
+        assert entry_from_bytes(meta, name)["prose"]["h"] == entry_from_bytes(words, "notes.txt")["prose"]["h"], name
+    assert prose.read(b"Name: x\nClassifier: Topic :: Text\n" + words, "METADATA") == ""   # no empty line: no description
     for name in ("..in", "..IN", "a..in.in", "x" + ".in" * 1500, "pkg/..IN"):   # no name makes it fail (thirteenth review)
         assert "prose" in entry_from_bytes(words, name), name[:20]
     assert "prose" in entry_from_bytes(words, "notes.txt") and "prose" in entry_from_bytes(b"# " + words, "notes")
@@ -704,11 +713,20 @@ def spec_reads_as_text(b: bytes, markup: bool = False) -> bool:
     return bool(sample) and 20 * text >= 19 * len(sample)
 
 
+SPEC_ELEMENTS = """html head title base link meta style body article section nav aside h1 h2 h3 h4 h5 h6 hgroup
+    header footer address p hr pre blockquote ol ul menu li dl dt dd figure figcaption main search div a em strong
+    small s cite q dfn abbr ruby rt rp data time code var samp kbd sub sup i b u mark bdi bdo span br wbr ins del
+    picture source img iframe embed object video audio track map area table caption colgroup col tbody thead tfoot
+    tr td th form label input button select datalist optgroup option textarea output progress meter fieldset legend
+    selectedcontent details summary dialog script noscript template slot canvas svg math"""   # as Section 4.7 lists them
+
+
 def spec_starts_as_markup(b: bytes) -> bool:
     """Section 4.7, step 3, from its words: the first 1445 bytes after a byte order mark of UTF-8 or UTF-16, or as
     UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character without NULs. White
     space left out, they start with "<?xml", "<!--", "<!DOCTYPE" (case aside) and white space, a tag browsers know
-    HTML by (case aside) and a space or ">", or another start tag with an attribute or with another tag after it."""
+    HTML by (case aside) and a space or ">", the start tag of an element of HTML (case aside) and "/>" or ">", or
+    another start tag with an attribute or with another tag after it."""
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
         t = spec_utf16(b[2:1447], b[0] == 0xFE)
     elif b[:6] in ("<?x".encode("utf-16-le"), "<?x".encode("utf-16-be")):
@@ -734,6 +752,10 @@ def spec_starts_as_markup(b: bytes) -> bool:
     for tag in ("HTML", "HEAD", "SCRIPT", "IFRAME", "H1", "DIV", "FONT", "TABLE", "A", "STYLE", "TITLE", "B", "BODY",
                 "BR", "P"):
         if at(0) == "<" and up(t[1:1 + len(tag)]) == tag and at(1 + len(tag)) in (" ", ">") and at(1 + len(tag)):
+            return True
+    for name in SPEC_ELEMENTS.upper().split():   # the start tag of an element of HTML, and "/>" or ">"
+        k = 1 + len(name)
+        if at(0) == "<" and up(t[1:k]) == name and (at(k) == ">" or t[k:k + 2] == "/>"):
             return True
     if at(0) != "<" or not (at(1).isascii() and at(1).isalpha()):
         return False
@@ -1112,6 +1134,67 @@ def test_an_unrelated_text_does_not_match_and_an_excerpt_does(registry, owner):
 
 
 @needs_server
+def test_prose_alone_finds_a_copy_but_refuses_no_registration(registry, owner):
+    """Fourteen reviews found data written as words, and stock text the background list lacks, that matched across
+    owners through prose and refused honest exclusive registrations. So the search for conflicts leaves the
+    newcomer's prose layer out, as a client before 0.7.5 sends it, and checks still find the copy high. The owner
+    of a stamp a case suspended still cannot register a reflowed copy of it."""
+    from grantstamp.client import RegistryError
+    from grantstamp_server import admin
+
+    ref = _text(71, 3000)
+    sid = _register(owner, "book.txt", ref.encode())
+    reflowed = textwrap.fill(" ".join(ref.split()), 61).encode()
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    policy = {"preset": "standard", "contact": "me@copier.example"}
+    bundle = {"kind": "file", "files": [_entry(reflowed, "copy.txt", register=True)]}
+    assert copier.register(bundle, title="Copy", version="1", policy=policy, dry_run=True)["co_owners"] == []
+    copy_sid = copier.register(bundle, title="Copy", version="1", policy=policy)["stamp"]["id"]   # exclusive
+    got = {m["stamp"]["id"]: m["band"] for m in
+           make_client(registry).check({"kind": "file", "files": [_entry(reflowed, "copy.txt")]})["matches"]}
+    assert got == {copy_sid: "exact", sid: "high"}
+    admin.set_stamp_status(registry["app"].state.store, copy_sid, "suspended")
+    rewrapped = textwrap.fill(" ".join(ref.split()), 67).encode()
+    again = {"kind": "file", "files": [_entry(rewrapped, "again.txt", register=True)]}
+    with pytest.raises(RegistryError) as err:
+        copier.register(again, title="Again", version="1", policy=policy)
+    assert err.value.status == 409 and "suspended after a case" in str(err.value)
+    late = make_client(registry, generate_key())
+    late.create_owner("Late", "me@late.example", None)
+    late.register(again, title="Again", version="1", policy={"preset": "standard", "contact": "me@late.example"})
+
+
+@needs_server
+def test_files_corroborate_only_once_each_and_not_through_prose_alone(registry, owner):
+    """Three files at medium make a stamp high, as several independent files corroborate. Copies of one file are
+    one piece of evidence, and a file at medium through prose alone corroborates nothing (fourteenth review). A
+    project whose files all carry a notice the background list lacks, or data written as words, reached high
+    against an unrelated project that way. A copy that keeps its lines still corroborates through them."""
+    ref = _text(72, 4000)
+    sid = _register(owner, "book.txt", ref.encode())
+    words, lines = ref.split(), ref.splitlines()
+
+    def reflowed(k: int) -> bytes:   # a third of the file is the registered text, reflowed: medium through prose
+        return (" ".join(words[600 * k:600 * k + 300]) + "\n\n" + _text(80 + k, 600)).encode()
+
+    def kept(k: int) -> bytes:       # the same with its lines kept
+        return ("\n".join(lines[90 * k:90 * k + 45]) + "\n\n" + _text(90 + k, 600)).encode()
+
+    agent = make_client(registry)
+
+    def band(datas: list[bytes]) -> str:
+        bundle = {"kind": "file", "files": [_entry(d, f"dir{i}/part.txt") for i, d in enumerate(datas)]}
+        got = [m["band"] for m in agent.check(bundle)["matches"] if m["stamp"]["id"] == sid]
+        return max(got, key=RANK.get) if got else "none"
+
+    assert band([reflowed(0)]) == band([kept(0)]) == "medium"
+    assert band([reflowed(0), reflowed(1), reflowed(2)]) == "medium"
+    assert band([kept(0)] * 3) == "medium"
+    assert band([kept(0), kept(1), kept(2)]) == "high"
+
+
+@needs_server
 def test_stamps_and_clients_from_before_075_still_match_as_before(registry, owner):
     ref = _text(11, 3000)
     old_sid = _register(owner, "old.txt", ref.encode(), old=True)       # registered by a client from before 0.7.5
@@ -1325,12 +1408,11 @@ def test_a_passage_chosen_for_the_features_a_rate_keeps_claims_nothing_in_a_samp
 
 
 @needs_server
-def test_an_excerpt_of_a_sampled_stamp_keeps_its_share_and_a_copier_cannot_register_it(registry, owner):
+def test_an_excerpt_of_a_sampled_stamp_keeps_its_share_and_prose_alone_refuses_no_registration(registry, owner):
     """The seventh review: when the registered side set the rate, the sixth review's margin took the whole checked
-    share low. An excerpt that is all the passage then fell from high to medium, and a copier could register it
-    as its own, since only high conflicts. Only the part found is taken low now."""
-    from grantstamp.client import RegistryError
-
+    share low. An excerpt that is all the passage then fell from high to medium. Only the part found is taken low
+    now, so checks of the excerpt find the stamp high. Prose does not by itself refuse a registration (fourteenth
+    review): the copier's stamp is stored, as in 0.7.4, and checks of the excerpt still find the earlier stamp."""
     found = _kept(2, 22, 21)                    # what a rate of 2^-2 keeps of an excerpt of 88 features
     excerpt = found + _dropped(2, 66, 22)
     entry = _entry(_text(81, 400).encode(), "book.txt", register=True)
@@ -1346,10 +1428,10 @@ def test_an_excerpt_of_a_sampled_stamp_keeps_its_share_and_a_copier_cannot_regis
     copier.create_owner("Copier", "me@copier.example", None)
     claim = _entry(_text(82, 400).encode(), "excerpt.txt", register=True)
     claim["prose"] = check["prose"]
-    with pytest.raises(RegistryError) as err:
-        copier.register({"kind": "file", "files": [claim]}, title="Excerpt", version="1",
-                        policy={"preset": "standard", "contact": "me@copier.example"})
-    assert err.value.status == 409
+    copier.register({"kind": "file", "files": [claim]}, title="Excerpt", version="1",
+                    policy={"preset": "standard", "contact": "me@copier.example"})
+    got = [m for m in owner["client"].check({"kind": "file", "files": [check]})["matches"] if m["stamp"]["id"] == sid]
+    assert got and max(RANK[m["band"]] for m in got) == RANK["high"]
 
 
 @needs_server

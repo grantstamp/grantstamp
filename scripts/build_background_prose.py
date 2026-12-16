@@ -18,9 +18,12 @@ Sources, each pinned so the list can be built again byte for byte:
 - Texts that no SPDX template holds, from their own sources, each pinned by its SHA-256 (EXTERNAL): the Alliance
   for Open Media's patent licence, Python's licence with its history in the forms its table has had, ICU's licence
   in its old and new forms with the notices of the data it carries, the time zone database's among them, and the
-  Contributor Covenant 1.4, 2.0 and 2.1.
+  Contributor Covenant 1.4, 2.0 and 2.1. Google's grants of patent rights for Go and the WebM Project, the
+  licences of the software Python incorporates, and Pillow's licence (fourteenth review).
 - Notices and stock texts written out below with where they come from: the ASF source header, the GNU notices
-  with each address they have had, the GNU tools' --version notice, Debian's pointers to its common licences and
+  with each address they have had, the notices of GCC and its runtime libraries with the GCC Runtime Library
+  Exception, the header of the LLVM Project's files, LibYuv's grant of patent rights (fourteenth review), the
+  GNU tools' --version notice, Debian's pointers to its common licences and
   the start of its copyright files, the Internet Society's copyright statement, the CC0 notice for software and
   the Creative Commons notices, the Perl, Boost, Go and Microsoft notices, the docstrip header and character
   table, the gettext header, the LPPL, OFL and EPL notices, the headers and index pages Sphinx writes, the README
@@ -29,7 +32,8 @@ Sources, each pinned so the list can be built again byte for byte:
 - The header and the licence around public domain books from Project Gutenberg, as GITenberg keeps them. Only
   features found in the boilerplate of at least MIN_BOOKS different books count, so no title or author does.
 - Placeholder text: the classic Lorem ipsum paragraph, a pangram, and the 150 paragraphs of the lipsum package
-  (LIPSUM), each as a short text (thirteenth review).
+  (LIPSUM), each as a short text (thirteenth review), and every k-gram across the join of two in a row, as the
+  package sets them (fourteenth review).
 - Runs of one byte, as the layer reads them: a long row of one letter, or of 0xFF bytes, which read as the Latin-1
   letter y with diaeresis. NUL bytes give none, as the layer drops them (eighth review).
 
@@ -99,6 +103,16 @@ EXTERNAL = (   # url, SHA-256 of its bytes: texts many files carry that no SPDX 
     (f"{_COVENANT}/2/1/code_of_conduct.md", "c1d88617e6d856a1c8de43e8dab307fd47500b07ec2047efcd5bd692e7dd5080"),
     (f"{_COVENANT}/2/0/code_of_conduct.md", "9bf037243ebb606746c685f6cd6665714fc2239dd097385d9a2e5d4f95148fc2"),
     (f"{_COVENANT}/1/4/code-of-conduct.md", "f7f12911b8c0b73321cc6c6b763b428d7736bcf5c4cf2eca2d81da933d79d852"),
+    # Google's grants of patent rights, as Go and the WebM Project carry them, the latter in its old and new words
+    # (fourteenth review)
+    (f"{_RAW}/golang/go/go1.25.1/PATENTS", "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc"),
+    (f"{_RAW}/webmproject/libvpx/v1.15.0/PATENTS", "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c"),
+    (f"{_RAW}/webmproject/libvpx/v1.0.0/PATENTS", "25dcdbdbd18cb4d15ac41e5af15891ff2f218358625cbc14a7fd0e236e781e44"),
+    # the licences of the software Python incorporates, as its documentation gives them, and Pillow's licence, which
+    # copies of PIL carry (fourteenth review)
+    (f"{_RAW}/python/cpython/v3.13.1/Doc/license.rst",
+     "fde6c4707ae1b5a637285ca44162602bd94fa388a6f6157f1e4aceac113b8bde"),
+    (f"{_RAW}/python-pillow/Pillow/11.1.0/LICENSE", "17f240ae101143707e5e7303a5d800450d9ccc7475b463cedb555cefdb3c6ece"),
 )
 FRONT_MATTER = re.compile(r"\A\+\+\+\n.*?\n\+\+\+\n", re.S)   # a static site's header, before a text
 MARKER = re.compile(r"(?m)^[ \t]*(?:\(?(?:\d{1,2}|[a-z]|[ivx]{1,5})[.)]|\d+(?:\.\d+)+\.?)[ \t]+")   # a list marker
@@ -203,6 +217,59 @@ This document and the information contained herein is provided on an "AS IS" bas
 INTERNET ENGINEERING TASK FORCE DISCLAIMS ALL WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTY
 THAT THE USE OF THE INFORMATION HEREIN WILL NOT INFRINGE ANY RIGHTS OR ANY IMPLIED WARRANTIES OF MERCHANTABILITY OR
 FITNESS FOR A PARTICULAR PURPOSE."""
+
+
+# The header of the LLVM Project's files, since its move to the Apache License with LLVM's exceptions
+LLVM = """Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+See https://llvm.org/LICENSE.txt for license information.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception"""
+
+# Google's grant of patent rights in the words of LibYuv, which Go and the WebM Project word otherwise (EXTERNAL)
+LIBYUV = """Additional IP Rights Grant (Patents)
+
+"This implementation" means the copyrightable works distributed by
+Google as part of the LibYuv code package.
+
+Google hereby grants to you a perpetual, worldwide, non-exclusive,
+no-charge, irrevocable (except as stated in this section) patent
+license to make, have made, use, offer to sell, sell, import,
+transfer, and otherwise run, modify and propagate the contents of this
+implementation of the LibYuv code package, where such license applies
+only to those patent claims, both currently owned by Google and
+acquired in the future, licensable by Google that are necessarily
+infringed by this implementation of the LibYuv code package. This
+grant does not include claims that would be infringed only as a
+consequence of further modification of this implementation. If you or
+your agent or exclusive licensee institute or order or agree to the
+institution of patent litigation against any entity (including a
+cross-claim or counterclaim in a lawsuit) alleging that this
+implementation of the LibYuv code package or any code incorporated
+within this implementation of the LibYuv code package constitutes
+direct or contributory patent infringement, or inducement of patent
+infringement, then any patent rights granted to you under this License
+for this implementation of the LibYuv code package shall terminate as
+of the date such litigation is filed."""
+
+
+def gcc_notices() -> list[str]:
+    """The notice of GCC and its runtime libraries, under version 3 of the GPL in words of their own ("either
+    version 3, or"), and the notice of the GCC Runtime Library Exception that follows it in nearly every file of
+    those libraries (fourteenth review)."""
+    rle = ("Under Section 7 of GPL version 3, you are granted additional permissions described in the GCC Runtime "
+           "Library Exception, version 3.1, as published by the Free Software Foundation.\n\nYou should have received a "
+           "copy of the GNU General Public License and a copy of the GCC Runtime Library Exception along with this "
+           "program; see the files COPYING3 and COPYING.RUNTIME respectively. If not, see "
+           "<http://www.gnu.org/licenses/>.")
+    out = [rle]
+    for part, who in (("GCC", "GCC"), ("the GNU ISO C++ Library", "This library"), ("GCC", "This file"),
+                      ("the GNU Offloading and Multi Processing Library (libgomp)", "Libgomp")):
+        out.append(f"This file is part of {part}.\n\n{who} is free software; you can redistribute it and/or modify "
+                   "it under the terms of the GNU General Public License as published by the Free Software "
+                   f"Foundation; either version 3, or (at your option) any later version.\n\n{who} is distributed in "
+                   "the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of "
+                   "MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more "
+                   f"details.\n\n{rle}")
+    return out
 
 
 def gnu_notices() -> list[str]:
@@ -444,7 +511,7 @@ def notices() -> list[str]:
     for charset in ("CHARSET", "UTF-8", "ISO-8859-1"):
         out.append(GETTEXT.replace("CHARSET", charset))
         out.append(GETTEXT.replace("CHARSET", charset).split('"Plural-Forms')[0])
-    out += gnu_notices() + debian_pointers()
+    out += gnu_notices() + gcc_notices() + debian_pointers() + [LLVM, LIBYUV]
     # The LPPL notice, as the LPPL 1.3c gives it for a work to carry
     for version in ("1.3c", "1.3b", "1.3a", "1.3", "1.2"):
         for since in ("version 2008/05/04 or later", "version 2005/12/01 or later", "version 2003/12/01 or later",
@@ -666,8 +733,12 @@ def main() -> None:
     feats |= common
     for text in PLACEHOLDERS:
         feats |= text_features(text)
-    for text in lipsum():
+    paragraphs = lipsum()
+    for text in paragraphs:
         feats |= text_features(text)
+    # lipsum sets its paragraphs in order, so the k-grams across each join are stock text too (fourteenth review)
+    for one, two in zip(paragraphs, paragraphs[1:]):
+        feats |= text_features(one[-200:] + " " + two[:200], every=True)
     print(f"placeholder text: {len(feats)} in all")
     runs = {h for b in range(256) for h in prose.fingerprints(bytes([b]) * 256, "run.txt")}
     print(f"runs of one byte: {len(runs)}, {len(runs - feats)} of them new")

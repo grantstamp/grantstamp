@@ -171,8 +171,20 @@ def test_js_prose_matches_python(tmp_path):
                        ("u16.page", b"\xfe\xff" + ("<HTML><p>" + body).encode("utf-16-be")),
                        ("Makefile", body.encode()), ("app.js.map", body.encode()), ("run", b"#!/bin/sh\n" + body.encode()),
                        ("ls-R", body.encode()), ("FindX.CMAKE", body.encode()), ("ls-R-TEXMFMAIN", body.encode()),
-                       ("ls-Rx", body.encode())]:
+                       ("ls-Rx", body.encode()),
+                       # a package's metadata: its description only, after the header (fourteenth review)
+                       ("METADATA", b"Metadata-Version: 2.1\nName: x\nClassifier: Topic :: Text\n\n" + body.encode()),
+                       ("PKG-INFO", b"Metadata-Version: 1.1\r\nName: x\r\n\r\n" + body.encode()),
+                       ("pkg/metadata", b"Name: x\nSummary: " + body.encode()),
+                       ("u16/METADATA", b"\xff\xfe" + ("Name: x\n\n" + body).encode("utf-16-le")),
+                       ("html/PKG-INFO", b"<html><p>Name: x</p>\n\n<p>" + body.encode()),
+                       ("nul/METADATA", b"Name: x\n\x00\n" + body.encode()),
+                       ("tsconfig.json", body.encode()), ("tsconfig.base.json", body.encode()),
+                       ("tsconfig.md", body.encode()),
+                       ("frag.tmpl", b"<section>" + body.encode()),
+                       ("spans", b"<article>" + "".join(f"<span>{w}</span> " for w in body.split()).encode())]:
         f = tmp_path / name
+        f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(data)
         files.append(f)
     script = tmp_path / "prose.mjs"
@@ -345,8 +357,8 @@ def test_js_knows_code_and_markup_by_name_as_python_does(tmp_path):
 
     exts = sorted(ft.CODE_EXTENSIONS | ft.NOT_PROSE_EXTENSIONS | ft.MARKUP_EXTENSIONS | ft.TEXT_EXTENSIONS
                   | {".in", ".conf", ".json", ".rst", ".tex", ""})
-    bases = sorted(ft.NOT_PROSE_NAMES) + [p + "x" for p in ft.NOT_PROSE_PREFIXES] + ["readme", "notes", "ls-r",
-                                                                                      "makefile", ".in", "a"]
+    bases = sorted(ft.NOT_PROSE_NAMES | ft.METADATA_NAMES) + [p + "x" for p in ft.NOT_PROSE_PREFIXES] + [
+        "readme", "notes", "ls-r", "makefile", ".in", "a", "tsconfig.base.json", "tsconfig.md", "jsconfig.x"]
     names = []
     for stem in ("a", "Config.H", "dir/sub/file", "x.y"):
         for e in exts:

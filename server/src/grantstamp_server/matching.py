@@ -475,8 +475,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if not fm or fm["stamp_id"] not in stamps:
             continue
         band, best_c = "none", 0.0
+        other = "none"   # the band without prose
         if ev.get("exact"):
-            band, best_c = "exact", 1.0
+            band, best_c, other = "exact", 1.0, "exact"
         for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
@@ -486,10 +487,14 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                         continue
                     if RANK[b] > RANK["low"]:
                         b = "low"   # winnow alone, in plain text (PROSE_KINDS)
+                if name != "prose" and RANK[b] > RANK[other]:
+                    other = b
                 if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
                     band, best_c = b, ev[name]["c"]
         if "dhash" in ev:
             b = "high" if ev["dhash"] <= 4 else "medium"
+            if RANK[b] > RANK[other]:
+                other = b
             if RANK[b] > RANK[band]:
                 band, best_c = b, 1 - ev["dhash"] / 64
         if band == "none":
@@ -506,7 +511,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 if ev.get("exact") and qi in signer_read:
                     continue   # the very bytes, and the caller's client read them: they carry no such signature
                 disputes[(fm["stamp_id"], qi)].add((o, k))
-        stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev})
+        stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev,
+                                                    "support": RANK[other] >= RANK["medium"]})
 
     for q in qfiles:
         for m in q.markers:
@@ -515,6 +521,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if q.manifest_stamp and q.manifest_stamp in stamps:
             stamp_slot(q.manifest_stamp)["manifest"] = True
 
+    sha_of = {q.idx: q.sha256 for q in qfiles}
     results = []
     for sid, slot in per_stamp.items():
         pairs = slot["pairs"]
@@ -524,8 +531,12 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             if RANK[p["band"]] > RANK[band] or (best and p["band"] == band and p["c"] > best["c"]):
                 band, best = p["band"], p
         strong_q = {p["q"] for p in pairs if RANK[p["band"]] >= RANK["medium"]}
-        if band == "medium" and len(strong_q) >= 3:
-            band = "high"  # several independent files corroborate
+        # Several independent files at medium corroborate. Copies of one file are one piece of evidence, and a file
+        # at medium through prose alone corroborates nothing: stock text that a project's files all carry, or data
+        # written as words, gave unrelated projects many such files (fourteenth review).
+        support = {p["q"] for p in pairs if p["support"]}
+        if band == "medium" and len({sha_of.get(i, i) for i in support}) >= 3:
+            band = "high"
         if slot["marker"] or slot["manifest"]:
             # a marker or signed manifest alone is a claim (medium); with any other evidence it is high
             if band == "none":
@@ -556,7 +567,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 "query_files": len(qfiles),
                 "query_idx": sorted({p["q"] for p in pairs})[:MAX_QUERY_FILES],
                 # the files that match at medium or above: the ones whose signatures speak for origin (0.7.2)
-                "strong_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["medium"]})[:MAX_QUERY_FILES],
+                "strong_idx": sorted(strong_q)[:MAX_QUERY_FILES],
+                # the files that corroborate: at medium or above without prose
+                "support_idx": sorted(support)[:MAX_QUERY_FILES],
                 "files_matched": len({p["q"] for p in pairs}),
                 "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact")}),
                 "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],
