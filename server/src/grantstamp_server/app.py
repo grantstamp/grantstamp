@@ -836,8 +836,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
         The prose layer finds copies in checks, but does not by itself refuse a registration (0.7.5): other owners'
         stamps are searched without the newcomer's prose. Stamps that only prose finds high are added to
-        ``overlaps``, so that the newcomer sees them and their owners can be told (fifteenth review). The owner's
-        own suspended stamps are searched with prose.
+        ``overlaps``, so that the newcomer sees them and their owners can be told (fifteenth review). That second
+        search reads only the prose layer of the files that hold one (sixteenth review). The owner's own suspended
+        stamps are searched both ways.
 
         One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
         signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
@@ -865,13 +866,21 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # across owners through prose, and a copier can leave the layer out anyway. A second search, with prose,
         # finds the owner's own suspended stamps, and other owners' stamps that only prose finds high.
         plain = [{k: v for k, v in f.items() if k != "prose"} for f in checked]
+        # the files whose prose layer holds features, with that layer alone: the second search costs no more than
+        # prose does (sixteenth review)
+        lean = [(i, {k: f[k] for k in ("path", "sha256", "size", "kind", "prose", "signed_by") if k in f})
+                for i, f in enumerate(checked) if isinstance(f.get("prose"), dict) and f["prose"].get("h")]
         try:
             found = match_all(plain, statuses=("active", "suspended"))
-            wide = match_all(checked, statuses=("active", "suspended")) if any("prose" in f for f in checked) \
-                else found
+            wide = match_all([f for _, f in lean], statuses=("active", "suspended")) if lean else []
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
-        mine = [r for r in wide if r["owner_id"] == oid and r["status"] == "suspended"]
+        back = [i for i, _ in lean]   # a file of the second search, back to its place among the checked files
+        for r in wide:
+            r["evidence"] = {**r["evidence"], **{k: [back[i] for i in r["evidence"].get(k, []) if i < len(back)]
+                                                 for k in ("query_idx", "strong_idx", "support_idx", "exact_idx",
+                                                           "confirmed_idx")}}
+        mine = [r for r in found + wide if r["owner_id"] == oid and r["status"] == "suspended"]
 
         def paths(r: dict[str, Any]) -> list[str]:
             return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in r["evidence"].get("query_idx", [])][:20]
@@ -1029,12 +1038,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if disputed:
             store.create_alert(oid, sid, "disputed", {"files": sum(disputed.values()), "by": sorted(disputed)})
 
+    def told(owner_id: str, stamp_id: str, kind: str, sid: str) -> bool:
+        """Whether this owner was told already, for this stamp of theirs, of the new stamp sid."""
+        return store.db.one("SELECT id FROM alerts WHERE owner_id = ? AND stamp_id = ? AND kind = ? AND detail LIKE ?",
+                            (owner_id, stamp_id, kind, f'%"new_stamp": "{sid}"%')) is not None
+
     def tell_overlaps(overlaps: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner whose earlier stamp only prose finds high in a new stamp (0.7.5): prose refuses no
-        registration, so the owner hears of it and can open a case (fifteenth review)."""
+        registration, so the owner hears of it and can open a case (fifteenth review). Once for each pair of stamps,
+        however many uploads of the new stamp find it (sixteenth review)."""
         for x in overlaps:
-            store.create_alert(x["owner"]["id"], x["stamp"], "prose-overlap", {"new_stamp": sid, "new_owner": oid,
-                                                                              "band": x["band"]})
+            if not told(x["owner"]["id"], x["stamp"], "prose-overlap", sid):
+                store.create_alert(x["owner"]["id"], x["stamp"], "prose-overlap", {"new_stamp": sid, "new_owner": oid,
+                                                                                  "band": x["band"]})
+
+    def tell_co_owners(co_owners: list[dict[str, Any]], sid: str, oid: str) -> None:
+        """Tell each owner who shares content with a new stamp, once for each pair of stamps."""
+        for x in co_owners:
+            if not told(x["owner"]["id"], x["stamp"], "co-owner", sid):
+                store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
 
     def tell_passed(passed: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner whose earlier stamp a signed-only claim passed (0.7.2): the key holder's stamp now
@@ -2423,8 +2445,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.add_claim(sid, "register", *claim)
             entry = store.log_append("stamp.registered", sid, logged)
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
-        for x in co_owners:
-            store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
+        tell_co_owners(co_owners, sid, oid)
         tell_passed(passed, sid, oid)
         tell_disputed(disputed, sid, oid)
         tell_overlaps(overlaps, sid, oid)
@@ -2465,8 +2486,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third, passed=passed,
-                overlaps=overlaps)
+        co_owners = coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third, passed=passed,
+                            overlaps=overlaps)
         disputed = disputed_files(files, d["owner_id"], third)
         fair_use(d["owner_id"], files=files)
         seed, (root, nparts) = await commitment(files)
@@ -2481,11 +2502,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.add_claim(sid, "files", *claim)
             entry = store.log_append("stamp.files", sid, logged)
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
+        tell_co_owners(co_owners, sid, d["owner_id"])   # as on registration (sixteenth review)
         tell_passed(passed, sid, d["owner_id"])
         tell_disputed(disputed, sid, d["owner_id"])
         tell_overlaps(overlaps, sid, d["owner_id"])
         return {"stored": counts, "conflicts": [], "third_party": len(third), "in_dispute": sum(disputed.values()),
-                "signed_only": sum(1 for e in files if e.get("conditional_on")), "overlaps": overlaps}
+                "signed_only": sum(1 for e in files if e.get("conditional_on")), "co_owners": co_owners,
+                "overlaps": overlaps}
 
     @app.put("/v1/stamps/{sid}/policy")
     async def put_policy(sid: str, request: Request):

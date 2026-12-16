@@ -674,8 +674,9 @@ def cmd_register(args):
                       "else's, you can leave them out with --exclude.\n")
             if overlaps:
                 print("note: the text of some files matches these stamps of other owners through the prose layer "
-                      "alone. Prose does not refuse a registration, and their owners will be told. If the text is "
-                      "theirs, leave those files out with --exclude.\n")
+                      "alone. Prose does not refuse a registration. If you register, their owners are told. If the "
+                      "text is theirs, leave those files out with --exclude. If it is yours, register and open a case "
+                      "about their stamp.\n")
                 _print_owners(overlaps, paths)
                 print()
             if pre.get("in_dispute"):
@@ -702,6 +703,8 @@ def cmd_register(args):
         _print_owners(others, paths)
         if not args.yes and input("\nRegister as a co-owner? [y/N] ").strip().lower() != "y":
             sys.exit("nothing was registered")
+    elif overlaps and not args.yes and input("Register anyway? [y/N] ").strip().lower() != "y":
+        sys.exit("nothing was registered")
     def keep(sid: str, i: int, upload: dict) -> None:
         # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
         bdir = home_dir() / "bundles" / sid
@@ -728,6 +731,9 @@ def cmd_register(args):
     print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
     if res.get("receipt"):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")
+    if res.get("overlaps"):
+        print("owners told of it, as their stamps' text matches it through prose alone: "
+              + ", ".join(x["stamp"] for x in res["overlaps"]))
     if res["conflicts"]:
         print("WARNING: this content overlaps another owner's stamp; it is marked as a conflict:")
         for cf in res["conflicts"]:
@@ -836,6 +842,9 @@ def cmd_owner_move(args):
         try:
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
+            if res.get("overlaps"):   # stamps there whose text only prose finds in it: their owners were told
+                print(f"  its text matches through prose alone, and their owners were told: "
+                      + ", ".join(x["stamp"] for x in res["overlaps"]))
         except RegistryError as exc:
             d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
             if exc.status == 409 and "moved here before" in str(d.get("error")):
@@ -1889,7 +1898,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "or your own JSON file (repeatable)")
     r.add_argument("--shared", action="store_true",
                    help="share the content with other owners who use the same policy (default: exclusive)")
-    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 

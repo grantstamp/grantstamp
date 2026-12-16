@@ -1175,6 +1175,74 @@ def test_prose_alone_finds_a_copy_but_refuses_no_registration(registry, owner):
 
 
 @needs_server
+def test_overlaps_show_before_registering_and_each_owner_hears_once(registry, owner, monkeypatch):
+    """The registry checks each upload of a registration on its own. A dry run asks about every upload, so an
+    overlap in a later one shows before registering, and the earlier owner hears once for each pair of stamps,
+    however many uploads find it (sixteenth review)."""
+    import grantstamp.client as client_mod
+
+    one, two = _text(74, 3000), _text(75, 3000)
+    sid1, sid2 = _register(owner, "one.txt", one.encode()), _register(owner, "two.txt", two.encode())
+
+    def reflow(t: str, width: int) -> bytes:
+        return textwrap.fill(" ".join(t.split()), width).encode()
+
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    policy = {"preset": "standard", "contact": "me@copier.example"}
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 1)   # one upload for each file
+    bundle = {"kind": "file", "files": [_entry(reflow(one, 61), "a.txt", register=True),
+                                        _entry(reflow(one, 67), "b.txt", register=True),
+                                        _entry(reflow(two, 61), "c.txt", register=True)]}
+    dry = copier.register(bundle, title="Copies", version="1", policy=policy, dry_run=True)
+    assert sorted(x["stamp"] for x in dry["overlaps"]) == sorted([sid1, sid2])
+    res = copier.register(bundle, title="Copies", version="1", policy=policy)
+    assert sorted(x["stamp"] for x in res["overlaps"]) == sorted([sid1, sid2])
+    told = [(al["stamp_id"], al["detail"]["new_stamp"]) for al in owner["client"].alerts()["alerts"]
+            if al["kind"] == "prose-overlap"]
+    assert sorted(told) == sorted([(sid1, res["stamp"]["id"]), (sid2, res["stamp"]["id"])])
+
+
+@needs_server
+def test_a_registration_of_many_uploads_waits_for_the_rate_to_refill(registry, owner, monkeypatch):
+    """A dry run now asks about every upload, so a registration of many uploads makes twice as many calls. A call
+    the owner's rate refuses waits for it to refill and goes again, signed afresh, rather than leave a registration
+    half sent (sixteenth review)."""
+    import httpx
+
+    import grantstamp.client as client_mod
+    from grantstamp.client import RegistryError
+
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 1)
+    monkeypatch.setattr(client_mod, "RATE_WAIT", 0.0)
+    http = owner["client"].http
+    real, refused, signed = http.request, {"left": 3, "path": "/v1/stamps"}, []
+
+    def busy(method, url, **kw):
+        if method == "POST" and refused["path"] in str(url) and refused["left"]:
+            refused["left"] -= 1
+            signed.append(kw["headers"]["Signature-Input"])
+            return httpx.Response(429, json={"detail": {"error": "rate limit exceeded"}},
+                                  headers={"Retry-After": "30"}, request=httpx.Request(method, url))
+        return real(method, url, **kw)
+
+    monkeypatch.setattr(http, "request", busy)
+    bundle = {"kind": "file", "files": [_entry(_text(76 + k, 400).encode(), f"t{k}.txt", register=True)
+                                        for k in range(3)]}
+    policy = {"preset": "standard", "contact": "legal@starfall.example"}
+    pre = owner["client"].register(bundle, title="Three", version="1", policy=policy, dry_run=True)
+    assert pre["dry_run"] and refused["left"] == 0
+    refused.update(left=2, path="/files")     # this time a later upload is refused twice
+    res = owner["client"].register(bundle, title="Three", version="1", policy=policy)
+    assert res["stored"]["files"] == 3 and refused["left"] == 0
+    assert len(set(signed)) == len(signed)    # each try is signed afresh
+    refused.update(left=client_mod.RATE_TRIES, path="/v1/stamps")   # a rate that never refills still fails
+    with pytest.raises(RegistryError) as err:
+        owner["client"].register(bundle, title="Again", version="1", policy=policy, dry_run=True)
+    assert err.value.status == 429 and refused["left"] == 0
+
+
+@needs_server
 def test_files_corroborate_only_once_each_and_not_through_prose_alone(registry, owner):
     """Three files at medium make a stamp high, as several independent files corroborate. Copies of one file are
     one piece of evidence, and a file at medium through prose alone corroborates nothing (fourteenth review). A

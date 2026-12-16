@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -21,6 +22,8 @@ from .util import canonical_json, default_registry, digest_json, sha256_hex
 
 UPLOAD_MAX_FILES = 2000
 UPLOAD_MAX_BYTES = 16 * 1024 * 1024
+RATE_WAIT = 6.0     # seconds: an owner's rate refills 120 a minute, and each upload costs 10
+RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits up to a minute and more for each
 
 
 class RegistryError(Exception):
@@ -29,6 +32,21 @@ class RegistryError(Exception):
         self.status = status
         self.detail = detail
         self.resting = resting   # when a registry that rests to stay within a free plan opens again
+
+
+def _merge_answers(res: dict[str, Any], more: dict[str, Any], counts: bool = True) -> None:
+    """Add to a registration's answer what the registry said of another upload of it: the stamps it shares and the
+    stamps only prose finds (0.7.5), each once, and, for dry runs, the counts of files."""
+    for key in ("co_owners", "overlaps"):
+        if more.get(key):
+            have = {x.get("stamp") for x in res.get(key) or []}
+            res[key] = (res.get(key) or []) + [x for x in more[key] if x.get("stamp") not in have]
+    if counts:
+        for key in ("third_party", "signed_only", "in_dispute"):
+            if isinstance(more.get(key), int):
+                res[key] = (res.get(key) or 0) + more[key]
+        if more.get("signed_by_others"):
+            res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
 
 
 def resting_until(r: httpx.Response) -> int | None:
@@ -604,32 +622,58 @@ class Client:
             size += esz
         if cur or not parts:
             parts.append(cur)
+        def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+            """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
+            registry checks the rate before it reads a request, so a refused call stored nothing. Each try signs
+            afresh."""
+            for attempt in range(RATE_TRIES):
+                try:
+                    return call()
+                except RegistryError as exc:
+                    if exc.status != 429 or attempt == RATE_TRIES - 1:
+                        raise
+                    time.sleep(RATE_WAIT)
+            raise AssertionError("unreachable")
+
+        def ask(part: list[dict[str, Any]], dry: bool) -> dict[str, Any]:
+            body = {**{k: v for k, v in bundle.items() if k != "files"}, "files": part}
+
+            def send() -> dict[str, Any]:
+                claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
+                                    files=claims.files_digest(part), n=len(part), listed=listed,
+                                    exclusive=exclusive, sent=digest_json(body))
+                return self._request("POST", "/v1/stamps", {
+                    "title": title, "policy": policy, "version": version, "kind": kind, "description": description,
+                    "bundle": body, "listed": listed, "exclusive": exclusive, "claim": claim, "dry_run": dry},
+                    sign=True)
+            return patient(send)
+
         first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
-        claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
-                            files=claims.files_digest(parts[0]), n=len(parts[0]), listed=listed,
-                            exclusive=exclusive, sent=digest_json(first))
         sent_parts = [first]
-        res = self._request("POST", "/v1/stamps", {"title": title, "policy": policy, "version": version,
-                                                  "kind": kind, "description": description, "bundle": first,
-                                                  "listed": listed, "exclusive": exclusive, "claim": claim,
-                                                  "dry_run": dry_run}, sign=True)
+        res = ask(parts[0], dry_run)
         if dry_run:
+            # the registry checks each upload on its own, so a dry run asks about every one (sixteenth review)
+            for part in parts[1:]:
+                _merge_answers(res, ask(part, True))
             return res
         sid = res["stamp"]["id"]
         if keep:
             keep(sid, 0, first)
         for part in parts[1:]:
             sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
-            more = self._request("POST", f"/v1/stamps/{sid}/files", {
-                "files": part, "recipes": bundle.get("recipes"),
-                "claim": self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
-                                     sent=digest_json(sent_parts[-1])),
-            }, sign=True)
+
+            def upload(part: list[dict[str, Any]] = part) -> dict[str, Any]:
+                claim = self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
+                                    sent=digest_json(sent_parts[-1]))
+                return self._request("POST", f"/v1/stamps/{sid}/files", {
+                    "files": part, "recipes": bundle.get("recipes"), "claim": claim}, sign=True)
+            more = patient(upload)
             if keep:
                 keep(sid, len(sent_parts) - 1, sent_parts[-1])
             res["stored"]["files"] += more["stored"]["files"]
             res["stored"]["features"] += more["stored"]["features"]
             res["conflicts"].extend(more["conflicts"])
+            _merge_answers(res, more, counts=False)
         if len(parts) > 1:
             res["stamp"] = self.stamp(sid)
         res["sent"] = sent_parts   # each upload exactly as sent: keep them to move the stamp later
