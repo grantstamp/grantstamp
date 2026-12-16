@@ -65,11 +65,11 @@ letter, is hashed once, and the stream stops at MAX_STREAM. An ordinary 8 MiB te
 300 MB here. A text made to have as many k-grams selected as possible takes some 7 seconds and 750 MB, and
 up to about 17 seconds and 0.9 GB for its whole entry, the other layers included (seventh review).
 
-Unicode: steps 5 and 6 use this Python's Unicode data. Version 1 is fixed for every character assigned in Unicode
-13.0, which Python 3.10 knows. Python 3.10 to 3.15 know Unicode 13.0 to 17.0. They agree on every such character and
-every text of them, and so does the browser checker where JavaScript knows Unicode 13.0 or later.
-tests/data/prose_v1_vectors.json pins that, and tests/test_prose_vectors.py checks it. A text that uses characters
-assigned later may fingerprint differently in another runtime. Any change to what these steps give is a new layer
+Unicode: steps 5 and 6 use this Python's Unicode data. Version 1 is fixed for a text whose characters after step 4
+were all assigned in Unicode 13.0, which Python 3.10 knows. Python 3.10 to 3.15 know Unicode 13.0 to 17.0, and they
+and the browser checker in Node.js agree on every such text. tests/data/prose_v1_vectors.json pins that, and
+tests/test_prose_vectors.py checks it. A character assigned later can change the stream in a runtime that knows it,
+as a letter kept or as a mark that changes how a letter composes. Any change to what these steps give is a new layer
 version (protocol Section 22).
 """
 

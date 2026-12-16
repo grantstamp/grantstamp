@@ -568,7 +568,9 @@ for (const part of doc.characters.assigned.split(";")) {
     const run = "a" + ch.repeat(31);
     const key = (cp >> 12).toString(16);
     if (!blocks.has(key)) blocks.set(key, createHash("sha256"));
-    blocks.get(key).update(Buffer.concat([be4(cp), Buffer.from(enc.encode(mod.normalizeProse(ch))),
+    blocks.get(key).update(Buffer.concat([be4(cp), Buffer.from(enc.encode(mod.normalizeProse(ch))), Buffer.from([1]),
+                                          Buffer.from(enc.encode(mod.normalizeProse(ch + "\\u0301"))), Buffer.from([1]),
+                                          Buffer.from(enc.encode(mod.normalizeProse("a" + ch + "\\u0301"))),
                                           Buffer.from(mod.capMarks(run) !== run ? "1" : "0"), Buffer.from([0])]));
     out.count++;
   }
@@ -591,10 +593,25 @@ def test_js_gives_the_prose_v1_vectors(tmp_path):
     got = json.loads(res.stdout)
     bad = [v["name"] for v, g in zip(doc["vectors"], got["vectors"])
            if (g["stream"], g["bytes"], g["features"]) != (v["stream_sha256"], v["stream_bytes"], v["features"])]
-    assert not bad and len(got["vectors"]) == len(doc["vectors"]) == 64, bad
+    assert not bad and len(got["vectors"]) == len(doc["vectors"]) == 67, bad
     for v, g in zip(doc["made"], got["made"]):
         assert (g["stream"], g["bytes"], g["features"], g["count"]) == (
             v["stream_sha256"], v["stream_bytes"], v["features_sha256"], v["feature_count"]), v["name"]
     assert got["count"] == doc["characters"]["count"]
     assert got["blocks"] == doc["characters"]["blocks"], \
         [k for k in got["blocks"] if got["blocks"][k] != doc["characters"]["blocks"].get(k)]
+
+
+TIES_SCRIPT = """
+const mod = await import(process.argv[2]);
+console.log(JSON.stringify([mod.selectStarts(Uint32Array.from([3, 1, 2, 1, 4, 1]), 3),
+                            mod.selectStarts(Uint32Array.from([9, 5, 7, 5]), 32)]));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_ties_go_to_the_leftmost_k_gram(tmp_path):
+    """The browser picks the leftmost of equal selection hashes in a window, as Python does (test_prose_vectors.py)."""
+    (tmp_path / "ties.mjs").write_text(TIES_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "ties.mjs"), JS.as_uri()], capture_output=True, text=True, check=True)
+    assert json.loads(res.stdout) == [[1, 3], [1]]

@@ -8,11 +8,12 @@ The vectors pin what release 0.7.5 computes. Each holds a file's bytes and name,
 (steps 1 to 7 of protocol Section 4.7) and its features (step 8). Two more are made by a rule, so the file stays
 small: a stream of more than 2 MiB, which crosses the slices the code works in, and a text that NFKC makes longer
 than the 8 MiB the stream keeps. The file also holds a digest of what each character assigned in Unicode 13.0
-gives on its own, by blocks of 4096 code points.
+gives, alone and before an acute accent, by blocks of 4096 code points.
 
-Every character in the vectors was assigned in Unicode 13.0, the version Python 3.10 knows. Every supported
-runtime then gives the same features (docs/design/0.7.5-prose.md). So the script must run under a Python
-whose Unicode data is 13.0, and it refuses to run under any other.
+Every character in the vectors was assigned in Unicode 13.0, the version Python 3.10 knows, or is one that step 5
+removes by its fixed lists. Python 3.10 to 3.15 and the browser checker in Node.js then give the same features
+(docs/design/0.7.5-prose.md). So the script must run under a Python whose Unicode data is 13.0, and it refuses to
+run under any other.
 
 Never write the file again for version 1. It is normative: an implementation that gives other results for any
 vector does not compute dm/prose/v1. A change to how features are computed is a new layer version (Section 22).
@@ -219,6 +220,17 @@ def vectors() -> list[tuple[str, str, bytes]]:
     v.append(("period-two", "run.txt", b"ab " * 2000))
     v.append(("hex-only", "hex.txt", b"0123456789abcdef 0x7f DEADBEEF\n" * 40))
     v.append(("hex-and-words", "hex.txt", b"0123456789abcdef deadbeef cafe babe face feed bead xyz\n" * 20))
+    # bytes 0x80 to 0x9F: Latin-1 reads them as control characters, which step 5 drops, where Windows-1252 has letters
+    v.append(("bytes-0x80-to-0x9f", "legacy.txt", b"c\x9cur \x8aerbo \x9fve \x80uro \x85 \x8c\x9c \x8e\x9e " * 12
+              + PLAIN.encode()))
+    v.append(("joiner-and-selectors", "joined.txt", (
+        "e\u034f\u0301t\u034fe\u0301 caf\u034fe\u0301 a\u180bb\u180cc\u180dd\u180ee\u180ff \u1100\u034f\u1161 "
+        "o\u0308\u034f\u0301 q\u0323\u034f\u0307 " * 10 + PLAIN).encode()))
+    v.append(("markup-kept-as-text", "kept.html", (
+        "<p>before</p><noscript><b>no script</b> &amp; more</noscript><noembed><i>no embed</i></noembed>"
+        "<noframes><u>no frames</u></noframes><iframe><p>in a frame</p></iframe><xmp><b>xmp</b></xmp>"
+        "<!-- a --!> after one <!--> after two <!---> after three <!-- x -- y --> after four "
+        "<title>a <b>title</b></title><p>" + PLAIN + "</p>").encode()))
     return v
 
 
@@ -238,15 +250,18 @@ def digest(feats: list[int]) -> str:
 
 def block_digests(ranges: list[tuple[int, int]]) -> dict[str, str]:
     """For each block of 4096 code points: SHA-256 over its assigned code points, each as 4 bytes, then what
-    normalize() gives for it alone as UTF-8, then 1 if a run of 31 of it after a letter loses one, else 0, then
-    a NUL. The first 16 hex digits are kept."""
+    normalize() gives as UTF-8 for it alone, for it and U+0301, and for a, it and U+0301, each but the last
+    followed by 0x01, then 1 if a run of 31 of it after a letter loses one, else 0, then a NUL. The first 16 hex
+    digits are kept. The two with U+0301 show how it composes and where its combining class puts it."""
     blocks: dict[int, hashlib._Hash] = {}
     for a, b in ranges:
         for cp in range(a, b + 1):
             ch = chr(cp)
             capped = prose.cap_marks("a" + ch * 31) != "a" + ch * 31
             h = blocks.setdefault(cp >> 12, hashlib.sha256())
-            h.update(cp.to_bytes(4, "big") + prose.normalize(ch).encode() + (b"1" if capped else b"0") + b"\x00")
+            h.update(cp.to_bytes(4, "big") + prose.normalize(ch).encode() + b"\x01"
+                     + prose.normalize(ch + "\u0301").encode() + b"\x01"
+                     + prose.normalize("a" + ch + "\u0301").encode() + (b"1" if capped else b"0") + b"\x00")
     return {f"{k:x}": h.hexdigest()[:16] for k, h in sorted(blocks.items())}
 
 
@@ -260,8 +275,8 @@ def main() -> None:
     out = []
     for name, fname, data in vectors():
         text = prose.read(data, fname)
-        assert all(ord(c) in assigned or ord(c) < 0x80 or 0xFDD0 <= ord(c) <= 0xFDEF or ord(c) & 0xFFFE == 0xFFFE
-                   for c in text), name
+        # every character was assigned in Unicode 13.0, or is one step 5 removes by its fixed lists
+        assert all(ord(c) in assigned or prose.drop_ignored(c) == "" for c in text), name
         stream = prose.normalized(data, fname)
         feats = prose.fingerprints(data, fname)
         out.append({"name": name, "file": fname, "data": base64.b64encode(data).decode(),
@@ -291,9 +306,10 @@ def main() -> None:
                         "big-endian), each byte b as the letter 97 + b mod 26, cut to size",
         "characters": {
             "rule": "per block of 4096 code points: SHA-256 over each code point assigned in Unicode 13.0 "
-                    "(surrogates and noncharacters aside), in order, as 4 bytes big-endian, then normalize() of it "
-                    "alone as UTF-8, then 1 if cap_marks() shortens a letter and 31 of it, else 0, then a NUL; "
-                    "the first 16 hex digits",
+                    "(surrogates and noncharacters aside), in order, as 4 bytes big-endian, then normalize() as "
+                    "UTF-8 of it alone, of it and U+0301, and of a, it and U+0301, each but the last followed by "
+                    "0x01, then 1 if cap_marks() shortens a letter and 31 of it, else 0, then a NUL. The first 16 "
+                    "hex digits are kept.",
             "assigned": ";".join(f"{a:x}" if a == b else f"{a:x}-{b:x}" for a, b in ranges),
             "count": len(assigned),
             "blocks": block_digests(ranges),

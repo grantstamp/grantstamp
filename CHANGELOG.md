@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **The prose layer stays as released.** Known-answer vectors pin the prose layer as release 0.7.5 computes it. They hold 64 files with their streams and features, and two long texts made by a rule. They also hold a digest of what each of the 281,392 characters of Unicode 13.0 gives alone. Every supported Python and the browser checker are tested against them. A change to how a layer's features are computed is a new layer version (protocol, Sections 4.7 and 22).
-- **Measured.** Python 3.10 to 3.15, with NumPy 1.24 to 2.5, and the browser checker in Node.js give the same prose features for every character of Unicode 13.0. They do so too for 1,500 generated texts of those characters, 533 translations of the UDHR and 17,300 Wikipedia articles in 58 languages. Python 3.15 and Node.js, which both know Unicode 17.0, agree on every code point. Tests now run on Python 3.14 too.
+- **The prose layer stays as released.** Known-answer vectors pin the prose layer as release 0.7.5 computes it. They hold 67 files with their streams and features, and two long texts made by a rule. They also hold a digest of what each of the 281,392 characters of Unicode 13.0 gives, alone and before an acute accent. Every supported Python and the browser checker are tested against them. A change to how a layer's features are computed is a new layer version (protocol, Sections 4.7 and 22).
+- **Measured.** Python 3.10 to 3.15, with NumPy 1.24 to 2.5, and the browser checker in Node.js 22 give the same output for each character of Unicode 13.0 alone. They give the same features for 751 generated texts made only of such characters, 533 translations of the UDHR and 17,300 Wikipedia articles in 58 languages. Python 3.15 and Node.js, which both know Unicode 17.0, agree on every code point. Tests now run on Python 3.14 too, and a test that could not run on Python 3.10 and 3.11 now does.
 - **Docs.** The limits of the prose layer now say what a copy in capitals loses, and which characters version 1 does not fix.
 
 ## 0.7.5 (2026-12-16)
