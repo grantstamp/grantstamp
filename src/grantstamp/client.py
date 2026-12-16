@@ -44,10 +44,10 @@ def _places(*lists: Any) -> list[Any]:
 
 
 def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) -> None:
-    """Add to a registration's answer what the registry said of another upload of it, whose first file is file
-    ``start`` of the registration: the stamps it shares and the stamps only prose finds (0.7.5), each once with the
-    files of every upload that match it, and the counts of files. A stamp that shares the content is a co-owner,
-    whichever upload found it, as when one upload holds the files (seventeenth review)."""
+    """Add to a registration's answer what the registry said of another upload of it. That upload's first file is
+    file ``start`` of the registration. Each stamp it shares, and each stamp only prose finds (0.7.5), is listed
+    once, with the files of every upload that match it. The counts of files add up. A stamp that shares the
+    content is a co-owner, whichever upload found it, as when one upload holds the files (seventeenth review)."""
     for key in ("co_owners", "overlaps"):
         have = {x.get("stamp"): x for x in res.get(key) or []}
         for x in more.get(key) or []:
@@ -72,6 +72,8 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                 kept.append(x)
             else:   # its files are among those that match a co-owner's stamp
                 c["matched_files"] = _places(c.get("matched_files"), x.get("matched_files"))
+                if isinstance(x.get("matched_idx"), list):
+                    c["matched_idx"] = sorted({*(c.get("matched_idx") or []), *x["matched_idx"]})
         res["overlaps"] = kept
     for key in ("third_party", "signed_only", "in_dispute"):
         if isinstance(more.get(key), int):

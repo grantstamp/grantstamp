@@ -268,7 +268,11 @@ def _score(band: str, c: float) -> float:
 
 
 def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
-          exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict")) -> list[dict[str, Any]]:
+          exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
+          without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
+    them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
+    pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
     db = store.db
     qfiles = parse_query(bundle)
     if not qfiles:
@@ -302,7 +306,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     hits_by_layer: dict[str, dict[int, list[int]]] = {}
     candidate_fids: set[int] = {r["id"] for r in exact_rows}
     for name in SIM_LAYERS:
-        all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]})
+        all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]}) if name not in without else []
         if not all_h:
             continue
         rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",

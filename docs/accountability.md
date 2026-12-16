@@ -65,7 +65,7 @@ A stamp is exclusive, or shared with other owners who use the same policy. Befor
 
 A refusal lists every earlier stamp, its owner, the public contact, which of your files matched, and the reason. Nothing is stored. Order of entry decides. The same check runs when files are added to a stamp.
 
-From release 0.7.5, this search leaves the new content's prose layer out, as a client before 0.7.5 sends it. Prose finds changed copies of a text in checks, such as a reflowed or lowercased one. But texts that many files carry, and data written as words, also match through it, so it does not by itself refuse a stamp. A reflowed copy of a stamped text can then be stamped by someone else. The registry lists such stamps in its answer, under `overlaps`, and tells their owners. Checks find both stamps, and a case decides which one stands.
+From release 0.7.5, this search grades the new content as a check does, but leaves out what its prose layer finds. Prose finds changed copies of a text in checks, such as a reflowed or lowercased one. But texts that many files carry, and data written as words, also match through it, so it does not by itself refuse a stamp. A reflowed copy of a stamped text can then be stamped by someone else. The registry lists such stamps in its answer, under `overlaps`, and tells their owners. Checks find both stamps, and a case decides which one stands.
 
 Co-owners change their shared policy together. When one of them asks for a new policy, the others are told, and the change takes effect once every co-owner has asked for the same one. Until then the old policy stays in force for all of them.
 

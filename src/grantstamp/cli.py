@@ -478,13 +478,14 @@ def _terms_version(c) -> str | None:
 
 
 def _ask(question: str) -> bool | None:
-    """Whether the user answers yes, or None when there is no terminal to ask (seventeenth review)."""
-    if not sys.stdin.isatty():
+    """Whether the answer is yes. An answer piped in counts, as at a terminal. None when no answer can be read: no
+    input, or input that ends first. At a terminal, input that ends means no (seventeenth and eighteenth reviews)."""
+    if sys.stdin is None or sys.stdin.closed:
         return None
     try:
         return input(question).strip().lower() == "y"
     except EOFError:
-        return None
+        return False if sys.stdin.isatty() else None
 
 
 def _accept_terms_interactively(c, accept: bool) -> str | None:
@@ -714,12 +715,12 @@ def cmd_register(args):
         if not args.yes:
             yes = _ask("\nRegister as a co-owner? [y/N] ")
             if yes is None:
-                sys.exit("nothing was registered: there is no terminal to ask. To register as a co-owner, run "
-                         "again with --yes")
+                sys.exit("nothing was registered: no answer could be read. To register as a co-owner, answer y or "
+                         "run again with --yes")
             if not yes:
                 sys.exit("nothing was registered")
     elif overlaps and not args.yes and _ask("Register anyway? [y/N] ") is False:
-        sys.exit("nothing was registered")   # with no terminal to ask, it registers: prose refuses nothing
+        sys.exit("nothing was registered")   # with no answer to read, it registers: prose refuses nothing
     def keep(sid: str, i: int, upload: dict) -> None:
         # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
         bdir = home_dir() / "bundles" / sid
@@ -1913,8 +1914,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "or your own JSON file (repeatable)")
     r.add_argument("--shared", action="store_true",
                    help="share the content with other owners who use the same policy (default: exclusive)")
-    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner (needed without a terminal), or over text other "
-                   "stamps hold")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 

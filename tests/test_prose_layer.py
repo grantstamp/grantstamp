@@ -6,6 +6,7 @@ winnow, and stamps and clients from before 0.7.5 still match through it.
 """
 
 import hashlib
+import json
 import random
 import re
 import secrets
@@ -1243,6 +1244,77 @@ def test_prose_and_a_marker_together_are_high_in_the_second_search_too(registry,
     assert err.value.status == 409 and "suspended" in str(err.value.detail)
 
 
+def _same_winnow(t: str, seed: int) -> str:
+    """Another text with the very winnow features of t: every word that is not a keyword of code replaced by another
+    made-up word, and the punctuation kept. Its letters and lines share nothing with t."""
+    from grantstamp.fingerprint.winnow import KEYWORDS
+
+    rng = random.Random(seed)
+    return re.sub(r"[A-Za-z]+", lambda m: m.group(0) if m.group(0) in KEYWORDS else
+                  "".join(rng.choice(["gu", "fo", "hy", "jat", "kel", "mup", "nor", "pi"]) for _ in range(2)), t)
+
+
+@needs_server
+def test_conflicts_are_searched_as_a_check_searches_without_prose(registry, owner):
+    """The search for conflicts leaves the newcomer's prose evidence out, but its files still count as carrying
+    prose, so winnow is left out of their plain-text pairs as in a check. A stamp's notice beside an unrelated text
+    whose winnow features happen to match the stamp's is medium in a check, and is not refused. It was, by the
+    marker and winnow at low. A client that sends no prose gets the rule of 0.7.4, as a check of its files does
+    (eighteenth review)."""
+    from grantstamp.client import RegistryError
+    from grantstamp.markers import notice
+
+    t = _text(85, 3000)
+    sid = _register(owner, "x.txt", t.encode())
+    other = _same_winnow(t, 86)
+    assert _fp(other) and not _fp(other) & _fp(t)
+    files = [(notice(sid, "http://testserver").encode(), "NOTICE"), (other.encode(), "other.txt")]
+    newcomer = make_client(registry, generate_key())
+    newcomer.create_owner("Newcomer", "me@newcomer.example", None)
+    policy = {"preset": "standard", "contact": "me@newcomer.example"}
+
+    def band(old: bool) -> str:
+        got = [m["band"] for m in newcomer.check({"kind": "folder", "files": [_entry(d, n, old=old) for d, n in files]})
+               ["matches"] if m["stamp"]["id"] == sid]
+        return got[0] if got else "none"
+
+    assert band(False) == "medium" and band(True) == "high"
+    with pytest.raises(RegistryError) as err:   # files without prose: as in 0.7.4, and as a check of them says
+        newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True, old=True) for d, n in files]},
+                          title="Old", version="1", policy=policy)
+    assert err.value.status == 409
+    res = newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True) for d, n in files]},
+                            title="New", version="1", policy=policy)
+    assert res["stamp"]["id"] and res["overlaps"] == []
+
+
+@needs_server
+def test_a_folders_signed_manifest_counts_at_registration_as_in_a_check(registry, owner):
+    """A check sends a folder's signed manifest as a hint, which lifts any other evidence to high. A registration
+    sent the manifest whole, and the registry read no hint from it. Now it does: a copied folder with a stamp's
+    manifest and a reflowed quarter of its text, among other text, is listed and its owner told, as a check grades
+    it high. Prose alone grades it medium (eighteenth review)."""
+    from grantstamp import manifest as manifest_mod
+
+    t = _text(87, 3000)
+    sid = _register(owner, "x.txt", t.encode())
+    doc = manifest_mod.build(owner["key"], stamp_id=sid, owner_id=owner["id"], owner_name="Starfall Studio",
+                             registry="http://testserver", title="x.txt")
+    words = t.split()
+    part = textwrap.fill(" ".join(words[:len(words) // 4]) + " " + _text(88, len(words) // 2), 61)
+    files = [(json.dumps(doc).encode(), "grantstamp.json"), (part.encode(), "part.txt")]
+    assert _band(owner["client"], "part.txt", part.encode(), sid) == "medium"
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    bundle = {"kind": "folder", "files": [_entry(d, n, register=True) for d, n in files]}
+    assert bundle["files"][0].get("manifest") and not bundle["files"][0].get("markers")
+    assert [m["band"] for m in copier.check(bundle)["matches"] if m["stamp"]["id"] == sid] == ["high"]
+    res = copier.register(bundle, title="Copy", version="1", policy={"preset": "standard", "contact": "me@c.example"})
+    assert [x["stamp"] for x in res["overlaps"]] == [sid]
+    assert [al["detail"]["new_stamp"] for al in owner["client"].alerts()["alerts"]
+            if al["kind"] == "prose-overlap"] == [res["stamp"]["id"]]
+
+
 @needs_server
 def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, owner, monkeypatch):
     """An owner shares a stamp of two texts. A newcomer registers, shared under the same policy, an exact copy of
@@ -1270,15 +1342,18 @@ def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, ow
         res = newcomer.register({"kind": "file", "files": files}, title="N", version="1", policy=policy,
                                 exclusive=False, dry_run=dry)
         assert [(x["stamp"], x["matched_files"]) for x in res["co_owners"]] == [(sid, ["#0", "#2"])]
+        assert res["co_owners"][0]["matched_idx"] == [0, 2] and res["co_owners"][0]["policy"]
         assert res["overlaps"] == []
         assert res["third_party"] == 2 and res["signed_by_others"] == ["Publisher 1", "Publisher 2"]
     kinds = [al["kind"] for al in owner["client"].alerts()["alerts"] if al["stamp_id"] == sid]
     assert kinds.count("co-owner") == 1 and "prose-overlap" not in kinds
 
 
-def test_the_command_line_asks_only_at_a_terminal(monkeypatch, capsys):
-    """Without a terminal the command line does not ask. Over overlaps it registers, since prose refuses nothing,
-    and to register as a co-owner it needs --yes. Both used to stop with a traceback (seventeenth review)."""
+def test_the_command_line_reads_answers_piped_in_and_never_fails_for_want_of_one(monkeypatch, capsys):
+    """An answer piped in counts, as at a terminal. When no answer can be read, the command line registers over
+    overlaps, since prose refuses nothing, and needs --yes to register as a co-owner. At a terminal, input that ends
+    means no. Each case used to stop with a traceback or register against the answer (seventeenth and eighteenth
+    reviews)."""
     import io
     import sys
 
@@ -1288,14 +1363,10 @@ def test_the_command_line_asks_only_at_a_terminal(monkeypatch, capsys):
         def isatty(self) -> bool:
             return True
 
-    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
-    assert cli._ask("Register anyway? [y/N] ") is None
-    monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
-    assert cli._ask("Register anyway? [y/N] ") is True
-    monkeypatch.setattr(sys, "stdin", Terminal("\n"))
-    assert cli._ask("Register anyway? [y/N] ") is False
-    monkeypatch.setattr(sys, "stdin", Terminal(""))
-    assert cli._ask("Register anyway? [y/N] ") is None   # the terminal closed
+    for stdin, answer in ((io.StringIO("y\n"), True), (io.StringIO("n\n"), False), (io.StringIO(""), None),
+                          (None, None), (Terminal("y\n"), True), (Terminal("\n"), False), (Terminal(""), False)):
+        monkeypatch.setattr(sys, "stdin", stdin)
+        assert cli._ask("Register anyway? [y/N] ") is answer, (stdin and stdin.getvalue(), answer)
     capsys.readouterr()
 
 

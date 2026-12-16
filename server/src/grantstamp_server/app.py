@@ -834,13 +834,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         content, the newcomer shares it too, and the policies say the same thing for every use. Third-party files
         (``ignore``: signed by a key the newcomer has not proven) never block, and earlier ones hold nothing.
 
-        The prose layer finds copies in checks, but does not by itself refuse a registration (0.7.5): other owners'
-        stamps are searched without the newcomer's prose. Stamps that only prose finds high are added to
-        ``overlaps``, so that the newcomer sees them and their owners can be told (fifteenth review). That second
-        search reads only the prose layer of the files that hold one (sixteenth review), and every file's markers
-        and manifest hints, which lift any other evidence to high (seventeenth review). So a stamp that a search of
-        every layer finds high is high in one search or the other, and the second search finds high only what such
-        a search would. The owner's own suspended stamps are searched both ways.
+        The prose layer finds copies in checks, but does not by itself refuse a registration (0.7.5). Other owners'
+        stamps are searched as a check searches them, but without the evidence of the newcomer's prose. Its files
+        still count as carrying prose, so winnow is left out of their plain-text pairs as in a check (eighteenth
+        review). Stamps that only prose makes high are added to ``overlaps``, so that the newcomer sees them and
+        their owners can be told (fifteenth review). That second search reads the prose layer, markers and manifest
+        hints, which lift any other evidence to high (sixteenth and seventeenth reviews). So a stamp is high in a
+        search of every layer exactly when it is high in one search or the other. The owner's own suspended stamps
+        are searched both ways. A folder's signed manifest counts as a check counts it, where the client sends it
+        as a hint. Each call decides its own files: evidence that adds up across files adds up within an upload.
 
         One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
         signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
@@ -863,21 +865,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
         conditional: dict[int, str] = {}
         # Prose finds copies in checks, but does not by itself refuse a registration (0.7.5, fourteenth review):
-        # other owners' stamps are searched without the newcomer's prose layer, as a client before 0.7.5 sends it.
-        # Fourteen reviews found that data written as words and stock text the background list lacks still match
-        # across owners through prose, and a copier can leave the layer out anyway. A second search, with prose,
-        # finds the owner's own suspended stamps, and other owners' stamps that only prose finds high.
-        plain = [{k: v for k, v in f.items() if k != "prose"} for f in checked]
-        # the prose layer alone, of the files whose layer holds features, so the second search costs no more than
+        # other owners' stamps are searched without the evidence of the newcomer's prose layer. Fourteen reviews
+        # found that data written as words and stock text the background list lacks still match across owners
+        # through prose, and a copier can leave the layer out anyway. A second search, with prose, finds the
+        # owner's own suspended stamps, and other owners' stamps that only prose makes high.
+        def hinted(f: dict[str, Any]) -> dict[str, Any]:
+            """A folder's signed manifest, as the hint a check sends for it (eighteenth review)."""
+            m = f.get("manifest")
+            if isinstance(m, dict) and isinstance(m.get("stamp"), str) and not f.get("manifest_hint"):
+                return {**f, "manifest_hint": {"stamp": m["stamp"], "owner": m.get("owner")}}
+            return f
+
+        first = [hinted(f) for f in checked]
+        # the prose layer alone, of the files whose layer holds features, so the second search costs about what
         # prose does (sixteenth review). With every file's markers and manifest hint: a marker lifts any other
         # evidence to high, so prose and a marker are high together (seventeenth review)
         lean = [(i, {k: f[k] for k in ("path", "sha256", "size", "kind", "prose", "signed_by", "markers",
                                        "manifest_hint") if k in f})
-                for i, f in enumerate(checked)
+                for i, f in enumerate(first)
                 if (isinstance(f.get("prose"), dict) and f["prose"].get("h"))
                 or f.get("markers") or f.get("manifest_hint")]
         try:
-            found = match_all(plain, statuses=("active", "suspended"))
+            found = match_all(first, statuses=("active", "suspended"), without=("prose",))
             wide = match_all([f for _, f in lean], statuses=("active", "suspended")) if lean else []
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
@@ -949,8 +958,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 o = store.owner_public(d["owner_id"]) or {}
                 overlaps.append({
                     "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"], "via": "prose",
-                    "registered": d["created"], "exclusive": bool(d["exclusive"]), "page": page_url(d["id"]),
-                    "matched_files": paths(r),
+                    "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
+                    "page": page_url(d["id"]), "matched_files": paths(r),
+                    "matched_idx": [position[i] for i in r["evidence"].get("query_idx", []) if i < len(position)],
                     "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                               "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 })
@@ -974,17 +984,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             files[i]["conditional_on"] = k
         return others
 
-    def match_all(files: list[dict[str, Any]], statuses: tuple[str, ...]) -> list[dict[str, Any]]:
+    def match_all(files: list[dict[str, Any]], statuses: tuple[str, ...],
+                  without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         """match(), for any number of files. A check holds at most MAX_QUERY_FILES, and a moved stamp can hold
         more, so they are matched in parts. Each file is graded on its own, so the parts add up: a stamp's band is
         that of its best file, several strong files corroborate as in one check, and so does a marker."""
         if len(files) <= MAX_QUERY_FILES:
-            return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses)
+            return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses, without=without)
         merged: dict[str, dict[str, Any]] = {}
         lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx")
         for start in range(0, len(files), MAX_QUERY_FILES):
             part = match(store, {"files": files[start:start + MAX_QUERY_FILES]}, common_owners=s.common_owners,
-                         statuses=statuses)
+                         statuses=statuses, without=without)
             for r in part:
                 ev = {**r["evidence"], **{k: [i + start for i in r["evidence"].get(k, [])] for k in lists}}
                 disputes = {q + start: pairs for q, pairs in r.get("disputes", {}).items()}
@@ -2494,7 +2505,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         co_owners = coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third, passed=passed,
                             overlaps=overlaps)
         # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
-        # files had come in that one (seventeenth review). Its owner was told of it then
+        # files had come in that one (seventeenth review). Its owner was told of it then. The registry knows that
+        # from its alerts, which it keeps for RETENTION_DAYS
         shared = [x for x in overlaps if told(x["owner"]["id"], x["stamp"], "co-owner", sid)]
         if shared:
             overlaps[:] = [x for x in overlaps if x not in shared]
