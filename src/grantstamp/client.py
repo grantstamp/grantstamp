@@ -34,19 +34,50 @@ class RegistryError(Exception):
         self.resting = resting   # when a registry that rests to stay within a free plan opens again
 
 
-def _merge_answers(res: dict[str, Any], more: dict[str, Any], counts: bool = True) -> None:
-    """Add to a registration's answer what the registry said of another upload of it: the stamps it shares and the
-    stamps only prose finds (0.7.5), each once, and, for dry runs, the counts of files."""
+_BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
+
+
+def _places(*lists: Any) -> list[Any]:
+    """Files named by their places, as "#3", each once and in order."""
+    names = dict.fromkeys(f for one in lists for f in (one or []))
+    return sorted(names, key=lambda f: (0, int(f[1:])) if isinstance(f, str) and f[1:].isdigit() else (1, str(f)))
+
+
+def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) -> None:
+    """Add to a registration's answer what the registry said of another upload of it, whose first file is file
+    ``start`` of the registration: the stamps it shares and the stamps only prose finds (0.7.5), each once with the
+    files of every upload that match it, and the counts of files. A stamp that shares the content is a co-owner,
+    whichever upload found it, as when one upload holds the files (seventeenth review)."""
     for key in ("co_owners", "overlaps"):
-        if more.get(key):
-            have = {x.get("stamp") for x in res.get(key) or []}
-            res[key] = (res.get(key) or []) + [x for x in more[key] if x.get("stamp") not in have]
-    if counts:
-        for key in ("third_party", "signed_only", "in_dispute"):
-            if isinstance(more.get(key), int):
-                res[key] = (res.get(key) or 0) + more[key]
-        if more.get("signed_by_others"):
-            res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
+        have = {x.get("stamp"): x for x in res.get(key) or []}
+        for x in more.get(key) or []:
+            x = {**x, "matched_idx": [i + start for i in x["matched_idx"] if isinstance(i, int)]} \
+                if isinstance(x.get("matched_idx"), list) else dict(x)
+            old = have.get(x.get("stamp"))
+            if old is None:
+                res[key] = [*(res.get(key) or []), x]
+                have[x.get("stamp")] = x
+                continue
+            old["matched_files"] = _places(old.get("matched_files"), x.get("matched_files"))
+            if isinstance(x.get("matched_idx"), list):
+                old["matched_idx"] = sorted({*(old.get("matched_idx") or []), *x["matched_idx"]})
+            if _BANDS.get(x.get("band"), 0) > _BANDS.get(old.get("band"), 0):
+                old["band"] = x["band"]
+    shared = {x.get("stamp"): x for x in res.get("co_owners") or []}
+    if res.get("overlaps"):
+        kept = []
+        for x in res["overlaps"]:
+            c = shared.get(x.get("stamp"))
+            if c is None:
+                kept.append(x)
+            else:   # its files are among those that match a co-owner's stamp
+                c["matched_files"] = _places(c.get("matched_files"), x.get("matched_files"))
+        res["overlaps"] = kept
+    for key in ("third_party", "signed_only", "in_dispute"):
+        if isinstance(more.get(key), int):
+            res[key] = (res.get(key) or 0) + more[key]
+    if more.get("signed_by_others"):
+        res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
 
 
 def resting_until(r: httpx.Response) -> int | None:
@@ -624,7 +655,7 @@ class Client:
             parts.append(cur)
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
             """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
-            registry checks the rate before it reads a request, so a refused call stored nothing. Each try signs
+            registry checks the rate before it stores anything, so a refused call stored nothing. Each try signs
             afresh."""
             for attempt in range(RATE_TRIES):
                 try:
@@ -650,16 +681,17 @@ class Client:
 
         first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
         sent_parts = [first]
+        starts = [sum(len(p) for p in parts[:k]) for k in range(len(parts))]   # each upload's first file
         res = ask(parts[0], dry_run)
         if dry_run:
             # the registry checks each upload on its own, so a dry run asks about every one (sixteenth review)
-            for part in parts[1:]:
-                _merge_answers(res, ask(part, True))
+            for k, part in enumerate(parts[1:], 1):
+                _merge_answers(res, ask(part, True), starts[k])
             return res
         sid = res["stamp"]["id"]
         if keep:
             keep(sid, 0, first)
-        for part in parts[1:]:
+        for k, part in enumerate(parts[1:], 1):
             sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
 
             def upload(part: list[dict[str, Any]] = part) -> dict[str, Any]:
@@ -673,7 +705,7 @@ class Client:
             res["stored"]["files"] += more["stored"]["files"]
             res["stored"]["features"] += more["stored"]["features"]
             res["conflicts"].extend(more["conflicts"])
-            _merge_answers(res, more, counts=False)
+            _merge_answers(res, more, starts[k])
         if len(parts) > 1:
             res["stamp"] = self.stamp(sid)
         res["sent"] = sent_parts   # each upload exactly as sent: keep them to move the stamp later

@@ -477,6 +477,16 @@ def _terms_version(c) -> str | None:
     return _terms(c)[0]
 
 
+def _ask(question: str) -> bool | None:
+    """Whether the user answers yes, or None when there is no terminal to ask (seventeenth review)."""
+    if not sys.stdin.isatty():
+        return None
+    try:
+        return input(question).strip().lower() == "y"
+    except EOFError:
+        return None
+
+
 def _accept_terms_interactively(c, accept: bool) -> str | None:
     version, url = _terms(c)
     if not version:
@@ -701,10 +711,15 @@ def cmd_register(args):
     if others:
         print("This content is already stamped by other owners, who share it under the same policy:\n")
         _print_owners(others, paths)
-        if not args.yes and input("\nRegister as a co-owner? [y/N] ").strip().lower() != "y":
-            sys.exit("nothing was registered")
-    elif overlaps and not args.yes and input("Register anyway? [y/N] ").strip().lower() != "y":
-        sys.exit("nothing was registered")
+        if not args.yes:
+            yes = _ask("\nRegister as a co-owner? [y/N] ")
+            if yes is None:
+                sys.exit("nothing was registered: there is no terminal to ask. To register as a co-owner, run "
+                         "again with --yes")
+            if not yes:
+                sys.exit("nothing was registered")
+    elif overlaps and not args.yes and _ask("Register anyway? [y/N] ") is False:
+        sys.exit("nothing was registered")   # with no terminal to ask, it registers: prose refuses nothing
     def keep(sid: str, i: int, upload: dict) -> None:
         # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
         bdir = home_dir() / "bundles" / sid
@@ -843,7 +858,7 @@ def cmd_owner_move(args):
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
             if res.get("overlaps"):   # stamps there whose text only prose finds in it: their owners were told
-                print(f"  its text matches through prose alone, and their owners were told: "
+                print("  its text matches through prose alone, and their owners were told: "
                       + ", ".join(x["stamp"] for x in res["overlaps"]))
         except RegistryError as exc:
             d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
@@ -1898,7 +1913,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "or your own JSON file (repeatable)")
     r.add_argument("--shared", action="store_true",
                    help="share the content with other owners who use the same policy (default: exclusive)")
-    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner (needed without a terminal), or over text other "
+                   "stamps hold")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 

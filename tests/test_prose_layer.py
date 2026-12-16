@@ -1204,6 +1204,102 @@ def test_overlaps_show_before_registering_and_each_owner_hears_once(registry, ow
 
 
 @needs_server
+def test_prose_and_a_marker_together_are_high_in_the_second_search_too(registry, owner):
+    """A marker lifts any other evidence to high. A file with a stamp's notice and a quarter of its text, without
+    punctuation, so that whole lines and winnow find nothing, is high in a check through prose and the marker. The
+    second search reads markers too: the stamp is listed and its owner told, and its own owner cannot register the
+    file over it once a case suspended it (seventeenth review)."""
+    from grantstamp.client import RegistryError
+    from grantstamp.markers import notice
+    from grantstamp_server import admin
+
+    t = _text(81, 3000)
+    sid = _register(owner, "x.txt", t.encode())
+    words = t.split()
+    n = len(words) // 4
+
+    def bare(x: str) -> str:
+        return textwrap.fill(re.sub(r"[^A-Za-z0-9 ]", "", x).lower(), 61)
+
+    body = (notice(sid, "http://testserver") + "\n\n" + bare(" ".join(words[1000:1000 + n])) + "\n\n"
+            + bare(_text(82, n * 2))).encode()
+    assert _band(owner["client"], "f.txt", body, sid) == "high"
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    policy = {"preset": "standard", "contact": "me@copier.example"}
+    bundle = {"kind": "file", "files": [_entry(body, "f.txt", register=True)]}
+    assert bundle["files"][0].get("markers")
+    dry = copier.register(bundle, title="F", version="1", policy=policy, dry_run=True)
+    assert [x["stamp"] for x in dry["overlaps"]] == [sid]
+    res = copier.register(bundle, title="F", version="1", policy=policy)
+    assert [x["stamp"] for x in res["overlaps"]] == [sid]
+    told = [(al["stamp_id"], al["detail"]["new_stamp"]) for al in owner["client"].alerts()["alerts"]
+            if al["kind"] == "prose-overlap"]
+    assert told == [(sid, res["stamp"]["id"])]
+    admin.set_stamp_status(registry["app"].state.store, sid, "suspended")
+    with pytest.raises(RegistryError) as err:
+        owner["client"].register(bundle, title="Again", version="1",
+                                 policy={"preset": "standard", "contact": "legal@starfall.example"})
+    assert err.value.status == 409 and "suspended" in str(err.value.detail)
+
+
+@needs_server
+def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, owner, monkeypatch):
+    """An owner shares a stamp of two texts. A newcomer registers, shared under the same policy, an exact copy of
+    one and a reflowed copy of the other, in two uploads. The stamp is a co-owner, as when one upload holds both
+    files: it is not listed as an overlap as well, its owner is told once, and both files are named. Every count
+    of a registration adds up over its uploads, as a dry run's does (seventeenth review)."""
+    import grantstamp.client as client_mod
+
+    t1, t2 = _text(83, 3000), _text(84, 3000)
+    policy = {"preset": "standard", "contact": "legal@starfall.example"}
+    two = {"kind": "file", "files": [_entry(t1.encode(), "t1.txt", register=True),
+                                     _entry(t2.encode(), "t2.txt", register=True)]}
+    sid = owner["client"].register(two, title="S", version="1", policy=policy, exclusive=False)["stamp"]["id"]
+    newcomer = make_client(registry, generate_key())
+    newcomer.create_owner("Newcomer", "me@newcomer.example", None)
+
+    def pe(n: int) -> dict:   # signed with a key the newcomer has not proven: a third-party file
+        return {"path": "pe", "sha256": f"{n:02x}" * 32, "size": 5000, "kind": "pe",
+                "signed_by": {"key": "cd" * 32, "publisher": f"Publisher {n}"}}
+
+    files = [_entry(t1.encode(), "t1.txt", register=True), pe(1),
+             _entry(textwrap.fill(" ".join(t2.split()), 61).encode(), "t2.txt", register=True), pe(2)]
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
+    for dry in (True, False):
+        res = newcomer.register({"kind": "file", "files": files}, title="N", version="1", policy=policy,
+                                exclusive=False, dry_run=dry)
+        assert [(x["stamp"], x["matched_files"]) for x in res["co_owners"]] == [(sid, ["#0", "#2"])]
+        assert res["overlaps"] == []
+        assert res["third_party"] == 2 and res["signed_by_others"] == ["Publisher 1", "Publisher 2"]
+    kinds = [al["kind"] for al in owner["client"].alerts()["alerts"] if al["stamp_id"] == sid]
+    assert kinds.count("co-owner") == 1 and "prose-overlap" not in kinds
+
+
+def test_the_command_line_asks_only_at_a_terminal(monkeypatch, capsys):
+    """Without a terminal the command line does not ask. Over overlaps it registers, since prose refuses nothing,
+    and to register as a co-owner it needs --yes. Both used to stop with a traceback (seventeenth review)."""
+    import io
+    import sys
+
+    from grantstamp import cli
+
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    assert cli._ask("Register anyway? [y/N] ") is None
+    monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
+    assert cli._ask("Register anyway? [y/N] ") is True
+    monkeypatch.setattr(sys, "stdin", Terminal("\n"))
+    assert cli._ask("Register anyway? [y/N] ") is False
+    monkeypatch.setattr(sys, "stdin", Terminal(""))
+    assert cli._ask("Register anyway? [y/N] ") is None   # the terminal closed
+    capsys.readouterr()
+
+
+@needs_server
 def test_a_registration_of_many_uploads_waits_for_the_rate_to_refill(registry, owner, monkeypatch):
     """A dry run now asks about every upload, so a registration of many uploads makes twice as many calls. A call
     the owner's rate refuses waits for it to refill and goes again, signed afresh, rather than leave a registration
