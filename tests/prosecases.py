@@ -151,7 +151,7 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
             for s in spots:
                 data[s] = 0
             cases.append(bytes(data))
-    cases += [TEXT.encode("utf-16-le") * 3, TEXT.encode("utf-16-be") * 3, (TEXT + "Ā").encode("utf-16-le") * 3,
+    cases += [TEXT.encode("utf-16-le") * 3, TEXT.encode("utf-16-be") * 3, (TEXT + "\u0100").encode("utf-16-le") * 3,
               b"\x00" + TEXT.encode("utf-16-le") * 3, TEXT.encode("utf-32-le") * 2, bytes(64) + text * 3]
     # UTF-16 with a byte order mark: any code units, lone surrogates, an odd last byte
     units = [0x41, 0x20, 0x0A, 0x09, 0x00, 0x01, 0x7F, 0x85, 0x9F, 0xA0, 0xE9, 0x4E2D, 0xD800, 0xDBFF, 0xDC00, 0xDFFF,
@@ -166,13 +166,16 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
     for start in (b'<?xml version="1.0"?>', b"<?XML ", b"  \n\t<!DOCTYPE html>", b"<!doctype HTML ",
                   b"<!DOCTYPE fontconfig>", b"<!-- note -->", b"<!--\n", b'<p align="center">', b"<P>", b"<pre>",
                   b"<br/>", b"<b>", b"<a href=x>", b"<html", b"\xef\xbb\xbf<?xml ", b"\xef\xbb\xbf  <BODY>", b"#!/bin/sh\n",
-                  b"#! /usr/bin/env perl\n", b"# !not a script\n", b" #!/bin/sh\n", b"\x0b<?xml "):
+                  b"#! /usr/bin/env perl\n", b"# !not a script\n", b" #!/bin/sh\n", b"\x0b<?xml ", b"\x0c<p>",
+                  b"\x00<!DOCTYPE html>", b"<\x00?xml ", b"\xa0<p>", b"\xef\xbb\xbf\xef\xbb\xbf<p>",
+                  b" " * 1440 + b"<?xml ", b" " * 1441 + b"<?xml ", b"\t" * 1442 + b"<p>", b"\n" * 1443 + b"<p>",
+                  b"\xef\xbb\xbf" + b" " * 1440 + b"<?xml ", b"\x00" * 2000 + b"<?xml "):
         cases.append(start + text)
     for start in ("<?xml version='1.0'?>", "<html>", "<!DOCTYPE fontconfig>", " \n<?xml ", "<?xmlfoo"):
         cases += [b"\xff\xfe" + (start + TEXT).encode("utf-16-le"), (start + TEXT).encode("utf-16-be"),
                   (start + TEXT).encode("utf-16-le")]
     # bytes of every kind mixed, with and without NULs
-    good = ["café", "中文", "\U0001d509", "abc ", "�", "﻿", "\n", "\t"]
+    good = ["caf\u00e9", "\u4e2d\u6587", "\U0001d509", "abc ", "\ufffd", "\ufeff", "\n", "\t"]
     bad = [b"\x80", b"\xc0\x80", b"\xc2", b"\xe0\xa0", b"\xed\xa0\x80", b"\xf0\x9f\x98", b"\xf4\x90\x80\x80", b"\xff",
            b"\x01", b"\x1b", b"\x7f", b"\x00", b"\x00\x00"]
     while len(cases) < count:

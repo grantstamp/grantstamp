@@ -340,7 +340,7 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
     words = " ".join(f"word{i} and more words of a plain text" for i in range(400)).encode()
     for name in ("Makefile", "src/CMakeLists.txt", "FindFoo.cmake", "app.js.map", "make.bat", "libfoo.la",
                  "lm-rmsc.enc", "ls-R", "configure.ac", "Makefile.am", "Makefile.in", "aclocal.m4", "rules.mk",
-                 "GNUmakefile", "configure", "build.CMD", "ls-R-TEXLIVEDIST"):
+                 "GNUmakefile", "configure", "build.CMD", "ls-R-TEXLIVEDIST", "rules.mak", "libfoo.lai"):
         assert "prose" not in entry_from_bytes(words, name), name
     assert "prose" in entry_from_bytes(words, "notes.txt") and "prose" in entry_from_bytes(b"# " + words, "notes")
     assert "prose" in entry_from_bytes(b"#!/bin/sh\n" + words, "notes")   # two letters hide no copy (eighth review)
@@ -691,15 +691,16 @@ def spec_reads_as_text(b: bytes, markup: bool = False) -> bool:
 
 
 def spec_starts_as_markup(b: bytes) -> bool:
-    """Section 4.7, step 3, from its words: the first 1024 bytes after a byte order mark of UTF-8 or UTF-16, or as
-    UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character. White space left
-    out, they start with "<?xml", or with a start by which browsers know HTML, case aside, and a space or ">"."""
+    """Section 4.7, step 3, from its words: the first 1445 bytes after a byte order mark of UTF-8 or UTF-16, or as
+    UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character without NULs. White
+    space left out, they start with "<?xml", or with a start by which browsers know HTML, case aside, and a space or
+    ">"."""
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        t = spec_utf16(b[2:1026], b[0] == 0xFE)
+        t = spec_utf16(b[2:1447], b[0] == 0xFE)
     elif b[:6] in ("<?x".encode("utf-16-le"), "<?x".encode("utf-16-be")):
-        t = spec_utf16(b[:1024], b[0] == 0)
+        t = spec_utf16(b[:1445], b[0] == 0)
     else:
-        t = "".join(map(chr, b[3:1027] if b[:3] == b"\xef\xbb\xbf" else b[:1024]))
+        t = "".join(chr(x) for x in (b[3:1448] if b[:3] == b"\xef\xbb\xbf" else b[:1445]) if x)
     t = t.lstrip(" \t\n\r\f")
     if t[:5] == "<?xml":
         return True
@@ -714,12 +715,13 @@ def test_which_files_get_the_layer_follows_the_protocol():
     """The rules of Section 4.7 on which files get the layer, written from its words alone, against the client,
     on images of every format, the first bytes of every format with and without a header that checks out, NUL
     bytes at every density and place, and UTF-16 (ninth review)."""
-    from grantstamp.fingerprint.filetypes import binary_format, detect, reads_as_text, utf16_units
+    from grantstamp.fingerprint.filetypes import binary_format, detect, reads_as_text, starts_as_markup, utf16_units
     import prosecases
 
     cases = prosecases.heads() + [data for _, data in prosecases.images()]
     for c in cases:
         assert binary_format(c[:65536]) == spec_known_format(c), c[:40]
+        assert starts_as_markup(c[:65536]) == spec_starts_as_markup(c), c[:40]   # twelfth review
         for name, markup in (("x.txt", False), ("x.svg", True), ("x.htm", True), ("x.conf", spec_starts_as_markup(c)),
                              ("notes", spec_starts_as_markup(c)), ("x.md", False)):
             want = not spec_known_format(c) and spec_reads_as_text(c, markup)
@@ -856,6 +858,57 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
+
+
+def _builder():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "build_background_prose.py"
+    spec = importlib.util.spec_from_file_location("build_background_prose", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_background_builder_reads_spdx_templates_and_counts_short_texts_whole():
+    """The builder reads each SPDX template in four forms, with and without list markers and optional parts, a var
+    inside a var included, and gives every k-gram of a short text but the selected ones of a long one (twelfth
+    review: no test pinned it)."""
+    b = _builder()
+    t = ('A <<var;name="bullet";original="1.";match=".{0,20}">> first<<beginOptional>> maybe<<endOptional>>. Copyright '
+         '<<var;name="copyright";original="(C) <<var;name="year";original="[yyyy]";match=".+">> owner";match=".+">> end.')
+    assert b.forms(t) == {"A 1. first maybe. Copyright (C) [yyyy] owner end.", "A  first maybe. Copyright (C) [yyyy] owner end.",
+                          "A 1. first. Copyright (C) [yyyy] owner end.", "A  first. Copyright (C) [yyyy] owner end."}
+    assert b.forms("plain words") == {"plain words"}
+    for bad in ("a <<beginOptional>> b", "a <<endOptional>> b", 'a <<var;name="x"> b'):
+        with pytest.raises(ValueError):
+            b.forms(bad)
+    rng = random.Random(3)
+    letters = "ghijklmnopqrstuvwyz"
+    for size, whole in ((b.SHORT, True), (b.SHORT + 1, False)):
+        text = "".join(rng.choice(letters) for _ in range(size))
+        stream = prose.normalized(text.encode(), "t.txt")
+        assert len(stream) == size
+        want = prose.features(stream, prose.K, 1 if whole else prose.W)
+        assert b.text_features(text) == set(want) and (len(want) > 1500) == whole
+    assert b.text_features("words " * 600, every=True) == set(prose.features(prose.normalized(b"words " * 600), prose.K, 1))
+
+
+def test_a_check_with_a_malformed_hash_is_refused_not_failed(registry):
+    """A prose hash such as "-000000000000001" passed the length check, and the background's search then failed
+    with an error 500 (twelfth review). Every feature hash must be 16 hex digits."""
+    from grantstamp.client import RegistryError
+
+    agent = make_client(registry)
+    good = {"path": "a.txt", "sha256": "ab" * 32, "size": 10, "kind": "text"}
+    for bad in ("-000000000000001", "+000000000000001", "0x00000000000000", " 000000000000001", "0000_00000000000",
+                "00000000000000000"):
+        for layer in ("prose", "strings"):
+            with pytest.raises(RegistryError) as err:
+                agent.check({"files": [{**good, layer: {"s": 0, "h": [bad]}}]})
+            assert err.value.status == 400, (bad, layer)
+    assert agent.check({"files": [{**good, "prose": {"s": 0, "h": ["00000000000000ff"]}}]})["matches"] == []
 
 
 def test_a_licence_inside_a_text_is_background():

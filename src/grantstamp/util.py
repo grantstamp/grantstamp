@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -132,8 +133,13 @@ def u64_to_hex(h: int) -> str:
     return f"{h:016x}"
 
 
+_HEX16 = re.compile(r"[0-9a-fA-F]{16}")
+
+
 def hex_to_u64(s: str) -> int:
-    if len(s) != 16:
+    """A feature hash: exactly 16 hex digits. int(s, 16) alone would take a sign, a "0x", spaces or underscores, and
+    a value below 0 then broke the prose background's search (twelfth review)."""
+    if not isinstance(s, str) or not _HEX16.fullmatch(s):
         raise ValueError("feature hash must be 16 hex characters")
     return int(s, 16)
 

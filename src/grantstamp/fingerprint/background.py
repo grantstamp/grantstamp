@@ -116,10 +116,16 @@ def prose_array() -> np.ndarray:
 
 
 def _in_prose(hashes: list[int]) -> list[bool]:
+    """Whether each hash is on the prose list. A value that is no unsigned 64-bit number is on no list."""
     bg = prose_array()
     if not len(bg) or not hashes:
         return [False] * len(hashes)
-    want = np.array(hashes, dtype=np.uint64)
+    try:
+        want = np.array(hashes, dtype=np.uint64)
+    except (OverflowError, TypeError, ValueError):
+        ok = [isinstance(h, int) and 0 <= h < 1 << 64 for h in hashes]
+        got = iter(_in_prose([h for h, good in zip(hashes, ok) if good]))
+        return [next(got) if good else False for good in ok]
     at = np.minimum(np.searchsorted(bg, want), len(bg) - 1)
     return (bg[at] == want).tolist()
 

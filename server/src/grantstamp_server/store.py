@@ -19,7 +19,7 @@ from grantstamp.crypto import generate_key, jwk_to_public_key, jws_sign, private
 from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
-from grantstamp.fingerprint.background import is_background
+from grantstamp.fingerprint.background import filter_layer
 from .atrest import INDEXED, SEALED, AtRest, SealError
 from .db import Database
 
@@ -71,10 +71,8 @@ def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
         lay = e.get(name)
         if not lay:
             continue
-        for hx in lay["h"]:
-            h = hex_to_u64(hx)
-            if not is_background(name, h):
-                rows.append((LAYER_IDS[name], u64_to_i64(h)))
+        hashes = [hex_to_u64(hx) for hx in lay["h"]]   # each layer's background removed at once (twelfth review)
+        rows.extend((LAYER_IDS[name], u64_to_i64(h)) for h in filter_layer(name, hashes))
     if e.get("dhash"):
         rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
     return list(dict.fromkeys(rows))

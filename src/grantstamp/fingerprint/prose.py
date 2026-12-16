@@ -23,8 +23,9 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    of it reads (eighth review). A text in Latin-1 reads as Latin-1, but for pairs of bytes that happen to be
    valid UTF-8, which real Latin-1 text almost never holds. A plain text in UTF-16 without a byte order mark
    loses its NULs, so it reads as its UTF-8 would only if all its characters are in Latin-1.
-3. Markup: a file whose name has a markup extension (MARKUP_EXTENSIONS), or whose name is not that of plain text
-   (TEXT_EXTENSIONS) and that starts as browsers know HTML or XML in a file of unknown type (starts_as_markup), is
+3. Markup: a file whose name has a markup extension (filetypes.MARKUP_EXTENSIONS), or whose name is not that of
+   plain text (TEXT_EXTENSIONS) and that starts with the patterns by which browsers know HTML or XML in a file of
+   unknown type (starts_as_markup), is
    read left to right, much as the HTML tokenizer reads its data (strip_markup), and loses its comments,
    declarations, tags, and script and style elements. A "<" counts only where a tag can begin, so one inside an
    attribute, a script or a style starts nothing (eighth review). So an XML file named, say, .conf loses its tags
@@ -76,7 +77,7 @@ from html.entities import html5
 import numpy as np
 
 from . import cdc
-from .filetypes import MARKUP_EXTENSIONS, SNIFF, UTF16_XML, is_markup, utf16_units
+from .filetypes import SNIFF, UTF16_XML, is_markup, utf16_units
 from .sampling import DOMAIN_PROSE
 
 K = 32                       # bytes of letters and digits in a k-gram

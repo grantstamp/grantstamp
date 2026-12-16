@@ -28,14 +28,14 @@ const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt", ".dtd", ".ent"]);
 // Names of plain text, Markdown and the like: such a file is read as it is, whatever it starts with (seventh review)
-const TEXT_EXTENSIONS = new Set([".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".rst", ".adoc",
-  ".asciidoc", ".org"]);
+const TEXT_EXTENSIONS = new Set([".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mkdown",
+  ".mdx", ".rmd", ".qmd", ".rst", ".adoc", ".asciidoc", ".org"]);
 const UTF16_XML = [[0x3c, 0x00, 0x3f, 0x00, 0x78, 0x00], [0x00, 0x3c, 0x00, 0x3f, 0x00, 0x78]];   // "<?x" in UTF-16
-// How browsers know HTML in a file of unknown type, case aside, each followed by a space or ">" (WHATWG MIME
-// Sniffing, 7.1). XML they know by "<?xml".
+// The patterns by which browsers know HTML in a file of unknown type, case aside, each followed by a space or ">"
+// (WHATWG MIME Sniffing, 7.1). XML they know by "<?xml".
 const HTML_STARTS = ["<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a",
   "<style", "<title", "<b", "<body", "<br", "<p", "<!--"];
-const SNIFF = 1024;   // bytes of a file's start that are looked at, after a byte order mark
+const SNIFF = 1445;   // bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a header
 // Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
 // source maps, libtool's libraries, dvips' encodings and TeX's file indexes, ls-R and those named ls-R- and more
 // (eleventh review).
@@ -888,10 +888,11 @@ export function decodeFile(bytes, markup = false) {
   return decodeText(markup || !bytes.includes(0) ? bytes : bytes.filter((b) => b !== 0));
 }
 
-// Whether a file starts as browsers know HTML or XML in a file of unknown type, as filetypes.py's starts_as_markup
-// has it: after white space, "<?xml", or one of HTML_STARTS with ASCII letters of either case, then a space or ">".
-// Its first SNIFF bytes are read after a byte order mark of UTF-8 or UTF-16, or as UTF-16 if they start with "<?x"
-// in UTF-16, or else one byte to a character (eleventh review).
+// Whether a file starts with the patterns by which browsers know HTML or XML in a file of unknown type, as
+// filetypes.py's starts_as_markup has it: after white space, "<?xml", or one of HTML_STARTS with ASCII letters of
+// either case, then a space or ">" (eleventh review). Unlike WHATWG's 7.1, its first SNIFF bytes are read after a
+// byte order mark of UTF-8 or UTF-16, and as UTF-16 if they start with "<?x" in UTF-16. Otherwise they are read one
+// byte to a character, NUL bytes left out, as the plain reading leaves them out (twelfth review).
 export function startsAsMarkup(head) {
   let start;
   if (head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))) {
@@ -900,7 +901,7 @@ export function startsAsMarkup(head) {
     start = utf16Units(head.subarray(0, SNIFF), head[0] === 0);
   } else {
     const at = startsWith(head, [0xef, 0xbb, 0xbf]) ? 3 : 0;
-    start = String.fromCharCode.apply(null, head.subarray(at, at + SNIFF));
+    start = String.fromCharCode.apply(null, head.subarray(at, at + SNIFF).filter((b) => b !== 0));
   }
   let i = 0;
   while (i < start.length && SPACE.includes(start[i])) i++;
