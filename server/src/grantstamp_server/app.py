@@ -161,6 +161,10 @@ def one_line(value: Any, field: str, most: int, *, required: bool = True) -> str
     if isinstance(value, (dict, list)):   # stored as sent, which a database cannot take (twenty-second review)
         raise HTTPException(400, f"{field} must be a single line of text")
     raw = str(value)
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError as exc:   # a lone surrogate, which no database stores (twenty-third review)
+        raise HTTPException(400, f"{field} must be a single line of text") from exc
     if CONTROL_CHARS.search(raw):
         raise HTTPException(400, f"{field} must be a single line of text")
     v = raw.strip()
@@ -842,10 +846,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         review). Stamps that only prose makes high are added to ``overlaps``, so that the newcomer sees them and
         their owners can be told (fifteenth review). That second search reads the prose layer, markers and manifest
         hints, which lift any other evidence to high (sixteenth and seventeenth reviews). A folder's signed manifest
-        counts there as a check counts it, where the client sends it as a hint (eighteenth review). It refuses
-        nothing, as before: a component someone ships carries its owner's manifest, though its files may be left
-        out or signed by their publisher (nineteenth review). Nor does a manifest hint a client sends (twentieth
-        review). So a stamp is high in a search of every layer exactly when it is high in one search or the other,
+        counts there as a check counts it, where the client sends it as a hint (eighteenth review). It refuses no
+        registration over another owner's stamp, as before: a component someone ships carries its owner's
+        manifest, though its files may be left out or signed by their publisher (nineteenth review). Nor does a
+        manifest hint a client sends (twentieth review). Over the owner's own suspended stamp, it can refuse. So a stamp is high in a search of every layer exactly when it is high in one search or the other,
         but where a manifest alone lifts what the older layers find. The owner's own suspended stamps are searched
         both ways. Each call decides its own files: evidence that adds up across files adds up only within one
         upload, and each answer names the files of its own upload.
@@ -878,7 +882,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         def hinted(f: dict[str, Any]) -> dict[str, Any]:
             """A folder's signed manifest, as the hint a check sends for it (eighteenth review)."""
             m = f.get("manifest")
-            if isinstance(m, dict) and isinstance(m.get("stamp"), str) and not f.get("manifest_hint"):
+            if isinstance(m, dict) and manifest_stamp_of({"manifest_hint": m}) and not f.get("manifest_hint"):
                 return {**f, "manifest_hint": {"stamp": m["stamp"], "owner": m.get("owner")}}
             return f
 
@@ -1239,7 +1243,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         try:
             return digest_json(obj)
         except (ValueError, RecursionError) as exc:   # nesting too deep for canonical JSON too (twenty-second review)
-            raise HTTPException(400, f"the upload cannot be digested: {exc or 'nested too deeply'}") from exc
+            raise HTTPException(400, f"the upload cannot be digested: {str(exc) or 'nested too deeply'}") from exc
 
     def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
         """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
@@ -2049,7 +2053,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         try:
             policy = normalize_policy(item.get("policy"))
         except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
+                                "policy: an object such as {\"preset\": \"standard\"}") from exc
         listed, exclusive = now_stamp.get("listed") is not False, now_stamp.get("exclusive") is not False
         title = one_line(got["title"], "title", 200) or ""
         version = one_line(got.get("version"), "version", 60, required=False)
@@ -2439,7 +2444,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         try:
             policy = normalize_policy(data.get("policy"))
         except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
+                                "policy: an object such as {\"preset\": \"standard\"}") from exc
         bundle = data.get("bundle") or {"files": []}
         files = bundle.get("files") if isinstance(bundle, dict) else None
         if not isinstance(files, list) or len(files) > MAX_FILES_PER_UPLOAD:
@@ -2578,7 +2584,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         try:
             policy = normalize_policy(data.get("policy"))
         except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
+                                "policy: an object such as {\"preset\": \"standard\"}") from exc
         claim = take_claim(data, d["owner_id"], "policy", {"stamp": sid, "policy": digest_json(policy)})
         co_owners: list[dict[str, Any]] = []
         if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
@@ -2991,6 +2998,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         tokens = data.get("license_tokens") or []
         if not isinstance(tokens, list):
             raise HTTPException(400, "license_tokens must be a list")
+        qd = digest_sent(bundle)   # before matching: what cannot be digested is not matched or counted
         try:
             found = match(store, bundle, common_owners=s.common_owners)
         except QueryError as exc:
@@ -2998,7 +3006,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.bump("checks")
         detailed = p.trust in ("trusted",)
         show_low = p.ptype != "anonymous"
-        qd = digest_sent(bundle)
         owners_cache: dict[str, dict[str, Any]] = {}
         qlist = bundle.get("files", []) if isinstance(bundle, dict) else []
         # The key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature

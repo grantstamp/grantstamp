@@ -183,16 +183,28 @@ class QFile:
     kind: str = ""              # the file's kind, as the caller's client detected it: "code", "text" and so on (0.7.4)
 
 
+def _named(x: Any) -> bool:
+    """Whether a value can name a stamp: text that a database can take, without control characters such as NUL
+    or a lone surrogate, which PostgreSQL refuses (twenty-third review). Every client sends stamp ids."""
+    if not isinstance(x, str) or len(x) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in x):
+        return False
+    try:
+        x.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def markers_of(e: dict[str, Any]) -> list[str]:
-    """The stamps a file's markers name, as matching reads them: strings only, the first 16."""
+    """The stamps a file's markers name, as matching reads them: strings that can name a stamp, the first 16."""
     m = e.get("markers")
-    return [x for x in m if isinstance(x, str)][:16] if isinstance(m, list) else []
+    return [x for x in m if _named(x)][:16] if isinstance(m, list) else []
 
 
 def manifest_stamp_of(e: dict[str, Any]) -> str | None:
     """The stamp a file's manifest hint names, as matching reads it."""
     hint = e.get("manifest_hint") or {}
-    return hint["stamp"] if isinstance(hint, dict) and isinstance(hint.get("stamp"), str) else None
+    return hint["stamp"] if isinstance(hint, dict) and _named(hint.get("stamp")) else None
 
 
 def _first_kept(name: str, raw: list[Any]) -> list[int]:

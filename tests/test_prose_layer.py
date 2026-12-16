@@ -1387,9 +1387,26 @@ def test_malformed_uploads_are_refused_with_400_never_500(registry, owner, monke
                                                                                          "files": [own]}, **field},
                        sign=True)
         assert err.value.status == 400, (field, err.value.detail)
-    with pytest.raises(RegistryError) as err:   # a check, anonymous
-        make_client(registry).check({"kind": "folder", "files": [{**own, "extra": 1.5}]})
+    for odd in ({**own, "extra": 1.5}, {**own, "markers": ["\ud800"]}):   # a check, anonymous: digested first
+        with pytest.raises(RegistryError) as err:
+            make_client(registry).check({"kind": "folder", "files": [odd]})
+        assert err.value.status == 400
+    with pytest.raises(RegistryError) as err:   # text that is not Unicode, as a title
+        c._request("POST", "/v1/stamps", {"title": "a\ud800b", "policy": policy,
+                                          "bundle": {"kind": "folder", "files": [own]}}, sign=True)
     assert err.value.status == 400
+
+
+def test_only_names_a_database_can_take_name_a_stamp():
+    """A marker or manifest hint holding a NUL, another control character or a lone surrogate names no stamp, so
+    no database query sees it: PostgreSQL refuses a NUL in text (twenty-third review)."""
+    from grantstamp_server.matching import manifest_stamp_of, markers_of
+
+    sid = "stamp_" + "a1" * 8
+    assert markers_of({"markers": [sid, "st\u0000amp", "\ud800", "x\ny", 5, "s" * 201, sid]}) == [sid, sid]
+    assert manifest_stamp_of({"manifest_hint": {"stamp": sid}}) == sid
+    for bad in ("st\u0000amp", "\ud800", "a\tb", 5, None):
+        assert manifest_stamp_of({"manifest_hint": {"stamp": bad}}) is None
 
 
 def test_a_manifest_that_canonical_json_cannot_take_is_no_manifest():
