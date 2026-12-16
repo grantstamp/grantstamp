@@ -13,9 +13,9 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
 
 1. A file that starts with FF FE or FE FF, the byte order marks of UTF-16, is decoded as UTF-16 after the mark,
    little- or big-endian, as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair
-   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). So is an XML
-   file, markup by its name but not .html or .htm, that starts with "<?" in UTF-16, from its first byte, as XML 1.0
-   (Appendix F) and browsers detect it (tenth review). Any other file loses every NUL byte, but a file that is
+   gives U+FFFD, and so does an odd last byte, once with a lead surrogate before it (utf16_units). So is a file,
+   markup by its name, that starts with "<?x" in UTF-16, from its first byte, as browsers detect it in HTML and XML
+   alike (tenth and eleventh reviews). Any other file loses every NUL byte, but a file that is
    markup by its name (step 3), which keeps them as a browser does, as characters that start nothing, until step 5.
    So a NUL hides no text, and in markup it neither hides nor starts anything (seventh to ninth reviews).
 2. Decode as UTF-8, and read each byte that is no part of a valid UTF-8 sequence as the Latin-1 character of that
@@ -70,12 +70,11 @@ import hashlib
 import re
 import unicodedata
 from html.entities import html5
-from pathlib import PurePath
 
 import numpy as np
 
 from . import cdc
-from .filetypes import utf16_units
+from .filetypes import MARKUP_EXTENSIONS, UTF16_XML, is_markup, utf16_units
 from .sampling import DOMAIN_PROSE
 
 K = 32                       # bytes of letters and digits in a k-gram
@@ -85,9 +84,6 @@ MAX_STREAM = 8 * 1024 * 1024  # bytes of letters and digits that count: NFKC can
 SLICE = 1 << 20              # windows taken at a time, so memory stays small
 MARK_RUN = 30                # combining marks in a row that NFKC sees (UAX #15 allows 30)
 
-MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
-                               ".xsl", ".xslt"})
-XML_EXTENSIONS = MARKUP_EXTENSIONS - {".html", ".htm"}   # read as XML, which detects UTF-16 by "<?"
 _SPACE = "\t\n\f\r "
 _FILLERS = dict.fromkeys(map(ord, "\u115f\u1160\u3164\uffa0"))   # Hangul fillers: letters that show nothing
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}   # keeps every index where it was
@@ -129,20 +125,15 @@ def decode(data: bytes) -> str:
     return text.translate(_LATIN1) if _ESCAPED.search(text) else text
 
 
-def decode_file(data: bytes, markup: bool = False, xml: bool = False) -> str:
+def decode_file(data: bytes, markup: bool = False) -> str:
     """A file's bytes as text (steps 1 and 2): UTF-16 after its byte order mark, if it has one, or from its first
-    byte if it is XML that starts with "<?" in UTF-16, or else UTF-8 as decode() reads it, without NUL bytes unless
-    it is markup."""
+    byte if it is markup that starts with "<?x" in UTF-16, or else UTF-8 as decode() reads it, without NUL bytes
+    unless it is markup."""
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return utf16_units(data[2:], data[0] == 0xFE)
-    if xml and data[:4] in (b"<\x00?\x00", b"\x00<\x00?"):
+    if markup and data[:6] in UTF16_XML:
         return utf16_units(data, data[0] == 0)
     return decode(data if markup or b"\x00" not in data else data.replace(b"\x00", b""))
-
-
-def is_markup(name: str = "") -> bool:
-    """Markup by its name only (step 3)."""
-    return PurePath(name).suffix.lower() in MARKUP_EXTENSIONS
 
 
 def _numeric(digits: str, base: int) -> str:
@@ -358,7 +349,7 @@ def read(data: bytes, name: str = "") -> str:
     """A file's text (steps 1 to 4): its bytes decoded (decode_file) and, if it is markup by its name, without its
     markup and with its character references decoded."""
     if is_markup(name):
-        return references(strip_markup(decode_file(data, True, PurePath(name).suffix.lower() in XML_EXTENSIONS)))
+        return references(strip_markup(decode_file(data, True)))
     return decode_file(data)
 
 
@@ -448,9 +439,15 @@ def _select(stream: bytes, k: int, w: int) -> np.ndarray:
     return pos[np.concatenate([[True], pos[1:] != pos[:-1]])]   # a window keeps its neighbour's pick: listed once
 
 
+_HEXISH = np.zeros(256, dtype=bool)
+_HEXISH[np.frombuffer(b"0123456789abcdefx", dtype=np.uint8)] = True
+
+
 def features(stream: bytes, k: int = K, w: int = W) -> list[int]:
     """The features of the selected k-grams, each once, sorted. A selected k-gram equal to the one selected just
-    before it is not hashed again, so a run of one letter costs one hash."""
+    before it is not hashed again, so a run of one letter costs one hash. A selected k-gram made only of 0 to 9,
+    a to f and x gives no feature: numbers, hexadecimal data and hashes, which unrelated files share by their form,
+    such as tables of numbers and images written as text (eleventh review)."""
     pos = _select(stream, k, w)
     if pos.shape[0] == 0:
         return []
@@ -460,9 +457,11 @@ def features(stream: bytes, k: int = K, w: int = W) -> list[int]:
     for s in range(1, pos.shape[0], step):
         e = min(pos.shape[0], s + step)
         new[s:e] = (grams[pos[s:e]] != grams[pos[s - 1:e - 1]]).any(axis=1)
+    keep = pos[new]
+    keep = keep[~_HEXISH[grams[keep]].all(axis=1)]
     base = hashlib.sha256(DOMAIN_PROSE + b"\x00")
     out = set()
-    for i in pos[new].tolist():
+    for i in keep.tolist():
         h = base.copy()
         h.update(stream[i:i + k])
         out.add(int.from_bytes(h.digest()[:8], "big"))

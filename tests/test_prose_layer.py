@@ -293,17 +293,48 @@ def test_netpbm_images_and_utf16_xml_read_as_a_browser_shows_them():
     from grantstamp.fingerprint.filetypes import binary_format, reads_as_text
 
     rng = random.Random(6)
-    for head in (b"P5\n64 64\n255\n", b"P6 32 32 255\n", b"P5 # by hand\n64 64\n255\n", b"P2\n4 4\n255\n",
+    for head in (b"P5\n64 64\n255\n", b"P6 32 32 255\n", b"P5 # by hand\n64 64\n255\n",
                  b"P7\nWIDTH 64\nHEIGHT 64\nDEPTH 1\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\n"):
         steps = b"".join(bytes([0xEE + (i // 700) % 8]) * rng.randint(60, 90) for i in range(4000))
         assert binary_format(head + steps) and "prose" not in entry_from_bytes(head + steps, "a.pgm"), head
     assert not binary_format(b"P1 is the first point of the plan. " * 30)
     assert reads_as_text("text", b"P1 is the first point of the plan. " * 30)
+    table = b"P2\t2019\t2020\t2021\n" + b"".join(b"%d\t%s\n" % (i, _text(i, 8).encode()) for i in range(200))
+    assert reads_as_text("text", table) and "prose" in entry_from_bytes(table, "visits.tsv")   # the eleventh review
+    plain = [b"P2\n64 64\n255\n" + b" ".join(b"%d" % rng.randrange(200, 256) for _ in range(4096)) for _ in range(2)]
+    assert not set(prose.fingerprints(plain[0], "a.pgm")) & set(prose.fingerprints(plain[1], "b.pgm"))
     page = '<?xml version="1.0" encoding="utf-16"?><catalogue><item>' + _text(47, 300) + "</item></catalogue>"
     for enc in ("utf-16-le", "utf-16-be"):
-        assert prose.normalized(page.encode(enc), "a.xml") == prose.normalized(page.encode(), "a.xml")
-        assert prose.normalized(page.encode(enc), "a.svg") == prose.normalized(page.encode(), "a.svg")
-        assert b"xmlversion" in prose.normalized(page.encode(enc), "a.html")   # HTML does not detect it
+        for name in ("a.xml", "a.svg", "a.html", "a.htm"):   # browsers detect "<?x" in HTML too (eleventh review)
+            assert prose.normalized(page.encode(enc), name) == prose.normalized(page.encode(), name), (enc, name)
+        other = page.replace("<?xml", "<?foo")   # a browser reads it as UTF-8, so the layer does
+        assert b"fooversion" in prose.normalized(other.encode(enc), "a.xml")
+    chinese = '<?xml version="1.0"?><doc>' + "\u4e2d\u6587\u7684\u6587\u672c\u3002" * 300 + "</doc>"
+    assert reads_as_text("binary", chinese.encode("utf-16-le")[:65536], "a.xml")   # tested by its characters
+    assert not reads_as_text("binary", chinese.encode("utf-16-le")[:65536], "a.txt")
+
+
+def test_numbers_hex_data_and_hashes_give_no_prose_feature():
+    """The eleventh review: tables of numbers and images written as text, such as CSV files of grey values and XBM
+    bitmaps, matched unrelated ones high through prose alone, by runs of digits and hex bytes that files share by
+    their form. A k-gram made only of 0 to 9, a to f and x gives no feature."""
+    rng = random.Random(7)
+    grey = [b"\n".join(b",".join(b"%d" % rng.randrange(180, 256) for _ in range(64)) for _ in range(64)) for _ in range(2)]
+    assert prose.fingerprints(grey[0], "a.csv") == [] and prose.fingerprints(grey[1], "b.csv") == []
+    xbm = [b"#define image_width 64\n#define image_height 64\nstatic char image_bits[] = {\n"
+           + b", ".join(b"0x%02x" % rng.choice([0, 0, 255, rng.randrange(256)]) for _ in range(512)) + b"};\n"
+           for _ in range(2)]
+    a, b = (set(prose.fingerprints(x, "i.xbm")) for x in xbm)
+    assert len(a & b) < 6   # the header lines alone
+    sha = hashlib.sha256(b"x").hexdigest()
+    words = _text(48, 400)
+    mixed = (words[:1500] + " " + " ".join([sha] * 20) + " " + words[1500:]).encode()
+    plain = set(prose.fingerprints(words.encode(), "a.txt"))
+    assert len(plain & set(prose.fingerprints(mixed, "a.txt"))) > 0.9 * len(plain)   # the words still match
+    stream = prose.normalized(mixed, "a.txt")
+    picked = {stream[i:i + 32] for i in prose.select(stream)}
+    hexish = {g for g in picked if set(g) <= set(b"0123456789abcdefx")}
+    assert hexish and len(prose.features(stream)) == len(picked - hexish)
 
 
 def test_utf16_with_a_byte_order_mark_reads_as_its_utf8_would():
@@ -511,12 +542,12 @@ _SPEC_SPACE = b" \t\r\n"
 
 
 def _spec_netpbm(b: bytes) -> bool:
-    """Netpbm, from the protocol's words: P1 to P6 with their numbers, or P7 with ENDHDR."""
+    """Binary Netpbm, from the protocol's words: P4 to P6 with their numbers, or P7 with ENDHDR."""
     b = b[:65536]
     if b[:2] == b"P7":
         return len(b) > 2 and b[2] in _SPEC_SPACE and b"\nENDHDR\n" in b
     i, n = 2, len(b)
-    for _ in range(2 if b[1:2] in (b"1", b"4") else 3):
+    for _ in range(2 if b[1:2] == b"4" else 3):
         j = i
         while j < n and (b[j] in _SPEC_SPACE or b[j] == ord("#")):
             if b[j] == ord("#"):
@@ -564,9 +595,9 @@ def spec_known_format(b: bytes) -> bool:
         return b[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
     if b[:4] == b"DDS ":
         return b[4:8] == b"\x7c\x00\x00\x00"
-    if b[:1] == b"P" and b[1:2] in (b"1", b"2", b"3", b"4", b"5", b"6", b"7"):
+    if b[:1] == b"P" and b[1:2] in (b"4", b"5", b"6", b"7"):
         return _spec_netpbm(b)
-    return False
+    return any(b[:len(line)] == line for line in (b"/* XPM */", b"! XPM2", b"# ImageMagick pixel enumeration:"))
 
 
 def spec_utf16(b: bytes, big: bool) -> str:
@@ -598,10 +629,13 @@ def _spec_utf8_size(b: bytes, i: int) -> int:
     return size if ok else 0
 
 
-def spec_reads_as_text(b: bytes) -> bool:
+def spec_reads_as_text(b: bytes, markup: bool = False) -> bool:
     head = b[:65536]
-    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        chars = [c for c in spec_utf16(head[2:2 + 8192], head[0] == 0xFE) if c != "\x00"]
+    utf16 = {b"\xff\xfe": (2, False), b"\xfe\xff": (2, True)}.get(head[:2])
+    if markup and not utf16:
+        utf16 = {b"<\x00?\x00x\x00": (0, False), b"\x00<\x00?\x00x": (0, True)}.get(head[:6])
+    if utf16:
+        chars = [c for c in spec_utf16(head[utf16[0]:utf16[0] + 8192], utf16[1]) if c != "\x00"]
         private = ((0xE000, 0xF8FF), (0xF0000, 0x10FFFF), (0xFDD0, 0xFDEF))
         text = [c for c in chars if not ("\x01" <= c <= "\x1f" and c not in "\t\n\r" or "\x7f" <= c <= "\x9f"
                                          or c == "\ufffd" or any(a <= ord(c) <= z for a, z in private)
@@ -634,8 +668,9 @@ def test_which_files_get_the_layer_follows_the_protocol():
     cases = prosecases.heads() + [data for _, data in prosecases.images()]
     for c in cases:
         assert binary_format(c[:65536]) == spec_known_format(c), c[:40]
-        want = not spec_known_format(c) and spec_reads_as_text(c)
-        assert reads_as_text(detect(c[:65536], "x.txt"), c[:65536]) == want, c[:40]
+        for name, markup in (("x.txt", False), ("x.svg", True), ("x.htm", True)):
+            want = not spec_known_format(c) and spec_reads_as_text(c, markup)
+            assert reads_as_text(detect(c[:65536], name), c[:65536], name) == want, (name, c[:40])
         if c[:2] in (b"\xff\xfe", b"\xfe\xff"):
             assert utf16_units(c[2:], c[0] == 0xFE) == spec_utf16(c[2:], c[0] == 0xFE), c[:40]
     assert not reads_as_text("code", b"plain words")
@@ -691,14 +726,15 @@ def test_k_grams_and_their_selection_follow_the_rule(monkeypatch):
     for piece in (5, 7, 64, prose.SLICE):                                # windows are taken in slices of any size
         monkeypatch.setattr(prose, "SLICE", piece)
         for _ in range(40):
-            stream = bytes(rng.choice(b"ab" if rng.random() < 0.5 else bytes(range(256)))
-                           for _ in range(rng.randint(0, 260)))
+            alphabet = rng.choice([b"gh", b"ab", b"a1gh", bytes(range(256))])    # "ab" and digits are hex
+            stream = bytes(rng.choice(alphabet) for _ in range(rng.randint(0, 260)))
             k, w = rng.choice([1, 3, 32]), rng.choice([1, 2, 32])
             h = _rolling_reference(stream, k)
             assert prose.rolling(stream, k).tolist() == h
             assert prose.select(stream, k, w) == _select_reference(h, w)    # ties go to the leftmost
             want = sorted({int.from_bytes(hashlib.sha256(b"dm/prose/v1\x00" + stream[i:i + k]).digest()[:8], "big")
-                           for i in _select_reference(h, w)})
+                           for i in _select_reference(h, w)
+                           if not set(stream[i:i + k]) <= set(b"0123456789abcdefx")})    # hex k-grams give none
             assert prose.features(stream, k, w) == want
     assert prose.fingerprints(b"a" * (prose.K - 1)) == []
     assert len(prose.fingerprints(b"abcdefghij" * 4)) == 1              # fewer than W k-grams: one window

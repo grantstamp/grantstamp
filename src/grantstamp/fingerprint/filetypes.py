@@ -54,6 +54,16 @@ def executable(kind: str, head: bytes) -> bool:
     return kind == "elf" and len(head) >= 7 and head[4] in (1, 2) and head[5] in (1, 2) and head[6] == 1
 
 
+MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
+                               ".xsl", ".xslt"})
+UTF16_XML = (b"<\x00?\x00x\x00", b"\x00<\x00?\x00x")   # "<?x" in UTF-16, by which browsers detect it
+
+
+def is_markup(name: str = "") -> bool:
+    """Markup by its name only (prose step 3)."""
+    return PurePath(name).suffix.lower() in MARKUP_EXTENSIONS
+
+
 _BINARY_SIGNATURES = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
                       b"\xca\xfe\xba\xbe", b"\x00asm", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"II*\x00",
                       b"MM\x00*", b"\x00\x00\x01\x00")
@@ -62,9 +72,10 @@ _DIB_HEADERS = (12, 40, 52, 56, 64, 108, 124)   # the sizes of a BMP's informati
 
 def binary_format(head: bytes) -> bool:
     """Whether a file starts as a program or an image of a known format: a Mach-O, Java class, WebAssembly, PNG,
-    JPEG, TIFF or ICO file by its signature, which no text starts with, or a PE, ELF, XEX2, DEX, GIF, BMP, WebP, DDS
-    or Netpbm file whose header checks out, so that a text that only starts with the same letters, such as "MZ",
-    "BM", "GIF89a" or "P1", is not taken for one (eighth and tenth reviews). Such a file gets no prose layer: its
+    JPEG, TIFF or ICO file by its signature, which no text starts with, an XPM image or an ImageMagick pixel list by
+    its first line, or a PE, ELF, XEX2, DEX, GIF, BMP, WebP, DDS or binary Netpbm file whose header checks out, so
+    that a text that only starts with the same letters, such as "MZ", "BM", "GIF89a" or "P5", is not taken for one
+    (eighth, tenth and eleventh reviews). Such a file gets no prose layer: its
     tables, palettes, pixels and metadata are no words of its own, and two such files share them (ninth and tenth
     reviews). A copy deliberately made to start as one is a disguise, which no look at a header can tell from the
     real thing."""
@@ -92,22 +103,24 @@ def binary_format(head: bytes) -> bool:
         return head[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
     if head[:4] == b"DDS ":
         return head[4:8] == b"\x7c\x00\x00\x00"
-    if head[:1] == b"P" and head[1:2] in (b"1", b"2", b"3", b"4", b"5", b"6", b"7"):
+    if head[:1] == b"P" and head[1:2] in (b"4", b"5", b"6", b"7"):
         return _netpbm(head)
-    return False
+    return head.startswith((b"/* XPM */", b"! XPM2", b"# ImageMagick pixel enumeration:"))
 
 
 _NETPBM_SPACE = b" \t\r\n"
 
 
 def _netpbm(head: bytes) -> bool:
-    """A Netpbm image (tenth review): P1 to P6 with two numbers (P1, P4) or three (the others) after white space and
-    comments, a "#" to the next carriage return or line feed, and white space after the last. P7 (PAM) with white
-    space after it and a line ENDHDR. A light one holds no NUL, and its pixels read as Latin-1 letters."""
+    """A binary Netpbm image (tenth review): P4 to P6 with two numbers (P4) or three after white space and comments,
+    a "#" to the next carriage return or line feed, and white space after the last, all in the first 64 KiB. P7
+    (PAM) with white space after it and a line ENDHDR. A light one holds no NUL, and its pixels read as Latin-1
+    letters. The plain ones, P1 to P3, write pixels as decimal numbers, which give no prose feature (prose step 8),
+    so a text that starts with P1 and numbers keeps its layer (eleventh review)."""
     if head[1:2] == b"7":
         return head[2:3] in (b"\r", b"\n", b" ", b"\t") and b"\nENDHDR\n" in head
     at = 2
-    for _ in range(2 if head[1:2] in (b"1", b"4") else 3):
+    for _ in range(2 if head[1:2] == b"4" else 3):
         start = at
         while at < len(head) and (head[at] in _NETPBM_SPACE or head[at] == 0x23):
             if head[at] == 0x23:   # a comment, to the next carriage return or line feed
@@ -133,7 +146,7 @@ def reads_as_text(kind: str, head: bytes, name: str = "") -> bool:
     and eighth reviews). Code keeps winnow, and a program or an image its own layers."""
     if kind == "code" or PurePath(name).suffix.lower() in CODE_EXTENSIONS:
         return False
-    return not binary_format(head) and text_start(head)
+    return not binary_format(head) and text_start(head, is_markup(name))
 
 
 _LONE = re.compile("[\ud800-\udfff]")   # a surrogate left alone once pairs are decoded
@@ -149,11 +162,12 @@ def utf16_units(data: bytes, big: bool) -> str:
     return _LONE.sub("\ufffd", text)
 
 
-def text_start(head: bytes) -> bool:
+def text_start(head: bytes, markup: bool = False) -> bool:
     """Whether a file's start reads as text. Of its first 8 KiB, at least 95% must be text:
-    - after a UTF-16 byte order mark, its characters but NUL, of which the C0 and C1 controls other than tab, line
-      feed and carriage return, U+FFFD, the private use characters and the noncharacters are not text, so random
-      bytes after a mark do not read as text (tenth review)
+    - after a UTF-16 byte order mark, or in markup that starts with "<?x" in UTF-16 (eleventh review), its
+      characters but NUL, of which the C0 and C1 controls other than tab, line feed and carriage return, U+FFFD,
+      the private use characters and the noncharacters are not text, so random bytes after a mark do not read as
+      text (tenth review)
     - if the first 64 KiB hold no NUL byte, 0x09, 0x0A, 0x0D, 0x20 to 0x7E and every byte from 0x80 are text, so a
       text in any 8-bit encoding reads as text
     - otherwise, of the first 64 KiB with their NUL bytes left out, the first 8 KiB, where 0x09, 0x0A, 0x0D, 0x20
@@ -162,8 +176,9 @@ def text_start(head: bytes) -> bool:
       mark. NUL bytes are the mark of binary data, whose other bytes would read as Latin-1 letters (ninth review),
       so a file that holds any must read as ASCII or UTF-8 without them. A text in Latin-1 or another legacy
       encoding does so only if almost all of it is ASCII."""
-    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        chars = utf16_units(head[2:8194], head[0] == 0xFE).replace("\x00", "")
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff") or markup and head[:6] in UTF16_XML:
+        mark = 2 if head[:2] in (b"\xff\xfe", b"\xfe\xff") else 0
+        chars = utf16_units(head[mark:mark + 8192], head[0] in (0xFE, 0x00)).replace("\x00", "")
         bad = sum(1 for c in chars if c < " " and c not in "\t\n\r" or "\x7f" <= c <= "\x9f" or c == "\ufffd"
                   or "\ue000" <= c <= "\uf8ff" or c >= "\U000f0000" or "\ufdd0" <= c <= "\ufdef"
                   or (ord(c) & 0xFFFE) == 0xFFFE)

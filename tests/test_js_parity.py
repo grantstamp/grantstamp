@@ -156,7 +156,12 @@ def test_js_prose_matches_python(tmp_path):
                        ("u16be.svg", ('<?xml version="1.0"?><svg><text>' + body + "</text></svg>").encode("utf-16-be")),
                        ("u16.htm", ('<?xml version="1.0"?><p>' + body + "</p>").encode("utf-16-le")),
                        ("p1.txt", b"P1 is the first point. " + body.encode()), ("tool.ps1", b"\xff\xfe" + body.encode("utf-16-le")),
-                       ("xex.txt", b"XEX2 is the executable format. " + body.encode())]:
+                       ("xex.txt", b"XEX2 is the executable format. " + body.encode()),
+                       ("grey.csv", b"\n".join(b",".join(b"%d" % (200 + (i * j) % 50) for i in range(40)) for j in range(40))),
+                       ("bits.xbm", b"#define a_width 8\nstatic char a_bits[] = {" + b", ".join(b"0x%02x" % (i % 7) for i in range(400)) + b"};"),
+                       ("icon.xpm", b'/* XPM */\nstatic char *a[] = {"2 2 1 1", ". c #fff", "..", ".."};\n' + body.encode()),
+                       ("foo.svg", ('<?foo?><svg><text>' + body + "</text></svg>").encode("utf-16-le")),
+                       ("hashes.txt", (body + " " + " ".join(["e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"] * 30)).encode())]:
         f = tmp_path / name
         f.write_bytes(data)
         files.append(f)
@@ -245,9 +250,9 @@ const hex = (text) => Buffer.from(text, "utf16le").toString("hex");
 console.log(JSON.stringify(cases.map((h) => {
   const bytes = Uint8Array.from(Buffer.from(h, "hex"));
   const head = bytes.subarray(0, 65536);
-  return [hex(mod.decodeFile(bytes)), hex(mod.decodeFile(bytes, true)), hex(mod.decodeFile(bytes, true, true)),
-          mod.binaryFormat(head), mod.textStart(head), mod.readsAsText(mod.detect(bytes, "x.txt"), head, "x.txt"),
-          mod.readsAsText(mod.detect(bytes, "x.ps1"), head, "x.ps1")];
+  return [hex(mod.decodeFile(bytes)), hex(mod.decodeFile(bytes, true)), mod.binaryFormat(head), mod.textStart(head),
+          mod.textStart(head, true), mod.readsAsText(mod.detect(bytes, "x.txt"), head, "x.txt"),
+          mod.readsAsText(mod.detect(bytes, "x.svg"), head, "x.svg"), mod.readsAsText(mod.detect(bytes, "x.ps1"), head, "x.ps1")];
 })));
 """
 
@@ -276,13 +281,13 @@ def test_js_reads_bytes_as_python_does(tmp_path):
     (tmp_path / "read.mjs").write_text(READ_SCRIPT)
     res = subprocess.run(["node", str(tmp_path / "read.mjs"), JS.as_uri(), str(tmp_path / "cases.json")],
                          capture_output=True, text=True, check=True)
-    for c, (plain, markup, xml, known, starts, reads, code) in zip(cases, json.loads(res.stdout)):
+    for c, (plain, markup, known, starts, mstarts, reads, mreads, code) in zip(cases, json.loads(res.stdout)):
         assert bytes.fromhex(plain).decode("utf-16-le", "surrogatepass") == prose.decode_file(c), c[:40]
         assert bytes.fromhex(markup).decode("utf-16-le", "surrogatepass") == prose.decode_file(c, True), c[:40]
-        assert bytes.fromhex(xml).decode("utf-16-le", "surrogatepass") == prose.decode_file(c, True, True), c[:40]
         head = c[:65536]
-        assert (known, starts) == (binary_format(head), text_start(head)), c[:40]
+        assert (known, starts, mstarts) == (binary_format(head), text_start(head), text_start(head, True)), c[:40]
         assert reads == reads_as_text(detect(head, "x.txt"), head, "x.txt"), c[:40]
+        assert mreads == reads_as_text(detect(head, "x.svg"), head, "x.svg"), c[:40]
         assert code is False and reads_as_text(detect(head, "x.ps1"), head, "x.ps1") is False, c[:40]
 
 

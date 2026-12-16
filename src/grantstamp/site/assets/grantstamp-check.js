@@ -27,7 +27,7 @@ const MARK_RUN = 30;   // combining marks in a row that NFKC sees (UAX #15 allow
 const BUZ_P = 0x9e3779b1;
 const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".rss", ".atom", ".opf", ".ncx",
   ".xsl", ".xslt"]);
-const HTML_EXTENSIONS = new Set([".html", ".htm"]);   // the other markup is read as XML, which detects UTF-16 by "<?"
+const UTF16_XML = [[0x3c, 0x00, 0x3f, 0x00, 0x78, 0x00], [0x00, 0x3c, 0x00, 0x3f, 0x00, 0x78]];   // "<?x" in UTF-16
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -412,9 +412,9 @@ const DIB_HEADERS = new Set([12, 40, 52, 56, 64, 108, 124]);   // the sizes of a
 const ascii = (str) => Array.from(str, (c) => c.charCodeAt(0));
 
 // Whether a file starts as a program or an image of a known format, as filetypes.py's binary_format has it: by a
-// signature no text starts with, or by a header that checks out after one a text can start with, such as "MZ", "BM",
-// "GIF89a" or "P1". Such a file gets no prose layer: its tables, palettes, pixels and metadata are no words of its
-// own (eighth to tenth reviews).
+// signature no text starts with, by the first line of an XPM image or an ImageMagick pixel list, or by a header that
+// checks out after one a text can start with, such as "MZ", "BM", "GIF89a" or "P5". Such a file gets no prose layer:
+// its tables, palettes, pixels and metadata are no words of its own (eighth to eleventh reviews).
 export function binaryFormat(head) {
   if (BINARY_SIGNATURES.some((sig) => startsWith(head, sig))) return true;
   if (startsWith(head, [0x4d, 0x5a])) return executable("pe", head);
@@ -441,12 +441,13 @@ export function binaryFormat(head) {
     return ["VP8 ", "VP8L", "VP8X"].some((sig) => startsWith(head, ascii(sig), 12));
   }
   if (startsWith(head, ascii("DDS "))) return startsWith(head, [0x7c, 0x00, 0x00, 0x00], 4);
-  if (head.length >= 2 && head[0] === 0x50 && head[1] >= 0x31 && head[1] <= 0x37) return netpbm(head);
-  return false;
+  if (head.length >= 2 && head[0] === 0x50 && head[1] >= 0x34 && head[1] <= 0x37) return netpbm(head);
+  return ["/* XPM */", "! XPM2", "# ImageMagick pixel enumeration:"].some((line) => startsWith(head, ascii(line)));
 }
 
-// A Netpbm image, as filetypes.py's _netpbm has it: P1 to P6 with two numbers (P1, P4) or three after white space
+// A binary Netpbm image, as filetypes.py's _netpbm has it: P4 to P6 with two numbers (P4) or three after white space
 // and comments, and white space after the last, or P7 with white space after it and a line ENDHDR (tenth review).
+// The plain ones, P1 to P3, write pixels as numbers, which give no prose feature (eleventh review).
 function netpbm(head) {
   const n = head.length;
   if (head[1] === 0x37) {
@@ -456,7 +457,7 @@ function netpbm(head) {
     return false;
   }
   let at = 2;
-  const count = head[1] === 0x31 || head[1] === 0x34 ? 2 : 3;
+  const count = head[1] === 0x34 ? 2 : 3;
   for (let k = 0; k < count; k++) {
     const start = at;
     while (at < n && (NETPBM_SPACE.includes(head[at]) || head[at] === 0x23)) {
@@ -479,7 +480,7 @@ function netpbm(head) {
 // start reads as text.
 export function readsAsText(kind, head, name = "") {
   if (kind === "code" || CODE_EXTENSIONS.has(ext(name))) return false;
-  return !binaryFormat(head) && textStart(head);
+  return !binaryFormat(head) && textStart(head, isMarkup(name));
 }
 
 // UTF-16 as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair gives U+FFFD, and an
@@ -514,15 +515,18 @@ function utf8Length(bytes, i) {
 }
 
 // Whether a file's start reads as text, as filetypes.py's text_start has it: at least 95% of its first 8 KiB are
-// text. After a UTF-16 byte order mark, its characters but NUL count, and controls, U+FFFD, private use characters
-// and noncharacters are not text, so random bytes after a mark do not read as text (tenth review). Without
+// text. After a UTF-16 byte order mark, or in markup that starts with "<?x" in UTF-16, its characters but NUL count,
+// and controls, U+FFFD, private use characters and noncharacters are not text, so random bytes after a mark do not
+// read as text (tenth and eleventh reviews). Without
 // a NUL in the first 64 KiB, any 8-bit encoding passes, as isText has it. With NULs, they must be at most 1% of the
 // first 64 KiB, or all at even or all at odd places, as in UTF-16 without its mark, and then they are left out and
 // only ASCII text and well-formed UTF-8 count: NUL bytes are the mark of binary data (ninth review).
-export function textStart(head) {
-  if (head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))) {
+export function textStart(head, markup = false) {
+  const bom = head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff));
+  if (bom || (markup && UTF16_XML.some((sig) => startsWith(head, sig)))) {
+    const mark = bom ? 2 : 0;
     let n = 0, bad = 0;
-    for (const ch of utf16Units(head.subarray(2, 8194), head[0] === 0xfe)) {
+    for (const ch of utf16Units(head.subarray(mark, mark + 8192), head[0] === 0xfe || head[0] === 0x00)) {
       const c = ch.codePointAt(0);
       if (c === 0) continue;
       n++;
@@ -853,15 +857,13 @@ export function decodeText(bytes) {
 }
 
 // A file's bytes as text, as prose.py's decode_file has it: UTF-16 after its byte order mark, if it has one, or from
-// its first byte if it is XML that starts with "<?" in UTF-16, as XML detects it, or else UTF-8 as decodeText reads
-// it, without NUL bytes unless it is markup, where a browser keeps them (ninth and tenth reviews).
-export function decodeFile(bytes, markup = false, xml = false) {
+// its first byte if it is markup that starts with "<?x" in UTF-16, as browsers detect it, or else UTF-8 as decodeText
+// reads it, without NUL bytes unless it is markup, where a browser keeps them (ninth to eleventh reviews).
+export function decodeFile(bytes, markup = false) {
   if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
     return utf16Units(bytes.subarray(2), bytes[0] === 0xfe);
   }
-  if (xml && (startsWith(bytes, [0x3c, 0x00, 0x3f, 0x00]) || startsWith(bytes, [0x00, 0x3c, 0x00, 0x3f]))) {
-    return utf16Units(bytes, bytes[0] === 0);
-  }
+  if (markup && UTF16_XML.some((sig) => startsWith(bytes, sig))) return utf16Units(bytes, bytes[0] === 0);
   return decodeText(markup || !bytes.includes(0) ? bytes : bytes.filter((b) => b !== 0));
 }
 
@@ -1020,7 +1022,7 @@ export function decodeReferences(text) {
 // A file's text: its bytes decoded (decodeFile) and, if it is markup by its name, without its markup and with its
 // character references decoded.
 export function readText(bytes, name) {
-  if (isMarkup(name)) return decodeReferences(stripMarkup(decodeFile(bytes, true, !HTML_EXTENSIONS.has(ext(name)))));
+  if (isMarkup(name)) return decodeReferences(stripMarkup(decodeFile(bytes, true)));
   return decodeFile(bytes);
 }
 
@@ -1167,6 +1169,10 @@ export function selectStarts(h, w = PROSE_W) {
   return picked;
 }
 
+// Bytes of numbers, hexadecimal data and hashes: a k-gram made only of these gives no feature (eleventh review).
+const HEXISH = new Uint8Array(256);
+for (const c of "0123456789abcdefx") HEXISH[c.charCodeAt(0)] = 1;
+
 export async function proseHashes(bytes, name, { k = PROSE_K, w = PROSE_W } = {}) {
   const stream = proseStream(bytes, name);
   const picked = selectStarts(rolling(stream, await buzTable(), k), w);
@@ -1174,7 +1180,10 @@ export async function proseHashes(bytes, name, { k = PROSE_K, w = PROSE_W } = {}
   for (let t = 0; t < picked.length; t++) {
     let same = t > 0;
     for (let j = 0; same && j < k; j++) same = stream[picked[t] + j] === stream[picked[t - 1] + j];
-    if (!same) starts.push(picked[t]);
+    if (same) continue;
+    let hexish = true;
+    for (let j = 0; hexish && j < k; j++) hexish = HEXISH[stream[picked[t] + j]] === 1;
+    if (!hexish) starts.push(picked[t]);
   }
   const prefix = enc.encode(PROSE_DOMAIN + "\x00");
   const buf = new Uint8Array(prefix.length + k);

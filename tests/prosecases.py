@@ -117,7 +117,16 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
                  b"P7 WIDTH 2 ENDHDR\n", b"P7\nENDHDR", b"P8 4 3 255\n", b"P1 is the first point. ", b"P2P networks "):
         cases += [head + light, head + text]
     cases += [b"XEX2" + bytes(12) + light, b"XEX2" + bytes([0, 0, 0, 1]) * 2 + b"\x00\x00\x00\x01" + light,
-              b"XEX2 is the executable format. " + text]
+              b"XEX2 is the executable format. " + text, b"XEX2" + b"\x01" * 4 + bytes(4) + b"\x01" * 4 + light,
+              b"XEX2" + b"\x01" * 8 + bytes(4) + light]
+    # P7 with ENDHDR past the first 8 KiB, P7 with no white space after it, XPM, ImageMagick's pixel lists
+    cases += [b"P7\n# " + b"x" * 9000 + b"\nENDHDR\n" + light, b"P7WIDTH 2\nENDHDR\n" + light, b"P7\r\nENDHDR\r\n" + light,
+              b"/* XPM */\nstatic char *a[] = {\"2 2 1 1\", \". c #fff\", \"..\", \"..\"};\n", b"! XPM2\n2 2 1 1\n",
+              b"# ImageMagick pixel enumeration: 2,2,255,srgb\n0,0: (255,255,255)  #FFFFFF  white\n", b"/* XPM ", b"# Image"]
+    # markup that starts with "<?x" in UTF-16, or "<?" and something else
+    for decl in ('<?xml version="1.0"?>', "<?xml-stylesheet?>", "<?foo?>", "<?XML?>"):
+        for body in ("<p>" + TEXT + "</p>", "<p>" + "\u4e2d\u6587" * 300 + "</p>", "<p>" + "\ue000" * 300 + "</p>"):
+            cases += [(decl + body).encode("utf-16-le"), (decl + body).encode("utf-16-be"), (decl + body).encode("utf-16-le")[:-1]]
     # samples of exactly 8 KiB: what lies past them decides nothing (tenth review's mutants)
     cases += [b"\xff\xfe" + ("a" * 4096 + "\x01" * 4096).encode("utf-16-le"), b"a" * 8192 + b"\x01" * 8192,
               ("a" * 4096 + "\u00e9" * 4096).encode("utf-16-le"), ("a" * 4096 + "\u00e9" * 4096).encode("utf-16-be"),
@@ -128,6 +137,9 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
         cases.append(b"\xff\xfe" + b"".join(u.to_bytes(2, "little") for u in units))
     cases.append(b"\xff\xfe" + ("\ue000" * 100 + "text " * 200).encode("utf-16-le"))
     cases.append(b"\xff\xfe" + ("\ufdd0\uffff" * 50 + "text " * 200).encode("utf-16-le"))
+    cases.append(b"\xff\xfe" + ("\U000f0000" * 60 + "text " * 200).encode("utf-16-le"))   # private use beyond the BMP
+    cases.append(b"\xfe\xff" + ("\U0010fffd" * 60 + "text " * 200).encode("utf-16-be"))
+    cases.append(b"\xff\xfe" + ("\uf8ff" * 60 + "text " * 200).encode("utf-16-le"))   # the last of the BMP's
     for size in (b"\x7c\x00\x00\x00", b"\x7c\x00\x00\x01", b"is a", b"\x7c"):
         cases.append(b"DDS " + size + text)
     # NUL bytes: few, many, on even places, on odd places, in runs
