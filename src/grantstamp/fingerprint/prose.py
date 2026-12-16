@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Grantstamp Authors
-"""Prose fingerprints (0.7.5): the words of a plain-text file, whatever its case, spacing or line breaks.
+"""Prose fingerprints (0.7.5): the words of a plain-text file, lowercased, whatever its spacing or line breaks.
 
 The code layer (winnow.py) turns every name into one token, so code survives renaming. To it, prose is mostly
 names, so it says little there (0.7.4). This layer follows the winnowing paper's own recipe for text (Schleimer,
@@ -65,9 +65,12 @@ letter, is hashed once, and the stream stops at MAX_STREAM. An ordinary 8 MiB te
 300 MB here. A text made to have as many k-grams selected as possible takes some 7 seconds and 750 MB, and
 up to about 17 seconds and 0.9 GB for its whole entry, the other layers included (seventh review).
 
-Unicode: Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. They agree on every
-character assigned up to the oldest of those. A text that uses characters assigned later may fingerprint
-differently in another runtime.
+Unicode: steps 5 and 6 use this Python's Unicode data. Version 1 is fixed for every character assigned in Unicode
+13.0, which Python 3.10 knows. Python 3.10 to 3.15 know Unicode 13.0 to 17.0. They agree on every such character and
+every text of them, and so does the browser checker where JavaScript knows Unicode 13.0 or later.
+tests/data/prose_v1_vectors.json pins that, and tests/test_prose_vectors.py checks it. A text that uses characters
+assigned later may fingerprint differently in another runtime. Any change to what these steps give is a new layer
+version (protocol Section 22).
 """
 
 from __future__ import annotations

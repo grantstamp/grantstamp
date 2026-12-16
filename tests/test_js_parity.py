@@ -526,3 +526,75 @@ def test_js_finds_strings_as_python_does(tmp_path):
             for h in cases]
     assert json.loads(got) == want
     assert float(secs) < 5
+
+
+PROSE_V1_SCRIPT = """
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+const mod = await import(process.argv[2]);
+const doc = JSON.parse(readFileSync(process.argv[3], "utf-8"));
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+const be4 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+const out = { vectors: [], made: [], blocks: {}, count: 0 };
+for (const v of doc.vectors) {
+  const bytes = new Uint8Array(Buffer.from(v.data, "base64"));
+  const stream = mod.proseStream(bytes, v.file);
+  out.vectors.push({ name: v.name, stream: sha(stream), bytes: stream.length,
+                     features: await mod.proseHashes(bytes, v.file) });
+}
+function letters(size) {
+  const got = new Uint8Array(size);
+  for (let i = 0, at = 0; at < size; i++) {
+    for (const b of createHash("sha256").update(Buffer.concat([Buffer.from("grantstamp prose v1 "), be4(i)])).digest()) {
+      if (at < size) got[at++] = 97 + (b % 26);
+    }
+  }
+  return got;
+}
+for (const v of doc.made) {
+  const bytes = v.rule === "letters" ? letters(v.size)
+    : new TextEncoder().encode(String.fromCodePoint(parseInt(v.char, 16)).repeat(v.count));
+  const stream = mod.proseStream(bytes, v.file);
+  const feats = await mod.proseHashes(bytes, v.file);
+  out.made.push({ name: v.name, stream: sha(stream), bytes: stream.length, count: feats.length,
+                  features: sha(Buffer.concat(feats.map((h) => Buffer.from(h, "hex")))) });
+}
+const enc = new TextEncoder();
+const blocks = new Map();
+for (const part of doc.characters.assigned.split(";")) {
+  const [a, b] = part.split("-");
+  for (let cp = parseInt(a, 16), hi = parseInt(b ?? a, 16); cp <= hi; cp++) {
+    const ch = String.fromCodePoint(cp);
+    const run = "a" + ch.repeat(31);
+    const key = (cp >> 12).toString(16);
+    if (!blocks.has(key)) blocks.set(key, createHash("sha256"));
+    blocks.get(key).update(Buffer.concat([be4(cp), Buffer.from(enc.encode(mod.normalizeProse(ch))),
+                                          Buffer.from(mod.capMarks(run) !== run ? "1" : "0"), Buffer.from([0])]));
+    out.count++;
+  }
+}
+for (const [k, h] of blocks) out.blocks[k] = h.digest("hex").slice(0, 16);
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_gives_the_prose_v1_vectors(tmp_path):
+    """The browser checker against the known-answer vectors of the prose layer, version 1, as test_prose_vectors.py
+    checks Python: each vector's stream and features, the two made by rule, and what each character assigned in
+    Unicode 13.0 gives alone. A browser that knows another Unicode version gives the same for all of them."""
+    path = ROOT / "tests" / "data" / "prose_v1_vectors.json"
+    doc = json.loads(path.read_text())
+    (tmp_path / "v1.mjs").write_text(PROSE_V1_SCRIPT)
+    res = subprocess.run(["node", str(tmp_path / "v1.mjs"), JS.as_uri(), str(path)], capture_output=True, text=True,
+                         check=True)
+    got = json.loads(res.stdout)
+    bad = [v["name"] for v, g in zip(doc["vectors"], got["vectors"])
+           if (g["stream"], g["bytes"], g["features"]) != (v["stream_sha256"], v["stream_bytes"], v["features"])]
+    assert not bad and len(got["vectors"]) == len(doc["vectors"]) == 64, bad
+    for v, g in zip(doc["made"], got["made"]):
+        assert (g["stream"], g["bytes"], g["features"], g["count"]) == (
+            v["stream_sha256"], v["stream_bytes"], v["features_sha256"], v["feature_count"]), v["name"]
+    assert got["count"] == doc["characters"]["count"]
+    assert got["blocks"] == doc["characters"]["blocks"], \
+        [k for k in got["blocks"] if got["blocks"][k] != doc["characters"]["blocks"].get(k)]
