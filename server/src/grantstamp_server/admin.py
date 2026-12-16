@@ -267,7 +267,9 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
     if status in ("rejected", "withdrawn") and d["status"] in ("upheld", "lapsed"):
         # This case had suspended the stamp, and now it no longer stands against it: the owner answered late
         # and won, the claimant withdrew, or the case was reopened. While the case still held the stamp nobody
-        # else could take its content, so it stands again. Only a stamp a case suspended is restored: not one
+        # else could take its content, so it stands again. From 0.7.5 prose refuses no registration, so a
+        # newcomer's stamp that only prose finds high in this one may have been registered meanwhile. This
+        # stamp's owner was told of it, by a prose-overlap alert. Only a stamp a case suspended is restored: not one
         # its owner withdrew or the operator suspended. Later, others may have registered the content: then
         # a person checks first.
         others = store.other_suspending_cases(d["stamp_id"], dispute_id)

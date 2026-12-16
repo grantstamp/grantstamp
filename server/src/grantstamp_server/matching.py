@@ -9,6 +9,8 @@ For every query file we collect evidence per registered file:
   symbols  share of identifier-like strings in common (stricter thresholds)
   winnow   share of code fingerprints in common (either direction). On a plain-text file it lifts a match
            above low only when strings or chunks agree on the same pair (0.7.4, see PROSE_KINDS)
+  prose    share of prose fingerprints in common (either direction): the letters and digits of plain text,
+           whatever their case, spacing or line breaks (0.7.5)
   dhash    Hamming distance between image hashes
   marker   an embedded marker or signed manifest naming the stamp
 
@@ -27,6 +29,7 @@ that the caller reports as signed with that same key.
 from __future__ import annotations
 
 import json
+import math
 import re
 
 from collections import defaultdict
@@ -37,18 +40,22 @@ from grantstamp.fingerprint.background import filter_layer
 from grantstamp.fingerprint.image import bands as dhash_bands, hamming
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import hex_to_u64, u64_to_i64, i64_to_u64
-from .store import LAYER_IDS, Store
+from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 BANDS = ("none", "low", "medium", "high", "exact")
 RANK = {b: i for i, b in enumerate(BANDS)}
 MAX_QUERY_FILES = 5000
-SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
+SIM_LAYERS = ("chunks", "strings", "winnow", "symbols", "prose")
 
 # (min hits, min containment) per band, per layer
 THRESHOLDS = {
     "chunks": {"high": (4, 0.5), "medium": (4, 0.2), "low": (8, 0.05)},
     "strings": {"high": (20, 0.6), "medium": (6, 0.3), "low": (10, 0.1)},
     "winnow": {"high": (10, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
+    # letters and digits of plain text: about 46 features for each KiB, and none shared by chance (0.7.5). High
+    # asks for 20, some 330 letters or 440 characters of text, so a sentence or two that two texts share is never
+    # more than medium
+    "prose": {"high": (20, 0.5), "medium": (6, 0.25), "low": (6, 0.1)},
     # identifier-like strings: shared by everything that links the same library
     "symbols": {"high": (60, 0.7), "medium": (25, 0.45), "low": (20, 0.15)},
     # features from a procedure the owner defined: the owner chose what counts, so ask for more of it
@@ -58,8 +65,39 @@ MAX_QUERY_RECIPES = 64
 # Winnow suits code: it turns every identifier into one token, so code survives renaming. In plain text most
 # words are identifiers, so winnow alone says little there. On a file the checker's client calls plain text, it
 # grades a pair low at most, unless strings or chunks agree on the same pair (fewest hits, least containment).
-# Code is graded as before (0.7.4).
+# Code is graded as before (0.7.4). When both files of a pair carry the prose layer and nothing agrees with winnow,
+# winnow is left out of the pair: prose is the evidence that fits plain text (0.7.5). Stamps and clients from
+# before 0.7.5 keep the rule above.
+# When fewer than PROSE_MIN_REF prose features are found in common, some 2 KiB of text, the registered file's own
+# side of the prose layer counts at most PROSE_SHORT_C: low at most. Otherwise a passage anyone could register
+# first, such as a common notice or a famous speech, would claim through prose every text that quotes it (found in
+# review, 15 December 2026). Other layers keep their own rules: a rule across layers was tried and dropped, since a
+# registrant can send no prose layer (fifth review). The line is on what was found, so padding a registration does
+# not lift it (second review). What was found is counted at the rate the two files are compared at, and never
+# scaled up to the line: which features a rate keeps is public, so a registrant can pick, out of a long text, a
+# passage whose features a rate keeps far more often than chance (seventh review). So inside a check large enough
+# to be sampled, a registered text needs PROSE_MIN_REF features found at the check's rate. A checked file that is
+# mostly the passage still matches by its own side. When the registered side set the rate and little was found,
+# the part found is taken PROSE_MARGIN standard deviations low in the checked file's share (sixth review), and only
+# that part, so a checked file that is all the passage keeps its share (seventh review).
+PROSE_MIN_REF = 100
+PROSE_SHORT_C = 0.2
+PROSE_MARGIN = 3.0
 PROSE_KINDS = ("text",)
+
+
+def _lower(hits: int, p: float) -> float:
+    """A count kept at the rate p, less PROSE_MARGIN standard deviations of it (binomial), at least 0."""
+    return max(0.0, hits - PROSE_MARGIN * math.sqrt(hits * (1 - p)))
+
+
+def _prose_short(hits: int) -> bool:
+    """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF). hits
+    are counted at the rate compared. They are not scaled up by that rate: a registrant who knows which features it
+    keeps could choose a passage that the scaled count lifts over the line."""
+    return hits < PROSE_MIN_REF
+
+
 CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # An exact copy of a file this small says nothing about who owns it: empty files, stubs, markers of a package.
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
@@ -145,7 +183,43 @@ class QFile:
     kind: str = ""              # the file's kind, as the caller's client detected it: "code", "text" and so on (0.7.4)
 
 
-def parse_query(bundle: dict[str, Any]) -> list[QFile]:
+def _named(x: Any) -> bool:
+    """Whether a value can name a stamp: text that a database can take, without control characters such as NUL
+    or a lone surrogate, which PostgreSQL refuses (twenty-third review). Every client sends stamp ids."""
+    if not isinstance(x, str) or len(x) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in x):
+        return False
+    try:
+        x.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def markers_of(e: dict[str, Any]) -> list[str]:
+    """The stamps a file's markers name, as matching reads them: strings that can name a stamp, the first 16."""
+    m = e.get("markers")
+    return [x for x in m if _named(x)][:16] if isinstance(m, list) else []
+
+
+def manifest_stamp_of(e: dict[str, Any]) -> str | None:
+    """The stamp a file's manifest hint names, as matching reads it."""
+    hint = e.get("manifest_hint") or {}
+    return hint["stamp"] if isinstance(hint, dict) and _named(hint.get("stamp")) else None
+
+
+def _first_kept(name: str, raw: list[Any]) -> list[int]:
+    """The first feature of a layer that the background list keeps, read a slice at a time: enough to know that a
+    file carries the layer, for a search that leaves its evidence out (nineteenth review)."""
+    for start in range(0, len(raw), 512):
+        kept = filter_layer(name, [hex_to_u64(x) for x in raw[start:start + 512]])
+        if kept:
+            return kept[:1]
+    return []
+
+
+def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[QFile]:
+    """The files of a check. For a layer named in ``presence``, only whether the background list keeps any of its
+    features, which is all that a search that leaves the layer's evidence out needs."""
     if not isinstance(bundle, dict) or not isinstance(bundle.get("files"), list):
         raise QueryError("bundle.files must be a list")
     files = bundle["files"]
@@ -167,10 +241,12 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
                 continue
             try:
                 s = int(lay.get("s", 0))
-                hs = [hex_to_u64(x) for x in lay.get("h", [])][:262_144]
+                if name in presence:
+                    hs = _first_kept(name, list(lay.get("h", []))[:262_144])
+                else:
+                    hs = filter_layer(name, [hex_to_u64(x) for x in lay.get("h", [])][:262_144])
             except (ValueError, TypeError, AttributeError) as exc:
                 raise QueryError(f"file {i}: bad {name} layer") from exc
-            hs = filter_layer(name, hs)
             if hs:
                 q.layers[name] = (max(0, min(63, s)), sorted(set(hs)))
         own = e.get("recipes")
@@ -186,11 +262,8 @@ def parse_query(bundle: dict[str, Any]) -> list[QFile]:
         d = e.get("dhash")
         if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d):
             q.dhash = d.lower()
-        markers = e.get("markers")
-        q.markers = [m for m in markers if isinstance(m, str)][:16] if isinstance(markers, list) else []
-        hint = e.get("manifest_hint") or {}
-        if isinstance(hint, dict) and isinstance(hint.get("stamp"), str):
-            q.manifest_stamp = hint["stamp"]
+        q.markers = markers_of(e)
+        q.manifest_stamp = manifest_stamp_of(e)
         sb = e.get("signed_by")
         if isinstance(sb, dict) and isinstance(sb.get("key"), str) and re.fullmatch(r"[0-9a-f]{64}", sb["key"]):
             q.signer = sb["key"]
@@ -230,9 +303,13 @@ def _score(band: str, c: float) -> float:
 
 
 def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
-          exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict")) -> list[dict[str, Any]]:
+          exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
+          without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
+    them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
+    pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
     db = store.db
-    qfiles = parse_query(bundle)
+    qfiles = parse_query(bundle, presence=without)
     if not qfiles:
         return []
 
@@ -264,7 +341,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     hits_by_layer: dict[str, dict[int, list[int]]] = {}
     candidate_fids: set[int] = {r["id"] for r in exact_rows}
     for name in SIM_LAYERS:
-        all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]})
+        all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]}) if name not in without else []
         if not all_h:
             continue
         rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
@@ -305,9 +382,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     meta: dict[int, dict[str, Any]] = {}
     if candidate_fids:
         for r in db.in_batches(
-                "SELECT id, stamp_id, owner_id, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
-                "symbols_s, symbols_k, dhash, recipes, origin, cond_key, sha256, dispute_key "
-                "FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
+                f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
+                "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
     stamps: dict[str, dict[str, Any]] = {}
@@ -336,6 +412,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # ------------------------------------------------------------ per query file evidence
     # evidence[(q.idx, fid)] = dict
     evidence: dict[tuple[int, int], dict[str, Any]] = defaultdict(dict)
+    prosed = {q.idx for q in qfiles if q.kind in PROSE_KINDS and "prose" in q.layers}
     for q in qfiles:
         for r in (by_sha.get(q.sha256, []) if q.size >= MIN_EXACT_BYTES else []):
             ev = evidence[(q.idx, int(r["id"]))]
@@ -368,7 +445,15 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 rn = kf / (2 ** (s - sf)) if kf else 0
                 c_q = hits / qn
                 c_r = min(1.0, hits / rn) if rn else 0.0
-                c = max(c_q, c_r)
+                short = name == "prose" and _prose_short(hits)
+                if short and sf > sq:
+                    # the registered side set the rate, and little was found: the few features it kept may be lucky
+                    # ones, which would raise the checked file's share too (sixth review). Only the part found is
+                    # taken low, so a checked file that is all the passage keeps its share (seventh review). Large
+                    # finds keep theirs.
+                    low = _lower(hits, 2.0 ** (sq - s))
+                    c_q = low / (low + qn - hits) if low > 0 else 0.0
+                c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
                 ev = evidence[(q.idx, f)]
                 ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}
         for rid, (sq, hs) in q.recipes.items():  # the same procedure on both sides, or nothing
@@ -411,7 +496,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         return per_stamp[sid]
 
     signer_of = {q.idx: q.signer for q in qfiles}
-    prose = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
+    plain = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
     signer_read = {q.idx for q in qfiles if q.signer_read}
     # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
     # their key. A copy of them, or a changed one, that the key did not sign is then claimed by both. Bytes the key
@@ -429,17 +514,26 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if not fm or fm["stamp_id"] not in stamps:
             continue
         band, best_c = "none", 0.0
+        other = "none"   # the band without prose
         if ev.get("exact"):
-            band, best_c = "exact", 1.0
+            band, best_c, other = "exact", 1.0, "exact"
         for name in (*SIM_LAYERS, "recipe"):
             if name in ev:
                 b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
-                if name == "winnow" and qi in prose and RANK[b] > RANK["low"] and not _corroborated(ev):
-                    b = "low"   # winnow alone, in plain text (PROSE_KINDS)
+                if name == "winnow" and qi in plain and not _corroborated(ev):
+                    if qi in prosed and int(fm["prose_k"] or 0) > 0:
+                        del ev["winnow"]   # both carry prose, which speaks for plain text (0.7.5)
+                        continue
+                    if RANK[b] > RANK["low"]:
+                        b = "low"   # winnow alone, in plain text (PROSE_KINDS)
+                if name != "prose" and RANK[b] > RANK[other]:
+                    other = b
                 if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
                     band, best_c = b, ev[name]["c"]
         if "dhash" in ev:
             b = "high" if ev["dhash"] <= 4 else "medium"
+            if RANK[b] > RANK[other]:
+                other = b
             if RANK[b] > RANK[band]:
                 band, best_c = b, 1 - ev["dhash"] / 64
         if band == "none":
@@ -456,7 +550,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 if ev.get("exact") and qi in signer_read:
                     continue   # the very bytes, and the caller's client read them: they carry no such signature
                 disputes[(fm["stamp_id"], qi)].add((o, k))
-        stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev})
+        stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev,
+                                                    "support": RANK[other] >= RANK["medium"]})
 
     for q in qfiles:
         for m in q.markers:
@@ -465,6 +560,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if q.manifest_stamp and q.manifest_stamp in stamps:
             stamp_slot(q.manifest_stamp)["manifest"] = True
 
+    sha_of = {q.idx: q.sha256 for q in qfiles}
     results = []
     for sid, slot in per_stamp.items():
         pairs = slot["pairs"]
@@ -474,8 +570,12 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             if RANK[p["band"]] > RANK[band] or (best and p["band"] == band and p["c"] > best["c"]):
                 band, best = p["band"], p
         strong_q = {p["q"] for p in pairs if RANK[p["band"]] >= RANK["medium"]}
-        if band == "medium" and len(strong_q) >= 3:
-            band = "high"  # several independent files corroborate
+        # Several independent files at medium corroborate. Copies of one file are one piece of evidence, and a file
+        # at medium through prose alone corroborates nothing: stock text that a project's files all carry, or data
+        # written as words, gave unrelated projects many such files (fourteenth review).
+        support = {p["q"] for p in pairs if p["support"]}
+        if band == "medium" and len({sha_of.get(i, i) for i in support}) >= 3:
+            band = "high"
         if slot["marker"] or slot["manifest"]:
             # a marker or signed manifest alone is a claim (medium); with any other evidence it is high
             if band == "none":
@@ -506,7 +606,9 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                 "query_files": len(qfiles),
                 "query_idx": sorted({p["q"] for p in pairs})[:MAX_QUERY_FILES],
                 # the files that match at medium or above: the ones whose signatures speak for origin (0.7.2)
-                "strong_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["medium"]})[:MAX_QUERY_FILES],
+                "strong_idx": sorted(strong_q)[:MAX_QUERY_FILES],
+                # the files that corroborate: at medium or above without prose
+                "support_idx": sorted(support)[:MAX_QUERY_FILES],
                 "files_matched": len({p["q"] for p in pairs}),
                 "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact")}),
                 "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],

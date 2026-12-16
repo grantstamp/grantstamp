@@ -19,7 +19,7 @@ from grantstamp.crypto import generate_key, jwk_to_public_key, jws_sign, private
 from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
-from grantstamp.fingerprint.background import is_background
+from grantstamp.fingerprint.background import filter_layer
 from .atrest import INDEXED, SEALED, AtRest, SealError
 from .db import Database
 
@@ -71,10 +71,8 @@ def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
         lay = e.get(name)
         if not lay:
             continue
-        for hx in lay["h"]:
-            h = hex_to_u64(hx)
-            if not is_background(name, h):
-                rows.append((LAYER_IDS[name], u64_to_i64(h)))
+        hashes = [hex_to_u64(hx) for hx in lay["h"]]   # each layer's background removed at once (twelfth review)
+        rows.extend((LAYER_IDS[name], u64_to_i64(h)) for h in filter_layer(name, hashes))
     if e.get("dhash"):
         rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
     return list(dict.fromkeys(rows))
@@ -114,9 +112,12 @@ def identity_level(provider: str, categories: list[str]) -> str:
     return "identity" if "IDENTITY" in categories else "account"
 
 
-LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5, "recipe": 6}
+LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5, "recipe": 6, "prose": 7}
 LAYER_NAMES = {v: k for k, v in LAYER_IDS.items()}
-SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols")
+SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols", "prose")   # prose since 0.7.5
+# each similarity layer's sampling rate and feature count, as a file's row holds them
+LAYER_COLUMNS = ", ".join(f"{n}_s, {n}_k" for n in SIM_LAYER_NAMES)
+FEATURE_SUM = "COALESCE(SUM(" + " + ".join(f"COALESCE({n}_k, 0)" for n in SIM_LAYER_NAMES) + "), 0) AS n"
 LOG_GENESIS = "0" * 64
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
@@ -1069,16 +1070,13 @@ class Store:
         """What an owner's live stamps hold. Features are what takes room in the database."""
         row = self.db.one("SELECT COUNT(*) AS stamps, COALESCE(SUM(files), 0) AS files FROM stamps "
                           "WHERE owner_id = ? AND status != 'withdrawn'", (oid,))
-        feats = self.db.one(
-            "SELECT COALESCE(SUM(COALESCE(chunks_k, 0) + COALESCE(strings_k, 0) + COALESCE(winnow_k, 0) + "
-            "COALESCE(symbols_k, 0)), 0) AS n FROM files WHERE owner_id = ?", (oid,))
+        feats = self.db.one(f"SELECT {FEATURE_SUM} FROM files WHERE owner_id = ?", (oid,))
         return {"stamps": int(row["stamps"]), "files": int(row["files"]),  # type: ignore[index]
                 "features": int(feats["n"])}  # type: ignore[index]
 
     def features_stored(self) -> dict[str, int]:
         """Fingerprint features held by the whole registry, and by owners with no verified domain."""
-        total = "COALESCE(SUM(COALESCE(chunks_k, 0) + COALESCE(strings_k, 0) + COALESCE(winnow_k, 0) + " \
-                "COALESCE(symbols_k, 0)), 0) AS n"
+        total = FEATURE_SUM
         every = self.db.one(f"SELECT {total} FROM files")
         unverified = self.db.one(
             f"SELECT {total} FROM files WHERE owner_id NOT IN "
@@ -1222,9 +1220,9 @@ class Store:
                 lay = {k: (None if third else e.get(k)) for k in SIM_LAYER_NAMES}
                 own = {} if third else (e.get("recipes") or {})
                 fid = self.db.insert_returning_id(
-                    "INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, chunks_s, chunks_k, "
-                    "strings_s, strings_k, winnow_s, winnow_k, symbols_s, symbols_k, dhash, recipes, publisher, "
-                    "third_party, cond_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    f"INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, {LAYER_COLUMNS}, dhash, "
+                    "recipes, publisher, third_party, cond_key) VALUES (?, ?, ?, ?, ?, ?, "
+                    + "?, " * (2 * len(SIM_LAYER_NAMES)) + "?, ?, ?, ?, ?)",
                     (sid, owner_id, "", int(e.get("size", 0)), e.get("kind"),   # no path: a registry needs none
                      str(e["sha256"]).lower(),
                      *(x for k in SIM_LAYER_NAMES
@@ -1346,8 +1344,7 @@ class Store:
         """What stored files commit to, by their ids, read back the way file_parts reads a request. A few reads
         for any number of files."""
         rows = {r["id"]: r for r in self.db.in_batches(
-            "SELECT id, sha256, dhash, recipes, chunks_s, chunks_k, strings_s, strings_k, winnow_s, winnow_k, "
-            "symbols_s, symbols_k FROM files WHERE id IN ({IN})", file_ids)}
+            f"SELECT id, sha256, dhash, recipes, {LAYER_COLUMNS} FROM files WHERE id IN ({{IN}})", file_ids)}
         feats: dict[int, list[tuple[int, int]]] = {f: [] for f in file_ids}
         for r in self.db.in_batches("SELECT file_id, layer, h FROM feats WHERE file_id IN ({IN})", file_ids):
             feats[r["file_id"]].append((r["layer"], r["h"]))

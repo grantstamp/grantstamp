@@ -106,3 +106,42 @@ def test_marker_snippets_survive_compilation(tmp_path):
         subprocess.run([cc, "-O2", "-o", str(out), str(src)], check=True)
         subprocess.run(["strip", str(out)], check=False)
         assert fingerprint(out)["files"][0].get("markers") == [sid], lang
+
+
+def test_quoted_strings_are_found_as_the_expression_finds_them_in_time_in_step_with_the_run():
+    """A run of escaped quotes with no closing one took time that grows with the square of its length (third
+    review). The loop finds exactly what the regular expression finds."""
+    import random
+    import time
+
+    from grantstamp.fingerprint import strings
+
+    rng = random.Random(3)
+    for _ in range(20000):
+        run = "".join(rng.choice('"\\ab cd"\\\\"x') for _ in range(rng.randint(0, 40)))
+        assert strings.literals(run) == [m.group(1) for m in strings.LITERAL.finditer(run)], repr(run)
+    start = time.monotonic()
+    assert strings.literals('"' + '\\"' * 400000) == []
+    assert strings.extract(b'x "' + b'\\"' * 400000, is_code=True, is_text=True) == set()
+    assert time.monotonic() - start < 5
+
+
+def test_winnow_reads_comments_and_strings_as_its_expressions_do_in_time_in_step_with_the_text():
+    """Openings with no closing, and quotes with no closing on a long line, took time that grows with the square of
+    the text in the winnow layer (fourth review). The scans give what the expressions give."""
+    import random
+    import time
+
+    from grantstamp.fingerprint import winnow
+
+    rng = random.Random(8)
+    alphabet = ['"', "'", "\\", "\n", "/", "*", "a", "b", " ", "x1", "#", "\r", "\u00e9"]
+    for _ in range(30000):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 80)))
+        once = winnow.COMMENT_BLOCK.sub(" ", text)
+        assert winnow.strip_block_comments(text) == once, repr(text)
+        assert winnow.replace_strings(once) == winnow.STRING_LIT.sub(' "S" ', once), repr(text)
+    for text in ('x "' + '\\"' * 200000, "/* " * 200000, "'\\'" * 200000):
+        start = time.monotonic()
+        winnow.tokens(text)
+        assert time.monotonic() - start < 5

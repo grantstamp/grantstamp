@@ -477,13 +477,43 @@ def _terms_version(c) -> str | None:
     return _terms(c)[0]
 
 
+def _terminal() -> bool:
+    """Whether a person can be asked here: stdin is a terminal. Closed or missing input is none."""
+    try:
+        return sys.stdin is not None and not sys.stdin.closed and sys.stdin.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _ask(question: str) -> bool | None:
+    """Whether the answer is yes, asked at a terminal only. None when there is no terminal to ask, so that nothing
+    waits on input no one writes. At a terminal, input that ends, or cannot be read, means no (seventeenth to
+    twenty-first reviews)."""
+    if not _terminal():
+        return None
+    try:
+        return input(question).strip().lower() == "y"
+    except (EOFError, OSError, ValueError, RuntimeError):   # an answer that ends, or cannot be read, is no
+        return False
+
+
+def _secret(question: str) -> str:
+    """A secret typed at the terminal, hidden. Input that ends gives none, and stops the command."""
+    import getpass
+
+    try:
+        return getpass.getpass(question)
+    except (EOFError, OSError, ValueError, AttributeError, RuntimeError):   # input ended, closed or unreadable
+        sys.exit("nothing was given")
+
+
 def _accept_terms_interactively(c, accept: bool) -> str | None:
     version, url = _terms(c)
     if not version:
         return None
     print(f"The registry's Terms: {url} (version {version}).\n"
           "You state that you own, or are authorised to register, what you stamp, and you answer for your claims.")
-    if accept or (sys.stdin.isatty() and input("Do you accept the Terms? [y/N] ").strip().lower() == "y"):
+    if accept or _ask("Do you accept the Terms? [y/N] "):
         return version
     print("Terms not accepted: you can create the account, but not stamp until you run `grantstamp owner terms --accept`.")
     return None
@@ -660,16 +690,25 @@ def cmd_register(args):
     kw = dict(title=args.title, policy=_load_policy(args), version=args.version, kind=args.kind,
               description=args.description, listed=not args.unlisted, exclusive=not args.shared)
     others: list[dict[str, Any]] = []
+    overlaps: list[dict[str, Any]] = []
     if c.supports("dry-run"):  # ask first: who else has stamped this content? (older registries cannot say)
         try:
             pre = c.register(b, dry_run=True, **kw)
             others = pre.get("co_owners", [])
+            overlaps = pre.get("overlaps") or []
             if pre.get("signed_by_others"):
                 n = pre.get("third_party") or "Some"
                 print(f"note: {n} files are signed by {', '.join(pre['signed_by_others'])}, with a key you have not "
                       "proven. They will be listed as third-party files, which carry no claim. If the key is yours, "
                       "prove it first with `grantstamp owner publisher`, then register. If the files are someone "
                       "else's, you can leave them out with --exclude.\n")
+            if overlaps:
+                print("note: the text of some files matches these stamps of other owners through the prose layer "
+                      "alone. Prose does not refuse a registration. If you register, their owners are told. If the "
+                      "text is theirs, leave those files out with --exclude. If it is yours, register and open a case "
+                      "about their stamp.\n")
+                _print_owners(overlaps, paths)
+                print()
             if pre.get("in_dispute"):
                 print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
                       "with a key it proved. Copies that key did not sign are in dispute, so agents will ask about "
@@ -685,14 +724,26 @@ def cmd_register(args):
         print(f"note: some files are signed by {', '.join(signed)}; register on a 0.3 registry to have it verify "
               "who signed them.\n")
     if args.dry_run:
-        print(json.dumps({**s, "co_owners": [x["stamp"] for x in others]}, indent=2))
+        print(json.dumps({**s, "co_owners": [x["stamp"] for x in others], "overlaps": [x["stamp"] for x in overlaps]},
+                         indent=2))
         print("dry run: nothing was registered")
         return
     if others:
         print("This content is already stamped by other owners, who share it under the same policy:\n")
         _print_owners(others, paths)
-        if not args.yes and input("\nRegister as a co-owner? [y/N] ").strip().lower() != "y":
+        if not args.yes:
+            yes = _ask("\nRegister as a co-owner? [y/N] ")
+            if yes is None:
+                sys.exit("nothing was registered: there is no terminal to ask. To register as a co-owner, run "
+                         "again with --yes")
+            if not yes:
+                sys.exit("nothing was registered")
+    elif overlaps and not args.yes:
+        yes = _ask("Register anyway? [y/N] ")
+        if yes is False:
             sys.exit("nothing was registered")
+        if yes is None:   # prose refuses nothing, so with no one to ask it registers, and says so
+            print("there is no terminal to ask, so it registers. Use --dry-run first to see overlaps.\n")
     def keep(sid: str, i: int, upload: dict) -> None:
         # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
         bdir = home_dir() / "bundles" / sid
@@ -719,6 +770,9 @@ def cmd_register(args):
     print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
     if res.get("receipt"):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")
+    if res.get("overlaps"):
+        print("owners told of it, as their stamps' text matches it through prose alone: "
+              + ", ".join(x["stamp"] for x in res["overlaps"]))
     if res["conflicts"]:
         print("WARNING: this content overlaps another owner's stamp; it is marked as a conflict:")
         for cf in res["conflicts"]:
@@ -827,6 +881,9 @@ def cmd_owner_move(args):
         try:
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
+            if res.get("overlaps"):   # stamps there whose text only prose finds in it: their owners were told
+                print("  its text matches through prose alone, and their owners were told: "
+                      + ", ".join(x["stamp"] for x in res["overlaps"]))
         except RegistryError as exc:
             d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
             if exc.status == 409 and "moved here before" in str(d.get("error")):
@@ -1121,6 +1178,10 @@ def cmd_alerts(args):
                          "decides. If the key is yours, write to the operator")
         elif a["kind"] == "co-owner":
             print(head + f"another owner registered this content as a co-owner ({d.get('new_stamp')})")
+        elif a["kind"] == "prose-overlap":
+            print(head + f"another owner registered files whose text matches this stamp {d.get('band')} through the "
+                         f"prose layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the "
+                         "text is a copy of yours, open a case")
         else:
             print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
     if res["summary"]:
@@ -1321,7 +1382,7 @@ def cmd_audit(args):
         out(rep, True)
         sys.exit(EXIT_OK if rep["ok"] else EXIT_ERROR)
     lg = rep["log"]
-    print(f"log: OK, {lg['entries']} entries chain to the signed head {lg['head'][:16]}…")
+    print(f"log: OK, {lg['entries']} entries chain to the signed head {lg['head'][:16]}\u2026")
     w = rep["witness"]
     if w is None:
         print("witness: skipped (pass --witness FILE_OR_URL to compare against saved log heads)")
@@ -1591,13 +1652,11 @@ def cmd_witness_run(args):
 
 def cmd_trigger(args):
     """Start a mirror or witness workflow on GitHub: once, in a loop, or from this computer's cron."""
-    import getpass
-
     from . import keep
 
     try:
         if args.set_token:
-            path = keep.save_token(getpass.getpass("GitHub token (hidden): "), args.token_file)
+            path = keep.save_token(_secret("GitHub token (hidden): "), args.token_file)
             print(f"token saved to {path}, readable by you only")
             if not args.repo:
                 return
@@ -1609,9 +1668,9 @@ def cmd_trigger(args):
             return
         token = keep.read_token(args.token_file)
         if not token:
-            if not sys.stdin.isatty():
+            if not _terminal():
                 sys.exit("no GitHub token. Run once by hand: grantstamp trigger --set-token")
-            token = getpass.getpass("GitHub token (hidden): ").strip()
+            token = _secret("GitHub token (hidden): ").strip()
             path = keep.save_token(token, args.token_file)
             print(f"token saved to {path}, readable by you only", file=sys.stderr)
         workflows = args.workflow or keep.find_workflows(args.repo, token)
@@ -1876,7 +1935,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "or your own JSON file (repeatable)")
     r.add_argument("--shared", action="store_true",
                    help="share the content with other owners who use the same policy (default: exclusive)")
-    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold. Without a "
+                   "terminal, registering as a co-owner needs it")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 

@@ -107,6 +107,7 @@ DOCS = [  # grouped by what the reader came to do; the pager follows this order
     ("Check our work", "moves-anchors-arbiters", "Moves, anchors and arbiters", "docs/design/0.6-place-in-line.md"),
     ("Check our work", "more-than-one-registry", "More than one registry", "docs/design/0.7-more-than-one-registry.md"),
     ("Check our work", "sealed-map", "The sealed map", "docs/design/0.7-sealed-map.md"),
+    ("Check our work", "prose", "Fingerprints for prose", "docs/design/0.7.5-prose.md"),
     ("Check our work", "order-proofs", "Order proofs", "docs/design/0.7-order-proofs.md"),
     ("Check our work", "post-quantum", "Planning for quantum computers", "docs/design/post-quantum.md"),
     ("Check our work", "threat-model", "Threat model", "docs/threat-model.md"),
@@ -272,7 +273,7 @@ def footer(root: str) -> str:
                  'touch a file. Owners say what they allow.</p></div>')
     return (f'<footer>\n  <div class="engrave" aria-hidden="true"></div>\n  <div class="wrap">\n    <div class="foot">{brand_col}<nav class="foot-cols" '
             f'aria-label="Site">{"".join(cols)}</nav></div>\n{gift(root)}'
-            '    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source '
+            '    <div class="legal"><p>\u00a9 2026 The Grantstamp Authors. Grantstamp\u2122 is an open-source '
             'project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p>'
             '<p class="build" data-build>registry and site versions load here</p></div>\n  </div>\n</footer>\n'
             f'<script src="{root}assets/site.js" defer></script>')
@@ -314,9 +315,25 @@ def asset_versions() -> dict[str, str]:
             for name in VERSIONED if (SITE / "assets" / name).exists()}
 
 
+CHECKER_IMPORT = re.compile(r'(from "\./)(grantstamp-check\.js)(?:\?v=[0-9a-f]+)?(")')
+
+
+def version_imports() -> int:
+    """The check page's script names the checker it imports with a hash of the checker's contents, as pages name
+    their scripts, so a browser never runs a new page against an old copy of the feature rules. This runs before
+    the pages are stamped, since the importer's own hash changes with it."""
+    v = hashlib.sha256((SITE / "assets" / "grantstamp-check.js").read_bytes()).hexdigest()[:10]
+    page = SITE / "assets" / "check-page.js"
+    old = page.read_text()
+    text = CHECKER_IMPORT.sub(lambda g: f"{g.group(1)}{g.group(2)}?v={v}{g.group(3)}", old)
+    if text != old:
+        page.write_text(text)
+    return int(text != old)
+
+
 def stamp_chrome() -> int:
     """Rewrite the header, footer and version switcher in every page. Returns how many files changed."""
-    changed = 0
+    changed = version_imports()
     versions_of = asset_versions()
     for page in sorted(SITE.rglob("*.html")):
         rel = page.relative_to(SITE)
@@ -495,6 +512,85 @@ def markdown_version() -> str:
     return markdown.__version__
 
 
+def source_headings(md_text: str) -> int:
+    """Second- and third-level headings outside fenced code, as Python-Markdown reads them: as many as the page must
+    show. "##Heading" is one, and so is a line of a paragraph's first line underlined with dashes."""
+    count, fence = 0, ""
+    lines = md_text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"(`{3,}|~{3,})", line)
+        if m and (not fence or m.group(1).startswith(fence)):
+            fence = "" if fence else m.group(1)
+            continue
+        if fence:
+            continue
+        if re.match(r"#{2,3}(?!#)", line):
+            count += 1
+        elif (re.fullmatch(r"-+ *", line) and i and lines[i - 1].strip() and (i == 1 or not lines[i - 2].strip())
+              and not re.match(r"#|\s|[-*+] |\d+\. |\||>", lines[i - 1])):
+            count += 1
+    return count
+
+
+# what Python-Markdown writes, with the extensions render() uses, and elements that show what they hold. Anything
+# else on a page, such as details, dialog or noscript, or an attribute made of words, is text it read as HTML
+MARKDOWN_TAGS = frozenset({"a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "dd", "del", "div", "dl",
+                           "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img",
+                           "ins", "kbd", "li", "mark", "ol", "p", "pre", "q", "s", "samp", "small", "span", "strong",
+                           "sub", "sup", "table", "tbody", "td", "th", "thead", "tr", "u", "ul", "var"})
+MARKDOWN_ATTRS = frozenset({"align", "alt", "class", "height", "href", "id", "src", "style", "title", "width"})
+OPEN_END_TAG = re.compile(r"`[^`\n]*</[A-Za-z][\w.:-]*(?![\w.:-])(?!\s*/?>)[^`\n]*`")
+
+
+def _prose_lines(md_text: str) -> list[str]:
+    """The lines outside fenced code."""
+    out, fence = [], ""
+    for line in md_text.splitlines():
+        m = re.match(r"(`{3,}|~{3,})", line)
+        if m and (not fence or m.group(1).startswith(fence)):
+            fence = "" if fence else m.group(1)
+            continue
+        if not fence:
+            out.append(line)
+    return out
+
+
+def _shown_words(body: str) -> list[str]:
+    return re.findall(r"[A-Za-z0-9]+", html.unescape(re.sub(r"<!--.*?-->|<[^>]+>", " ", body, flags=re.S)))
+
+
+def lost_content(md_text: str, body: str, heads: list) -> str:
+    """Why a rendered page cannot be what its Markdown says, or "". Python-Markdown took a code span that held an
+    unfinished closing tag, such as one of a script element, for raw HTML and dropped the rest of the page. So no
+    code span may hold one, every section must be there, the page may hold no element or attribute that Markdown
+    does not write and no comment that never closes, and the last words of the source's last block, rendered
+    alone, must be among the page's last words."""
+    for line in _prose_lines(md_text):
+        if OPEN_END_TAG.search(line):
+            return f"a code span holds an unfinished closing tag, which Markdown reads as HTML: {line.strip()[:80]}"
+    shown, want = sum(1 + len(kids) for _hid, _name, kids in heads), source_headings(md_text)
+    if shown != want:
+        return f"{want} sections in the Markdown, {shown} on the page"
+    for m in re.finditer(r"</?([A-Za-z][\w-]*)([^>]*)>?", body):
+        name = m.group(1).lower()
+        attrs = {a.lower() for a in re.findall(r"""([^\s"'=/<>]+)(?=\s*=|\s|/|$)""", re.sub(r'"[^"]*"|\'[^\']*\'', " ",
+                                                                                         m.group(2)))}
+        if name not in MARKDOWN_TAGS or not attrs <= MARKDOWN_ATTRS:
+            return f"an element Markdown does not write, so it read text as HTML: {m.group(0)[:60]}"
+    if re.search(r"<!--(?![\s\S]*?-->)", body):
+        return "a comment that never closes: a browser shows nothing after it"
+    blocks = re.split(r"\n\s*\n", md_text.strip())
+    refs = "\n".join(re.findall(r"(?m)^ {0,3}\[[^\]]+\]:.*$", md_text))   # so reference links render as links
+    words = _shown_words(body)[-40:]
+    for block in reversed(blocks):   # the last block that shows words, as Markdown shows them
+        tail = _shown_words(render(block + "\n\n" + refs)[0])[-3:]
+        if tail:
+            if not any(words[i:i + len(tail)] == tail for i in range(len(words) - len(tail) + 1)):
+                return f"the page does not end with the source's last words: {' '.join(tail)}"
+            break
+    return ""
+
+
 def render(md_text: str) -> tuple[str, list[tuple[str, str, list[tuple[str, str]]]]]:
     """HTML for a page, and its headings: each second-level heading with the third-level ones under it."""
     import markdown
@@ -566,6 +662,9 @@ def build_docs(version: str, source: Path, ref: str, latest: bool) -> None:
         text = re.sub(r"\A# \d+\. ", "# ", text)                      # "# 3. Architecture" -> "# Architecture"
         text = re.sub(r"(?m)^(#{2,3}) \d+\.\d+ ", r"\1 ", text)       # "## 5.2 GitHub" -> "## GitHub"
         body, heads = render(text)
+        problem = lost_content(text, body, heads)
+        if problem:   # Markdown took something for raw HTML and dropped the rest of the page (0.7.5 reviews)
+            raise SystemExit(f"{current_src}: {problem}")
         body = inline_diagrams(body, source, current_src)
         body = re.sub(r'(<a [^>]*href=")([^"#]*)(#[^"]*)?"', rewrite, body)
         body = body.replace("<table>", '<table tabindex="0">')

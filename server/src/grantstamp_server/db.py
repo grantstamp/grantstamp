@@ -363,6 +363,8 @@ COLUMNS = [
     ("files", "cond_key", "TEXT"),         # a claim that counts only for copies signed with this key (0.7.2)
     ("stamps", "seq", "BIGINT"),           # the log entry that registered the stamp: ties between stamps (0.7.2)
     ("files", "dispute_key", "TEXT"),      # in a client's store from a check map only: the key disputing it (0.7.2)
+    ("files", "prose_s", "INTEGER"),       # the prose layer's sampling rate and feature count (0.7.5)
+    ("files", "prose_k", "INTEGER"),
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.

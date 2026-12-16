@@ -433,10 +433,10 @@ def _age_check(tmp_path, cosigned_at: list[float]) -> subprocess.CompletedProces
     steps = yaml.safe_load((KIT / "mirror.yml").read_text())["jobs"]["copy"]["steps"]
     script = next(s["run"] for s in steps if s.get("name") == "Fail when the copy is old")
     lines = ["registry.example/log", "139", base64.b64encode(bytes(32)).decode(), ""]
-    lines.append("— registry.example/log " + base64.b64encode(bytes(68)).decode())   # the log's own signature
+    lines.append("\u2014 registry.example/log " + base64.b64encode(bytes(68)).decode())   # the log's own signature
     for i, t in enumerate(cosigned_at):
         raw = bytes(4) + int(t).to_bytes(8, "big") + bytes(64)
-        lines.append(f"— witness{i}.example/w " + base64.b64encode(raw).decode())
+        lines.append(f"\u2014 witness{i}.example/w " + base64.b64encode(raw).decode())
     (tmp_path / "site").mkdir(parents=True)
     (tmp_path / "site" / "checkpoint").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, capture_output=True, text=True)

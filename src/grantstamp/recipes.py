@@ -47,11 +47,11 @@ STRIP = ("punctuation", "digits", "whitespace", "markup")
 SPLIT = ("lines", "paragraphs", "sentences", "words", "bytes")
 JSON_TAKE = ("keys", "values", "pairs")
 
-_PUNCT = {ord(c): " " for c in string.punctuation + "“”‘’«»…–—¡¿、。「」『』"}
+_PUNCT = {ord(c): " " for c in string.punctuation + "\u201c\u201d\u2018\u2019\u00ab\u00bb\u2026\u2013\u2014\u00a1\u00bf\u3001\u3002\u300c\u300d\u300e\u300f"}
 _DIGITS = {ord(c): None for c in string.digits}
 _MARKUP = re.compile(r"<[^<>\n]{0,400}>")
 _SPACE = re.compile(r"\s+")
-_SENTENCE = re.compile(r"(?<=[.!?。！？])\s+|\n+")
+_SENTENCE = re.compile(r"(?<=[.!?\u3002\uff01\uff1f])\s+|\n+")
 _PARAGRAPH = re.compile(r"\n\s*\n+")
 _WORD = re.compile(r"\w+", re.UNICODE)
 

@@ -171,10 +171,10 @@ def test_the_status_page_reads_a_mirrors_size_and_newest_cosignature(tmp_path):
     src = (ROOT / "src" / "grantstamp" / "site" / "assets" / "status.js").read_text()
     fn = re.search(r"\n  function readCheckpoint\(t\) \{.*?\n  \}\n", src, re.S).group(0)
     lines = ["registry.grantstamp.io/log", "140", base64.b64encode(bytes(32)).decode(), ""]
-    lines.append("— registry.grantstamp.io/log " + base64.b64encode(bytes(68)).decode())   # no time in it
+    lines.append("\u2014 registry.grantstamp.io/log " + base64.b64encode(bytes(68)).decode())   # no time in it
     for t in (1796324682, 1796326000):
-        lines.append("— github.com/w " + base64.b64encode(bytes(4) + t.to_bytes(8, "big") + bytes(64)).decode())
-    lines.append("— broken.example/w not-base64!")
+        lines.append("\u2014 github.com/w " + base64.b64encode(bytes(4) + t.to_bytes(8, "big") + bytes(64)).decode())
+    lines.append("\u2014 broken.example/w not-base64!")
     (tmp_path / "checkpoint").write_text("\n".join(lines) + "\n", encoding="utf-8")
     script = tmp_path / "read.mjs"
     script.write_text(fn + '\nimport { readFileSync } from "node:fs";\n'
@@ -251,3 +251,28 @@ def test_each_listed_stamp_gets_a_page_with_its_title(tmp_path, monkeypatch):
     assert mod.stamp_pages("https://grantstamp.io", "https://registry.example") == 2
     page = (copy / "s" / "stamp_0k3x9m2q7v4r8t6w.html").read_text()
     assert '<table class="schedule">' not in page and "Registered by Starfall Studio on 11 Dec 2026." in page
+
+
+def test_a_page_that_markdown_cut_short_is_refused():
+    """Python-Markdown reads a code span that holds an unfinished closing tag as raw HTML and drops the rest of the
+    page, as it did to the protocol page in 0.7.5 (reviews). The build refuses such a page, and passes pages that
+    lose nothing."""
+    pytest.importorskip("markdown")
+    mod = _build_site()
+    sentinel = "These words must reach the page."
+    lossy = ["- elements: `<script`, up to the next `</script` (either case).\n- tags.\n\n",
+             "| pre | `</pre` then `>` |\n|---|---|\n| a | b |\n\n",
+             "An end tag such as `</a` may have no `>`.\n\n",
+             "A page may hold <noscript> as text, and a browser then shows nothing after it.\n\n",
+             # the seventh review: a browser hides what follows these, or takes the words between for attributes
+             "Write <details> and the rest folds away.\n\n", "A <dialog> hides it all.\n\n",
+             "When a <b and the words between, then x > y.\n\n"]
+    fine = ["A closing tag `</script>` ends it.\n\n", "See [the changelog][log].\n\n[log]: CHANGELOG.md\n\n",
+            "Caf&eacute; &amp; cr&egrave;me.\n\n<!-- a note -->\n\n", "A `</script >` tag.\n\n",
+            "Press <kbd>Enter</kbd> and see [![a badge](b.svg)](https://example.com).\n\n", "A `</xsl:template>` tag.\n\n",
+            "A heading\n---------\n\nunder dashes.\n\n", "##Close heading\n\nwith no space.\n\n",
+            "An <!-- opened comment in a paragraph, which Markdown escapes.\n\n"]
+    for tail in lossy + fine:
+        md = "# Page\n\n## First\n\nSome text.\n\n## Last\n\n" + tail + sentinel + "\n"
+        body, heads = mod.render(md)
+        assert bool(mod.lost_content(md, body, heads)) == (tail in lossy), tail

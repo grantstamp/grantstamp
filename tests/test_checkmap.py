@@ -64,6 +64,9 @@ def register(r, builds, name="release", title="Starfall Courier", listed=True, f
 
 
 def test_hosts_answer_as_the_registry_does(reg, builds):
+    limits = reg["app"].state.settings.limits   # ten anonymous checks spend about 31 of the 30 tokens a minute holds,
+    for name in limits:                         # so the last one passed or not by how long the others took
+        limits[name] = 10 ** 6
     sid = register(reg, builds)["id"]
     reg["maps"].refresh(force=True)
     anon = make_client(reg)
@@ -118,7 +121,7 @@ def test_a_flood_beside_signed_only_files_never_stops_a_map_being_made(reg, buil
     sid = c.register({"files": [{**one, "path": "signed"}]}, title="Signed", policy=POLICY, exclusive=False)["stamp"]["id"]
     store.db.execute("UPDATE files SET cond_key = ? WHERE stamp_id = ?", ("ab" * 32, sid))   # as if signed-only
     store.add_codesign_key(oid, "ab" * 32, "Key Holder", None)
-    assert reg["maps"].refresh(force=True)["format"] == "sealed2"
+    assert reg["maps"].refresh(force=True)["format"] == "sealed3"
 
 
 def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
@@ -138,7 +141,7 @@ def test_the_map_holds_nothing_a_host_could_recognise_a_file_by(reg, builds):
     assert not any(word in sealed for word in (b"policy", b"owner", b"exclusive", b"status", b"port"))   # nor records
     assert sorted(p.name for p in gdir.iterdir() if p.is_file()) == ["files.bin", "index.json", "notice.json",
                                                                      "openings.json", "stamps.bin"]
-    assert notice["format"] == "sealed2" and notice["stamps"] == 2 and notice["files"] >= 2
+    assert notice["format"] == "sealed3" and notice["stamps"] == 2 and notice["files"] >= 2
     # opening data (0.7): a head for each file and pages of leaf hashes, sealed, under names that say nothing, in
     # lengths of a few sizes, all listed in an index the notice covers
     week = reg["tmp"] / "maps" / sealmap.OPEN_DIR / str(notice["epoch"])
@@ -679,6 +682,18 @@ def test_a_beacon_makes_no_new_map_and_a_change_does(reg, builds):
     register(reg, builds, "debug_O0", "Starfall Courier Debug")
     assert maps.needs_build()
     assert maps.refresh(force=True)["generation"] == first["generation"] + 1
+
+
+def test_a_map_of_another_format_is_built_again(reg, builds, monkeypatch):
+    """The ninth review: back on 0.7.5 after a rollback, a registry kept serving 0.7.4's sealed2 map until something
+    new was logged, so checks through maps could not grade prose. A notice of another format asks for a new map."""
+    from grantstamp import sealmap
+    register(reg, builds)
+    maps = reg["maps"]
+    maps.refresh(force=True)
+    assert not maps.needs_build()
+    monkeypatch.setattr(sealmap, "FORMAT", "sealed-next")
+    assert maps.needs_build()
 
 
 def test_a_host_one_generation_ahead_of_the_log_is_still_used(reg, builds):

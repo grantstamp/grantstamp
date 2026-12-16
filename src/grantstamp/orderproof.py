@@ -320,7 +320,8 @@ def one_history(shown: list[Shown], text: str, registry: str, policy: note.Polic
 
 def grading_shares() -> dict[str, int]:
     """How many shares open a record in a map this grantstamp grades with: a map that gives others is one a
-    check of it refuses. From the grading code, which a check through maps runs, and so must a proof."""
+    check of it refuses. From the grading code, which a check through maps runs, and so must a proof. A map of an
+    older format gives those of its own layers (sealmap.held_shares)."""
     try:
         from grantstamp_server.matching import THRESHOLDS
     except ImportError:   # pragma: no cover  (no check through maps can run here either)
@@ -330,7 +331,7 @@ def grading_shares() -> dict[str, int]:
 
 def _graded(view: MapView) -> None:
     """A map made with thresholds other than the grading code's is one a check refuses, so no proof reads it."""
-    if view.notice["shares"] != grading_shares():
+    if view.notice["shares"] != sealmap.held_shares(grading_shares(), view.notice["format"]):
         raise MapError("the map's thresholds are not the ones this grantstamp grades with: update one of the two")
 
 

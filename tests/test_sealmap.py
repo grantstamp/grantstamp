@@ -94,7 +94,7 @@ def _outputs_of(reg, view, feats):
 
 def test_a_record_opens_with_as_many_hits_as_a_band_needs_and_not_one_fewer(reg):
     t = sealmap.thresholds(THRESHOLDS)
-    assert t == {"chunks": 4, "strings": 6, "winnow": 6, "symbols": 20}
+    assert t == {"chunks": 4, "strings": 6, "winnow": 6, "symbols": 20, "prose": 6}
     held = _values(1, 40)
     register(reg, [_file(strings=held)])
     notice = reg["maps"].refresh(force=True)
@@ -335,10 +335,12 @@ def test_the_records_and_entries_keep_their_shape():
     assert len(plain) == 2 + 52 * 4 and sealmap.decode_entry(plain) == items      # each item holds a salt (0.7)
     assert len(sealmap.encode_entry(items[:1])) == 54
     assert sealmap.decode_entry(sealmap.encode_entry([(5, b"\1" * 32)])) == [(5, b"\1" * 32, bytes(16))]   # a marker's
-    rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18)}, True)
+    rec = sealmap.encode_file_record(3, b"\7" * 32, {"strings": (2, 1234), "symbols": (63, 2 ** 18), "prose": (1, 99)},
+                                     True)
     assert len(rec) == 160 and sealmap.decode_file_record(rec) == {
         "stamp": 3, "stamp_key": b"\7" * 32, "confirmed": True, "upload": None, "signed_only": None, "disputed": None,
-        "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
+        "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18), "prose": (1, 99)}}
+    flags = 4 + 32 + 5 * 5                                                         # sealed3: five layers (0.7.5)
     key = bytes.fromhex("ab" * 32)                                                 # counts for copies signed with it only
     both = sealmap.encode_file_record(3, b"\7" * 32, {}, True, None, key)
     assert sealmap.decode_file_record(both)["signed_only"] == key.hex() and sealmap.decode_file_record(both)["confirmed"]
@@ -353,24 +355,35 @@ def test_the_records_and_entries_keep_their_shape():
     for bad_up in ({**up, "entry": 0}, {**up, "log": bytes(16)}, {**up, "key": b"\x09" * 31}, {**up, "place": -1}):
         with pytest.raises(ValueError):
             sealmap.encode_file_record(3, b"\7" * 32, {}, False, bad_up)
-    for at, value in ((89, 1), (105, 1), (149, 1)):                               # an upload that reads two ways
+    for at, value in ((flags + 33, 1), (flags + 49, 1), (flags + 93, 1)):        # an upload that reads two ways
         bad = bytearray(sealmap.encode_file_record(3, b"\7" * 32, {}, False))
         bad[at] = value
         with pytest.raises(sealmap.SealedError, match="upload"):
             sealmap.decode_file_record(bytes(bad))
     assert sealmap.decode_file_record(sealmap.encode_file_record(3, b"\7" * 32, {}, False))["confirmed"] is False
-    for flags, field in ((2, bytes(32)), (3, bytes(32)), (0, b"\1" * 32), (1, b"\1" * 32), (4, bytes(32)),
-                         (6, b"\1" * 32), (8, bytes(32))):                       # flags that read two ways
+    for flag, field in ((2, bytes(32)), (3, bytes(32)), (0, b"\1" * 32), (1, b"\1" * 32), (4, bytes(32)),
+                        (6, b"\1" * 32), (8, bytes(32))):                       # flags that read two ways
         bad = bytearray(rec)
-        bad[56:89] = bytes([flags]) + field
+        bad[flags:flags + 33] = bytes([flag]) + field
         with pytest.raises(sealmap.SealedError, match="flags"):
             sealmap.decode_file_record(bytes(bad))
+    # a record of a map from before 0.7.5 gives four layers, and its flags right after them
+    old2 = rec[:56] + rec[61:] + bytes(5)
+    assert sealmap.decode_file_record(old2, "sealed2") == {
+        "stamp": 3, "stamp_key": b"\7" * 32, "confirmed": True, "upload": None, "signed_only": None, "disputed": None,
+        "layers": {"chunks": (0, 0), "strings": (2, 1234), "winnow": (0, 0), "symbols": (63, 2 ** 18)}}
+    for at, value in ((89, 1), (105, 1), (149, 1)):                               # an upload that reads two ways
+        bad = bytearray(sealmap.encode_file_record(3, b"\7" * 32, {}, False))
+        bad = bad[:56] + bad[61:] + bytes(5)
+        bad[at] = value
+        with pytest.raises(sealmap.SealedError, match="upload"):
+            sealmap.decode_file_record(bytes(bad), "sealed2")
     # a sealed1 record names a publisher by a digest of its name: read, and never used (0.7.2)
-    old = bytearray(rec)
+    old = bytearray(old2)
     old[56:89] = b"\1" + b"\5" * 32
     assert sealmap.decode_file_record(bytes(old), "sealed1")["confirmed"] is False
     with pytest.raises(sealmap.SealedError, match="publisher"):
-        sealmap.decode_file_record(bytes(rec[:56] + b"\1" + bytes(32) + rec[89:]), "sealed1")
+        sealmap.decode_file_record(bytes(old2[:56] + b"\1" + bytes(32) + old2[89:]), "sealed1")
     with pytest.raises(sealmap.SealedError):
         sealmap.decode_file_record(rec, "sealed9")
     doc = _stamp_doc(policy={"preset": "standard"})
@@ -442,7 +455,7 @@ def test_a_map_whose_thresholds_are_not_the_clients_is_refused(reg, monkeypatch)
     held = _values(31, 30)
     register(reg, [_file(strings=held)])
     raised = {k: v + 1 for k, v in sealmap.thresholds(THRESHOLDS).items()}
-    monkeypatch.setattr(nodemap.sealmap, "thresholds", lambda table: raised)
+    monkeypatch.setattr(nodemap.sealmap, "thresholds", lambda table, fmt=None: raised)
     reg["maps"].refresh(force=True)
     monkeypatch.undo()
     with pytest.raises(checkmap.MapError, match="thresholds"):

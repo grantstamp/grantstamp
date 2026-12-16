@@ -12,6 +12,7 @@ Layers per file:
   strings  printable strings / code literals (survives recompiling, porting, decompiling)
   symbols  identifier-like strings (API and symbol names; weaker evidence, stricter thresholds)
   winnow   normalised code k-grams (survives reformatting and renaming in source)
+  prose    letters and digits of plain text (survives reflowing, lowercasing and excerpting; 0.7.5)
   dhash    perceptual image hash (survives re-encoding and resizing)
   recipes  features from fingerprint procedures the owner defined (see grantstamp.recipes)
   markers  embedded Grantstamp marker ids (owner-inserted, cheap, strippable)
@@ -36,8 +37,8 @@ from .. import publisher as publisher_mod
 from .. import recipes as recipes_mod
 from .. import manifest as manifest_mod
 from ..markers import find_markers
-from . import cdc, strings, winnow
-from .filetypes import detect
+from . import cdc, prose, strings, winnow
+from .filetypes import detect, reads_as_text
 from .image import HAVE_PIL, IMAGE_EXTENSIONS, dhash_path
 from .background import filter_layer
 from .sampling import subsample
@@ -47,7 +48,7 @@ REF_CAP = 262_144     # features kept per layer per file when registering
 QUERY_CAP = 65_536    # features sent per layer per file when checking
 WINNOW_MAX_BYTES = 8 * 1024 * 1024
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", ".idea", ".vs"}
-ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "dhash", "markers"})
+ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "prose", "dhash", "markers"})
 
 
 @dataclass
@@ -88,7 +89,8 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
     view = data if n == size else memoryview(data)[:n]
     is_code = kind == "code"
     is_text = kind in ("code", "text")
-    if "strings" in opts.layers and kind != "image":
+    if "strings" in opts.layers and kind not in ("image", "zip", "tar"):   # an archive read as a file has none, as
+        # in the browser checker, which opens no archive (ninth review)
         specific, symbols = strings.split(strings.extract(view, is_code=is_code, is_text=is_text))
         lay = _layer(filter_layer("strings", strings.hashes(specific)), opts.cap)
         if lay:
@@ -105,6 +107,12 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         lay = _layer(winnow.fingerprints(text), opts.cap)
         if lay:
             entry["winnow"] = lay
+    if "prose" in opts.layers and n <= prose.MAX_BYTES and reads_as_text(kind, bytes(view[:65536]), name):
+        # the words of plain text, whatever their case, spacing or line breaks (0.7.5). Winnow stays too, so that
+        # stamps and clients from before 0.7.5 still match through it
+        lay = _layer(filter_layer("prose", prose.fingerprints(bytes(view), name)), opts.cap)
+        if lay:
+            entry["prose"] = lay
     if "markers" in opts.layers:
         found = find_markers(view)
         if found:
@@ -186,9 +194,10 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     out = [entry]
     if size == 0:
         return out
-    if kind in ("zip", "tar") and opts.archives:
+    members = _archive_members(path, rel, kind, opts) if kind in ("zip", "tar") and opts.archives else None
+    if members is not None:
         # the container gets exact identity and markers; members get every layer
-        out.extend(_archive_members(path, rel, kind, opts))
+        out.extend(members)
         with open(path, "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -218,42 +227,77 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     return out
 
 
-def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]]:
+def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]] | None:
+    """The members of an archive, as entries, or None if it does not open as one, or if no member with any bytes in
+    it can be read: then it is fingerprinted as the file it is, so that a text that starts with an archive's magic
+    bytes, or ends with an empty archive's directory, or follows the header of an empty member, is read with it
+    (eighth and ninth reviews). It then gets the prose layer if its start reads as text, which some 450 NULs of a
+    tar header allow only before a text of some 45 KB or more. A member that fails to read, being corrupt, is
+    skipped and counted, and the rest are read. A member left out on purpose, too large, past the count or
+    boilerplate, counts as read."""
     out: list[dict[str, Any]] = []
-    try:
-        if kind == "zip":
-            with zipfile.ZipFile(path) as zf:
-                infos = [i for i in zf.infolist() if not i.is_dir()]
-                for info in infos[: opts.max_archive_members]:
-                    if info.file_size > opts.max_member_bytes:
-                        opts.skipped += 1
-                        continue
-                    if opts.boilerplate and is_boilerplate(info.filename):
-                        opts.excluded += 1
-                        continue
+    held = 0   # members with bytes in them, read or left out on purpose
+    if kind == "zip":
+        try:
+            zf = zipfile.ZipFile(path)
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+        except Exception:  # noqa: BLE001  (whatever the zip reader trips on, the file is read as it is)
+            return None
+        with zf:
+            for at, info in enumerate(infos):
+                if at >= opts.max_archive_members or info.file_size > opts.max_member_bytes:
+                    opts.skipped += 1
+                    held += info.file_size > 0
+                    continue
+                if opts.boilerplate and is_boilerplate(info.filename):
+                    opts.excluded += 1
+                    held += info.file_size > 0
+                    continue
+                try:
                     data = zf.read(info)
-                    out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
-                opts.skipped += max(0, len(infos) - opts.max_archive_members)
-        else:
-            with tarfile.open(path) as tf:
-                count = 0
-                for member in tf:
-                    if not member.isfile():
-                        continue
-                    if count >= opts.max_archive_members or member.size > opts.max_member_bytes:
-                        opts.skipped += 1
-                        continue
-                    if opts.boilerplate and is_boilerplate(member.name):
-                        opts.excluded += 1
-                        continue
+                except Exception:  # noqa: BLE001  (a corrupt member: zlib.error, a bad CRC, an odd name)
+                    opts.skipped += 1
+                    continue
+                if data:
+                    held += 1
+                out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
+    else:
+        try:
+            tf = tarfile.open(path)
+        except Exception:  # noqa: BLE001
+            return None
+        with tf:
+            count, members = 0, iter(tf)
+            while True:
+                try:
+                    member = next(members)
+                except StopIteration:
+                    break
+                except Exception:  # noqa: BLE001  (the archive breaks off: what was read stays)
+                    break
+                if not member.isfile():
+                    continue
+                if count >= opts.max_archive_members or member.size > opts.max_member_bytes:
+                    opts.skipped += 1
+                    held += member.size > 0
+                    continue
+                if opts.boilerplate and is_boilerplate(member.name):
+                    opts.excluded += 1
+                    held += member.size > 0
+                    continue
+                try:
                     fh = tf.extractfile(member)
-                    if fh is None:
-                        continue
-                    out.append(entry_from_bytes(fh.read(), f"{rel}!/{member.name}", opts))
-                    count += 1
-    except (zipfile.BadZipFile, tarfile.TarError, OSError, RuntimeError):
-        pass
-    return out
+                    data = fh.read() if fh is not None else None
+                except Exception:  # noqa: BLE001  (a member cut short)
+                    opts.skipped += 1
+                    continue
+                if data is None:
+                    continue
+                if data:
+                    held += 1
+                out.append(entry_from_bytes(data, f"{rel}!/{member.name}", opts))
+                count += 1
+    return out if held else None
 
 
 # Files that many projects carry word for word: licence texts, ignore lists, codes of conduct, empty package
@@ -382,10 +426,11 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
 
 
 def summarize(bundle: dict[str, Any]) -> dict[str, Any]:
-    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "dhash": 0, "markers": 0, "recipes": 0}
+    layers = {"chunks": 0, "strings": 0, "symbols": 0, "winnow": 0, "prose": 0, "dhash": 0, "markers": 0,
+              "recipes": 0}
     for e in bundle["files"]:
         layers["recipes"] += sum(len(lay["h"]) for lay in e.get("recipes", {}).values())
-        for k in ("chunks", "strings", "symbols", "winnow"):
+        for k in ("chunks", "strings", "symbols", "winnow", "prose"):
             if k in e:
                 layers[k] += len(e[k]["h"])
         if "dhash" in e:

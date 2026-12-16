@@ -21,6 +21,10 @@ Format "sealed2" (0.7.2, docs/design/0.7.2-origin.md): a file's record says whet
 file comes from its stamp's owner, and whether it counts only for copies signed with one key, and which. A stamp's
 record lists the code-signing keys its owner proved that no other owner proved. Names of publishers are gone: they prove nothing. A "sealed1" map still reads, with no keys and no
 confirmed files, so it shows no origin. A client from before 0.7.2 refuses a "sealed2" map.
+
+Format "sealed3" (0.7.5): the map holds the prose layer too (grantstamp.fingerprint.prose), so a file's record
+gives its rate and count after those of the other layers, and the notice its shares. Everything else is as in
+"sealed2". A "sealed2" map still reads, with no prose. A client from before 0.7.5 refuses a "sealed3" map.
 """
 
 from __future__ import annotations
@@ -38,8 +42,9 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .oprf import ORDER, OUTPUT_BYTES
 
-FORMAT = "sealed2"                   # what a registry builds
-FORMATS = ("sealed1", "sealed2")     # what a client reads: an older registry's map, or a past one in a proof
+FORMAT = "sealed3"                   # what a registry builds
+FORMATS = ("sealed1", "sealed2", "sealed3")   # what a client reads: an older registry's map, or a past one in a proof
+KEYED = ("sealed2", "sealed3")       # formats whose records name keys and confirmed files (0.7.2)
 TOKEN_BYTES = 16
 HANDLE_BYTES = 4
 STAMP_ITEM = 1 << 31                 # the top bit of a handle marks an item that names a stamp, by its marker
@@ -54,7 +59,10 @@ FILE_RECORD_BYTES = 160
 LOG_ID_BYTES = 16
 FILE_SEALED_BYTES = FILE_RECORD_BYTES + SEALED_EXTRA
 STAMP_RECORD_MIN = 256
-SIM_LAYERS = ("chunks", "strings", "winnow", "symbols")
+# the similarity layers each format holds, in the order a file's record gives them
+LAYERS = {"sealed1": ("chunks", "strings", "winnow", "symbols"), "sealed2": ("chunks", "strings", "winnow", "symbols"),
+          "sealed3": ("chunks", "strings", "winnow", "symbols", "prose")}
+SIM_LAYERS = LAYERS[FORMAT]          # what a registry builds
 FILE_DOC, STAMP_DOC, OPEN_DOC = "files.bin", "stamps.bin", "openings.json"
 OPEN_DIR = "open"                    # map/open/<epoch>/<name>: opening data, the same in every generation of a week
 HEAD_MIN, PAGE_MIN = 512, 1024       # the shortest a head and a page are padded to
@@ -176,9 +184,24 @@ def value_int(b: bytes) -> int:
     return int.from_bytes(b, "little")
 
 
-def thresholds(table: dict[str, dict[str, tuple[int, float]]]) -> dict[str, int]:
-    """For each layer, the fewest hits that any band of it needs: as many shares open a file's record."""
-    return {layer: min(hits for hits, _c in table[layer].values()) for layer in SIM_LAYERS}
+def layers_of(fmt: str) -> tuple[str, ...]:
+    """The similarity layers a map of this format holds."""
+    if fmt not in LAYERS:
+        raise SealedError("a map of a format this grantstamp does not read")
+    return LAYERS[fmt]
+
+
+def held_shares(shares: dict[str, int], fmt: str) -> dict[str, int]:
+    """Shares for the layers a map of this format holds, from shares for every layer this grantstamp grades: what
+    the notice of such a map must give."""
+    return {layer: v for layer, v in shares.items() if layer in layers_of(fmt)}
+
+
+def thresholds(table: dict[str, dict[str, tuple[int, float]]], fmt: str | None = None) -> dict[str, int]:
+    """For each layer of the format (FORMAT unless given), the fewest hits that any band of it needs: as many
+    shares open a file's record. A map of an older format holds fewer layers, and its notice gives shares for
+    those only."""
+    return {layer: min(hits for hits, _c in table[layer].values()) for layer in layers_of(fmt or FORMAT)}
 
 
 # ---------------------------------------------------------------- what is sealed
@@ -233,14 +256,14 @@ def mask(salt: bytes, record_key: int, layer: str, token: bytes) -> bytes:
     return bytes(a ^ b for a, b in zip(salt, salt_mask(record_key, layer, token)))
 
 
-CONFIRMED, SIGNED_ONLY, DISPUTED = 1, 2, 4   # the flags of a sealed2 file record
+CONFIRMED, SIGNED_ONLY, DISPUTED = 1, 2, 4   # the flags of a sealed2 or sealed3 file record
 
 
 def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tuple[int, int]],
                        confirmed: bool, upload: dict[str, Any] | None = None, signed_only: bytes | None = None,
                        disputed: bytes | None = None) -> bytes:
     """The stamp's handle and key, each layer's sampling rate and feature count, a flags byte, and 32 bytes. In the
-    flags byte (sealed2), 1: an arbiter confirmed that the file comes from its stamp's owner, 2: the file counts
+    flags byte (sealed2 and sealed3), 1: an arbiter confirmed that the file comes from its stamp's owner, 2: the file counts
     only for copies signed with one key, whose SHA-256 the 32 bytes hold (signed_only), and 4: another owner, who
     holds a key alone, registered these very bytes as signed-only with it, so copies it did not sign are in
     dispute, and the 32 bytes hold that key (disputed). Never both 2 and 4. Otherwise the 32 bytes are zeros.
@@ -248,7 +271,7 @@ def encode_file_record(stamp_handle: int, stamp_key: bytes, layers: dict[str, tu
     commitment (8 bytes), the file's place in that upload (4 bytes) and the key of its opening data for this week
     (32 bytes), or zeros."""
     out = bytearray(stamp_handle.to_bytes(HANDLE_BYTES, "big") + stamp_key)
-    for layer in SIM_LAYERS:
+    for layer in SIM_LAYERS:   # those of the format a registry builds (FORMAT)
         s, k = layers.get(layer, (0, 0))
         if not 0 <= s < 64 or not 0 <= k < 2 ** 32:
             raise ValueError(f"bad {layer} rate or count")
@@ -280,19 +303,20 @@ def decode_file_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
     if len(plaintext) != FILE_RECORD_BYTES:
         raise SealedError("a file record of the wrong length")
     at = HANDLE_BYTES + VALUE_BYTES
+    held = layers_of(fmt)
     layers = {}
-    for i, layer in enumerate(SIM_LAYERS):
+    for i, layer in enumerate(held):
         p = at + 5 * i
         if plaintext[p] > 63:
             raise SealedError(f"a file record with a {layer} rate above 63")
         layers[layer] = (plaintext[p], int.from_bytes(plaintext[p + 1:p + 5], "big"))
-    flags = at + 5 * len(SIM_LAYERS)
+    flags = at + 5 * len(held)
     signed, digest = plaintext[flags], plaintext[flags + 1:flags + 1 + VALUE_BYTES]
     if fmt == "sealed1" and (signed not in (0, 1) or bool(signed) != any(digest)):
         raise SealedError("a file record whose publisher does not read one way")
-    keyed = signed & (SIGNED_ONLY | DISPUTED) if fmt == "sealed2" else 0
-    if fmt == "sealed2" and (signed & ~(CONFIRMED | SIGNED_ONLY | DISPUTED) or keyed == SIGNED_ONLY | DISPUTED
-                             or bool(keyed) != any(digest)):
+    keyed = signed & (SIGNED_ONLY | DISPUTED) if fmt in KEYED else 0
+    if fmt in KEYED and (signed & ~(CONFIRMED | SIGNED_ONLY | DISPUTED) or keyed == SIGNED_ONLY | DISPUTED
+                         or bool(keyed) != any(digest)):
         raise SealedError("a file record whose flags do not read one way")
     u = flags + 1 + VALUE_BYTES
     log, entry = plaintext[u:u + LOG_ID_BYTES], int.from_bytes(plaintext[u + LOG_ID_BYTES:u + LOG_ID_BYTES + 8], "big")
@@ -304,11 +328,11 @@ def decode_file_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
         raise SealedError("a file record whose upload does not read one way")
     # a sealed1 map named the publisher that signed a file, by a digest of its name. Names prove nothing, so it
     # is read and not used (0.7.2)
-    sealed2 = fmt == "sealed2"
+    keys = fmt in KEYED
     return {"stamp": int.from_bytes(plaintext[:HANDLE_BYTES], "big"), "stamp_key": plaintext[HANDLE_BYTES:at],
-            "layers": layers, "confirmed": sealed2 and bool(signed & CONFIRMED),
-            "signed_only": digest.hex() if sealed2 and signed & SIGNED_ONLY else None,
-            "disputed": digest.hex() if sealed2 and signed & DISPUTED else None,
+            "layers": layers, "confirmed": keys and bool(signed & CONFIRMED),
+            "signed_only": digest.hex() if keys and signed & SIGNED_ONLY else None,
+            "disputed": digest.hex() if keys and signed & DISPUTED else None,
             "upload": {"log": log, "entry": entry, "place": place, "key": key} if entry else None}
 
 
@@ -321,7 +345,8 @@ def encode_stamp_record(doc: dict[str, Any]) -> bytes:
 STAMP_FIELDS = {"name": str, "owner": str, "status": str, "exclusive": bool, "created": int, "policy": dict,
                 "listed": bool, "case": (str, type(None)), "owner_verified": bool, "owner_identity": str}
 FORMAT_FIELDS = {"sealed1": {"publishers": list, "signed_by_owner": bool},
-                 "sealed2": {"codesign_keys": list, "seq": int}}
+                 "sealed2": {"codesign_keys": list, "seq": int},
+                 "sealed3": {"codesign_keys": list, "seq": int}}
 PROOF_LEVELS = ("publisher", "operator")
 MAX_PUBLISHERS = 256
 MAX_KEYS = 256
