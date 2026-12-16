@@ -60,32 +60,26 @@ MARKUP_EXTENSIONS = frozenset({".html", ".htm", ".xhtml", ".xht", ".xml", ".svg"
 TEXT_EXTENSIONS = frozenset({".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mkdown",
                              ".mdx", ".rmd", ".qmd", ".rst", ".adoc", ".asciidoc", ".org"})
 UTF16_XML = (b"<\x00?\x00x\x00", b"\x00<\x00?\x00x")   # "<?x" in UTF-16, by which browsers detect it
-# The patterns by which browsers know HTML in a file of unknown type, case aside, each followed by a space or ">"
-# (WHATWG MIME Sniffing, 7.1). XML they know by "<?xml".
-HTML_STARTS = ("<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a",
-               "<style", "<title", "<b", "<body", "<br", "<p", "<!--")
+# How markup begins, in XML and in HTML: an XML declaration, a comment, a document type declaration (ASCII letters
+# of either case) and white space, or a start tag, "<" and an ASCII letter, then ASCII letters, digits, ".", "-", "_"
+# or ":" up to white space, "/" or ">". Browsers know HTML in a file of unknown type by a few such tags (WHATWG MIME
+# Sniffing, 7.1), and an XML file may start with its root element (twelfth review).
+MARKUP_START = re.compile(r"<\?xml|<!--|<![Dd][Oo][Cc][Tt][Yy][Pp][Ee][\t\n\f\r ]|<[A-Za-z][A-Za-z0-9._:-]*[\t\n\f\r />]")
 SNIFF = 1445   # bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a resource header
-_UPPER = {c: c + 32 for c in range(0x41, 0x5B)}   # ASCII letters only, as the sniffing rules compare them
 
 
 def starts_as_markup(head: bytes) -> bool:
-    """Whether a file starts with the patterns by which browsers know HTML or XML in a file of unknown type (WHATWG
-    MIME Sniffing, 7.1): after white space, "<?xml", or one of HTML_STARTS with ASCII letters of either case, then a
-    space or ">" (eleventh review). Unlike 7.1, its first SNIFF bytes are read after a byte order mark of UTF-8 or
-    UTF-16, where 7.1 calls such a file plain text, and as UTF-16 if they start with "<?x" in UTF-16, as browsers
-    detect XML's encoding. Otherwise they are read one byte to a character, NUL bytes left out, as the plain reading
-    leaves them out, so a NUL changes nothing here either (twelfth review)."""
+    """Whether a file starts as markup begins (MARKUP_START), after white space (eleventh and twelfth reviews). Its
+    first SNIFF bytes are read after a byte order mark of UTF-8 or UTF-16, and as UTF-16 if they start with "<?x" in
+    UTF-16, as browsers detect XML's encoding. Otherwise they are read one byte to a character, NUL bytes left out,
+    as the plain reading leaves them out, so a NUL changes nothing here either."""
     if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
         start = utf16_units(head[2:2 + SNIFF], head[0] == 0xFE)
     elif head[:6] in UTF16_XML:
         start = utf16_units(head[:SNIFF], head[0] == 0)
     else:
         start = head[3 if head[:3] == b"\xef\xbb\xbf" else 0:][:SNIFF].replace(b"\x00", b"").decode("latin-1")
-    start = start.lstrip("\t\n\f\r ")
-    if start.startswith("<?xml"):
-        return True
-    low = start[:16].translate(_UPPER)
-    return any(low.startswith(p) and low[len(p):len(p) + 1] in (" ", ">") for p in HTML_STARTS)
+    return MARKUP_START.match(start.lstrip("\t\n\f\r ")) is not None
 
 
 def is_markup(name: str = "", head: bytes = b"") -> bool:
@@ -97,20 +91,26 @@ def is_markup(name: str = "", head: bytes = b"") -> bool:
 
 
 # Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
-# source maps, libtool's libraries, dvips' encodings and TeX's file indexes, ls-R and those named ls-R- and more
-# (eleventh review).
+# source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates in PEM, and
+# TeX's file indexes, ls-R and those named ls-R- and more (eleventh and twelfth reviews).
 NOT_PROSE_EXTENSIONS = frozenset({".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
-                                  ".am", ".ac"})
-NOT_PROSE_NAMES = frozenset({"makefile", "gnumakefile", "makefile.in", "cmakelists.txt", "configure", "ls-r"})
+                                  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr"})
+NOT_PROSE_NAMES = frozenset({"makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
+                             "config.status", "libtool", "ls-r"})
+NOT_PROSE_PREFIXES = ("ls-r-", "makefile.")
 
 
 def code_by_name(name: str) -> bool:
     """Code by its name, for the prose layer: an extension of code (CODE_EXTENSIONS), of a build file or of
-    generated data (NOT_PROSE_EXTENSIONS), or the name of one (NOT_PROSE_NAMES, or a name that starts with "ls-R-"),
-    case aside."""
+    generated data (NOT_PROSE_EXTENSIONS), or the name of one (NOT_PROSE_NAMES, or a name that starts with one of
+    NOT_PROSE_PREFIXES, such as Makefile.win), case aside. A name that ends with ".in", as a template of a file
+    does, such as Makefile.in or config.h.in, counts as the name without it (twelfth review)."""
     path = PurePath(name)
     ext, base = path.suffix.lower(), path.name.lower()
-    return ext in CODE_EXTENSIONS or ext in NOT_PROSE_EXTENSIONS or base in NOT_PROSE_NAMES or base.startswith("ls-r-")
+    if base.endswith(".in") and len(base) > 3:
+        return code_by_name(str(path.with_name(path.name[:-3])))
+    return (ext in CODE_EXTENSIONS or ext in NOT_PROSE_EXTENSIONS or base in NOT_PROSE_NAMES
+            or base.startswith(NOT_PROSE_PREFIXES))
 
 
 _BINARY_SIGNATURES = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",

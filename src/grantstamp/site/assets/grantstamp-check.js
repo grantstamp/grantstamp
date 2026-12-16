@@ -31,17 +31,18 @@ const MARKUP_EXTENSIONS = new Set([".html", ".htm", ".xhtml", ".xht", ".xml", ".
 const TEXT_EXTENSIONS = new Set([".txt", ".text", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".mkdown",
   ".mdx", ".rmd", ".qmd", ".rst", ".adoc", ".asciidoc", ".org"]);
 const UTF16_XML = [[0x3c, 0x00, 0x3f, 0x00, 0x78, 0x00], [0x00, 0x3c, 0x00, 0x3f, 0x00, 0x78]];   // "<?x" in UTF-16
-// The patterns by which browsers know HTML in a file of unknown type, case aside, each followed by a space or ">"
-// (WHATWG MIME Sniffing, 7.1). XML they know by "<?xml".
-const HTML_STARTS = ["<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table", "<a",
-  "<style", "<title", "<b", "<body", "<br", "<p", "<!--"];
+// How markup begins, in XML and in HTML, as filetypes.py's MARKUP_START has it: an XML declaration, a comment, a
+// document type declaration and white space, or a start tag (twelfth review).
+const MARKUP_START = /^(?:<\?xml|<!--|<![Dd][Oo][Cc][Tt][Yy][Pp][Ee][\t\n\f\r ]|<[A-Za-z][A-Za-z0-9._:-]*[\t\n\f\r \/>])/;
 const SNIFF = 1445;   // bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a header
 // Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
-// source maps, libtool's libraries, dvips' encodings and TeX's file indexes, ls-R and those named ls-R- and more
-// (eleventh review).
+// source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates in PEM, and
+// TeX's file indexes, ls-R and those named ls-R- and more (eleventh and twelfth reviews).
 const NOT_PROSE_EXTENSIONS = new Set([".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
-  ".am", ".ac"]);
-const NOT_PROSE_NAMES = new Set(["makefile", "gnumakefile", "makefile.in", "cmakelists.txt", "configure", "ls-r"]);
+  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr"]);
+const NOT_PROSE_NAMES = new Set(["makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
+  "config.status", "libtool", "ls-r"]);
+const NOT_PROSE_PREFIXES = ["ls-r-", "makefile."];
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -498,10 +499,13 @@ export function readsAsText(kind, head, name = "") {
 }
 
 // Code by its name, for the prose layer, as filetypes.py's code_by_name has it: an extension of code, of a build
-// file or of generated data, or the name of one, or a name that starts with "ls-R-", case aside.
+// file or of generated data, or the name of one, or a name that starts with one of NOT_PROSE_PREFIXES, case aside.
+// A name that ends with ".in", as a template of a file does, counts as the name without it.
 export function codeByName(name) {
   const e = ext(name), base = name.split("/").pop().toLowerCase();
-  return CODE_EXTENSIONS.has(e) || NOT_PROSE_EXTENSIONS.has(e) || NOT_PROSE_NAMES.has(base) || base.startsWith("ls-r-");
+  if (base.endsWith(".in") && base.length > 3) return codeByName(name.slice(0, -3));
+  return CODE_EXTENSIONS.has(e) || NOT_PROSE_EXTENSIONS.has(e) || NOT_PROSE_NAMES.has(base) ||
+    NOT_PROSE_PREFIXES.some((p) => base.startsWith(p));
 }
 
 // UTF-16 as the Encoding Standard decodes it: a code unit that is no part of a surrogate pair gives U+FFFD, and an
@@ -888,11 +892,10 @@ export function decodeFile(bytes, markup = false) {
   return decodeText(markup || !bytes.includes(0) ? bytes : bytes.filter((b) => b !== 0));
 }
 
-// Whether a file starts with the patterns by which browsers know HTML or XML in a file of unknown type, as
-// filetypes.py's starts_as_markup has it: after white space, "<?xml", or one of HTML_STARTS with ASCII letters of
-// either case, then a space or ">" (eleventh review). Unlike WHATWG's 7.1, its first SNIFF bytes are read after a
-// byte order mark of UTF-8 or UTF-16, and as UTF-16 if they start with "<?x" in UTF-16. Otherwise they are read one
-// byte to a character, NUL bytes left out, as the plain reading leaves them out (twelfth review).
+// Whether a file starts as markup begins (MARKUP_START), after white space, as filetypes.py's starts_as_markup has
+// it. Its first SNIFF bytes are read after a byte order mark of UTF-8 or UTF-16, and as UTF-16 if they start with
+// "<?x" in UTF-16. Otherwise they are read one byte to a character, NUL bytes left out, as the plain reading leaves
+// them out (eleventh and twelfth reviews).
 export function startsAsMarkup(head) {
   let start;
   if (head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff))) {
@@ -905,10 +908,7 @@ export function startsAsMarkup(head) {
   }
   let i = 0;
   while (i < start.length && SPACE.includes(start[i])) i++;
-  start = start.slice(i);
-  if (start.startsWith("<?xml")) return true;
-  const low = start.slice(0, 16).replace(/[A-Z]/g, (c) => c.toLowerCase());
-  return HTML_STARTS.some((p) => low.startsWith(p) && (low[p.length] === " " || low[p.length] === ">"));
+  return MARKUP_START.test(start.slice(i));
 }
 
 // Markup by its name, or by its start (startsAsMarkup) if its name is not that of plain text, so an XML file named,

@@ -329,6 +329,40 @@ def test_js_tables_are_pythons(tmp_path):
     assert got["html5"] == html5
 
 
+NAMES_SCRIPT = """
+import { readFileSync } from "node:fs";
+const mod = await import(process.argv[2]);
+const names = JSON.parse(readFileSync(process.argv[3], "utf-8"));
+console.log(JSON.stringify(names.map((n) => [mod.codeByName(n), mod.isMarkup(n)])));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_js_knows_code_and_markup_by_name_as_python_does(tmp_path):
+    """The browser must give the prose layer to the same files as Python: code, build files and generated data by
+    their names, templates of them by ".in", and markup by its name. Only spot checks pinned this (twelfth review)."""
+    from grantstamp.fingerprint import filetypes as ft
+
+    exts = sorted(ft.CODE_EXTENSIONS | ft.NOT_PROSE_EXTENSIONS | ft.MARKUP_EXTENSIONS | ft.TEXT_EXTENSIONS
+                  | {".in", ".conf", ".json", ".rst", ".tex", ""})
+    bases = sorted(ft.NOT_PROSE_NAMES) + [p + "x" for p in ft.NOT_PROSE_PREFIXES] + ["readme", "notes", "ls-r",
+                                                                                      "makefile", ".in", "a"]
+    names = []
+    for stem in ("a", "Config.H", "dir/sub/file", "x.y"):
+        for e in exts:
+            names += [stem + e, stem + e.upper(), stem + e + ".in", stem + e + ".IN", stem + e + ".in.in"]
+    for b in bases:
+        names += [b, b.upper(), b + ".in", "dir/" + b, b.capitalize() + ".in", b + ".txt"]
+    (tmp_path / "names.mjs").write_text(NAMES_SCRIPT)
+    (tmp_path / "names.json").write_text(json.dumps(names))
+    res = subprocess.run(["node", str(tmp_path / "names.mjs"), JS.as_uri(), str(tmp_path / "names.json")],
+                         capture_output=True, text=True, check=True)
+    got = json.loads(res.stdout)
+    want = [[ft.code_by_name(n), ft.is_markup(n)] for n in names]
+    assert len(names) > 1500 and got == want, [n for n, g, w in zip(names, got, want) if g != w][:10]
+    assert ft.code_by_name("Makefile.in") and ft.code_by_name("config.h.in") and not ft.code_by_name("README.in")
+
+
 DECODE_SCRIPT = """
 import { readFileSync } from "node:fs";
 const mod = await import(process.argv[2]);

@@ -24,8 +24,7 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    valid UTF-8, which real Latin-1 text almost never holds. A plain text in UTF-16 without a byte order mark
    loses its NULs, so it reads as its UTF-8 would only if all its characters are in Latin-1.
 3. Markup: a file whose name has a markup extension (filetypes.MARKUP_EXTENSIONS), or whose name is not that of
-   plain text (TEXT_EXTENSIONS) and that starts with the patterns by which browsers know HTML or XML in a file of
-   unknown type (starts_as_markup), is
+   plain text (TEXT_EXTENSIONS) and that starts as markup begins in XML and HTML (starts_as_markup), is
    read left to right, much as the HTML tokenizer reads its data (strip_markup), and loses its comments,
    declarations, tags, and script and style elements. A "<" counts only where a tag can begin, so one inside an
    attribute, a script or a style starts nothing (eighth review). So an XML file named, say, .conf loses its tags

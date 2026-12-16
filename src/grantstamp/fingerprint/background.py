@@ -14,9 +14,9 @@ The registry also suppresses, at match time, features shared by three or more
 different owners.
 
 Prose (0.7.5) has a list of its own: the prose features of texts that many files carry word for word, such as
-every licence on the SPDX list, the notices that point to them, the headers tools write, the Project Gutenberg
-licence and placeholder text (built by scripts/build_background_prose.py). It holds some 321,000 features, so it is
-kept as a sorted array, 8 bytes a feature, and searched (eleventh review).
+every licence on the SPDX list, the notices that point to them, the headers and stock lines tools write, the
+Project Gutenberg licence and placeholder text (built by scripts/build_background_prose.py). It holds some 420,000
+features, so it is kept as a sorted array, 8 bytes a feature, and searched (eleventh and twelfth reviews).
 """
 
 from __future__ import annotations

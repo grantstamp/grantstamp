@@ -336,13 +336,18 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
     page = "<!DOCTYPE html><html><body><p>Words of a page.</p></body></html>"
     assert prose.read(b"\xff\xfe" + page.encode("utf-16-le"), "page.tmpl").strip() == "Words of a page."
     assert prose.normalize(prose.read(b"\xef\xbb\xbf\n<?xml version='1.0'?><a b='c'>d</a>", "x.ui")) == "d"
-    assert "pre" in prose.read(b"<pre>words</pre>", "notes")   # browsers do not know HTML by <pre>
+    assert prose.read(b"<pre>words</pre>", "notes") == "words"   # any start tag, not only those browsers sniff
+    assert prose.normalize(prose.read(b'<Project Sdk="Microsoft.NET.Sdk"><A>words</A></Project>', "x.csproj")) == "words"
+    assert "abc" in prose.read(b"<abc@example.org> wrote words", "notes")   # no tag: "@" ends no name
     words = " ".join(f"word{i} and more words of a plain text" for i in range(400)).encode()
     for name in ("Makefile", "src/CMakeLists.txt", "FindFoo.cmake", "app.js.map", "make.bat", "libfoo.la",
                  "lm-rmsc.enc", "ls-R", "configure.ac", "Makefile.am", "Makefile.in", "aclocal.m4", "rules.mk",
-                 "GNUmakefile", "configure", "build.CMD", "ls-R-TEXLIVEDIST", "rules.mak", "libfoo.lai"):
+                 "GNUmakefile", "configure", "build.CMD", "ls-R-TEXLIVEDIST", "rules.mak", "libfoo.lai",
+                 "config.h.in", "FooConfig.cmake.in", "setup.py.in", "cmr10.mf", "cacert.pem", "ca-bundle.crt",
+                 "zlib.pc", "Makefile.win", "CMakeCache.txt", "config.status", "libtool", "META-INF/MANIFEST.MF"):
         assert "prose" not in entry_from_bytes(words, name), name
     assert "prose" in entry_from_bytes(words, "notes.txt") and "prose" in entry_from_bytes(b"# " + words, "notes")
+    assert "prose" in entry_from_bytes(words, "README.in") and "prose" in entry_from_bytes(words, "notes.in")
     assert "prose" in entry_from_bytes(b"#!/bin/sh\n" + words, "notes")   # two letters hide no copy (eighth review)
 
 
@@ -693,8 +698,7 @@ def spec_reads_as_text(b: bytes, markup: bool = False) -> bool:
 def spec_starts_as_markup(b: bytes) -> bool:
     """Section 4.7, step 3, from its words: the first 1445 bytes after a byte order mark of UTF-8 or UTF-16, or as
     UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character without NULs. White
-    space left out, they start with "<?xml", or with a start by which browsers know HTML, case aside, and a space or
-    ">"."""
+    space left out, they start with "<?xml", "<!--", "<!DOCTYPE" (case aside) and white space, or a start tag."""
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
         t = spec_utf16(b[2:1447], b[0] == 0xFE)
     elif b[:6] in ("<?x".encode("utf-16-le"), "<?x".encode("utf-16-be")):
@@ -702,13 +706,17 @@ def spec_starts_as_markup(b: bytes) -> bool:
     else:
         t = "".join(chr(x) for x in (b[3:1448] if b[:3] == b"\xef\xbb\xbf" else b[:1445]) if x)
     t = t.lstrip(" \t\n\r\f")
-    if t[:5] == "<?xml":
+    white = (" ", "\t", "\n", "\r", "\f")
+    if t[:5] == "<?xml" or t[:4] == "<!--":
         return True
-    for p in ("<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A",
-              "<STYLE", "<TITLE", "<B", "<BODY", "<BR", "<P", "<!--"):
-        if "".join(c.upper() if "a" <= c <= "z" else c for c in t[:len(p)]) == p and t[len(p):len(p) + 1] in (" ", ">"):
-            return True
-    return False
+    if "".join(c.upper() if "a" <= c <= "z" else c for c in t[:9]) == "<!DOCTYPE" and t[9:10] in white:
+        return True
+    if len(t) < 2 or t[0] != "<" or not ("a" <= t[1].lower() <= "z" and t[1].isascii()):
+        return False
+    i = 2
+    while i < len(t) and t[i].isascii() and (t[i].isalnum() or t[i] in "._:-"):
+        i += 1
+    return t[i:i + 1] in white + ("/", ">") and t[i:i + 1] != ""
 
 
 def test_which_files_get_the_layer_follows_the_protocol():
@@ -872,15 +880,24 @@ def _builder():
 
 
 def test_the_background_builder_reads_spdx_templates_and_counts_short_texts_whole():
-    """The builder reads each SPDX template in four forms, with and without list markers and optional parts, a var
-    inside a var included, and gives every k-gram of a short text but the selected ones of a long one (twelfth
-    review: no test pinned it)."""
+    """The builder reads each SPDX template with and without its optional parts, and with its list markers as
+    written, left out, or written as numbers, letters or roman numerals, a var inside a var included. It gives
+    every k-gram of a short text but the selected ones of a long one (twelfth review: no test pinned it, and a copy
+    of the CC0 legal code with its own list markers kept prose features)."""
     b = _builder()
     t = ('A <<var;name="bullet";original="1.";match=".{0,20}">> first<<beginOptional>> maybe<<endOptional>>. Copyright '
          '<<var;name="copyright";original="(C) <<var;name="year";original="[yyyy]";match=".+">> owner";match=".+">> end.')
-    assert b.forms(t) == {"A 1. first maybe. Copyright (C) [yyyy] owner end.", "A  first maybe. Copyright (C) [yyyy] owner end.",
-                          "A 1. first. Copyright (C) [yyyy] owner end.", "A  first. Copyright (C) [yyyy] owner end."}
+    want = set()
+    for mark in ("1.", "", "(a)", "(i)"):
+        want |= {f"A {mark} first maybe. Copyright (C) [yyyy] owner end.", f"A {mark} first. Copyright (C) [yyyy] owner end."}
+    assert b.forms(t) == want
+    assert [b.marker(m, s) for m in ("2.", "b.", "(ii)", "iv.", "1.2.", "a)") for s in ("number", "letter", "roman")] == [
+        "2.", "(b)", "(ii)", "2.", "(b)", "(ii)", "2.", "(b)", "(ii)", "4.", "(d)", "(iv)", "1.2.", "1.2.", "1.2.",
+        "1.", "(a)", "(i)"]
     assert b.forms("plain words") == {"plain words"}
+    assert b.MARKER.sub("", "1. One\n  2.1. Two\n(c) Three\n  iv) Four\nno. 5. Five") == "One\nTwo\nThree\nFour\nno. 5. Five"
+    assert len({digest for _, digest in b.EXTERNAL}) == len(b.EXTERNAL) and all(
+        url.startswith("https://raw.githubusercontent.com/") and len(digest) == 64 for url, digest in b.EXTERNAL)
     for bad in ("a <<beginOptional>> b", "a <<endOptional>> b", 'a <<var;name="x"> b'):
         with pytest.raises(ValueError):
             b.forms(bad)
@@ -921,6 +938,60 @@ def test_a_licence_inside_a_text_is_background():
     kept = {int(h, 16) for h in entry["prose"]["h"]}
     assert not kept & common and not kept & lic
     assert filter_layer("prose", sorted(lic | {1, 2**64 - 1})) == [1, 2**64 - 1]
+
+
+BSD3_BODY = """Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+
+(a) Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+disclaimer.
+
+(b) Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials provided with the distribution.
+
+(c) Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote
+products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"""
+
+
+def test_the_notices_the_twelfth_review_found_are_background():
+    """Two honest exclusive registrations were refused through prose alone: two Debian copyright files held the CC0
+    notice for software, which the list lacked. Licences with list markers of their own, the GNU tools' version
+    notice and Debian's pointers in other words kept features too. Each now gives every k-gram to the list."""
+    common = set(prose_array().tolist())
+
+    def every(text: str) -> set[int]:
+        return set(prose.features(prose.normalized(text.encode(), "a.txt"), prose.K, 1))
+
+    for a, b, c in (("(a)", "(b)", "(c)"), ("(i)", "(ii)", "(iii)"), ("1.", "2.", "3."), ("a.", "b.", "c.")):
+        assert every(BSD3_BODY.replace("(a)", a).replace("(b)", b).replace("(c)", c)) <= common
+    for scheme in ("http", "https"):
+        assert every("To the extent possible under law, the author(s) have dedicated all copyright and related and "
+                     "neighboring rights to this software to the public domain worldwide. This software is distributed "
+                     "without any warranty.\n\nYou should have received a copy of the CC0 Public Domain Dedication along "
+                     f"with this software. If not, see <{scheme}://creativecommons.org/publicdomain/zero/1.0/>.") <= common
+    assert every("License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free "
+                 "software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted "
+                 "by law.") <= common
+    for pointer in ("On Debian systems, a copy of the GNU Lesser General Public License version 2.1 can be found in "
+                    "/usr/share/common-licenses/LGPL-2.1.",
+                    "On Debian GNU/Linux systems, the complete text of this license is in "
+                    "`/usr/share/common-licenses/GFDL-1.2'.",
+                    "On Debian systems the full text of the Apache Software License 2.0 can be found in the "
+                    "`/usr/share/common-licenses/Apache-2.0' file."):
+        assert every(pointer) <= common
+    own = "Copyright (c) 2026 Tide Pool\n\n" + BSD3_BODY.replace("(a)", "(i)").replace("(b)", "(ii)").replace("(c)", "(iii)")
+    readme = _text(5, 600) + "\n\n" + own                              # its own copyright line keeps a few, and no more
+    kept = {int(h, 16) for h in entry_from_bytes(readme.encode(), "README.md")["prose"]["h"]}
+    assert not kept & every(BSD3_BODY) and len(kept - _fp(_text(5, 600))) <= 6
 
 
 def test_plain_text_gets_a_prose_layer_and_code_and_binaries_none(tmp_path):

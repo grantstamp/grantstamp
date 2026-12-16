@@ -169,7 +169,9 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
                   b"#! /usr/bin/env perl\n", b"# !not a script\n", b" #!/bin/sh\n", b"\x0b<?xml ", b"\x0c<p>",
                   b"\x00<!DOCTYPE html>", b"<\x00?xml ", b"\xa0<p>", b"\xef\xbb\xbf\xef\xbb\xbf<p>",
                   b" " * 1440 + b"<?xml ", b" " * 1441 + b"<?xml ", b"\t" * 1442 + b"<p>", b"\n" * 1443 + b"<p>",
-                  b"\xef\xbb\xbf" + b" " * 1440 + b"<?xml ", b"\x00" * 2000 + b"<?xml "):
+                  b"\xef\xbb\xbf" + b" " * 1440 + b"<?xml ", b"\x00" * 2000 + b"<?xml ", b'<Project Sdk="x">',
+                  b"<fontconfig>", b"<a:b-c.d_e>", b"<a\nhref>", b"<x/>", b"<abc@x.org>", b"<0x>", b"< p>", b"<\xe9t\xe9>",
+                  b"<!DOCTYPE\tsvg>", b"<!DOCTYPEsvg>", b"<!---->", b"<?xml", b"<"):
         cases.append(start + text)
     for start in ("<?xml version='1.0'?>", "<html>", "<!DOCTYPE fontconfig>", " \n<?xml ", "<?xmlfoo"):
         cases += [b"\xff\xfe" + (start + TEXT).encode("utf-16-le"), (start + TEXT).encode("utf-16-be"),
