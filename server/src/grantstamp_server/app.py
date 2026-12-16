@@ -903,9 +903,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         mine = [r for r in found + wide if r["owner_id"] == oid and r["status"] == "suspended"]
 
         def places(r: dict[str, Any]) -> list[int]:
-            """The newcomer's files that match a stamp in the search that found it: those with evidence, and those
-            whose marker or manifest names it, when one lifted it (nineteenth and twentieth reviews). They are read
-            as matching reads them."""
+            """The newcomer's files that match a stamp in the search that found it: those with evidence, and, when a
+            marker or manifest counted for the stamp there, the files whose marker or manifest names it (nineteenth
+            and twentieth reviews). They are read as matching reads them."""
             ev, sid = r["evidence"], r["stamp_id"]
             got = {i for i in ev.get("query_idx", []) if i < len(checked)}
             if ev.get("marker"):
@@ -1223,6 +1223,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                              f"{sampled_floor(QUERY_CAP)} different features, each kept at that rate")
             if e.get("dhash") is not None and not (isinstance(e["dhash"], str) and re.fullmatch(r"[0-9a-fA-F]{16}", e["dhash"])):
                 raise HTTPException(400, "dhash: 16 hex digits")
+            # fields stored or read as they come: wrong types failed a registration with 500 (twenty-first review)
+            if e.get("markers") is not None and not (isinstance(e["markers"], list)
+                                                     and all(isinstance(m, str) for m in e["markers"])):
+                raise HTTPException(400, "markers: a list of stamp ids")
+            if e.get("kind") is not None and not isinstance(e["kind"], str):
+                raise HTTPException(400, "kind: a word, such as text or code")
+
+    def digest_sent(obj: Any) -> str:
+        """The digest of an upload as sent. Its numbers must be whole: a fraction has no single form in JSON."""
+        try:
+            return digest_json(obj)
+        except ValueError as exc:
+            raise HTTPException(400, f"the upload cannot be digested: {exc}") from exc
 
     def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
         """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
@@ -2432,7 +2445,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         check_leaves(files)   # before the dry run and the search for conflicts, which run on them
-        sent = digest_json(bundle)   # before the registry adds anything: what the owner can show again later
+        sent = digest_sent(bundle)   # before the registry adds anything: what the owner can show again later
         listed = data.get("listed", True) is not False
         exclusive = data.get("exclusive", True) is not False
         expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
@@ -2506,7 +2519,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         check_leaves(files)
-        sent = digest_json({"files": files, "recipes": data.get("recipes")})
+        sent = digest_sent({"files": files, "recipes": data.get("recipes")})
         expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
         try:
             if isinstance(data.get("claim"), str) and "sent" in jws_decode_unverified(data["claim"])[1]:

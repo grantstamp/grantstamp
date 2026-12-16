@@ -487,16 +487,24 @@ def _terminal() -> bool:
 
 def _ask(question: str) -> bool | None:
     """Whether the answer is yes, asked at a terminal only. None when there is no terminal to ask, so that nothing
-    waits on input no one writes, or fails on input that cannot be read. At a terminal, input that ends means no
-    (seventeenth to twentieth reviews)."""
+    waits on input no one writes. At a terminal, input that ends, or cannot be read, means no (seventeenth to
+    twenty-first reviews)."""
     if not _terminal():
         return None
     try:
         return input(question).strip().lower() == "y"
-    except EOFError:
+    except (EOFError, OSError, ValueError, RuntimeError):   # an answer that ends, or cannot be read, is no
         return False
-    except (OSError, ValueError, RuntimeError):   # input or output gone meanwhile
-        return None
+
+
+def _secret(question: str) -> str:
+    """A secret typed at the terminal, hidden. Input that ends gives none, and stops the command."""
+    import getpass
+
+    try:
+        return getpass.getpass(question)
+    except EOFError:
+        sys.exit("nothing was given")
 
 
 def _accept_terms_interactively(c, accept: bool) -> str | None:
@@ -1644,13 +1652,11 @@ def cmd_witness_run(args):
 
 def cmd_trigger(args):
     """Start a mirror or witness workflow on GitHub: once, in a loop, or from this computer's cron."""
-    import getpass
-
     from . import keep
 
     try:
         if args.set_token:
-            path = keep.save_token(getpass.getpass("GitHub token (hidden): "), args.token_file)
+            path = keep.save_token(_secret("GitHub token (hidden): "), args.token_file)
             print(f"token saved to {path}, readable by you only")
             if not args.repo:
                 return
@@ -1664,7 +1670,7 @@ def cmd_trigger(args):
         if not token:
             if not _terminal():
                 sys.exit("no GitHub token. Run once by hand: grantstamp trigger --set-token")
-            token = getpass.getpass("GitHub token (hidden): ").strip()
+            token = _secret("GitHub token (hidden): ").strip()
             path = keep.save_token(token, args.token_file)
             print(f"token saved to {path}, readable by you only", file=sys.stderr)
         workflows = args.workflow or keep.find_workflows(args.repo, token)

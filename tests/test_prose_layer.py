@@ -1285,9 +1285,8 @@ def test_conflicts_are_searched_as_a_check_searches_without_prose(registry, owne
     assert err.value.status == 409   # the refusal names the notice, whose marker lifted the rest (nineteenth review)
     assert err.value.detail["existing"][0]["matched_files"] == ["#0", "#1"]
     odd = [{"path": "odd", "sha256": f"{k:02x}" * 32, "size": 900, "kind": "text", **field}
-           for k, field in enumerate(({"markers": 5}, {"markers": sid}, {"markers": True}, {"manifest_hint": "x"},
-                                      {"manifest_hint": [1]}), 1)]
-    with pytest.raises(RegistryError) as err:   # fields of the wrong shape: read as matching reads them, not named
+           for k, field in enumerate(({"manifest_hint": "x"}, {"manifest_hint": [1]}, {"markers": [sid + "x", "x" + sid]}), 1)]
+    with pytest.raises(RegistryError) as err:   # hints of the wrong shape, read as matching reads them: not named
         newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True, old=True) for d, n in files] + odd},
                           title="Odd", version="1", policy=policy)
     assert err.value.status == 409 and err.value.detail["existing"][0]["matched_files"] == ["#0", "#1"]
@@ -1318,9 +1317,121 @@ def test_a_folders_signed_manifest_counts_at_registration_as_in_a_check(registry
     assert bundle["files"][0].get("manifest") and not bundle["files"][0].get("markers")
     assert [m["band"] for m in copier.check(bundle)["matches"] if m["stamp"]["id"] == sid] == ["high"]
     res = copier.register(bundle, title="Copy", version="1", policy={"preset": "standard", "contact": "me@c.example"})
-    assert [x["stamp"] for x in res["overlaps"]] == [sid]
+    assert [(x["stamp"], x["matched_files"]) for x in res["overlaps"]] == [(sid, ["#0", "#1"])]
     assert [al["detail"]["new_stamp"] for al in owner["client"].alerts()["alerts"]
             if al["kind"] == "prose-overlap"] == [res["stamp"]["id"]]
+
+
+@needs_server
+def test_a_refusal_names_only_the_files_of_the_search_that_decided_it(registry, owner):
+    """A refusal lists, for each earlier stamp, the newcomer's files that match it in the search for conflicts.
+    A lowercased passage that only prose finds refused nothing, so it is not named (twentieth review). Fields of
+    the wrong type are refused with 400, where a registration stored them and failed with 500 (twenty-first
+    review)."""
+    from grantstamp.client import RegistryError
+
+    t = _text(95, 3000)
+    sid = _register(owner, "x.txt", t.encode())
+    newcomer = make_client(registry, generate_key())
+    newcomer.create_owner("Newcomer", "me@newcomer.example", None)
+    policy = {"preset": "standard", "contact": "me@newcomer.example"}
+    passage = textwrap.fill(" ".join(t.lower().split()[600:900]), 61)
+    assert _band(owner["client"], "p.txt", passage.encode(), sid) == "high"   # through prose alone
+    with pytest.raises(RegistryError) as err:
+        newcomer.register({"kind": "folder", "files": [_entry(t.encode(), "copy.txt", register=True),
+                                                       _entry(passage.encode(), "p.txt", register=True)]},
+                          title="Copy", version="1", policy=policy)
+    assert err.value.status == 409 and err.value.detail["existing"][0]["matched_files"] == ["#0"]
+    own = _entry(_text(96, 600).encode(), "own.txt", register=True)
+    for odd in ({"markers": 5}, {"markers": "stamp"}, {"markers": [1]}, {"kind": {"a": 1}}, {"kind": ["text"]}):
+        with pytest.raises(RegistryError) as err:
+            newcomer.register({"kind": "folder", "files": [{**own, **odd}]}, title="Odd", version="1", policy=policy)
+        assert err.value.status == 400
+    with pytest.raises(RegistryError) as err:   # a fraction has no single form in JSON, so no digest
+        newcomer._request("POST", "/v1/stamps", {"title": "Fraction", "policy": policy,
+                                                 "bundle": {"kind": "folder", "files": [own], "format": 1.5}},
+                          sign=True)
+    assert err.value.status == 400
+
+
+@needs_server
+def test_the_command_line_registers_over_overlaps_as_the_answer_says(registry, owner, monkeypatch, tmp_path, capsys):
+    """`grantstamp register` itself. At a terminal, n stops a registration over overlaps and y goes on. With no
+    terminal it registers over overlaps and says so, and stops before registering as a co-owner unless --yes is
+    given (twenty-first review)."""
+    import io
+    import sys
+
+    import grantstamp.client as client_mod
+    from grantstamp import cli
+
+    t0, s1 = _text(97, 3000), _text(98, 3000)
+    pol = {"preset": "standard", "contact": "legal@starfall.example"}
+    _register(owner, "t0.txt", t0.encode())
+    owner["client"].register({"kind": "file", "files": [_entry(s1.encode(), "s1.txt", register=True)]}, title="S",
+                             version="1", policy=pol, exclusive=False)
+    real = client_mod.Client
+    monkeypatch.setattr(client_mod, "Client",
+                        lambda base, key=None, **kw: real(base, key, http=registry["http"], solve_pow=True))
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "gs"))
+    cli.main(["keygen"])
+    cli.main(["--registry", "http://testserver", "owner", "create", "--name", "Beta", "--contact", "b@beta.example",
+              "--accept-terms"])
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps(pol))
+    db = registry["app"].state.store.db
+
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    def register(name: str, files: dict, stdin, *extra: str):
+        folder = tmp_path / name
+        folder.mkdir()
+        for n, text in files.items():
+            (folder / n).write_text(text)
+        monkeypatch.setattr(sys, "stdin", stdin)
+        before = db.one("SELECT COUNT(*) AS n FROM stamps")["n"]
+        try:
+            cli.main(["--registry", "http://testserver", "register", str(folder), "--title", name, "--policy",
+                      str(policy_file), *extra])
+            code = None
+        except SystemExit as exc:
+            code = exc.code
+        return code, db.one("SELECT COUNT(*) AS n FROM stamps")["n"] - before, capsys.readouterr().out
+
+    copy = {"a.txt": textwrap.fill(" ".join(t0.split()), 61)}   # only prose finds it: an overlap
+    code, stored, out = register("o1", copy, Terminal("n\n"))
+    assert (code, stored) == ("nothing was registered", 0) and "prose layer" in out
+    code, stored, out = register("o2", copy, io.StringIO(""))
+    assert (code, stored) == (None, 1) and "no terminal to ask" in out
+    shared = {"s1.txt": s1}
+    code, stored, _ = register("c1", shared, io.StringIO(""), "--shared")
+    assert stored == 0 and "--yes" in str(code)
+    assert register("c2", shared, Terminal("y\n"), "--shared")[:2] == (None, 1)
+
+
+def test_the_trigger_asks_for_a_token_at_a_terminal_only(monkeypatch, capsys):
+    """`grantstamp trigger` with no token saved: with no terminal, or with input that ends at one, it stops with a
+    message, where it failed with a traceback (twenty-first review). Nothing reaches GitHub."""
+    import io
+    import sys
+
+    from grantstamp import cli, keep
+
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(keep, "read_token", lambda *a, **kw: None)
+    monkeypatch.setattr(keep, "find_workflows", lambda *a, **kw: pytest.fail("no call may reach GitHub"))
+    monkeypatch.setattr("getpass.getpass", lambda *a, **kw: (_ for _ in ()).throw(EOFError()))
+    for stdin, said in ((None, "no GitHub token"), (io.StringIO(""), "no GitHub token"), (Terminal(""), "nothing")):
+        monkeypatch.setattr(sys, "stdin", stdin)
+        with pytest.raises(SystemExit) as stop:
+            cli.main(["trigger", "someone/somewhere"])
+        assert said in str(stop.value.code)
+    capsys.readouterr()
 
 
 @needs_server
@@ -1420,17 +1531,16 @@ def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, ow
         return {"path": "pe", "sha256": f"{n:02x}" * 32, "size": 5000, "kind": "pe",
                 "signed_by": {"key": "cd" * 32, "publisher": f"Publisher {n}"}}
 
-    files = [_entry(t1.encode(), "t1.txt", register=True), pe(1),
-             _entry(textwrap.fill(" ".join(t2.split()), 61).encode(), "t2.txt", register=True), pe(2)]
+    files = [_entry(t1.encode(), "t1.txt", register=True), pe(1),   # the copy of t2 is one only prose finds
+             _entry(textwrap.fill(" ".join(t2.lower().split()), 61).encode(), "t2.txt", register=True), pe(2)]
     # one upload or two: a co-owner either way, never an overlap too. Each upload names its own files: the
     # search for conflicts names the files it finds, and a later upload those that prose finds high
-    for size, dry, named in ((4, True, None), (2, True, ["#0", "#2"]), (2, False, ["#0", "#2"])):
+    for size, dry, named in ((4, True, [0]), (2, True, [0, 2]), (2, False, [0, 2])):
         monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", size)
         res = newcomer.register({"kind": "file", "files": files}, title="N", version="1", policy=policy,
                                 exclusive=False, dry_run=dry)
-        assert [x["stamp"] for x in res["co_owners"]] == [sid] and "#0" in res["co_owners"][0]["matched_files"]
-        assert named is None or (res["co_owners"][0]["matched_files"] == named
-                                 and res["co_owners"][0]["matched_idx"] == [0, 2])
+        assert [(x["stamp"], x["matched_files"], x["matched_idx"]) for x in res["co_owners"]] == \
+            [(sid, [f"#{i}" for i in named], named)]
         assert res["co_owners"][0]["policy"] and res["overlaps"] == []
         assert res["third_party"] == 2 and res["signed_by_others"] == ["Publisher 1", "Publisher 2"]
     kinds = [al["kind"] for al in owner["client"].alerts()["alerts"] if al["stamp_id"] == sid]
@@ -1438,10 +1548,10 @@ def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, ow
 
 
 def test_the_command_line_asks_at_a_terminal_only_and_never_waits_or_fails(monkeypatch, tmp_path, capsys):
-    """The command line asks only at a terminal, where input that ends means no. With no terminal, as in a script,
-    over a pipe held open or input opened for writing only, it asks nothing, reads nothing and fails on nothing: it
-    registers over overlaps, since prose refuses nothing, and needs --yes to register as a co-owner. The Terms are
-    accepted at a terminal or with --accept (seventeenth to twentieth reviews)."""
+    """The command line asks only at a terminal, where input that ends or cannot be read means no. With no terminal,
+    as in a script, over a pipe held open or input opened for writing only, it asks nothing, reads nothing and fails
+    on nothing: it registers over overlaps, since prose refuses nothing, and needs --yes to register as a co-owner.
+    The Terms are accepted at a terminal or with --accept (seventeenth to twenty-first reviews)."""
     import builtins
     import io
     import os
@@ -1473,11 +1583,12 @@ def test_the_command_line_asks_at_a_terminal_only_and_never_waits_or_fails(monke
         assert cli._ask("Do you accept the Terms? [y/N] ") is None
     monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
 
-    def gone(_question: str) -> str:
-        raise RuntimeError("lost sys.stdout")
+    for failure in (RuntimeError("lost sys.stdout"), UnicodeDecodeError("utf-8", b"n\xc3", 1, 2, "invalid")):
+        def gone(_question: str, failure: Exception = failure) -> str:
+            raise failure
 
-    monkeypatch.setattr(builtins, "input", gone)
-    assert cli._ask("Register anyway? [y/N] ") is None
+        monkeypatch.setattr(builtins, "input", gone)   # an answer typed at a terminal that cannot be read is no
+        assert cli._ask("Register anyway? [y/N] ") is False
     capsys.readouterr()
 
 
