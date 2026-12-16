@@ -23,9 +23,10 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    of it reads (eighth review). A text in Latin-1 reads as Latin-1, but for pairs of bytes that happen to be
    valid UTF-8, which real Latin-1 text almost never holds. A plain text in UTF-16 without a byte order mark
    loses its NULs, so it reads as its UTF-8 would only if all its characters are in Latin-1.
-   A Python package's metadata, a file named METADATA or PKG-INFO, keeps only what follows its first empty line,
-   "\n" and an optional "\r" and "\n", or nothing without one: its description, without the fields of its header,
-   such as classifiers, that unrelated packages share (fourteenth review). It is not markup.
+   Then a Python package's metadata, a file named METADATA, PKG-INFO or <name>.egg-info, keeps only what follows its
+   first empty line, "\n" and an optional "\r" and "\n", or nothing without one, whichever of steps 1 and 2
+   decoded it: its description from metadata version 2.1, without the fields of its header, such as classifiers,
+   that unrelated packages share (fourteenth and fifteenth reviews). It is not markup.
 3. Markup: a file whose name has a markup extension (filetypes.MARKUP_EXTENSIONS), or whose name is not that of
    plain text (TEXT_EXTENSIONS) and that starts as markup begins in XML and HTML (starts_as_markup), is
    read left to right, much as the HTML tokenizer reads its data (strip_markup), and loses its comments,
@@ -75,12 +76,11 @@ import hashlib
 import re
 import unicodedata
 from html.entities import html5
-from pathlib import PurePath
 
 import numpy as np
 
 from . import cdc
-from .filetypes import METADATA_NAMES, SNIFF, UTF16_XML, is_markup, utf16_units
+from .filetypes import SNIFF, UTF16_XML, is_markup, is_metadata, utf16_units
 from .sampling import DOMAIN_PROSE
 
 K = 32                       # bytes of letters and digits in a k-gram
@@ -354,10 +354,10 @@ def normalize(text: str) -> str:
 
 def read(data: bytes, name: str = "") -> str:
     """A file's text (steps 1 to 4): its bytes decoded (decode_file) and, if it is markup by its name or its start
-    (is_markup), without its markup and with its character references decoded. A Python package's metadata, named
-    METADATA or PKG-INFO (filetypes.METADATA_NAMES), is not markup and keeps what follows its first empty line, its
-    description: the fields before it, such as classifiers, are what unrelated packages share (fourteenth review)."""
-    if PurePath(name).name.lower() in METADATA_NAMES:
+    (is_markup), without its markup and with its character references decoded. A Python package's metadata
+    (filetypes.is_metadata) is not markup and keeps what follows its first empty line, its description from metadata
+    version 2.1: the fields before it, such as classifiers, are what unrelated packages share (fourteenth review)."""
+    if is_metadata(name):
         text = decode_file(data)
         found = _EMPTY_LINE.search(text)
         return text[found.end():] if found else ""

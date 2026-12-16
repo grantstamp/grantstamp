@@ -353,13 +353,13 @@ def test_xml_named_otherwise_loses_its_tags_and_build_files_get_no_prose_layer()
                  "zlib.pc", "Makefile.win", "CMakeCache.txt", "config.status", "libtool", "META-INF/MANIFEST.MF",
                  "server.key", "id_ed25519.pub", "id_rsa", "authorized_keys", "chain.p7b", "revoked.crl", "latin1.ps",
                  "fig.eps", "texc.pro", "ptmr8a.afm", "font.pfa", "postscript.lang", "tsconfig.json", "jsconfig.json",
-                 "TSCONFIG.JSON.in"):
+                 "TSCONFIG.JSON.in", "tsconfig.tsbuildinfo", "tsconfig.app.tsbuildinfo"):
         assert "prose" not in entry_from_bytes(words, name), name
-    for name in ("tsconfig.app.json", "tsconfig.md", "jsconfig.notes"):   # only the names tsc and editors read
+    for name in ("tsconfig.app.json", "tsconfig.md", "jsconfig.notes"):   # only the default names, as tsc --init writes
         assert "prose" in entry_from_bytes(words, name), name
     # a Python package's metadata gives the description after its header, and nothing of the header (fourteenth review)
     meta = b"Metadata-Version: 2.1\nName: x\nClassifier: Programming Language :: Python :: 3\n\n" + words
-    for name in ("METADATA", "x-1.0.dist-info/METADATA", "PKG-INFO", "pkg-info"):
+    for name in ("METADATA", "x-1.0.dist-info/METADATA", "PKG-INFO", "pkg-info", "PyGObject-3.48.2.egg-info"):
         assert entry_from_bytes(meta, name)["prose"]["h"] == entry_from_bytes(words, "notes.txt")["prose"]["h"], name
     assert prose.read(b"Name: x\nClassifier: Topic :: Text\n" + words, "METADATA") == ""   # no empty line: no description
     for name in ("..in", "..IN", "a..in.in", "x" + ".in" * 1500, "pkg/..IN"):   # no name makes it fail (thirteenth review)
@@ -725,8 +725,8 @@ def spec_starts_as_markup(b: bytes) -> bool:
     """Section 4.7, step 3, from its words: the first 1445 bytes after a byte order mark of UTF-8 or UTF-16, or as
     UTF-16 from the first byte if they start with "<?x" in UTF-16, or else a byte to a character without NULs. White
     space left out, they start with "<?xml", "<!--", "<!DOCTYPE" (case aside) and white space, a tag browsers know
-    HTML by (case aside) and a space or ">", the start tag of an element of HTML (case aside) and "/>" or ">", or
-    another start tag with an attribute or with another tag after it."""
+    HTML by (case aside) and a space or ">", the start tag of an element of HTML (case aside), white space or none and
+    "/>" or ">", or another start tag with an attribute or with another tag after it."""
     if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
         t = spec_utf16(b[2:1447], b[0] == 0xFE)
     elif b[:6] in ("<?x".encode("utf-16-le"), "<?x".encode("utf-16-be")):
@@ -753,10 +753,13 @@ def spec_starts_as_markup(b: bytes) -> bool:
                 "BR", "P"):
         if at(0) == "<" and up(t[1:1 + len(tag)]) == tag and at(1 + len(tag)) in (" ", ">") and at(1 + len(tag)):
             return True
-    for name in SPEC_ELEMENTS.upper().split():   # the start tag of an element of HTML, and "/>" or ">"
+    for name in SPEC_ELEMENTS.upper().split():   # the start tag of an element of HTML, white space, "/>" or ">"
         k = 1 + len(name)
-        if at(0) == "<" and up(t[1:k]) == name and (at(k) == ">" or t[k:k + 2] == "/>"):
-            return True
+        if at(0) == "<" and up(t[1:k]) == name:
+            while at(k) != "" and at(k) in white:
+                k += 1
+            if at(k) == ">" or t[k:k + 2] == "/>":
+                return True
     if at(0) != "<" or not (at(1).isascii() and at(1).isalpha()):
         return False
     i = 2
@@ -794,7 +797,8 @@ def test_which_files_get_the_layer_follows_the_protocol():
         assert binary_format(c[:65536]) == spec_known_format(c), c[:40]
         assert starts_as_markup(c[:65536]) == spec_starts_as_markup(c), c[:40]   # twelfth review
         for name, markup in (("x.txt", False), ("x.svg", True), ("x.htm", True), ("x.conf", spec_starts_as_markup(c)),
-                             ("notes", spec_starts_as_markup(c)), ("x.md", False)):
+                             ("notes", spec_starts_as_markup(c)), ("x.md", False), ("METADATA", False),
+                             ("x-1.0.egg-info", False)):   # a package's metadata is never markup (fifteenth review)
             want = not spec_known_format(c) and spec_reads_as_text(c, markup)
             assert reads_as_text(detect(c[:65536], name), c[:65536], name) == want, (name, c[:40])
         if c[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -1149,8 +1153,13 @@ def test_prose_alone_finds_a_copy_but_refuses_no_registration(registry, owner):
     copier.create_owner("Copier", "me@copier.example", None)
     policy = {"preset": "standard", "contact": "me@copier.example"}
     bundle = {"kind": "file", "files": [_entry(reflowed, "copy.txt", register=True)]}
-    assert copier.register(bundle, title="Copy", version="1", policy=policy, dry_run=True)["co_owners"] == []
-    copy_sid = copier.register(bundle, title="Copy", version="1", policy=policy)["stamp"]["id"]   # exclusive
+    dry = copier.register(bundle, title="Copy", version="1", policy=policy, dry_run=True)
+    assert dry["co_owners"] == [] and [(x["stamp"], x["via"]) for x in dry["overlaps"]] == [(sid, "prose")]
+    res = copier.register(bundle, title="Copy", version="1", policy=policy)   # exclusive
+    copy_sid = res["stamp"]["id"]
+    assert [x["stamp"] for x in res["overlaps"]] == [sid]   # reported, and the earlier owner is told (fifteenth review)
+    told = [al for al in owner["client"].alerts()["alerts"] if al["kind"] == "prose-overlap"]
+    assert [(al["stamp_id"], al["detail"]["new_stamp"]) for al in told] == [(sid, copy_sid)]
     got = {m["stamp"]["id"]: m["band"] for m in
            make_client(registry).check({"kind": "file", "files": [_entry(reflowed, "copy.txt")]})["matches"]}
     assert got == {copy_sid: "exact", sid: "high"}
@@ -1192,6 +1201,38 @@ def test_files_corroborate_only_once_each_and_not_through_prose_alone(registry, 
     assert band([reflowed(0), reflowed(1), reflowed(2)]) == "medium"
     assert band([kept(0)] * 3) == "medium"
     assert band([kept(0), kept(1), kept(2)]) == "high"
+
+
+@needs_server
+def test_the_search_for_conflicts_in_parts_counts_files_as_one_check_does(registry, owner, monkeypatch):
+    """A registration of more files than one check holds is searched in parts (match_all). Files at medium in
+    different parts add up as in one check, and copies of one file still count once (fourteenth review)."""
+    from grantstamp.client import RegistryError
+    from grantstamp_server import app as app_mod
+
+    ref = _text(73, 4000)
+    _register(owner, "book.txt", ref.encode())
+    lines = ref.splitlines()
+
+    def kept(k: int) -> dict:   # a third of the file is the registered text with its lines: medium on its own
+        return _entry(("\n".join(lines[90 * k:90 * k + 45]) + "\n\n" + _text(90 + k, 600)).encode(), f"p{k}.txt",
+                      register=True)
+
+    def filler(k: int) -> dict:
+        return {"path": f"f{k}.bin", "sha256": "%064x" % (k + 11), "size": 4096}
+
+    monkeypatch.setattr(app_mod, "MAX_QUERY_FILES", 4)   # parts of four files
+    copier = make_client(registry, generate_key())
+    copier.create_owner("Copier", "me@copier.example", None)
+    policy = {"preset": "standard", "contact": "me@copier.example"}
+    three = [kept(0)] + [filler(k) for k in range(4)] + [kept(1)] + [filler(k) for k in range(4, 8)] + [kept(2)]
+    with pytest.raises(RegistryError) as err:
+        copier.register({"kind": "file", "files": three}, title="Parts", version="1", policy=policy)
+    assert err.value.status == 409
+    one = kept(0)
+    copies = [one] + [filler(k) for k in range(4)] + [dict(one, path="q.txt")] + [filler(k) for k in range(4, 8)] + \
+        [dict(one, path="r.txt")]
+    copier.register({"kind": "file", "files": copies}, title="Copies", version="1", policy=policy)
 
 
 @needs_server

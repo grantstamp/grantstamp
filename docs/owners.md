@@ -89,6 +89,8 @@ Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched.
 
+From release 0.7.5, one layer does not refuse on its own: prose, which finds a text whatever its line breaks and case. Texts that many files carry match through it too. So a registration whose text matches another owner's stamp only through prose is stored. The answer lists those stamps under `overlaps`, the client shows them before you register, and their owners are told. If such a stamp copies your text, open a case.
+
 The refusal is signed by the registry. It names you, the earlier stamps it cites and why, and a digest of the files you sent. The client saves it in `~/.grantstamp/refusals/`. You can show it in a case, or to another registry.
 
 If those files are someone else's, such as a library or runtime you ship, leave them out with `--exclude` and register again. Otherwise talk to the other owner, or open a case with the registry and show your proof.
@@ -183,6 +185,7 @@ You are alerted when:
 - a check matches your stamp at high or exact
 - one caller keeps probing near-misses
 - another owner registers as a co-owner of your shared content, or proposes a new shared policy
+- another owner registers text that matches your stamp at high through the prose layer alone (0.7.5)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
 If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.
@@ -230,7 +233,7 @@ grantstamp owner move --to https://other.example                # move your acti
 - **A move ticket.** `owner move` asks this registry for a ticket that names your current key, the other registry and the stamps. It lasts an hour. This registry issues it only for stamps that are active and not in a case an arbiter is acting on. It issues none while a proven recovery of your key waits to take effect, or for 7 days after your current key cancels one, since a thief who holds your key could cancel it. So once your recovery is proven, someone who stole your key cannot move your stamps before the operator can look. A case nobody has looked at yet does not stop a move, since anyone can open one. The ticket names it, and the other registry keeps that note with the stamp.
 - **Your keys.** The other registry checks your signed claims with your keys there. A stamp signed with a key you have since replaced moves only to a registry that knew that key as yours.
 - **Once.** A stamp moves to a given registry once. A stamp that was moved in cannot move again with its first place in line.
-- **A conflict goes to a person.** If the other registry already holds a conflicting stamp, your stamp is not moved. You get a signed refusal, and a case is opened there with your proof. An arbiter decides which stamp stands.
+- **A conflict goes to a person.** If the other registry already holds a conflicting stamp, your stamp is not moved. You get a signed refusal, and a case is opened there with your proof. An arbiter decides which stamp stands. A stamp there that only the prose layer finds is no conflict: your stamp moves, no case is opened, and that stamp's owner is told.
 - **Your identity.** The attestation lasts 90 days. The other registry shows it as attested by this one. It does not count there as proof that you are a software publisher: prove that there again.
 
 ## Fair-use limits

@@ -660,16 +660,24 @@ def cmd_register(args):
     kw = dict(title=args.title, policy=_load_policy(args), version=args.version, kind=args.kind,
               description=args.description, listed=not args.unlisted, exclusive=not args.shared)
     others: list[dict[str, Any]] = []
+    overlaps: list[dict[str, Any]] = []
     if c.supports("dry-run"):  # ask first: who else has stamped this content? (older registries cannot say)
         try:
             pre = c.register(b, dry_run=True, **kw)
             others = pre.get("co_owners", [])
+            overlaps = pre.get("overlaps") or []
             if pre.get("signed_by_others"):
                 n = pre.get("third_party") or "Some"
                 print(f"note: {n} files are signed by {', '.join(pre['signed_by_others'])}, with a key you have not "
                       "proven. They will be listed as third-party files, which carry no claim. If the key is yours, "
                       "prove it first with `grantstamp owner publisher`, then register. If the files are someone "
                       "else's, you can leave them out with --exclude.\n")
+            if overlaps:
+                print("note: the text of some files matches these stamps of other owners through the prose layer "
+                      "alone. Prose does not refuse a registration, and their owners will be told. If the text is "
+                      "theirs, leave those files out with --exclude.\n")
+                _print_owners(overlaps, paths)
+                print()
             if pre.get("in_dispute"):
                 print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
                       "with a key it proved. Copies that key did not sign are in dispute, so agents will ask about "
@@ -685,7 +693,8 @@ def cmd_register(args):
         print(f"note: some files are signed by {', '.join(signed)}; register on a 0.3 registry to have it verify "
               "who signed them.\n")
     if args.dry_run:
-        print(json.dumps({**s, "co_owners": [x["stamp"] for x in others]}, indent=2))
+        print(json.dumps({**s, "co_owners": [x["stamp"] for x in others], "overlaps": [x["stamp"] for x in overlaps]},
+                         indent=2))
         print("dry run: nothing was registered")
         return
     if others:
@@ -1121,6 +1130,10 @@ def cmd_alerts(args):
                          "decides. If the key is yours, write to the operator")
         elif a["kind"] == "co-owner":
             print(head + f"another owner registered this content as a co-owner ({d.get('new_stamp')})")
+        elif a["kind"] == "prose-overlap":
+            print(head + f"another owner registered files whose text matches this stamp {d.get('band')} through the "
+                         f"prose layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the "
+                         "text is a copy of yours, open a case")
         else:
             print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
     if res["summary"]:

@@ -33,8 +33,8 @@ const TEXT_EXTENSIONS = new Set([".txt", ".text", ".md", ".markdown", ".mdown", 
 const UTF16_XML = [[0x3c, 0x00, 0x3f, 0x00, 0x78, 0x00], [0x00, 0x3c, 0x00, 0x3f, 0x00, 0x78]];   // "<?x" in UTF-16
 // How markup begins, in XML and in HTML, as filetypes.py's MARKUP_START has it: an XML declaration, a comment, a
 // document type declaration and white space, one of the tags browsers know HTML by and a space or ">", the start tag
-// of an HTML element and "/>" or ">", or another start tag with an attribute or with another tag after it (twelfth,
-// thirteenth and fourteenth reviews).
+// of an HTML element, white space or none and "/>" or ">", or another start tag with an attribute or with another
+// tag after it (twelfth to fifteenth reviews).
 const HTML_TAGS = ["html", "head", "script", "iframe", "h1", "div", "font", "table", "a", "style", "title", "b", "body",
   "br", "p"];
 // The elements of HTML, as the HTML standard's section 4 has them, and svg and math, as filetypes.py has them
@@ -52,23 +52,29 @@ const eitherCase = (word) => word.replace(/[a-z]/g, (c) => `[${c.toUpperCase()}$
 const TAG_START = "<[A-Za-z][A-Za-z0-9._:-]*", WS = "[\\t\\n\\f\\r ]";
 const MARKUP_START = new RegExp("^(?:" + ["<\\?xml", "<!--", "<!" + eitherCase("doctype") + WS,
   "<(?:" + HTML_TAGS.map(eitherCase).join("|") + ")[ >]",
-  "<(?:" + HTML_ELEMENTS.map(eitherCase).join("|") + ")\\/?>",
+  "<(?:" + HTML_ELEMENTS.map(eitherCase).join("|") + ")" + WS + "*\\/?>",
   TAG_START + WS + "+[A-Za-z_:][A-Za-z0-9._:-]*" + WS + "*=",
   TAG_START + WS + "*\\/?>" + WS + "*<"].join("|") + ")");
 const SNIFF = 1445;   // bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a header
 // Code and generated data known by their names, which get no prose layer though they are of kind text, as
 // filetypes.py has them: build files, source maps, libtool's libraries, dvips' encodings, METAFONT sources,
-// pkg-config files, certificates and keys, PostScript and font metrics, syntax definitions, TypeScript's
-// configurations, and TeX's file indexes (eleventh, twelfth, thirteenth and fourteenth reviews).
+// pkg-config files, certificates and keys, PostScript and font metrics, syntax definitions, TypeScript's default
+// configurations and build info, and TeX's file indexes (eleventh to fifteenth reviews).
 const NOT_PROSE_EXTENSIONS = new Set([".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
-  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr", ".key", ".pub", ".p7b", ".p7c", ".crl", ".ps", ".eps",
-  ".pro", ".afm", ".pfa", ".lang"]);
+  ".am", ".ac", ".mf", ".pc", ".tsbuildinfo", ".pem", ".crt", ".cer", ".csr", ".key", ".pub", ".p7b", ".p7c", ".crl",
+  ".ps", ".eps", ".pro", ".afm", ".pfa", ".lang"]);
 const NOT_PROSE_NAMES = new Set(["makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
   "config.status", "libtool", "ls-r", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "authorized_keys", "known_hosts",
   "tsconfig.json", "jsconfig.json"]);
 const NOT_PROSE_PREFIXES = ["ls-r-", "makefile."];
-// Python packages' metadata: the prose layer reads the description after the header only (readText)
+// Python packages' metadata: the prose layer reads only what follows the header (readText), as filetypes.py has it
 const METADATA_NAMES = new Set(["metadata", "pkg-info"]);
+
+// A Python package's metadata by its name: METADATA, PKG-INFO, or a name that ends with ".egg-info", case aside
+export function isMetadata(name) {
+  const base = name.split("/").pop().toLowerCase();
+  return METADATA_NAMES.has(base) || base.endsWith(".egg-info");
+}
 const SPACE = "\t\n\f\r ";
 const REF = /&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)/gu;   // as Python's html.unescape finds them
 const NOT_KEPT = /[^\p{L}\p{N}]+/gu;
@@ -945,7 +951,10 @@ export function startsAsMarkup(head) {
 
 // Markup by its name, or by its start (startsAsMarkup) if its name is not that of plain text, so an XML file named,
 // say, .conf loses its tags too (eleventh review). Markdown that starts with a tag is read as it is (seventh review).
+// A Python package's metadata (isMetadata) is never markup, in its reading and in the test of its start (fifteenth
+// review).
 export function isMarkup(name, head = new Uint8Array(0)) {
+  if (isMetadata(name)) return false;
   const e = ext(name);
   return MARKUP_EXTENSIONS.has(e) || (!TEXT_EXTENSIONS.has(e) && startsAsMarkup(head));
 }
@@ -1098,10 +1107,11 @@ export function decodeReferences(text) {
 }
 
 // A file's text: its bytes decoded (decodeFile) and, if it is markup by its name or its start (isMarkup), without its
-// markup and with its character references decoded. A Python package's metadata (METADATA_NAMES) is not markup and
-// keeps what follows its first empty line, its description, as prose.py's read has it (fourteenth review).
+// markup and with its character references decoded. A Python package's metadata (isMetadata) is not markup and
+// keeps what follows its first empty line, its description from metadata version 2.1, as prose.py's read has it
+// (fourteenth review).
 export function readText(bytes, name) {
-  if (METADATA_NAMES.has(name.split("/").pop().toLowerCase())) {
+  if (isMetadata(name)) {
     const text = decodeFile(bytes);
     const found = /\n\r?\n/.exec(text);
     return found ? text.slice(found.index + found[0].length) : "";

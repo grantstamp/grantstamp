@@ -402,6 +402,38 @@ def test_a_moved_stamp_that_meets_a_conflict_goes_to_a_case(pair, builds):
     assert e.value.detail["cases"] == detail["cases"]
 
 
+def test_a_moved_stamp_that_only_prose_finds_is_stored_and_its_owner_told(pair):
+    """Prose does not by itself refuse a registration (0.7.5), nor a move: a moved stamp that only prose finds high
+    in an earlier stamp opens no case. The earlier owner is told, and the answer lists it (fifteenth review)."""
+    import random
+    import textwrap
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    rng = random.Random(5)
+    words = ["river", "stone", "lantern", "harbour", "meadow", "orchard", "candle", "window", "silver", "thunder",
+             "willow", "garden", "anchor", "letter", "mirror", "valley", "feather", "copper", "winter", "harvest"]
+    text = "\n".join(textwrap.wrap(" ".join(rng.choice(words) + str(rng.randrange(1000)) for _ in range(3000)), 72))
+    early, _ = owner_at(b, generate_key(), "Early Bird")
+    book = pair["tmp"] / "early" / "book.txt"
+    book.parent.mkdir()
+    book.write_text(text)
+    local = early.register(fingerprint(book), title="Book", policy={"preset": "standard"})["stamp"]["id"]
+    copy = pair["tmp"] / "copy" / "copy.txt"
+    copy.parent.mkdir()
+    copy.write_text(textwrap.fill(" ".join(text.split()), 61))      # reflowed: every line changes
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = register_and_keep(at_a, copy, bundles, title="Copy", policy={"preset": "standard"})
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    at_b, _ = owner_at(b, key)
+    res = at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(local, "prose")]
+    assert [al["detail"]["new_stamp"] for al in early.alerts()["alerts"] if al["kind"] == "prose-overlap"] == \
+        [res["stamp"]["id"]]
+    assert not b["store"].db.query("SELECT id FROM disputes WHERE stamp_id = ?", (local,))
+
+
 def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conflicts(pair):
     from grantstamp_server.matching import MAX_QUERY_FILES
 

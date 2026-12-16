@@ -179,6 +179,10 @@ def test_js_prose_matches_python(tmp_path):
                        ("u16/METADATA", b"\xff\xfe" + ("Name: x\n\n" + body).encode("utf-16-le")),
                        ("html/PKG-INFO", b"<html><p>Name: x</p>\n\n<p>" + body.encode()),
                        ("nul/METADATA", b"Name: x\n\x00\n" + body.encode()),
+                       ("Pkg-1.0.egg-info", b"Metadata-Version: 1.2\nName: x\nClassifier: Topic :: Text\n\n" + body.encode()),
+                       ("u16x/METADATA", ('<?xml version="1.0"?>\nName: x\n\n' + body).encode("utf-16-le")),
+                       ("tsconfig.tsbuildinfo", body.encode()), ("frag2.tmpl", b"<hr />" + body.encode()),
+                       ("frag3.tmpl", b"<section \n>" + body.encode()),
                        ("tsconfig.json", body.encode()), ("tsconfig.base.json", body.encode()),
                        ("tsconfig.md", body.encode()),
                        ("frag.tmpl", b"<section>" + body.encode()),
@@ -345,7 +349,8 @@ NAMES_SCRIPT = """
 import { readFileSync } from "node:fs";
 const mod = await import(process.argv[2]);
 const names = JSON.parse(readFileSync(process.argv[3], "utf-8"));
-console.log(JSON.stringify(names.map((n) => [mod.codeByName(n), mod.isMarkup(n)])));
+console.log(JSON.stringify(names.map((n) => [mod.codeByName(n), mod.isMarkup(n), mod.isMetadata(n),
+  mod.isMarkup(n, new TextEncoder().encode("<html>"))])));
 """
 
 
@@ -358,7 +363,9 @@ def test_js_knows_code_and_markup_by_name_as_python_does(tmp_path):
     exts = sorted(ft.CODE_EXTENSIONS | ft.NOT_PROSE_EXTENSIONS | ft.MARKUP_EXTENSIONS | ft.TEXT_EXTENSIONS
                   | {".in", ".conf", ".json", ".rst", ".tex", ""})
     bases = sorted(ft.NOT_PROSE_NAMES | ft.METADATA_NAMES) + [p + "x" for p in ft.NOT_PROSE_PREFIXES] + [
-        "readme", "notes", "ls-r", "makefile", ".in", "a", "tsconfig.base.json", "tsconfig.md", "jsconfig.x"]
+        "readme", "notes", "ls-r", "makefile", ".in", "a", "tsconfig.base.json", "tsconfig.md", "jsconfig.x",
+        "tsconfig.tsbuildinfo", "x.egg-info", "PyGObject-3.48.2.egg-info", ".egg-info", "egg-info", "p\u212ag-info",
+        "server.\u212aey"]
     names = []
     for stem in ("a", "Config.H", "dir/sub/file", "x.y"):
         for e in exts:
@@ -371,7 +378,7 @@ def test_js_knows_code_and_markup_by_name_as_python_does(tmp_path):
     res = subprocess.run(["node", str(tmp_path / "names.mjs"), JS.as_uri(), str(tmp_path / "names.json")],
                          capture_output=True, text=True, check=True)
     got = json.loads(res.stdout)
-    want = [[ft.code_by_name(n), ft.is_markup(n)] for n in names]
+    want = [[ft.code_by_name(n), ft.is_markup(n), ft.is_metadata(n), ft.is_markup(n, b"<html>")] for n in names]
     assert len(names) > 1500 and got == want, [n for n, g, w in zip(names, got, want) if g != w][:10]
     assert ft.code_by_name("Makefile.in") and ft.code_by_name("config.h.in") and not ft.code_by_name("README.in")
 

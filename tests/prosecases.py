@@ -177,7 +177,8 @@ def heads(seed: int = 21, count: int = 3000) -> list[bytes]:
                   b"<bigaf>\n0 0", b"<P\t>", b"<ab>", b"<h1>", b"<H2>", b"<FONT >", b"<tables>", b"<br\n>",
                   b"<section>", b"<ARTICLE>", b"<template/>", b"<span>x", b"<em >", b"<selectedcontent>", b"<svg>",
                   b"<math/>", b"<sections>", b"<input file>", b"<Search>", b"<h6>", b"<h7>", b"<sub/ >", b"<td/>x",
-                  b"<i>", b"<q/>", b"<u >"):
+                  b"<i>", b"<q/>", b"<u >", b"<hr />", b"<section \n>", b"<P\t/>", b"<sections >", b"<hr /x",
+                  b"<mark> nick", b"<em/ >"):
         cases.append(start + text)
     for start in ("<?xml version='1.0'?>", "<html>", "<!DOCTYPE fontconfig>", " \n<?xml ", "<?xmlfoo"):
         cases += [b"\xff\xfe" + (start + TEXT).encode("utf-16-le"), (start + TEXT).encode("utf-16-be"),

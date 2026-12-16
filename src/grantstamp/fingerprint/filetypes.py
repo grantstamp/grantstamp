@@ -83,14 +83,15 @@ def _either_case(word: str) -> str:
 _TAG, _WS = r"<[A-Za-z][A-Za-z0-9._:-]*", r"[\t\n\f\r ]"
 # How markup begins, in XML and in HTML: an XML declaration, a comment, a document type declaration (ASCII letters
 # of either case) and white space, or one of HTML_TAGS (either case) and a space or ">". Or the start tag of an HTML
-# element (HTML_ELEMENTS, either case), "/>" or ">", as fragments of HTML start (fourteenth review). Or another
+# element (HTML_ELEMENTS, either case), white space or none, and "/>" or ">", as fragments of HTML start (fourteenth
+# and fifteenth reviews). Or another
 # start tag, "<" and an ASCII letter, then ASCII letters, digits, ".", "-", "_" or ":", with an attribute or with
 # another tag after it, as an XML file may start with its root element (twelfth review). Another start tag alone,
 # as in "<nick> words" at the start of a chat log, is not enough (thirteenth review).
 MARKUP_START = re.compile("|".join((
     r"<\?xml", "<!--", "<!" + _either_case("doctype") + _WS,
     "<(?:" + "|".join(_either_case(t) for t in HTML_TAGS) + ")[ >]",
-    "<(?:" + "|".join(_either_case(t) for t in HTML_ELEMENTS) + ")/?>",
+    "<(?:" + "|".join(_either_case(t) for t in HTML_ELEMENTS) + ")" + _WS + "*/?>",
     _TAG + _WS + "+[A-Za-z_:][A-Za-z0-9._:-]*" + _WS + "*=",   # an attribute
     _TAG + _WS + "*/?>" + _WS + "*<")))   # another tag after it
 SNIFF = 1445   # bytes of a file's start that are looked at, after a byte order mark, as 7.1 reads a resource header
@@ -113,7 +114,10 @@ def starts_as_markup(head: bytes) -> bool:
 def is_markup(name: str = "", head: bytes = b"") -> bool:
     """Markup by its name, or by its start (starts_as_markup) if its name is not that of plain text, so an XML
     file named, say, .conf loses its tags too (prose step 3, eleventh review). Markdown that starts with a tag is
-    read as it is (seventh review)."""
+    read as it is (seventh review). A Python package's metadata (is_metadata) is never markup, in its reading and in
+    the test of its start (fifteenth review)."""
+    if is_metadata(name):
+        return False
     ext = PurePath(name).suffix.lower()
     return ext in MARKUP_EXTENSIONS or ext not in TEXT_EXTENSIONS and starts_as_markup(head)
 
@@ -121,18 +125,26 @@ def is_markup(name: str = "", head: bytes = b"") -> bool:
 # Code and generated data known by their names, which get no prose layer though they are of kind text: build files,
 # source maps, libtool's libraries, dvips' encodings, METAFONT sources, pkg-config files, certificates and keys,
 # PostScript and font metrics, whose glyph names unrelated files share, syntax definitions, whose keyword lists
-# they share, TypeScript's configurations, and TeX's file indexes, ls-R and those named ls-R- (eleventh, twelfth,
-# thirteenth and fourteenth reviews).
+# they share, TypeScript's default configurations and its build info, which lists the files of a toolchain, and
+# TeX's file indexes, ls-R and those named ls-R- (eleventh to fifteenth reviews).
 NOT_PROSE_EXTENSIONS = frozenset({".map", ".cmake", ".mk", ".mak", ".bat", ".cmd", ".la", ".lai", ".enc", ".m4",
-                                  ".am", ".ac", ".mf", ".pc", ".pem", ".crt", ".cer", ".csr", ".key", ".pub", ".p7b",
-                                  ".p7c", ".crl", ".ps", ".eps", ".pro", ".afm", ".pfa", ".lang"})
+                                  ".am", ".ac", ".mf", ".pc", ".tsbuildinfo", ".pem", ".crt", ".cer", ".csr", ".key",
+                                  ".pub", ".p7b", ".p7c", ".crl", ".ps", ".eps", ".pro", ".afm", ".pfa", ".lang"})
 NOT_PROSE_NAMES = frozenset({"makefile", "gnumakefile", "cmakelists.txt", "cmakecache.txt", "configure",
                              "config.status", "libtool", "ls-r", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
                              "authorized_keys", "known_hosts", "tsconfig.json", "jsconfig.json"})
 NOT_PROSE_PREFIXES = ("ls-r-", "makefile.")
-# Python packages' metadata: a header of fields, whose classifiers unrelated packages share, and then the package's
-# description. The prose layer reads the description only (prose.read, fourteenth review).
+# Python packages' metadata: a header of fields, whose classifiers unrelated packages share, and then, from metadata
+# version 2.1, the package's description. The prose layer reads only what follows the header (prose.read,
+# fourteenth review), also in the single file distutils writes, named <name>.egg-info (fifteenth review).
 METADATA_NAMES = frozenset({"metadata", "pkg-info"})
+
+
+def is_metadata(name: str) -> bool:
+    """A Python package's metadata by its name: METADATA, PKG-INFO, or a name that ends with ".egg-info", case
+    aside."""
+    base = PurePath(name).name.lower()
+    return base in METADATA_NAMES or base.endswith(".egg-info")
 
 
 def code_by_name(name: str) -> bool:

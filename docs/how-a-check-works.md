@@ -37,7 +37,7 @@ The registry compares each kind of fingerprint with the stamps it holds, and giv
 | medium | A lot in common |
 | low | A little in common. Only signed callers see these |
 
-A fingerprint counts for the first two owners who registered it, in the order they came, and for at most their first 1,024 files. Later holders take nothing away from earlier ones. Three or more files at medium make the whole stamp high.
+A fingerprint counts for the first two owners who registered it, in the order they came, and for at most their first 1,024 files. Later holders take nothing away from earlier ones. Three or more files at medium make the whole stamp high. From release 0.7.5, copies of one file count once, and a file at medium through the prose layer alone does not count.
 
 Here the copy is the studio's own build, byte for byte. The band is exact. A copy that was recompiled and stripped would still match at high, through its strings and chunks.
 
