@@ -1284,6 +1284,13 @@ def test_conflicts_are_searched_as_a_check_searches_without_prose(registry, owne
                           title="Old", version="1", policy=policy)
     assert err.value.status == 409   # the refusal names the notice, whose marker lifted the rest (nineteenth review)
     assert err.value.detail["existing"][0]["matched_files"] == ["#0", "#1"]
+    odd = [{"path": "odd", "sha256": f"{k:02x}" * 32, "size": 900, "kind": "text", **field}
+           for k, field in enumerate(({"markers": 5}, {"markers": sid}, {"markers": True}, {"manifest_hint": "x"},
+                                      {"manifest_hint": [1]}), 1)]
+    with pytest.raises(RegistryError) as err:   # fields of the wrong shape: read as matching reads them, not named
+        newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True, old=True) for d, n in files] + odd},
+                          title="Odd", version="1", policy=policy)
+    assert err.value.status == 409 and err.value.detail["existing"][0]["matched_files"] == ["#0", "#1"]
     res = newcomer.register({"kind": "folder", "files": [_entry(d, n, register=True) for d, n in files]},
                             title="New", version="1", policy=policy)
     assert res["stamp"]["id"] and res["overlaps"] == []
@@ -1317,11 +1324,12 @@ def test_a_folders_signed_manifest_counts_at_registration_as_in_a_check(registry
 
 
 @needs_server
-def test_a_components_manifest_lists_and_tells_but_refuses_nothing(registry, owner):
+def test_a_components_manifest_beside_weak_evidence_refuses_nothing(registry, owner):
     """A component someone ships carries its owner's manifest, though its files may be left out or signed by their
-    publisher. A manifest lifts any other evidence to high in a check. At registration it counts only to list a
-    stamp and tell its owner, through prose, so a program that shares a few lines with the component is not refused
-    because the component's manifest lies beside it (nineteenth review)."""
+    publisher. A manifest lifts any other evidence to high in a check. At registration it counts only with prose,
+    to list a stamp and tell its owner, so a program that shares a few lines with the component is not refused,
+    listed or reported because the component's manifest lies beside it. Nor is it refused when a client sends the
+    manifest as the hint a check sends (nineteenth and twentieth reviews)."""
     from grantstamp import manifest as manifest_mod
 
     rng = random.Random(89)
@@ -1347,8 +1355,15 @@ def test_a_components_manifest_lists_and_tells_but_refuses_nothing(registry, own
         return got[0] if got else "none"
 
     assert band([own]) == "low" and band(bundle["files"]) == "high"
-    res = newcomer.register(bundle, title="Game", version="1", policy={"preset": "standard", "contact": "me@n.example"})
+    policy2 = {"preset": "standard", "contact": "me@n.example"}
+    res = newcomer.register(bundle, title="Game", version="1", policy=policy2)
     assert res["stamp"]["id"] and res["overlaps"] == []
+    hinted = {"kind": "folder", "files": [{"path": "grantstamp.json", "sha256": "f1" * 32, "size": 900,
+                                           "kind": "text", "manifest_hint": {"stamp": sid, "owner": owner["id"]}},
+                                          {**own, "sha256": "e2" * 32}]}
+    assert newcomer.register(hinted, title="Game 2", version="1", policy=policy2)["stamp"]["id"]
+    told = {al["kind"] for al in owner["client"].alerts()["alerts"] if al["stamp_id"] == sid}
+    assert told <= {"match"}   # the checks above, and nothing about the registrations
 
 
 @needs_server
@@ -1385,38 +1400,6 @@ def test_a_search_that_leaves_prose_out_reads_only_whether_files_carry_it():
         assert not carries or len(q.layers["prose"][1]) == 1
 
 
-def test_the_command_line_never_hangs_or_fails_for_want_of_an_answer(monkeypatch, tmp_path, capsys):
-    """Input opened for writing only, as nohup leaves it, gives no answer and no error. A pipe held open but never
-    written gives none within a second. A file of answers is read. The Terms are accepted at a terminal only
-    (nineteenth review)."""
-    import os
-    import sys
-
-    from grantstamp import cli
-
-    write_only = open(os.devnull, "w")
-    monkeypatch.setattr(sys, "stdin", write_only)
-    assert cli._ask("Register anyway? [y/N] ") is None
-    r, w = os.pipe()
-    with os.fdopen(r) as held:
-        monkeypatch.setattr(sys, "stdin", held)
-        t0 = time.time()
-        assert cli._ask("Register anyway? [y/N] ") is None and time.time() - t0 < 5
-        os.write(w, b"n\n")
-        assert cli._ask("Register anyway? [y/N] ") is False
-    os.close(w)
-    answers = tmp_path / "answers"
-    answers.write_text("y\n")
-    with answers.open() as f:
-        monkeypatch.setattr(sys, "stdin", f)
-        assert cli._ask("Register anyway? [y/N] ") is True
-    with answers.open() as f:
-        monkeypatch.setattr(sys, "stdin", f)
-        assert cli._ask("Do you accept the Terms? [y/N] ", piped=False) is None
-    write_only.close()
-    capsys.readouterr()
-
-
 @needs_server
 def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, owner, monkeypatch):
     """An owner shares a stamp of two texts. A newcomer registers, shared under the same policy, an exact copy of
@@ -1439,24 +1422,29 @@ def test_a_stamp_shared_in_one_upload_is_a_co_owner_in_every_upload(registry, ow
 
     files = [_entry(t1.encode(), "t1.txt", register=True), pe(1),
              _entry(textwrap.fill(" ".join(t2.split()), 61).encode(), "t2.txt", register=True), pe(2)]
-    for size, dry in ((4, True), (2, True), (2, False)):   # one upload or two: the same answer (nineteenth review)
+    # one upload or two: a co-owner either way, never an overlap too. Each upload names its own files: the
+    # search for conflicts names the files it finds, and a later upload those that prose finds high
+    for size, dry, named in ((4, True, None), (2, True, ["#0", "#2"]), (2, False, ["#0", "#2"])):
         monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", size)
         res = newcomer.register({"kind": "file", "files": files}, title="N", version="1", policy=policy,
                                 exclusive=False, dry_run=dry)
-        assert [(x["stamp"], x["matched_files"]) for x in res["co_owners"]] == [(sid, ["#0", "#2"])]
-        assert res["co_owners"][0]["matched_idx"] == [0, 2] and res["co_owners"][0]["policy"]
-        assert res["overlaps"] == []
+        assert [x["stamp"] for x in res["co_owners"]] == [sid] and "#0" in res["co_owners"][0]["matched_files"]
+        assert named is None or (res["co_owners"][0]["matched_files"] == named
+                                 and res["co_owners"][0]["matched_idx"] == [0, 2])
+        assert res["co_owners"][0]["policy"] and res["overlaps"] == []
         assert res["third_party"] == 2 and res["signed_by_others"] == ["Publisher 1", "Publisher 2"]
     kinds = [al["kind"] for al in owner["client"].alerts()["alerts"] if al["stamp_id"] == sid]
     assert kinds.count("co-owner") == 1 and "prose-overlap" not in kinds
 
 
-def test_the_command_line_reads_answers_piped_in_and_never_fails_for_want_of_one(monkeypatch, capsys):
-    """An answer piped in counts, as at a terminal. When no answer can be read, the command line registers over
-    overlaps, since prose refuses nothing, and needs --yes to register as a co-owner. At a terminal, input that ends
-    means no. Each case used to stop with a traceback or register against the answer (seventeenth and eighteenth
-    reviews)."""
+def test_the_command_line_asks_at_a_terminal_only_and_never_waits_or_fails(monkeypatch, tmp_path, capsys):
+    """The command line asks only at a terminal, where input that ends means no. With no terminal, as in a script,
+    over a pipe held open or input opened for writing only, it asks nothing, reads nothing and fails on nothing: it
+    registers over overlaps, since prose refuses nothing, and needs --yes to register as a co-owner. The Terms are
+    accepted at a terminal or with --accept (seventeenth to twentieth reviews)."""
+    import builtins
     import io
+    import os
     import sys
 
     from grantstamp import cli
@@ -1465,10 +1453,31 @@ def test_the_command_line_reads_answers_piped_in_and_never_fails_for_want_of_one
         def isatty(self) -> bool:
             return True
 
-    for stdin, answer in ((io.StringIO("y\n"), True), (io.StringIO("n\n"), False), (io.StringIO(""), None),
-                          (None, None), (Terminal("y\n"), True), (Terminal("\n"), False), (Terminal(""), False)):
+    for stdin, answer in ((Terminal("y\n"), True), (Terminal("\n"), False), (Terminal(""), False),
+                          (io.StringIO("y\n"), None), (io.StringIO("n\n"), None), (None, None)):
         monkeypatch.setattr(sys, "stdin", stdin)
-        assert cli._ask("Register anyway? [y/N] ") is answer, (stdin and stdin.getvalue(), answer)
+        assert cli._ask("Register anyway? [y/N] ") is answer
+    with open(os.devnull, "w") as write_only:
+        monkeypatch.setattr(sys, "stdin", write_only)
+        assert cli._ask("Register anyway? [y/N] ") is None
+    r, w = os.pipe()
+    with os.fdopen(r) as held:
+        monkeypatch.setattr(sys, "stdin", held)
+        t0 = time.time()
+        assert cli._ask("Register anyway? [y/N] ") is None and time.time() - t0 < 1
+    os.close(w)
+    answers = tmp_path / "answers"
+    answers.write_text("y\n")
+    with answers.open() as f:
+        monkeypatch.setattr(sys, "stdin", f)
+        assert cli._ask("Do you accept the Terms? [y/N] ") is None
+    monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
+
+    def gone(_question: str) -> str:
+        raise RuntimeError("lost sys.stdout")
+
+    monkeypatch.setattr(builtins, "input", gone)
+    assert cli._ask("Register anyway? [y/N] ") is None
     capsys.readouterr()
 
 

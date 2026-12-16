@@ -52,7 +52,7 @@ from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
-from .matching import BANDS, MAX_QUERY_FILES, RANK, QueryError, match
+from .matching import BANDS, MAX_QUERY_FILES, RANK, QueryError, manifest_stamp_of, markers_of, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
@@ -842,10 +842,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         hints, which lift any other evidence to high (sixteenth and seventeenth reviews). A folder's signed manifest
         counts there as a check counts it, where the client sends it as a hint (eighteenth review). It refuses
         nothing, as before: a component someone ships carries its owner's manifest, though its files may be left
-        out or signed by their publisher (nineteenth review). So a stamp is high in a search of every layer exactly
-        when it is high in one search or the other, but where a manifest alone lifts what the older layers find. The
-        owner's own suspended stamps are searched both ways. Each call decides its own files: evidence that adds up
-        across files adds up only within one upload.
+        out or signed by their publisher (nineteenth review). Nor does a manifest hint a client sends (twentieth
+        review). So a stamp is high in a search of every layer exactly when it is high in one search or the other,
+        but where a manifest alone lifts what the older layers find. The owner's own suspended stamps are searched
+        both ways. Each call decides its own files: evidence that adds up across files adds up only within one
+        upload, and each answer names the files of its own upload.
 
         One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
         signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
@@ -889,7 +890,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if (isinstance(f.get("prose"), dict) and f["prose"].get("h"))
                 or f.get("markers") or f.get("manifest_hint")]
         try:
-            found = match_all(checked, statuses=("active", "suspended"), without=("prose",))
+            found = match_all([{k: v for k, v in f.items() if k != "manifest_hint"} for f in checked],
+                              statuses=("active", "suspended"), without=("prose",))
             wide = match_all([f for _, f in lean], statuses=("active", "suspended")) if lean else []
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
@@ -900,23 +902,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                            "confirmed_idx")}}
         mine = [r for r in found + wide if r["owner_id"] == oid and r["status"] == "suspended"]
 
-        prose_found = {r["stamp_id"]: r for r in wide}
-
-        def places(r: dict[str, Any], with_prose: bool = False) -> list[int]:
-            """The newcomer's files that match a stamp: those with evidence, those whose marker or manifest names it
-            when one lifted it, and, for a stamp the first search found, those prose finds in it (nineteenth
-            review)."""
-            got = {i for i in r["evidence"].get("query_idx", []) if i < len(checked)}
-            if r["evidence"].get("marker") or r["evidence"].get("manifest"):
-                got |= {i for i, f in enumerate(hinted_files) if r["stamp_id"] in (f.get("markers") or [])
-                        or (r["evidence"].get("manifest") and (f.get("manifest_hint") or {}).get("stamp") == r["stamp_id"])}
-            w = prose_found.get(r["stamp_id"]) if with_prose else None
-            if w is not None:
-                got |= set(places(w))
+        def places(r: dict[str, Any]) -> list[int]:
+            """The newcomer's files that match a stamp in the search that found it: those with evidence, and those
+            whose marker or manifest names it, when one lifted it (nineteenth and twentieth reviews). They are read
+            as matching reads them."""
+            ev, sid = r["evidence"], r["stamp_id"]
+            got = {i for i in ev.get("query_idx", []) if i < len(checked)}
+            if ev.get("marker"):
+                got |= {i for i, f in enumerate(checked) if sid in markers_of(f)}
+            if ev.get("manifest"):
+                got |= {i for i, f in enumerate(hinted_files) if manifest_stamp_of(f) == sid}
             return sorted(got)
 
-        def paths(r: dict[str, Any], with_prose: bool = False) -> list[str]:
-            return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in places(r, with_prose)][:20]
+        def paths(r: dict[str, Any]) -> list[str]:
+            return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in places(r)][:20]
 
         for r in mine:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
@@ -957,8 +956,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             others.append({
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
-                "page": page_url(d["id"]), "matched_files": paths(r, with_prose=True),
-                "matched_idx": [position[i] for i in places(r, with_prose=True) if i < len(position)],
+                "page": page_url(d["id"]), "matched_files": paths(r),
+                "matched_idx": [position[i] for i in places(r) if i < len(position)],
                 "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                           "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 "conflict": why,

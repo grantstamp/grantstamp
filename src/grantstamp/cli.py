@@ -477,48 +477,25 @@ def _terms_version(c) -> str | None:
     return _terms(c)[0]
 
 
-def _waiting(stream: Any) -> bool:
-    """Whether input that is not a terminal can be read now, so that a pipe held open but never written cannot hang
-    the command (nineteenth review). A file or a device never waits. A pipe is read if it holds input within half a
-    second. Where that cannot be told, as for a pipe on Windows, it is read, as 0.7.4 did."""
-    import stat
-
+def _terminal() -> bool:
+    """Whether a person can be asked here: stdin is a terminal. Closed or missing input is none."""
     try:
-        fd = stream.fileno()
-    except (AttributeError, OSError, ValueError):
-        return True   # a stream in memory
-    try:
-        mode = os.fstat(fd).st_mode
-    except OSError:
+        return sys.stdin is not None and not sys.stdin.closed and sys.stdin.isatty()
+    except (OSError, ValueError):
         return False
-    if stat.S_ISREG(mode) or stat.S_ISCHR(mode):
-        return True
-    try:
-        import select
-
-        return bool(select.select([fd], [], [], 0.5)[0])
-    except (OSError, ValueError):
-        return True
 
 
-def _ask(question: str, piped: bool = True) -> bool | None:
-    """Whether the answer is yes. An answer piped in counts, as at a terminal, unless ``piped`` is false. None when
-    no answer can be read: no input, input that ends first, input that cannot be read, or a pipe that holds none.
-    At a terminal, input that ends means no (seventeenth to nineteenth reviews)."""
-    stdin = sys.stdin
-    try:
-        if stdin is None or stdin.closed:
-            return None
-        tty = stdin.isatty()
-    except (OSError, ValueError):
-        return None
-    if not tty and (not piped or not _waiting(stdin)):
+def _ask(question: str) -> bool | None:
+    """Whether the answer is yes, asked at a terminal only. None when there is no terminal to ask, so that nothing
+    waits on input no one writes, or fails on input that cannot be read. At a terminal, input that ends means no
+    (seventeenth to twentieth reviews)."""
+    if not _terminal():
         return None
     try:
         return input(question).strip().lower() == "y"
     except EOFError:
-        return False if tty else None
-    except (OSError, ValueError):   # input opened for writing only, as nohup leaves it, or closed meanwhile
+        return False
+    except (OSError, ValueError, RuntimeError):   # input or output gone meanwhile
         return None
 
 
@@ -528,7 +505,7 @@ def _accept_terms_interactively(c, accept: bool) -> str | None:
         return None
     print(f"The registry's Terms: {url} (version {version}).\n"
           "You state that you own, or are authorised to register, what you stamp, and you answer for your claims.")
-    if accept or _ask("Do you accept the Terms? [y/N] ", piped=False):   # at a terminal only
+    if accept or _ask("Do you accept the Terms? [y/N] "):
         return version
     print("Terms not accepted: you can create the account, but not stamp until you run `grantstamp owner terms --accept`.")
     return None
@@ -749,12 +726,16 @@ def cmd_register(args):
         if not args.yes:
             yes = _ask("\nRegister as a co-owner? [y/N] ")
             if yes is None:
-                sys.exit("nothing was registered: no answer could be read. To register as a co-owner, answer y or "
-                         "run again with --yes")
+                sys.exit("nothing was registered: there is no terminal to ask. To register as a co-owner, run "
+                         "again with --yes")
             if not yes:
                 sys.exit("nothing was registered")
-    elif overlaps and not args.yes and _ask("Register anyway? [y/N] ") is False:
-        sys.exit("nothing was registered")   # with no answer to read, it registers: prose refuses nothing
+    elif overlaps and not args.yes:
+        yes = _ask("Register anyway? [y/N] ")
+        if yes is False:
+            sys.exit("nothing was registered")
+        if yes is None:   # prose refuses nothing, so with no one to ask it registers, and says so
+            print("there is no terminal to ask, so it registers. Use --dry-run first to see overlaps.\n")
     def keep(sid: str, i: int, upload: dict) -> None:
         # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
         bdir = home_dir() / "bundles" / sid
@@ -1681,7 +1662,7 @@ def cmd_trigger(args):
             return
         token = keep.read_token(args.token_file)
         if not token:
-            if not sys.stdin.isatty():
+            if not _terminal():
                 sys.exit("no GitHub token. Run once by hand: grantstamp trigger --set-token")
             token = getpass.getpass("GitHub token (hidden): ").strip()
             path = keep.save_token(token, args.token_file)
@@ -1948,8 +1929,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "or your own JSON file (repeatable)")
     r.add_argument("--shared", action="store_true",
                    help="share the content with other owners who use the same policy (default: exclusive)")
-    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold. With no answer "
-                   "to read, registering as a co-owner needs it")
+    r.add_argument("--yes", action="store_true", help="do not ask before registering as a co-owner, or over text other stamps hold. Without a "
+                   "terminal, registering as a co-owner needs it")
     r.add_argument("--dry-run", action="store_true")
     r.set_defaults(func=cmd_register)
 

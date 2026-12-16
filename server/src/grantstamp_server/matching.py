@@ -183,6 +183,18 @@ class QFile:
     kind: str = ""              # the file's kind, as the caller's client detected it: "code", "text" and so on (0.7.4)
 
 
+def markers_of(e: dict[str, Any]) -> list[str]:
+    """The stamps a file's markers name, as matching reads them: strings only, the first 16."""
+    m = e.get("markers")
+    return [x for x in m if isinstance(x, str)][:16] if isinstance(m, list) else []
+
+
+def manifest_stamp_of(e: dict[str, Any]) -> str | None:
+    """The stamp a file's manifest hint names, as matching reads it."""
+    hint = e.get("manifest_hint") or {}
+    return hint["stamp"] if isinstance(hint, dict) and isinstance(hint.get("stamp"), str) else None
+
+
 def _first_kept(name: str, raw: list[Any]) -> list[int]:
     """The first feature of a layer that the background list keeps, read a slice at a time: enough to know that a
     file carries the layer, for a search that leaves its evidence out (nineteenth review)."""
@@ -238,11 +250,8 @@ def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[
         d = e.get("dhash")
         if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d):
             q.dhash = d.lower()
-        markers = e.get("markers")
-        q.markers = [m for m in markers if isinstance(m, str)][:16] if isinstance(markers, list) else []
-        hint = e.get("manifest_hint") or {}
-        if isinstance(hint, dict) and isinstance(hint.get("stamp"), str):
-            q.manifest_stamp = hint["stamp"]
+        q.markers = markers_of(e)
+        q.manifest_stamp = manifest_stamp_of(e)
         sb = e.get("signed_by")
         if isinstance(sb, dict) and isinstance(sb.get("key"), str) and re.fullmatch(r"[0-9a-f]{64}", sb["key"]):
             q.signer = sb["key"]
