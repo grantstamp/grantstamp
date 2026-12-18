@@ -145,8 +145,13 @@ def test_tables_hold_what_grows_and_what_stops_the_quick_check():
     stops = {c for c in range(0x80, 0x110000) if _stops(c)}
     assert {c for c in range(0x80, 0x110000) if unicodedata.combining(chr(c))
             or unicodedata.normalize("NFKC", "x" + chr(c)) != "x" + chr(c)} <= stops
-    # every character the quick check stops at, which the tables find among candidates only
-    assert {c for c in range(0x80, 0x110000) if _quick_check_stops(c)} <= stops
+    # every character the quick check stops at, which the tables find among candidates only: those it stops at for
+    # themselves, after a starter, are exactly the tables' characters that are not NFKC_Quick_Check=Yes
+    quick = {c for c in range(0x80, 0x110000) if _quick_check_stops(c)}
+    assert quick <= stops
+    t = normalization._tables()
+    assert {c for c in range(0x80, 0x110000)
+            if t.not_yes.search(chr(c)) is not None or chr(c) in t.not_yes_above} == quick
     assert len(stops) < 20_000   # had normalize ever returned a copy, every character would count
     # every mark, and every run of more than MARK_SORT of them, is found
     runs = normalization._tables().mark_runs
@@ -255,6 +260,19 @@ def test_subclasses_and_other_types(monkeypatch):
         def __str__(self) -> str:
             return "something else"
 
+    class Short(str):
+        def __len__(self) -> int:
+            return 0
+
+    class Endless(str):
+        def __len__(self) -> int:
+            raise ValueError("no length")
+
+    class Hidden:
+        @property
+        def __class__(self):  # type: ignore[no-untyped-def]
+            raise RuntimeError("no class")
+
     texts = {"ASCII": "plain " * 20,                                   # the quick check passes
              "passes NFKC only": "\u00e9" + "a\u0316" * 40,           # NFKC's quick check passes, NFKD's does not
              "a mark that composes": "\u00e9\u0301" * 40,             # NFKC_Quick_Check=Maybe
@@ -266,15 +284,19 @@ def test_subclasses_and_other_types(monkeypatch):
     worked = []
     real = normalization._decompose
     monkeypatch.setattr(normalization, "_decompose", lambda text: worked.append(type(text)) or real(text))
-    for cls in (Plain, Odd):
+    linear = {}
+    for cls in (Plain, Odd, Short, Endless):
+        before = len(worked)
         for name, raw in texts.items():
             text = cls(raw)
             for helper, form in ((nfkc, "NFKC"), (nfkd, "NFKD")):
                 mine, theirs = helper(text), unicodedata.normalize(form, text)
                 assert mine == theirs and type(mine) is type(theirs), (cls, name, form)
                 assert (mine is text) == (theirs is text), (cls, name, form)
-    assert worked and set(worked) == {str}   # the long run out of order, and what grows, went the linear way
-    for other in (["\u00e9"] * 70, b"x" * 70, None):
+        linear[cls] = len(worked) - before
+    assert set(worked) == {str}   # the linear way takes a str of the characters
+    assert linear[Plain] > 0 and len(set(linear.values())) == 1, linear   # whatever a subclass's own length says
+    for other in (["\u00e9"] * 70, b"x" * 70, None, Hidden()):
         with pytest.raises(TypeError):
             nfkc(other)  # type: ignore[arg-type]
         with pytest.raises(TypeError):

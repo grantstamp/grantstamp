@@ -59,8 +59,8 @@ class _Tables:
     runs_above: re.Pattern[str]    # a run of them
     stop: re.Pattern[str]          # a character below U+10000 that the quick check of NFKC stops at
     stops_above: frozenset[str]    # those above U+FFFF
-    maybe: re.Pattern[str]         # a character below U+10000 that may be NFKC_Quick_Check=Maybe
-    maybe_above: frozenset[str]    # those above U+FFFF
+    not_yes: re.Pattern[str]       # a character below U+10000 that is NFKC_Quick_Check=No or Maybe
+    not_yes_above: frozenset[str]  # those above U+FFFF
     mark_runs: re.Pattern[str]     # more than MARK_SORT marks in a row, or characters of their pages above U+FFFF
     kinds: dict[int, int]          # for str.translate: 1 for each mark, 0 for each other character of those pages
     long_marks: re.Pattern[str]    # more than MARK_SORT marks in a row, in a run translated so
@@ -102,9 +102,10 @@ def _replaced(ch: str) -> bool:
 
 
 def _seconds(mapped: set[int]) -> set[int]:
-    """The characters that may come second in a canonical composition, and so may be NFKC_Quick_Check=Maybe: those
-    second in a canonical decomposition of two characters, and Hangul vowels and final consonants. With the
-    characters that have a decomposition, they are the candidates for NFKC_Quick_Check other than Yes.
+    """The characters that may come second in a canonical composition: those second in a canonical decomposition of
+    two characters, and Hangul vowels and final consonants. With the marks and the characters that have a
+    decomposition, they are the candidates for NFKC_Quick_Check other than Yes. A character that is Maybe because
+    its decomposition starts with one that may come second, as some do from Unicode 16.0, has a decomposition.
     tests/test_normalization.py checks every code point."""
     seconds = set()
     for c in mapped:
@@ -130,16 +131,14 @@ def _tables() -> _Tables:
         mapped = set(itertools.compress(points, map(unicodedata.decomposition, every))) | set(_HANGUL)
         del every
         replaced = {c for c in mapped if _replaced(chr(c))}
-        seconds = _seconds(mapped)
         not_yes = set()
-        for c in mapped | seconds:
+        for c in mapped | _seconds(mapped) | marks:
             pair = "x" + chr(c)   # after a starter, only this character's own quick check value counts
             # normalize returns its argument itself when its quick check passes, and a new text when it works. Were
             # it ever to return a copy, every candidate would count here, which changes nothing but the time.
             if unicodedata.normalize("NFKC", pair) is not pair:
                 not_yes.add(c)
         stops = marks | not_yes
-        maybe = seconds & not_yes
         low = f"[{_ranges({c for c in replaced if c < 0x10000})}]"
         above = _ranges({c for c in replaced if c >= 0x10000})
         # marks below U+10000, and every character of a page of 4,096 code points that holds a mark above it. No page
@@ -153,8 +152,8 @@ def _tables() -> _Tables:
             runs_above=re.compile(f"((?:[{_ABOVE_BMP}](?<=[{above}]))+)" if above else "(?!)"),
             stop=re.compile(f"[{_ranges({c for c in stops if c < 0x10000})}]"),
             stops_above=frozenset(chr(c) for c in stops if c >= 0x10000),
-            maybe=re.compile(f"[{_ranges({c for c in maybe if c < 0x10000})}]"),
-            maybe_above=frozenset(chr(c) for c in maybe if c >= 0x10000),
+            not_yes=re.compile(f"[{_ranges({c for c in not_yes if c < 0x10000})}]"),
+            not_yes_above=frozenset(chr(c) for c in not_yes if c >= 0x10000),
             mark_runs=re.compile(f"[{near}][{near}]{{{MARK_SORT},}}"),
             kinds={c: int(c in marks) for c in marks | paged},
             long_marks=re.compile(f"\x01{{{MARK_SORT + 1},}}"))
@@ -254,19 +253,19 @@ def _decompose(text: str) -> str:
 
 
 def _quick_check_passes(text: str) -> bool:
-    """Whether normalize's quick check of NFKC passes a str, so that normalize returns it at once. A text that may
-    hold a character that is NFKC_Quick_Check=Maybe fails it. Without one, unicodedata.is_normalized answers by the
-    quick check alone, in linear time."""
+    """Whether normalize's quick check of NFKC passes a str, so that normalize returns it at once. A text that holds a
+    character that is NFKC_Quick_Check=No or Maybe fails it. Without one, unicodedata.is_normalized answers by the
+    quick check alone, in linear time, and passes the text unless its marks are out of order."""
     t = _tables()
-    if t.maybe.search(text) is not None or _holds(text, t.maybe_above):
+    if t.not_yes.search(text) is not None or _holds(text, t.not_yes_above):
         return False
     return unicodedata.is_normalized("NFKC", text)
 
 
 def nfkc(text: str) -> str:
     """unicodedata.normalize("NFKC", text), in time linear in the text."""
-    if type(text) is not str:
-        if not isinstance(text, str) or len(text) <= SHORT:
+    if type(text) is not str:   # str's own methods: a subclass's may say or do anything
+        if not issubclass(type(text), str) or str.__len__(text) <= SHORT:
             return unicodedata.normalize("NFKC", text)
         plain = str.__str__(text)   # the same characters, as a str, which normalize reads too
         if _quick_check_passes(plain):
@@ -281,8 +280,8 @@ def nfkc(text: str) -> str:
 
 def nfkd(text: str) -> str:
     """unicodedata.normalize("NFKD", text), in time linear in the text."""
-    if type(text) is not str:
-        if not isinstance(text, str) or len(text) <= SHORT or unicodedata.is_normalized("NFKD", text):
+    if type(text) is not str:   # str's own methods: a subclass's may say or do anything
+        if not issubclass(type(text), str) or str.__len__(text) <= SHORT or unicodedata.is_normalized("NFKD", text):
             return unicodedata.normalize("NFKD", text)
         text = str.__str__(text)   # the same characters, as a str, which normalize reads too
     if len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
