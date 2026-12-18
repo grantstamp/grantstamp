@@ -19,14 +19,16 @@ leaves the result of sorting the whole run the same. So a text has the same NFKD
 after these steps. Where normalize returns a text at once because it passes the quick check, the full algorithm
 would return it too. tests/test_normalization.py checks this for every code point.
 
-The quick check of normalize passes a text, and normalize then returns it at once, unless the text holds a character
-that has a combining class or that is not NFKC_Quick_Check=Yes. Such a text is left as it is here too. So is a text
-that is its own NFKD, which unicodedata.is_normalized tells by its quick check alone, since no character is
-NFKD_Quick_Check=Maybe. Normalize has nothing to grow or move in such a text. So too a text of at most SHORT
-characters, as its growth costs little even where realloc copies. Anything that is not a str goes to normalize, which
-raises TypeError. A str of a subclass goes to normalize as it is where normalize's quick check passes, so it gets
-normalize's own answer, the text itself or a copy. Otherwise normalize would build a new str, and so is a str of the
-same characters normalized here.
+Normalize's quick check passes a text, and normalize then returns it at once, unless the text holds a character that
+is not NFKC_Quick_Check=Yes, or a mark after one of a higher class. Such a text goes straight to normalize here too.
+The tables hold every character that is not Yes, and without one unicodedata.is_normalized answers by the quick
+check alone. A text that is its own NFKD goes straight to normalize as well, which is_normalized tells by NFKD's quick
+check alone, since no character is NFKD_Quick_Check=Maybe. Normalize has nothing to grow or move in such a text. So
+too a text of at most SHORT characters, as its growth costs little even where realloc copies. Anything that is not a
+str goes to normalize, which raises TypeError. A str of a subclass goes to normalize as it is where normalize's quick
+check passes, so it gets normalize's own answer, the text itself or a copy. Otherwise normalize would build a new
+str, and so is a str of the same characters normalized here. Its characters are read by str.join, which takes what
+normalize takes and calls none of the subclass's own methods.
 
 Memory stays in step with the text too. A text is decomposed a slice at a time, a long run of marks is sorted a chunk
 at a time, and characters above U+FFFF are replaced a chunk at a time. So the characters held one by one, each as an
@@ -57,8 +59,6 @@ class _Tables:
     runs: re.Pattern[str]          # a run of characters below U+10000 that are replaced here (_replaced)
     grows_above: frozenset[str]    # the characters above U+FFFF that are replaced here
     runs_above: re.Pattern[str]    # a run of them
-    stop: re.Pattern[str]          # a character below U+10000 that the quick check of NFKC stops at
-    stops_above: frozenset[str]    # those above U+FFFF
     not_yes: re.Pattern[str]       # a character below U+10000 that is NFKC_Quick_Check=No or Maybe
     not_yes_above: frozenset[str]  # those above U+FFFF
     mark_runs: re.Pattern[str]     # more than MARK_SORT marks in a row, or characters of their pages above U+FFFF
@@ -138,7 +138,6 @@ def _tables() -> _Tables:
             # it ever to return a copy, every candidate would count here, which changes nothing but the time.
             if unicodedata.normalize("NFKC", pair) is not pair:
                 not_yes.add(c)
-        stops = marks | not_yes
         low = f"[{_ranges({c for c in replaced if c < 0x10000})}]"
         above = _ranges({c for c in replaced if c >= 0x10000})
         # marks below U+10000, and every character of a page of 4,096 code points that holds a mark above it. No page
@@ -150,8 +149,6 @@ def _tables() -> _Tables:
             runs=re.compile(f"({low}{low}*)"),
             grows_above=frozenset(chr(c) for c in replaced if c >= 0x10000),
             runs_above=re.compile(f"((?:[{_ABOVE_BMP}](?<=[{above}]))+)" if above else "(?!)"),
-            stop=re.compile(f"[{_ranges({c for c in stops if c < 0x10000})}]"),
-            stops_above=frozenset(chr(c) for c in stops if c >= 0x10000),
             not_yes=re.compile(f"[{_ranges({c for c in not_yes if c < 0x10000})}]"),
             not_yes_above=frozenset(chr(c) for c in not_yes if c >= 0x10000),
             mark_runs=re.compile(f"[{near}][{near}]{{{MARK_SORT},}}"),
@@ -262,28 +259,36 @@ def _quick_check_passes(text: str) -> bool:
     return unicodedata.is_normalized("NFKC", text)
 
 
+def _characters(text: object) -> str | None:
+    """The characters of a str of any type, as a str, or None for anything that is not a str. str.join takes exactly
+    what normalize takes, and copies the characters without calling any method of a subclass."""
+    try:
+        return "".join((text,))  # type: ignore[arg-type]
+    except TypeError:
+        return None
+
+
 def nfkc(text: str) -> str:
     """unicodedata.normalize("NFKC", text), in time linear in the text."""
-    if type(text) is not str:   # str's own methods: a subclass's may say or do anything
-        if not issubclass(type(text), str) or str.__len__(text) <= SHORT:
-            return unicodedata.normalize("NFKC", text)
-        plain = str.__str__(text)   # the same characters, as a str, which normalize reads too
-        if _quick_check_passes(plain):
-            return unicodedata.normalize("NFKC", text)
-        text = plain
-    if len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
-        t = _tables()
-        if t.stop.search(text) is not None or _holds(text, t.stops_above):
-            text = _decompose(text)
+    if type(text) is not str:
+        plain = _characters(text)
+        if plain is None or len(plain) <= SHORT or _quick_check_passes(plain):
+            return unicodedata.normalize("NFKC", text)   # its own answer: an error, the text itself or a copy
+        text = plain   # normalize would build a new str, as this does
+    elif len(text) <= SHORT or _quick_check_passes(text):
+        return unicodedata.normalize("NFKC", text)
+    if not unicodedata.is_normalized("NFKD", text):
+        text = _decompose(text)
     return unicodedata.normalize("NFKC", text)
 
 
 def nfkd(text: str) -> str:
     """unicodedata.normalize("NFKD", text), in time linear in the text."""
-    if type(text) is not str:   # str's own methods: a subclass's may say or do anything
-        if not issubclass(type(text), str) or str.__len__(text) <= SHORT or unicodedata.is_normalized("NFKD", text):
-            return unicodedata.normalize("NFKD", text)
-        text = str.__str__(text)   # the same characters, as a str, which normalize reads too
-    if len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
-        text = _decompose(text)
-    return unicodedata.normalize("NFKD", text)
+    if type(text) is not str:
+        plain = _characters(text)
+        if plain is None or len(plain) <= SHORT or unicodedata.is_normalized("NFKD", plain):
+            return unicodedata.normalize("NFKD", text)   # its own answer: an error, the text itself or a copy
+        text = plain   # normalize would build a new str, as this does
+    elif len(text) <= SHORT or unicodedata.is_normalized("NFKD", text):
+        return unicodedata.normalize("NFKD", text)
+    return unicodedata.normalize("NFKD", _decompose(text))

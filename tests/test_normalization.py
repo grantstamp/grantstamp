@@ -54,9 +54,15 @@ def _quick_check_stops(c: int) -> bool:
     return unicodedata.normalize("NFKC", pair) is not pair
 
 
-def _stops(c: int) -> bool:
+def _not_yes(c: int) -> bool:
+    """Whether the tables hold a character as not NFKC_Quick_Check=Yes."""
     t = normalization._tables()
-    return t.stop.search(chr(c)) is not None or chr(c) in t.stops_above
+    return t.not_yes.search(chr(c)) is not None or chr(c) in t.not_yes_above
+
+
+def _stops(c: int) -> bool:
+    """Whether a character can make normalize's quick check of NFKC stop: a mark, or a character that is not Yes."""
+    return bool(unicodedata.combining(chr(c))) or _not_yes(c)
 
 
 # each code point alone, after a starter, before marks out of order, between marks, between Hangul jamo, and after
@@ -149,9 +155,7 @@ def test_tables_hold_what_grows_and_what_stops_the_quick_check():
     # themselves, after a starter, are exactly the tables' characters that are not NFKC_Quick_Check=Yes
     quick = {c for c in range(0x80, 0x110000) if _quick_check_stops(c)}
     assert quick <= stops
-    t = normalization._tables()
-    assert {c for c in range(0x80, 0x110000)
-            if t.not_yes.search(chr(c)) is not None or chr(c) in t.not_yes_above} == quick
+    assert {c for c in range(0x80, 0x110000) if _not_yes(c)} == quick
     assert len(stops) < 20_000   # had normalize ever returned a copy, every character would count
     # every mark, and every run of more than MARK_SORT of them, is found
     runs = normalization._tables().mark_runs
@@ -246,6 +250,25 @@ def test_texts_that_are_their_own_nfkd_go_straight_to_normalize(monkeypatch):
         assert nfkd(text) == unicodedata.normalize("NFKD", text)
 
 
+def test_texts_that_pass_the_quick_check_come_back_as_they_are(monkeypatch):
+    """Where normalize's quick check passes a text, normalize returns the text itself, and so do the helpers, marks
+    in order and characters NFKD would change included."""
+    def refuse(text: str) -> str:
+        raise AssertionError("a text that passes the quick check was decomposed")
+
+    rnd = random.Random(17)
+    yes = [chr(c) for c in range(0x80, 0x110000) if not _stops(c) and not 0xD800 <= c <= 0xDFFF]
+    texts = ["\u00e9" * 64 + "\u0591", "\uac00" * 100 + "\u0316", "\u0628\u064e" * 40 + "\u00e9",
+             "a" + "\u0316" * 40 + "\u0301" * 3]
+    for _ in range(200):
+        texts.append("".join(rnd.choice(yes) for _ in range(rnd.randint(65, 500))))
+    monkeypatch.setattr(normalization, "_decompose", refuse)
+    for text in texts:
+        for helper, form in ((nfkc, "NFKC"), (nfkd, "NFKD")):
+            if unicodedata.normalize(form, text) is text:
+                assert helper(text) is text, (form, text[:5])
+
+
 def test_subclasses_and_other_types(monkeypatch):
     """A str of a subclass gets what normalize gives it, the same characters of the same type, and the text itself
     where normalize returns it. Where normalize would work, the helpers work on a str of its characters, in linear
@@ -301,6 +324,37 @@ def test_subclasses_and_other_types(monkeypatch):
             nfkc(other)  # type: ignore[arg-type]
         with pytest.raises(TypeError):
             nfkd(other)  # type: ignore[arg-type]
+
+
+def test_a_subclass_that_hides_str_from_its_mro():
+    """A subclass whose MRO leaves str out still holds a str's characters, and normalize takes it by its type's flags.
+    The helpers take it the same way, so it gets the linear path where normalize would work."""
+    hide = [False]
+
+    class Meta(type):
+        def mro(cls):  # type: ignore[no-untyped-def]
+            return [cls, object] if hide[0] else type.mro(cls)
+
+    class Hidden(str, metaclass=Meta):
+        pass
+
+    text = Hidden("\uac01" * 100 + "\u2460" + "\u0301\u0316" * 50)
+    try:
+        hide[0] = True
+        Hidden.__bases__ = (str,)   # the MRO is worked out again, through Meta.mro
+    except TypeError:
+        pytest.skip("this Python will not leave str out of the MRO")
+    assert not isinstance(text, str)
+    worked = []
+    real = normalization._decompose
+    normalization._decompose = lambda t: worked.append(1) or real(t)
+    try:
+        for helper, form in ((nfkc, "NFKC"), (nfkd, "NFKD")):
+            mine, theirs = helper(text), unicodedata.normalize(form, text)
+            assert mine == theirs and type(mine) is type(theirs)
+    finally:
+        normalization._decompose = real
+    assert len(worked) == 2
 
 
 def test_a_long_text_that_grows():
