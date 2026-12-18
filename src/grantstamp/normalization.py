@@ -4,8 +4,8 @@
 
 CPython's normalize (Modules/unicodedata.c, nfd_nfkd) grows its output by 10 characters at a time while
 decomposition makes a text longer. Where realloc copies the block to grow it, the time that takes can grow with the
-square of the text. CPython releases made before the fix for CVE-2026-3276, in June 2026, also sort a run of
-combining marks by insertion. That takes time that grows with the square of the run. 3.10.20 sorts so too. So a text
+square of the text. CPython releases without the fix for CVE-2026-3276, of June 2026, also sort a run of combining
+marks by insertion. That takes time that grows with the square of the run, and 3.10.20 is such a release. So a text
 that normalize would decompose is decomposed here first, in linear time. Each character that NFKD makes longer, or
 turns into a character of another combining class, is replaced by its own NFKD. A character of the second kind,
 such as the halfwidth sound mark U+FF9E, would join two runs of marks into one. Then each run of more than MARK_SORT
@@ -21,16 +21,22 @@ would return it too. tests/test_normalization.py checks this for every code poin
 
 The quick check of normalize passes a text, and normalize then returns it at once, unless the text holds a character
 that has a combining class or that is not NFKC_Quick_Check=Yes. Such a text is left as it is here too. So is a text
-of at most SHORT characters, as its growth costs little even where realloc copies.
+that is its own NFKD, which unicodedata.is_normalized tells by its quick check alone, since no character is
+NFKD_Quick_Check=Maybe. Normalize has nothing to grow or move in such a text. So too a text of at most SHORT
+characters, as its growth costs little even where realloc copies. A str of a subclass, or anything that is not a
+str, goes to normalize as it is, so it gets normalize's own answer.
 
-Memory stays in step with the text too. A text is decomposed a slice at a time, and a long run of marks is sorted a
-chunk at a time, so the characters held one by one, each as an object of its own, stay few.
+Memory stays in step with the text too. A text is decomposed a slice at a time, a long run of marks is sorted a chunk
+at a time, and characters above U+FFFF are replaced a chunk at a time. So the characters held one by one, each as an
+object of its own, stay few, and so does the stack of the regular expression that finds runs above U+FFFF.
 """
 
 from __future__ import annotations
 
+import array
 import itertools
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass
 
@@ -91,26 +97,41 @@ def _replaced(ch: str) -> bool:
     return len(form) > 1 or unicodedata.combining(form) != unicodedata.combining(ch)
 
 
+def _candidates(mapped: set[int]) -> set[int]:
+    """The characters whose NFKC_Quick_Check may be other than Yes, apart from marks: those with a decomposition, and
+    those that may come second in a canonical composition, which are second in a canonical decomposition of two
+    characters, or are Hangul vowels or final consonants. tests/test_normalization.py checks every code point."""
+    seconds = set()
+    for c in mapped:
+        parts = unicodedata.decomposition(chr(c)).split()
+        if len(parts) == 2 and not parts[0].startswith("<"):
+            seconds.add(int(parts[1], 16))
+    return mapped | seconds | set(range(0x1161, 0x1176)) | set(range(0x11A8, 0x11C3))
+
+
 def _tables() -> _Tables:
-    """By this Python's Unicode data, built once, when first needed, in about 0.2 seconds. A class of characters
-    below U+10000 is a bitmap, so a search finds one fast. Above it, a class is a list of ranges tried one by one,
-    so those characters are looked up in sets, and a class of them is looked back at only from a character above
-    U+FFFF, which a search finds fast."""
+    """By this Python's Unicode data, built once, when first needed, in about a quarter of a second. Each code
+    point's combining class and decomposition are read by map, in C, from one text that holds every code point. Only
+    the some 17,000 characters these name are then looked at one by one. A class of characters below U+10000 is a
+    bitmap, so a search finds one fast. Above it, a class is a list of ranges tried one by one, so those characters
+    are looked up in sets, and a class of them is looked back at only from a character above U+FFFF, which a search
+    finds fast."""
     global _TABLES
     if _TABLES is None:
-        replaced, stops, marks = set(), set(), set()
-        for c in range(0x80, 0x110000):
-            ch = chr(c)
-            pair = "x" + ch   # after a starter, only this character's own quick check value counts
+        points = range(0x80, 0x110000)
+        unit = next(code for code in "IL" if array.array(code).itemsize == 4)   # 4 bytes: one code point each
+        every = array.array(unit, points).tobytes().decode(f"utf-32-{sys.byteorder[0]}e", "surrogatepass")
+        marks = set(itertools.compress(points, map(unicodedata.combining, every)))
+        mapped = set(itertools.compress(points, map(unicodedata.decomposition, every))) | set(_HANGUL)
+        del every
+        replaced = {c for c in mapped if _replaced(chr(c))}
+        stops = set(marks)
+        for c in _candidates(mapped):
+            pair = "x" + chr(c)   # after a starter, only this character's own quick check value counts
             # normalize returns its argument itself when its quick check passes, and a new text when it works. Were
-            # it ever to return a copy, every character would count here, which changes nothing but the time.
-            if unicodedata.combining(ch):
-                marks.add(c)
+            # it ever to return a copy, every candidate would count here, which changes nothing but the time.
+            if unicodedata.normalize("NFKC", pair) is not pair:
                 stops.add(c)
-            elif unicodedata.normalize("NFKC", pair) is not pair:
-                stops.add(c)
-            if _replaced(ch):
-                replaced.add(c)
         low = f"[{_ranges({c for c in replaced if c < 0x10000})}]"
         above = _ranges({c for c in replaced if c >= 0x10000})
         # marks below U+10000, and every character of a page of 4,096 code points that holds a mark above it. No page
@@ -153,6 +174,19 @@ def _replace(piece: str, runs: re.Pattern[str]) -> str:
     return "".join(parts)
 
 
+def _replace_all(text: str, t: _Tables) -> str:
+    """The text with each character that _replaced names replaced by its NFKD, a slice at a time. Characters above
+    U+FFFF are replaced a chunk at a time: the regular expression for their runs holds a group, so its stack grows
+    with each character of a run it matches. The pieces are freed when this returns."""
+    out: list[str] = []
+    for s in range(0, len(text), _SLICE):
+        piece = _replace(text[s:s + _SLICE], t.runs)
+        if _holds(piece, t.grows_above):
+            piece = "".join([_replace(piece[c:c + _CHUNK], t.runs_above) for c in range(0, len(piece), _CHUNK)])
+        out.append(piece)
+    return "".join(out)
+
+
 def _sorted_run(marks: str) -> str:
     """A run of marks sorted by combining class, as NFKD sorts it, with marks of one class kept in order, as sorted
     keeps them. A longer run is sorted _CHUNK marks at a time. Each sorted chunk is cut by class, and each class's
@@ -170,10 +204,11 @@ def _sorted_run(marks: str) -> str:
     return "".join(itertools.chain.from_iterable(classes[c] for c in sorted(classes)))
 
 
-def _sorted_marks(m: re.Match[str]) -> str:
-    """A run of characters that may be marks, with each run of more than MARK_SORT marks in it sorted. Below U+10000
-    such a run holds marks only. Above U+FFFF it holds all the characters of the marks' pages. Those that are not
-    marks part the runs of marks, which are found in the run translated to its kinds."""
+def _sorted_marks(m: re.Match[str]) -> str | None:
+    """A run of characters that may be marks, with each run of more than MARK_SORT marks in it sorted, or None if
+    there is no such run in it. Below U+10000 such a run holds marks only. Above U+FFFF it holds all the characters
+    of the marks' pages. Those that are not marks part the runs of marks, which are found in the run translated to
+    its kinds."""
     run = m.group()
     if _ASTRAL.search(run) is None:
         return _sorted_run(run)
@@ -184,28 +219,32 @@ def _sorted_marks(m: re.Match[str]) -> str:
         out += (run[at:r.start()], _sorted_run(run[r.start():r.end()]))
         at = r.end()
     if not out:
-        return run
+        return None
     out.append(run[at:])
     return "".join(out)
 
 
 def _decompose(text: str) -> str:
-    """The text with each character that _replaced names replaced by its NFKD, a slice at a time, and each run of
-    more than MARK_SORT marks sorted."""
+    """The text with each character that _replaced names replaced by its NFKD, and each run of more than MARK_SORT
+    marks sorted. Only the runs that change are written out again."""
     t = _tables()
+    text = _replace_all(text, t)
     out: list[str] = []
-    for s in range(0, len(text), _SLICE):
-        piece = _replace(text[s:s + _SLICE], t.runs)
-        if _holds(piece, t.grows_above):
-            piece = _replace(piece, t.runs_above)
-        out.append(piece)
-    text = "".join(out)
-    return t.mark_runs.sub(_sorted_marks, text) if t.mark_runs.search(text) is not None else text
+    at = 0
+    for m in t.mark_runs.finditer(text):
+        run = _sorted_marks(m)
+        if run is not None:
+            out += (text[at:m.start()], run)
+            at = m.end()
+    if not out:
+        return text
+    out.append(text[at:])
+    return "".join(out)
 
 
 def nfkc(text: str) -> str:
     """unicodedata.normalize("NFKC", text), in time linear in the text."""
-    if len(text) > SHORT and not text.isascii():
+    if type(text) is str and len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
         t = _tables()
         if t.stop.search(text) is not None or _holds(text, t.stops_above):
             text = _decompose(text)
@@ -214,6 +253,6 @@ def nfkc(text: str) -> str:
 
 def nfkd(text: str) -> str:
     """unicodedata.normalize("NFKD", text), in time linear in the text."""
-    if len(text) > SHORT and not text.isascii():
+    if type(text) is str and len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
         text = _decompose(text)
     return unicodedata.normalize("NFKD", text)

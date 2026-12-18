@@ -47,6 +47,13 @@ def _out_of_order(text: str) -> int:
     return out
 
 
+def _quick_check_stops(c: int) -> bool:
+    """Whether normalize's quick check of NFKC stops at this character after a starter: then it does its work and
+    returns a new text, else it returns its argument itself."""
+    pair = "x" + chr(c)
+    return unicodedata.normalize("NFKC", pair) is not pair
+
+
 def _stops(c: int) -> bool:
     t = normalization._tables()
     return t.stop.search(chr(c)) is not None or chr(c) in t.stops_above
@@ -138,6 +145,8 @@ def test_tables_hold_what_grows_and_what_stops_the_quick_check():
     stops = {c for c in range(0x80, 0x110000) if _stops(c)}
     assert {c for c in range(0x80, 0x110000) if unicodedata.combining(chr(c))
             or unicodedata.normalize("NFKC", "x" + chr(c)) != "x" + chr(c)} <= stops
+    # every character the quick check stops at, which the tables find among candidates only
+    assert {c for c in range(0x80, 0x110000) if _quick_check_stops(c)} <= stops
     assert len(stops) < 20_000   # had normalize ever returned a copy, every character would count
     # every mark, and every run of more than MARK_SORT of them, is found
     runs = normalization._tables().mark_runs
@@ -192,10 +201,12 @@ def test_short_ascii_and_empty():
 
 
 @pytest.mark.parametrize("name", ["marks", "marks above U+FFFF", "math letters", "emoji between letters",
-                                  "marks between math letters", "grows above U+FFFF", "halfwidth sound marks"])
+                                  "marks between math letters", "grows above U+FFFF", "halfwidth sound marks",
+                                  "one slice that grows above U+FFFF", "runs of 33 math letters"])
 def test_memory_in_step_with_the_text(name):
-    """The helpers hold a few objects for each slice or chunk, not one for each character. A million characters of
-    each kind take less than BOUND bytes each at the peak, the text that comes out included."""
+    """The helpers hold a few objects for each slice or chunk, not one for each character, and the stack of a
+    regular expression stays small. A million characters of each kind, or one slice, take less than BOUND bytes each
+    at the peak, the text that comes out included."""
     n = 1 << 20
     text = {"marks": "a" + "\u0301\u0316" * (n // 2),
             "marks above U+FFFF": "a" + "\U0001d165\U0001d167\u0316" * (n // 3),
@@ -203,7 +214,9 @@ def test_memory_in_step_with_the_text(name):
             "emoji between letters": "a\U0001f600" * (n // 2),
             "marks between math letters": "a" + "\u0301\U0001d400" * (n // 2),
             "grows above U+FFFF": "a\U0001d15f" * (n // 2),
-            "halfwidth sound marks": "a" + ("\u0301" * 31 + "\uff9e") * (n // 32)}[name]
+            "halfwidth sound marks": "a" + ("\u0301" * 31 + "\uff9e") * (n // 32),
+            "one slice that grows above U+FFFF": "\U0001d15e" * normalization._SLICE,
+            "runs of 33 math letters": ("\U0001d400" * 33 + "a") * (n // 34)}[name]
     tracemalloc.start()
     try:
         decomposed = normalization._decompose(text)
@@ -212,6 +225,38 @@ def test_memory_in_step_with_the_text(name):
         tracemalloc.stop()
     assert not _left_to_grow(decomposed)   # the same NFKD as the text's: the other tests hold the helpers to that
     assert peak < BOUND * len(text), (name, peak / len(text))
+
+
+def test_texts_that_are_their_own_nfkd_go_straight_to_normalize(monkeypatch):
+    """A text that is its own NFKD gives normalize nothing to grow or move, so the helpers leave it to normalize,
+    marks and all."""
+    def refuse(text: str) -> str:
+        raise AssertionError("a text that is its own NFKD was decomposed")
+
+    monkeypatch.setattr(normalization, "_decompose", refuse)
+    for text in ("e\u0301 " * 100, "\U00011003\U00011046\U00011013 " * 40, "\u1100\u1161\u11a8" * 40,
+                 "a" + "\u0316" * 100 + "\u0301" * 100 + "\U00011013" * 40):
+        assert unicodedata.is_normalized("NFKD", text)
+        assert nfkc(text) == unicodedata.normalize("NFKC", text)
+        assert nfkd(text) == unicodedata.normalize("NFKD", text)
+
+
+def test_subclasses_and_other_types_go_to_normalize():
+    """A str of a subclass, or anything else, goes to normalize as it is, which reads a str's characters itself and
+    raises TypeError for anything else."""
+    class Upper(str):
+        def __getitem__(self, key):  # type: ignore[no-untyped-def]
+            return str.__getitem__(self, key).upper()
+
+    for text in (Upper("\u00e9\u0301" * 40), Upper("plain " * 20)):
+        for helper, form in ((nfkc, "NFKC"), (nfkd, "NFKD")):
+            mine, theirs = helper(text), unicodedata.normalize(form, text)
+            assert mine == theirs and type(mine) is type(theirs)   # 3.14 returns a str where 3.13 returns the text
+    for other in (["\u00e9"] * 70, b"x" * 70, None):
+        with pytest.raises(TypeError):
+            nfkc(other)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            nfkd(other)  # type: ignore[arg-type]
 
 
 def test_a_long_text_that_grows():
