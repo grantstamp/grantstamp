@@ -241,17 +241,39 @@ def test_texts_that_are_their_own_nfkd_go_straight_to_normalize(monkeypatch):
         assert nfkd(text) == unicodedata.normalize("NFKD", text)
 
 
-def test_subclasses_and_other_types_go_to_normalize():
-    """A str of a subclass, or anything else, goes to normalize as it is, which reads a str's characters itself and
-    raises TypeError for anything else."""
-    class Upper(str):
+def test_subclasses_and_other_types(monkeypatch):
+    """A str of a subclass gets what normalize gives it, the same characters of the same type, and the text itself
+    where normalize returns it. Where normalize would work, the helpers work on a str of its characters, in linear
+    time, and never through the subclass's own methods. Anything else raises TypeError, as normalize does."""
+    class Plain(str):
+        pass
+
+    class Odd(str):
         def __getitem__(self, key):  # type: ignore[no-untyped-def]
             return str.__getitem__(self, key).upper()
 
-    for text in (Upper("\u00e9\u0301" * 40), Upper("plain " * 20)):
-        for helper, form in ((nfkc, "NFKC"), (nfkd, "NFKD")):
-            mine, theirs = helper(text), unicodedata.normalize(form, text)
-            assert mine == theirs and type(mine) is type(theirs)   # 3.14 returns a str where 3.13 returns the text
+        def __str__(self) -> str:
+            return "something else"
+
+    texts = {"ASCII": "plain " * 20,                                   # the quick check passes
+             "passes NFKC only": "\u00e9" + "a\u0316" * 40,           # NFKC's quick check passes, NFKD's does not
+             "a mark that composes": "\u00e9\u0301" * 40,             # NFKC_Quick_Check=Maybe
+             "marks out of order": "x\u0305\u0316" * 30,              # the quick check stops at the order
+             "a ligature": "\ufb01" * 70,                              # NFKC_Quick_Check=No
+             "its own NFKD": "e\u0301 " * 40,
+             "grows": LONGEST * 70,
+             "a long run out of order": "a" + "\u0301\u0316" * 100}
+    worked = []
+    real = normalization._decompose
+    monkeypatch.setattr(normalization, "_decompose", lambda text: worked.append(type(text)) or real(text))
+    for cls in (Plain, Odd):
+        for name, raw in texts.items():
+            text = cls(raw)
+            for helper, form in ((nfkc, "NFKC"), (nfkd, "NFKD")):
+                mine, theirs = helper(text), unicodedata.normalize(form, text)
+                assert mine == theirs and type(mine) is type(theirs), (cls, name, form)
+                assert (mine is text) == (theirs is text), (cls, name, form)
+    assert worked and set(worked) == {str}   # the long run out of order, and what grows, went the linear way
     for other in (["\u00e9"] * 70, b"x" * 70, None):
         with pytest.raises(TypeError):
             nfkc(other)  # type: ignore[arg-type]

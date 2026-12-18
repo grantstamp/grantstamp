@@ -23,8 +23,10 @@ The quick check of normalize passes a text, and normalize then returns it at onc
 that has a combining class or that is not NFKC_Quick_Check=Yes. Such a text is left as it is here too. So is a text
 that is its own NFKD, which unicodedata.is_normalized tells by its quick check alone, since no character is
 NFKD_Quick_Check=Maybe. Normalize has nothing to grow or move in such a text. So too a text of at most SHORT
-characters, as its growth costs little even where realloc copies. A str of a subclass, or anything that is not a
-str, goes to normalize as it is, so it gets normalize's own answer.
+characters, as its growth costs little even where realloc copies. Anything that is not a str goes to normalize, which
+raises TypeError. A str of a subclass goes to normalize as it is where normalize's quick check passes, so it gets
+normalize's own answer, the text itself or a copy. Otherwise normalize would build a new str, and so is a str of the
+same characters normalized here.
 
 Memory stays in step with the text too. A text is decomposed a slice at a time, a long run of marks is sorted a chunk
 at a time, and characters above U+FFFF are replaced a chunk at a time. So the characters held one by one, each as an
@@ -57,6 +59,8 @@ class _Tables:
     runs_above: re.Pattern[str]    # a run of them
     stop: re.Pattern[str]          # a character below U+10000 that the quick check of NFKC stops at
     stops_above: frozenset[str]    # those above U+FFFF
+    maybe: re.Pattern[str]         # a character below U+10000 that may be NFKC_Quick_Check=Maybe
+    maybe_above: frozenset[str]    # those above U+FFFF
     mark_runs: re.Pattern[str]     # more than MARK_SORT marks in a row, or characters of their pages above U+FFFF
     kinds: dict[int, int]          # for str.translate: 1 for each mark, 0 for each other character of those pages
     long_marks: re.Pattern[str]    # more than MARK_SORT marks in a row, in a run translated so
@@ -97,16 +101,17 @@ def _replaced(ch: str) -> bool:
     return len(form) > 1 or unicodedata.combining(form) != unicodedata.combining(ch)
 
 
-def _candidates(mapped: set[int]) -> set[int]:
-    """The characters whose NFKC_Quick_Check may be other than Yes, apart from marks: those with a decomposition, and
-    those that may come second in a canonical composition, which are second in a canonical decomposition of two
-    characters, or are Hangul vowels or final consonants. tests/test_normalization.py checks every code point."""
+def _seconds(mapped: set[int]) -> set[int]:
+    """The characters that may come second in a canonical composition, and so may be NFKC_Quick_Check=Maybe: those
+    second in a canonical decomposition of two characters, and Hangul vowels and final consonants. With the
+    characters that have a decomposition, they are the candidates for NFKC_Quick_Check other than Yes.
+    tests/test_normalization.py checks every code point."""
     seconds = set()
     for c in mapped:
         parts = unicodedata.decomposition(chr(c)).split()
         if len(parts) == 2 and not parts[0].startswith("<"):
             seconds.add(int(parts[1], 16))
-    return mapped | seconds | set(range(0x1161, 0x1176)) | set(range(0x11A8, 0x11C3))
+    return seconds | set(range(0x1161, 0x1176)) | set(range(0x11A8, 0x11C3))
 
 
 def _tables() -> _Tables:
@@ -120,18 +125,21 @@ def _tables() -> _Tables:
     if _TABLES is None:
         points = range(0x80, 0x110000)
         unit = next(code for code in "IL" if array.array(code).itemsize == 4)   # 4 bytes: one code point each
-        every = array.array(unit, points).tobytes().decode(f"utf-32-{sys.byteorder[0]}e", "surrogatepass")
+        every = str(array.array(unit, points), f"utf-32-{sys.byteorder[0]}e", "surrogatepass")
         marks = set(itertools.compress(points, map(unicodedata.combining, every)))
         mapped = set(itertools.compress(points, map(unicodedata.decomposition, every))) | set(_HANGUL)
         del every
         replaced = {c for c in mapped if _replaced(chr(c))}
-        stops = set(marks)
-        for c in _candidates(mapped):
+        seconds = _seconds(mapped)
+        not_yes = set()
+        for c in mapped | seconds:
             pair = "x" + chr(c)   # after a starter, only this character's own quick check value counts
             # normalize returns its argument itself when its quick check passes, and a new text when it works. Were
             # it ever to return a copy, every candidate would count here, which changes nothing but the time.
             if unicodedata.normalize("NFKC", pair) is not pair:
-                stops.add(c)
+                not_yes.add(c)
+        stops = marks | not_yes
+        maybe = seconds & not_yes
         low = f"[{_ranges({c for c in replaced if c < 0x10000})}]"
         above = _ranges({c for c in replaced if c >= 0x10000})
         # marks below U+10000, and every character of a page of 4,096 code points that holds a mark above it. No page
@@ -145,6 +153,8 @@ def _tables() -> _Tables:
             runs_above=re.compile(f"((?:[{_ABOVE_BMP}](?<=[{above}]))+)" if above else "(?!)"),
             stop=re.compile(f"[{_ranges({c for c in stops if c < 0x10000})}]"),
             stops_above=frozenset(chr(c) for c in stops if c >= 0x10000),
+            maybe=re.compile(f"[{_ranges({c for c in maybe if c < 0x10000})}]"),
+            maybe_above=frozenset(chr(c) for c in maybe if c >= 0x10000),
             mark_runs=re.compile(f"[{near}][{near}]{{{MARK_SORT},}}"),
             kinds={c: int(c in marks) for c in marks | paged},
             long_marks=re.compile(f"\x01{{{MARK_SORT + 1},}}"))
@@ -226,7 +236,8 @@ def _sorted_marks(m: re.Match[str]) -> str | None:
 
 def _decompose(text: str) -> str:
     """The text with each character that _replaced names replaced by its NFKD, and each run of more than MARK_SORT
-    marks sorted. Only the runs that change are written out again."""
+    marks sorted. Only the runs it sorts are written out again: a run of the marks' pages above U+FFFF with no long
+    run of marks in it is left in place."""
     t = _tables()
     text = _replace_all(text, t)
     out: list[str] = []
@@ -242,9 +253,26 @@ def _decompose(text: str) -> str:
     return "".join(out)
 
 
+def _quick_check_passes(text: str) -> bool:
+    """Whether normalize's quick check of NFKC passes a str, so that normalize returns it at once. A text that may
+    hold a character that is NFKC_Quick_Check=Maybe fails it. Without one, unicodedata.is_normalized answers by the
+    quick check alone, in linear time."""
+    t = _tables()
+    if t.maybe.search(text) is not None or _holds(text, t.maybe_above):
+        return False
+    return unicodedata.is_normalized("NFKC", text)
+
+
 def nfkc(text: str) -> str:
     """unicodedata.normalize("NFKC", text), in time linear in the text."""
-    if type(text) is str and len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
+    if type(text) is not str:
+        if not isinstance(text, str) or len(text) <= SHORT:
+            return unicodedata.normalize("NFKC", text)
+        plain = str.__str__(text)   # the same characters, as a str, which normalize reads too
+        if _quick_check_passes(plain):
+            return unicodedata.normalize("NFKC", text)
+        text = plain
+    if len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
         t = _tables()
         if t.stop.search(text) is not None or _holds(text, t.stops_above):
             text = _decompose(text)
@@ -253,6 +281,10 @@ def nfkc(text: str) -> str:
 
 def nfkd(text: str) -> str:
     """unicodedata.normalize("NFKD", text), in time linear in the text."""
-    if type(text) is str and len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
+    if type(text) is not str:
+        if not isinstance(text, str) or len(text) <= SHORT or unicodedata.is_normalized("NFKD", text):
+            return unicodedata.normalize("NFKD", text)
+        text = str.__str__(text)   # the same characters, as a str, which normalize reads too
+    if len(text) > SHORT and not unicodedata.is_normalized("NFKD", text):
         text = _decompose(text)
     return unicodedata.normalize("NFKD", text)
