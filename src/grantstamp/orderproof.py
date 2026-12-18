@@ -43,6 +43,7 @@ from .checkmap import (FIRST_MAPS_FORMAT, TILE_LIMIT, UPLOAD_KINDS, MapError, Ma
                        with_records)
 from .mirror import (BEACON_LIMIT, BUNDLE_LIMIT, CHECKPOINT_LIMIT, LogError, OpenedLog, Source, open_log,
                      read_entry, route_page)
+from .normalization import nfkd
 from .util import digest_json, loads
 
 PAYLOADS_LIMIT = 64 << 20
@@ -153,7 +154,7 @@ class OnceLog(OpenedLog):
 def operator_id(name: str) -> str:
     """One operator however its name is spelled: case, accents, spaces and punctuation aside, in any script. Two
     names that come to the same count as one operator, which only leaves more pairs unordered."""
-    plain = "".join(c for c in unicodedata.normalize("NFKD", str(name)) if not unicodedata.combining(c))
+    plain = "".join(c for c in nfkd(str(name)) if not unicodedata.combining(c))
     return re.sub(r"[\W_]+", " ", plain.casefold()).strip()
 
 
