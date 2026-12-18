@@ -1,14 +1,16 @@
 """NFKC and NFKD in linear time (normalization.py): the same text as unicodedata.normalize, for every code point.
 
 CPython's normalize grows its output 10 characters at a time while decomposition makes a text longer. Where realloc
-copies, that can take time that grows with the square of the text. Python 3.10 also sorts a long run of marks in
-time that grows with the square of the run. The helpers replace each character that NFKD makes longer by its NFKD
-first, and sort each long run of marks, so normalize has nothing to grow or move. These tests hold them to
-normalize's own result, and to the properties that keep them fast: no character that NFKD makes longer is left after
-that, no long run of marks is left out of order, and a text they leave as it is passes normalize's quick check.
+copies, that can take time that grows with the square of the text. CPython releases made before the fix for
+CVE-2026-3276 also sort a long run of marks in time that grows with the square of the run. The helpers replace each
+character that NFKD makes longer, or gives another combining class, by its NFKD first, and sort each long run of
+marks, so normalize has nothing to grow and little to move. These tests hold them to normalize's own result, and to
+the properties that keep them fast: no such character is left after that, no long run of marks is left out of order,
+a text they leave as it is passes normalize's quick check, and the memory they take stays in step with the text.
 """
 
 import random
+import tracemalloc
 import unicodedata
 from itertools import groupby, pairwise
 
@@ -19,8 +21,12 @@ from grantstamp.normalization import nfkc, nfkd
 
 EVERY = "".join(map(chr, range(0x110000)))   # surrogates included: a str may hold them, and normalize takes them
 GROWS = {c for c in range(0x110000) if len(unicodedata.normalize("NFKD", chr(c))) > 1}
+# and those NFKD turns into a character of another combining class, which joins or parts runs of marks
+SHIFTS = {c for c in range(0x110000) if len(unicodedata.normalize("NFKD", chr(c))) == 1
+          and unicodedata.combining(unicodedata.normalize("NFKD", chr(c))) != unicodedata.combining(chr(c))}
 MARKS = [chr(c) for c in range(0x110000) if unicodedata.combining(chr(c))]
 LONGEST = chr(max(GROWS, key=lambda c: len(unicodedata.normalize("NFKD", chr(c)))))   # the one NFKD makes longest
+BOUND = 40   # bytes of memory a character at most, at the peak: one object a character would take some 80
 
 
 def _left_to_grow(text: str) -> bool:
@@ -29,10 +35,12 @@ def _left_to_grow(text: str) -> bool:
 
 
 def _out_of_order(text: str) -> int:
-    """How many places in a run of more than MARK_SORT marks hold a mark after one of a higher class, which
-    normalize would move. Shorter runs normalize sorts at little cost, and the helpers leave them as they are."""
+    """How many places in a run of more than MARK_SORT marks, once each character is decomposed, hold a mark after
+    one of a higher class, which normalize would move. Shorter runs normalize sorts at little cost, and the helpers
+    leave them as they are."""
     out = 0
-    for mark, run in groupby(map(unicodedata.combining, text), key=bool):
+    decomposed = "".join(unicodedata.normalize("NFKD", ch) for ch in text)
+    for mark, run in groupby(map(unicodedata.combining, decomposed), key=bool):
         run = list(run)
         if mark and len(run) > normalization.MARK_SORT:
             out += sum(1 for a, b in pairwise(run) if a > b)
@@ -91,10 +99,42 @@ def test_long_runs_of_marks_out_of_order():
             assert nfkd(text) == unicodedata.normalize("NFKD", text), (n, unit)
 
 
+def test_runs_of_marks_joined_by_halfwidth_sound_marks():
+    """U+FF9E and U+FF9F have no combining class, and NFKD turns them into marks, which join the runs on either side
+    into one. Runs of MARK_SORT - 1 marks joined so make one long run once decomposed."""
+    short = normalization.MARK_SORT - 1
+    for joiner in ("\uff9e", "\uff9f"):
+        for mark in ("\u0301", "\u0316", "\U0001d165"):
+            for k in (1, 2, 40):
+                text = "x" * 70 + "a" + (mark * short + joiner) * k + "\U0001d400" + (joiner + mark * short) * k
+                assert _out_of_order(text) > 0 or k == 1
+                decomposed = normalization._decompose(text)
+                assert _out_of_order(decomposed) == 0
+                assert nfkc(text) == unicodedata.normalize("NFKC", text), (joiner, mark, k)
+                assert nfkd(text) == unicodedata.normalize("NFKD", text), (joiner, mark, k)
+
+
+def test_long_runs_sorted_a_chunk_at_a_time(monkeypatch):
+    """A run of marks longer than a chunk is sorted a chunk at a time, and marks of one class keep their order from
+    chunk to chunk. Some runs are parted by characters above U+FFFF of the marks' pages that are not marks."""
+    monkeypatch.setattr(normalization, "_CHUNK", 5)
+    rnd = random.Random(11)
+    own = [m for m in MARKS if unicodedata.normalize("NFKD", m) == m]   # marks that are their own NFKD
+    marks = [*rnd.sample(own, 60), "\u0301", "\u0316", "\u0300", "\u0323", "\U0001d165", "\U0001d16d"]
+    for i in range(200):
+        run = "".join(rnd.choice(marks) for _ in range(rnd.randint(30, 400)))
+        assert normalization._sorted_run(run) == unicodedata.normalize("NFKD", "x" + run)[1:], i
+        text = "x" * 70 + run + rnd.choice(["", "\U0001d400", "b", "\U0001d400" * 40]) + run[::-1]
+        assert nfkc(text) == unicodedata.normalize("NFKC", text), i
+        assert nfkd(text) == unicodedata.normalize("NFKD", text), i
+        assert _out_of_order(normalization._decompose(text)) == 0, i
+
+
 def test_tables_hold_what_grows_and_what_stops_the_quick_check():
     found = {c for c in range(0x80, 0x110000) if _left_to_grow(chr(c))}
-    assert found == {c for c in GROWS if c >= 0x80}
-    assert not {c for c in GROWS if c < 0x80}
+    assert found == {c for c in GROWS | SHIFTS if c >= 0x80}
+    assert not {c for c in GROWS | SHIFTS if c < 0x80}
+    assert {0xFF9E, 0xFF9F} <= SHIFTS   # the halfwidth sound marks, which NFKD makes marks
     stops = {c for c in range(0x80, 0x110000) if _stops(c)}
     assert {c for c in range(0x80, 0x110000) if unicodedata.combining(chr(c))
             or unicodedata.normalize("NFKC", "x" + chr(c)) != "x" + chr(c)} <= stops
@@ -149,6 +189,29 @@ def test_short_ascii_and_empty():
                  "\u00e9\u00a0" * 10):
         assert nfkc(text) == unicodedata.normalize("NFKC", text)
         assert nfkd(text) == unicodedata.normalize("NFKD", text)
+
+
+@pytest.mark.parametrize("name", ["marks", "marks above U+FFFF", "math letters", "emoji between letters",
+                                  "marks between math letters", "grows above U+FFFF", "halfwidth sound marks"])
+def test_memory_in_step_with_the_text(name):
+    """The helpers hold a few objects for each slice or chunk, not one for each character. A million characters of
+    each kind take less than BOUND bytes each at the peak, the text that comes out included."""
+    n = 1 << 20
+    text = {"marks": "a" + "\u0301\u0316" * (n // 2),
+            "marks above U+FFFF": "a" + "\U0001d165\U0001d167\u0316" * (n // 3),
+            "math letters": "\U0001d400" * n,
+            "emoji between letters": "a\U0001f600" * (n // 2),
+            "marks between math letters": "a" + "\u0301\U0001d400" * (n // 2),
+            "grows above U+FFFF": "a\U0001d15f" * (n // 2),
+            "halfwidth sound marks": "a" + ("\u0301" * 31 + "\uff9e") * (n // 32)}[name]
+    tracemalloc.start()
+    try:
+        decomposed = normalization._decompose(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert not _left_to_grow(decomposed)   # the same NFKD as the text's: the other tests hold the helpers to that
+    assert peak < BOUND * len(text), (name, peak / len(text))
 
 
 def test_a_long_text_that_grows():

@@ -4,21 +4,27 @@
 
 CPython's normalize (Modules/unicodedata.c, nfd_nfkd) grows its output by 10 characters at a time while
 decomposition makes a text longer. Where realloc copies the block to grow it, the time that takes can grow with the
-square of the text. Python 3.10 also sorts a run of combining marks by insertion, in time that grows with the square
-of the run. So a text that normalize would decompose is decomposed here first, in linear time. Each character that
-NFKD makes longer is replaced by its own NFKD, and each long run of marks is sorted by combining class, with marks of
-one class kept in order. Normalize then has nothing left to grow, and nothing left to move.
+square of the text. CPython releases made before the fix for CVE-2026-3276, in June 2026, also sort a run of
+combining marks by insertion. That takes time that grows with the square of the run. 3.10.20 sorts so too. So a text
+that normalize would decompose is decomposed here first, in linear time. Each character that NFKD makes longer, or
+turns into a character of another combining class, is replaced by its own NFKD. A character of the second kind,
+such as the halfwidth sound mark U+FF9E, would join two runs of marks into one. Then each run of more than MARK_SORT
+marks is sorted by combining class, with marks of one class kept in order. Normalize then has nothing left to grow.
+What it has left to move is in runs of at most MARK_SORT marks, which it sorts at little cost.
 
 The result is the same, character for character. NFKD replaces each character by its full decomposition, then sorts
 each run of characters that have a combining class by that class, and characters of one class keep their order. A
-character's own NFKD is its full decomposition, already sorted so. Sorting parts of a run so first leaves the result
-of sorting the whole run the same. So a text has the same NFKD, and so the same NFKC, as the text after these steps.
-Where normalize returns a text at once because it passes the quick check, the full algorithm would return it too.
-tests/test_normalization.py checks this for every code point.
+character's own NFKD is its full decomposition, already sorted so. Sorting a run, or a stretch of one, so first
+leaves the result of sorting the whole run the same. So a text has the same NFKD, and so the same NFKC, as the text
+after these steps. Where normalize returns a text at once because it passes the quick check, the full algorithm
+would return it too. tests/test_normalization.py checks this for every code point.
 
 The quick check of normalize passes a text, and normalize then returns it at once, unless the text holds a character
 that has a combining class or that is not NFKC_Quick_Check=Yes. Such a text is left as it is here too. So is a text
 of at most SHORT characters, as its growth costs little even where realloc copies.
+
+Memory stays in step with the text too. A text is decomposed a slice at a time, and a long run of marks is sorted a
+chunk at a time, so the characters held one by one, each as an object of its own, stay few.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from dataclasses import dataclass
 SHORT = 64              # characters: NFKD makes these at most some 1,200, in at most some 110 steps of 10
 MARK_SORT = 32          # a run of more marks than this, once decomposed, is sorted here
 _SLICE = 1 << 16        # characters decomposed at a time, so the pieces in memory stay few
+_CHUNK = 1 << 12        # marks sorted at a time in a longer run, so the marks held one by one stay few
 _HANGUL = range(0xAC00, 0xD7A4)   # syllables, two or three jamo each in NFKD: decomposition() gives "" before 3.13
 _ABOVE_BMP = "\\U00010000-\\U0010ffff"
 _ASTRAL = re.compile(f"[{_ABOVE_BMP}]")
@@ -39,20 +46,22 @@ _NOT_ASTRAL = re.compile(f"[^{_ABOVE_BMP}]+")
 
 @dataclass(frozen=True)
 class _Tables:
-    runs: re.Pattern[str]          # a run of characters below U+10000 that NFKD makes longer
-    grows_above: frozenset[str]    # the characters above U+FFFF that NFKD makes longer
-    grow_above: re.Pattern[str]    # one of them
+    runs: re.Pattern[str]          # a run of characters below U+10000 that are replaced here (_replaced)
+    grows_above: frozenset[str]    # the characters above U+FFFF that are replaced here
+    runs_above: re.Pattern[str]    # a run of them
     stop: re.Pattern[str]          # a character below U+10000 that the quick check of NFKC stops at
     stops_above: frozenset[str]    # those above U+FFFF
     mark_runs: re.Pattern[str]     # more than MARK_SORT marks in a row, or characters of their pages above U+FFFF
+    kinds: dict[int, int]          # for str.translate: 1 for each mark, 0 for each other character of those pages
+    long_marks: re.Pattern[str]    # more than MARK_SORT marks in a row, in a run translated so
 
 
 _TABLES: _Tables | None = None
 
 
 class _Forms(dict):  # type: ignore[type-arg]
-    """Each character's NFKD, worked out when first asked for. Only NUL and characters that NFKD makes longer are
-    ever asked for, so it holds at most some 13,500."""
+    """Each character's NFKD, worked out when first asked for. Only NUL and the characters replaced here are ever
+    asked for, so it holds at most some 13,500."""
 
     def __missing__(self, ch: str) -> str:
         self[ch] = form = unicodedata.normalize("NFKD", ch)
@@ -73,6 +82,15 @@ def _ranges(points: set[int]) -> str:
     return "".join(f"\\U{a:08x}" + (f"-\\U{b:08x}" if b > a else "") for a, b in ranges)
 
 
+def _replaced(ch: str) -> bool:
+    """Whether a character is replaced by its NFKD here: NFKD makes it longer, or turns it into a character of
+    another combining class, which would join or part the runs of marks that NFKD sorts."""
+    if not unicodedata.decomposition(ch) and ord(ch) not in _HANGUL:
+        return False
+    form = unicodedata.normalize("NFKD", ch)
+    return len(form) > 1 or unicodedata.combining(form) != unicodedata.combining(ch)
+
+
 def _tables() -> _Tables:
     """By this Python's Unicode data, built once, when first needed, in about 0.2 seconds. A class of characters
     below U+10000 is a bitmap, so a search finds one fast. Above it, a class is a list of ranges tried one by one,
@@ -80,7 +98,7 @@ def _tables() -> _Tables:
     U+FFFF, which a search finds fast."""
     global _TABLES
     if _TABLES is None:
-        grows, stops, marks = set(_HANGUL), set(), set()
+        replaced, stops, marks = set(), set(), set()
         for c in range(0x80, 0x110000):
             ch = chr(c)
             pair = "x" + ch   # after a starter, only this character's own quick check value counts
@@ -91,57 +109,98 @@ def _tables() -> _Tables:
                 stops.add(c)
             elif unicodedata.normalize("NFKC", pair) is not pair:
                 stops.add(c)
-            if unicodedata.decomposition(ch) and len(unicodedata.normalize("NFKD", ch)) > 1:
-                grows.add(c)
-        low = f"[{_ranges({c for c in grows if c < 0x10000})}]"
-        above = _ranges({c for c in grows if c >= 0x10000})
+            if _replaced(ch):
+                replaced.add(c)
+        low = f"[{_ranges({c for c in replaced if c < 0x10000})}]"
+        above = _ranges({c for c in replaced if c >= 0x10000})
         # marks below U+10000, and every character of a page of 4,096 code points that holds a mark above it. No page
         # of emoji or ideographs holds one, so their runs are not read character by character
         pages = {c >> 12 for c in marks if c >= 0x10000}
-        near = _ranges({c for c in marks if c < 0x10000} | {c for p in pages for c in range(p << 12, (p + 1) << 12)})
+        paged = {c for p in pages for c in range(p << 12, (p + 1) << 12)}
+        near = _ranges({c for c in marks if c < 0x10000} | paged)
         _TABLES = _Tables(
             runs=re.compile(f"({low}{low}*)"),
-            grows_above=frozenset(chr(c) for c in grows if c >= 0x10000),
-            grow_above=re.compile(f"[{_ABOVE_BMP}](?<=[{above}])" if above else "(?!)"),
+            grows_above=frozenset(chr(c) for c in replaced if c >= 0x10000),
+            runs_above=re.compile(f"((?:[{_ABOVE_BMP}](?<=[{above}]))+)" if above else "(?!)"),
             stop=re.compile(f"[{_ranges({c for c in stops if c < 0x10000})}]"),
             stops_above=frozenset(chr(c) for c in stops if c >= 0x10000),
-            mark_runs=re.compile(f"[{near}][{near}]{{{MARK_SORT},}}"))
+            mark_runs=re.compile(f"[{near}][{near}]{{{MARK_SORT},}}"),
+            kinds={c: int(c in marks) for c in marks | paged},
+            long_marks=re.compile(f"\x01{{{MARK_SORT + 1},}}"))
     return _TABLES
 
 
 def _holds(text: str, chars: frozenset[str]) -> bool:
-    """Whether the text holds any of these characters above U+FFFF."""
-    return _ASTRAL.search(text) is not None and not chars.isdisjoint(_NOT_ASTRAL.sub("", text))
+    """Whether the text holds any of these characters above U+FFFF. A slice that holds characters above U+FFFF is cut
+    down to those, a slice at a time, so the characters held one by one stay few."""
+    if _ASTRAL.search(text) is None:
+        return False
+    for s in range(0, len(text), _SLICE):
+        piece = text[s:s + _SLICE]
+        if _ASTRAL.search(piece) is not None and not chars.isdisjoint(_NOT_ASTRAL.sub("", piece)):
+            return True
+    return False
+
+
+def _replace(piece: str, runs: re.Pattern[str]) -> str:
+    """The piece with each run of characters that the pattern finds replaced by their NFKD. The runs are replaced all
+    at once, joined by NUL, which is in no run and in no character's NFKD. str.join sizes its result once.
+    str.translate would not do here: it grows its result a few characters at a time."""
+    parts = runs.split(piece)
+    if len(parts) == 1:
+        return piece
+    parts[1::2] = "".join(map(_FORMS.__getitem__, "\x00".join(parts[1::2]))).split("\x00")
+    return "".join(parts)
+
+
+def _sorted_run(marks: str) -> str:
+    """A run of marks sorted by combining class, as NFKD sorts it, with marks of one class kept in order, as sorted
+    keeps them. A longer run is sorted _CHUNK marks at a time. Each sorted chunk is cut by class, and each class's
+    pieces are kept in order, so the marks held one by one stay few."""
+    if len(marks) <= _CHUNK:
+        return "".join(sorted(marks, key=unicodedata.combining))
+    classes: dict[int, list[str]] = {}
+    for s in range(0, len(marks), _CHUNK):
+        chunk = "".join(sorted(marks[s:s + _CHUNK], key=unicodedata.combining))
+        at = 0
+        for c, same in itertools.groupby(map(unicodedata.combining, chunk)):
+            n = len(list(same))
+            classes.setdefault(c, []).append(chunk[at:at + n])
+            at += n
+    return "".join(itertools.chain.from_iterable(classes[c] for c in sorted(classes)))
 
 
 def _sorted_marks(m: re.Match[str]) -> str:
-    """A long run of marks sorted by combining class, as NFKD sorts it, with marks of one class kept in order, as
-    sorted keeps them. A run that holds characters above U+FFFF is sorted only between the ones that are not marks."""
+    """A run of characters that may be marks, with each run of more than MARK_SORT marks in it sorted. Below U+10000
+    such a run holds marks only. Above U+FFFF it holds all the characters of the marks' pages. Those that are not
+    marks part the runs of marks, which are found in the run translated to its kinds."""
     run = m.group()
-    if _ASTRAL.search(run) is None:   # marks only
-        return "".join(sorted(run, key=unicodedata.combining))
-    return "".join("".join(sorted(part, key=unicodedata.combining)) if mark else "".join(part)
-                   for mark, part in itertools.groupby(run, key=lambda ch: unicodedata.combining(ch) > 0))
+    if _ASTRAL.search(run) is None:
+        return _sorted_run(run)
+    t = _tables()
+    out: list[str] = []
+    at = 0
+    for r in t.long_marks.finditer(run.translate(t.kinds)):
+        out += (run[at:r.start()], _sorted_run(run[r.start():r.end()]))
+        at = r.end()
+    if not out:
+        return run
+    out.append(run[at:])
+    return "".join(out)
 
 
 def _decompose(text: str) -> str:
-    """The text with each character that NFKD makes longer replaced by its NFKD, and each long run of marks sorted.
-    The runs of such characters in a slice are replaced all at once, joined by NUL, which is in no run and in no
-    character's NFKD. str.join sizes its result once. str.translate would not do here: it too grows its result a few
-    characters at a time."""
+    """The text with each character that _replaced names replaced by its NFKD, a slice at a time, and each run of
+    more than MARK_SORT marks sorted."""
     t = _tables()
-    out = []
+    out: list[str] = []
     for s in range(0, len(text), _SLICE):
-        piece = text[s:s + _SLICE]
-        parts = t.runs.split(piece)
-        if len(parts) > 1:
-            parts[1::2] = "".join(map(_FORMS.__getitem__, "\x00".join(parts[1::2]))).split("\x00")
-            piece = "".join(parts)
+        piece = _replace(text[s:s + _SLICE], t.runs)
+        if _holds(piece, t.grows_above):
+            piece = _replace(piece, t.runs_above)
         out.append(piece)
     text = "".join(out)
-    if _holds(text, t.grows_above):
-        text = t.grow_above.sub(lambda m: _FORMS[m.group()], text)
-    return t.mark_runs.sub(_sorted_marks, text)
+    return t.mark_runs.sub(_sorted_marks, text) if t.mark_runs.search(text) is not None else text
 
 
 def nfkc(text: str) -> str:
