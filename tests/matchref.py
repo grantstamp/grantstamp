@@ -341,7 +341,8 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
-                **({"copy_idx": sorted({p["q"] for p in pairs if _copy(p["ev"], p["q"] in code_q)})[:M.MAX_QUERY_FILES]}
+                **({"copy_idx": sorted({p["q"] for p in pairs if _copy(p["ev"], p["q"] in code_q)})[:M.MAX_QUERY_FILES],
+                    "high_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["high"]})[:M.MAX_QUERY_FILES]}
                    if copies else {}),
             },
             # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The

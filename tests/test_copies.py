@@ -115,7 +115,43 @@ def test_signed_copies_are_decided_on_the_copies_alone(registry, owner):
     similar = _file("cc" * 32, strings=POOL[100:128] + POOL[300:312])      # 28 of 40: high, and no copy
     res = c.register({"files": [copy, similar]}, title="both", version="1", dry_run=True)
     assert res.get("signed_only") == 1
-    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
+    # listed for the similar file alone, at its own band (second review of 0.7.7)
+    assert [(x["stamp"], x["via"], x["band"], x["matched_files"]) for x in res["overlaps"]] == \
+        [(sid, "similar", "high", ["#1"])]
+
+
+def test_a_signed_copy_beside_a_file_at_medium_lists_nothing(registry, owner):
+    """The other files are graded on their own, as a stamp is. One at medium is not high, so the stamp is not listed
+    and its owner is not told of an overlap with no copy (second review of 0.7.7)."""
+    store = registry["app"].state.store
+    key = "cd" * 32
+    _first(owner, [_file("aa" * 32, kind="pe", strings=POOL[:40]), _file("bb" * 32, strings=POOL[100:140])])
+    c = make_client(registry, generate_key())
+    nid = c.create_owner("Second owner", "x@second.example", "https://second.example")["owner"]["id"]
+    store.add_codesign_key(nid, key, "N", None)
+    copy = {**_file("aa" * 32, kind="pe", strings=POOL[:40]), "signed_by": {"key": key, "publisher": "N"}}
+    medium = _file("cc" * 32, strings=POOL[100:114] + POOL[300:326])      # 14 of 40: medium, and no copy
+    res = c.register({"files": [copy, medium]}, title="both", version="1", dry_run=True)
+    assert res.get("signed_only") == 1
+    assert not res.get("overlaps")
+
+
+def test_the_copies_of_every_upload_are_kept_when_answers_merge():
+    """A registration of many files is sent in uploads, and the client merges their answers. The copies a co-owner's
+    entry names are shifted to their places and kept, as the files that match it are (second review of 0.7.7)."""
+    from grantstamp.client import _merge_answers
+
+    res = {"co_owners": [{"stamp": "s1", "matched_files": ["#0", "#1"], "matched_idx": [0, 1],
+                          "copy_files": ["#0"], "copy_idx": [0]}]}
+    more = {"co_owners": [{"stamp": "s1", "matched_files": ["#2000"], "matched_idx": [0],
+                           "copy_files": ["#2000"], "copy_idx": [0]},
+                          {"stamp": "s2", "matched_files": ["#2001"], "matched_idx": [1],
+                           "copy_files": ["#2001"], "copy_idx": [1]}]}
+    _merge_answers(res, more, start=2000)
+    one, two = res["co_owners"]
+    assert one["copy_idx"] == [0, 2000] and one["copy_files"] == ["#0", "#2000"]
+    assert one["matched_idx"] == [0, 1, 2000]
+    assert two["copy_idx"] == [2001] and two["matched_idx"] == [2001]
 
 
 def test_a_refusal_names_the_copies_first(registry, owner):

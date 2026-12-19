@@ -51,16 +51,21 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
     for key in ("co_owners", "overlaps"):
         have = {x.get("stamp"): x for x in res.get(key) or []}
         for x in more.get(key) or []:
-            x = {**x, "matched_idx": [i + start for i in x["matched_idx"] if isinstance(i, int)]} \
-                if isinstance(x.get("matched_idx"), list) else dict(x)
+            x = dict(x)
+            for f in ("matched_idx", "copy_idx"):   # the copies too, which a co-owner's entry names (0.7.7)
+                if isinstance(x.get(f), list):
+                    x[f] = [i + start for i in x[f] if isinstance(i, int)]
             old = have.get(x.get("stamp"))
             if old is None:
                 res[key] = [*(res.get(key) or []), x]
                 have[x.get("stamp")] = x
                 continue
             old["matched_files"] = _places(old.get("matched_files"), x.get("matched_files"))
-            if isinstance(x.get("matched_idx"), list):
-                old["matched_idx"] = sorted({*(old.get("matched_idx") or []), *x["matched_idx"]})
+            if old.get("copy_files") or x.get("copy_files"):
+                old["copy_files"] = _places(old.get("copy_files"), x.get("copy_files"))
+            for f in ("matched_idx", "copy_idx"):
+                if isinstance(x.get(f), list):
+                    old[f] = sorted({*(old.get(f) or []), *x[f]})
             if _BANDS.get(x.get("band"), 0) > _BANDS.get(old.get("band"), 0):
                 old["band"] = x["band"]
             if x.get("via") == "similar":   # found by the older layers in one upload, by prose alone in another

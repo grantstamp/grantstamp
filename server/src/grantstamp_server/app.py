@@ -984,8 +984,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     conditional[position[i]] = own_key(i)   # type: ignore[assignment]
                 if passed is not None:
                     passed.append({"stamp": d["id"], "owner": d["owner_id"], "files": len(key_files)})
-                if any(i not in set(key_files) for i in r["evidence"].get("strong_idx", []) if i < len(checked)):
-                    similar.append(r)   # its other files at high are listed, as for any stamp found similar
+                # Its other files are graded on their own, as match() grades a stamp: a file high on its own, or three
+                # different ones at medium. If they are high, the stamp is listed and told for them alone, as for
+                # any stamp found similar. A file at medium beside a signed copy is not (second review of 0.7.7)
+                ev, keyed = r["evidence"], set(key_files)
+                rest = [i for i in ev.get("query_idx", []) if i < len(checked) and i not in keyed]
+                support = {str(checked[i].get("sha256") or "").lower() or i
+                           for i in ev.get("support_idx", []) if i < len(checked) and i not in keyed}
+                if any(i not in keyed for i in ev.get("high_idx", [])) or len(support) >= 3:
+                    similar.append({**r, "band": "high", "evidence": {
+                        **ev, "query_idx": rest, "copy_idx": [], "marker": False, "manifest": False}})
                 continue
             o = store.owner_public(d["owner_id"]) or {}
             why = []
@@ -1071,7 +1079,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                          copies=copies)
         merged: dict[str, dict[str, Any]] = {}
         lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx",
-                 *(("copy_idx",) if copies else ()))
+                 *(("copy_idx", "high_idx") if copies else ()))
         for start in range(0, len(files), MAX_QUERY_FILES):
             part = match(store, {"files": files[start:start + MAX_QUERY_FILES]}, common_owners=s.common_owners,
                          statuses=statuses, without=without, copies=copies)

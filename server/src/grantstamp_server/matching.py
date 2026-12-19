@@ -991,7 +991,9 @@ def _graded(pairs: dict[str, Any], qfiles: list[QFile], stamps: dict[str, dict[s
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(recipes)} if recipes else {}),
-                **({"copy_idx": sorted(set(qs[pairs["copy"][rows]].tolist()))[:MAX_QUERY_FILES]}
+                **({"copy_idx": sorted(set(qs[pairs["copy"][rows]].tolist()))[:MAX_QUERY_FILES],
+                    # the files that are high on their own, so that a registration can grade a part of them (0.7.7)
+                    "high_idx": sorted(set(qs[pairs["band"][rows] >= 3].tolist()))[:MAX_QUERY_FILES]}
                    if "copy" in pairs else {}),
             },
             # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The

@@ -88,3 +88,13 @@ def test_a_flat_image_stores_no_bands(registry, owner):
     assert store.drop_flat_image_bands() == 1 and store.drop_flat_image_bands() == 0
     assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ? AND layer = ?",
                         (flat, LAYER_IDS["dhash"]))["n"] == 0
+
+
+def test_an_empty_image_hash_kept_from_before_stops_nothing(registry, owner):
+    """Before 0.6.4 an image hash was stored unchecked, and an empty one made no bands. The registry still starts,
+    and drops the bands of flat hashes only (second review of 0.7.7)."""
+    store = registry["app"].state.store
+    owner["client"].register({"files": [_image("44" * 32, SHAPED)]}, title="picture", version="1")
+    store.db.execute("UPDATE files SET dhash = '' WHERE sha256 = ?", ("44" * 32,))   # as a registry before kept it
+    store.db.execute("DELETE FROM meta WHERE k = 'flat_image_bands_dropped'")
+    assert store.drop_flat_image_bands() == 0

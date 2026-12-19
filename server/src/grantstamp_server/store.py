@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from typing import Any, Callable, Iterable
@@ -58,6 +59,9 @@ REGISTRIES_KINDS = ("registries.root", "registries.list")   # the project's sign
 UPLOAD_KINDS = frozenset({"stamp.registered", "stamp.files"})   # a beacon goes right before each of these
 COMMIT_KIND = "stamp.commit"   # an upload's commitment in an entry of its own, with a public payload (0.7)
 COMMIT_KINDS = (COMMIT_KIND, "stamp.roots")   # "stamp.roots" is its own upload: files committed later
+
+
+HEX16 = re.compile(r"[0-9a-fA-F]{16}")   # an image hash as stored (drop_flat_image_bands)
 
 
 def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
@@ -1094,8 +1098,10 @@ class Store:
 
         if self.meta_get("flat_image_bands_dropped"):
             return 0
+        # Before 0.6.4 an image hash was stored unchecked, and an empty one made no bands. Only a hash of 16 hex
+        # digits can have made bands (second review of 0.7.7)
         flat = [int(r["id"]) for r in self.db.query("SELECT id, dhash FROM files WHERE dhash IS NOT NULL")
-                if not informative(r["dhash"])]
+                if HEX16.fullmatch(str(r["dhash"])) and not informative(str(r["dhash"]))]
         with self.db.transaction():
             for i in range(0, len(flat), 900):
                 part = flat[i:i + 900]
