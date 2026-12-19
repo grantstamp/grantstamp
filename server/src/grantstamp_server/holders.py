@@ -223,52 +223,68 @@ def _set_feature_marks(db: Database, layer_id: int, h: np.ndarray, f: np.ndarray
 def count_new(db: Database, rows: list[tuple[int, int, int]], files: list[tuple[int, str, int, bool]]) -> int:
     """Clear the marks of a new upload's rows that count for no one. rows: (layer, h, file id) as stored. files: (id,
     sha256, size, third-party) of the upload's files. Within the upload's transaction, after its rows are stored.
-    Returns how many marks were cleared."""
+    Only the older marked rows of the upload's features are read: a feature no older row is marked for counts for
+    every new file that holds it, unless more than MAX_HOLDERS do, or a new file is signed-only or of a stamp that
+    holds nothing. Returns how many marks were cleared."""
     c = owners_of_rule(db)
     if c is None or not files:
         return 0
     lock(db)
-    new = {int(f[0]) for f in files}
-    low = min(new)
+    new = np.array(sorted({int(f[0]) for f in files}), dtype=np.int64)
+    low = int(new[0])
     later = db.one("SELECT COUNT(*) AS n FROM files WHERE id >= ?", (low,))
-    if int(later["n"]) != sum(1 for f in new if f >= low):   # type: ignore[index]
+    if int(later["n"]) != len(new):   # type: ignore[index]
         logger.warning("files came after this upload's first file: its marks stay")
         return 0
+    info_new = _info(db, new.tolist())
+    every = c < 2 or any(k or status not in matching.HOLDING for _o, k, status in info_new.values())
     cleared = 0
-    by_layer: dict[int, set[int]] = defaultdict(set)
-    for lid, value, _fid in rows:
-        if lid in FEATURE_LAYERS:
-            by_layer[lid].add(int(value))
-    for lid, hs in sorted(by_layer.items()):
-        got = [(int(r["h"]), int(r["file_id"]), 1) for r in feature_rows(db, lid, sorted(hs))]
-        h, f, _marked = _sorted(got)
-        want = counting(h, f, _info(db, f.tolist()), c)
-        mine = np.isin(f, np.fromiter(new, dtype=np.int64))
-        drop = mine & ~want
+    arr = np.array(rows, dtype=np.int64).reshape(-1, 3)
+    for lid in FEATURE_LAYERS:
+        m = arr[:, 0] == lid
+        if not m.any():
+            continue
+        xh, xf = arr[m, 1], arr[m, 2]
+        uh, cnt = np.unique(xh, return_counts=True)
+        older = db.in_batches("SELECT h, file_id FROM feats WHERE counted = 1 AND layer = ? AND file_id < ? AND h IN ({IN})",
+                              uh.tolist(), prefix=[lid, low], raw=True)
+        oh = np.fromiter((int(r["h"]) for r in older), dtype=np.int64, count=len(older))
+        of = np.fromiter((int(r["file_id"]) for r in older), dtype=np.int64, count=len(older))
+        decide = uh if every else np.unique(np.concatenate([oh, uh[cnt > matching.MAX_HOLDERS]]))
+        if not len(decide):
+            continue
+        xm = np.isin(xh, decide)
+        h, f = np.concatenate([oh, xh[xm]]), np.concatenate([of, xf[xm]])
+        o = np.lexsort((f, h))
+        h, f = h[o], f[o]
+        want = counting(h, f, {**info_new, **_info(db, of.tolist())}, c)
+        drop = (f >= low) & ~want
         if drop.any():
             db.executemany("UPDATE feats SET counted = 0 WHERE file_id = ? AND layer = ? AND h = ?",
                            [(int(f_), lid, int(h_)) for h_, f_ in zip(h[drop], f[drop])])
             cleared += int(drop.sum())
     # exact hashes: a small or third-party file holds none
     never = [int(i) for i, _s, size, third in files if third or int(size) < matching.MIN_EXACT_BYTES]
+    held = [(int(i), str(s).lower()) for i, s, size, third in files if not third and int(size) >= matching.MIN_EXACT_BYTES]
+    shas = sorted({s for _i, s in held})
+    if shas:
+        cols = ("SELECT id, sha256 FROM files WHERE counted = 1 AND id < ? AND size >= ? AND "
+                "COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})")
+        older_x = [(r["sha256"], int(r["id"])) for r in db.in_batches(cols, shas, prefix=[low, matching.MIN_EXACT_BYTES])]
+        per: dict[str, int] = defaultdict(int)
+        for _i, s in held:
+            per[s] += 1
+        pick = set(shas) if every else {s for s, _i in older_x} | {s for s, n in per.items() if n > matching.MAX_HOLDERS}
+        if pick:
+            code = {s: k for k, s in enumerate(sorted(pick))}
+            got = [(code[s], i) for s, i in older_x if s in code] + [(code[s], i) for i, s in held if s in code]
+            a = np.array(sorted(got), dtype=np.int64).reshape(-1, 2)
+            want = counting(a[:, 0], a[:, 1], _exact_info(db, a[:, 1].tolist()), c)
+            never += [int(x) for x in a[(a[:, 1] >= low) & ~want, 1]]
     for i in range(0, len(never), 900):
         db.execute(f"UPDATE files SET counted = 0 WHERE id IN ({','.join('?' for _ in never[i:i + 900])})",
                    never[i:i + 900])
-    cleared += len(never)
-    shas = sorted({str(s).lower() for i, s, size, third in files if not third and int(size) >= matching.MIN_EXACT_BYTES})
-    if shas:
-        ex = exact_rows(db, shas)
-        code = {s: k for k, s in enumerate(shas)}
-        got = [(code[r["sha256"]], int(r["id"]), 1) for r in ex if r["sha256"] in code]
-        g, f, _marked = _sorted(got)
-        want = counting(g, f, _exact_info(db, f.tolist()), c)
-        drop = np.isin(f, np.fromiter(new, dtype=np.int64)) & ~want
-        ids = [int(x) for x in f[drop]]
-        for i in range(0, len(ids), 900):
-            db.execute(f"UPDATE files SET counted = 0 WHERE id IN ({','.join('?' for _ in ids[i:i + 900])})",
-                       ids[i:i + 900])
-        cleared += len(ids)
-    return cleared
+    return cleared + len(never)
 
 
 def marked_groups(db: Database, fids: list[int]) -> tuple[dict[int, set[int]], set[str]]:
