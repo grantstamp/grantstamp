@@ -114,10 +114,6 @@ def alert_text(a: dict[str, Any]) -> str:
                 f"layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the text is a copy of "
                 "yours, open a case.")
     if k == "overlap":
-        if d.get("earlier"):   # copies of its files, which that owner's own earlier stamps find high (0.7.7)
-            return (f"another owner registered {d.get('copies')} copies of files of this stamp ({d.get('new_stamp')}). "
-                    f"That owner's own stamps {', '.join(d['earlier'])}, registered before this one, hold similar files, "
-                    "so the copies refuse nothing. If the files are yours, open a case.")
         if d.get("signed_copies"):   # beside copies signed with that owner's own key, which another alert names
             return (f"another owner registered files that match this stamp {d.get('band')} ({d.get('new_stamp')}). "
                     f"Besides {d.get('signed_copies')} file(s) signed with a key that owner proved, none of them is "
@@ -845,15 +841,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def coexist(oid: str, files: list[dict[str, Any]], policy: dict[str, Any], exclusive: bool, *,
                 ignore: set[int] | None = None, refuse: bool = True,
                 passed: list[dict[str, Any]] | None = None,
-                overlaps: list[dict[str, Any]] | None = None,
-                apart: set[str] | None = None) -> list[dict[str, Any]]:
+                overlaps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Other owners' live stamps on the same content. Refuses the request if any of them conflicts.
 
-        Order of entry decides: whoever stamped first stays, and a later claim is accepted only if every earlier owner
-        shares the content, the newcomer shares it too, and the policies say the same thing for every use. One kind
-        of disagreement over a copy is held (0.7.7): a copy of a later stamp's file that the newcomer's own earlier
-        stamp finds high is listed, not refused, where ``overlaps`` is asked for. Such a pair holds neither's policy
-        back (``apart``), and a case decides between them. Third-party files (``ignore``: signed by a key the
+        The registry never holds two claims that disagree over a copy. Order of entry decides: whoever stamped first
+        stays, and a later claim is accepted only if every earlier owner shares the content, the newcomer shares it
+        too, and the policies say the same thing for every use. Third-party files (``ignore``: signed by a key the
         newcomer has not proven) never block, and earlier ones hold nothing.
 
         A copy is a file of the newcomer's that is one of the earlier stamp's files, byte for byte or nearly
@@ -974,8 +967,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # meet a newcomer who registered the same content in the meantime
             held = r["status"] == "suspended" and r["owner_id"] != oid and \
                 store.holding_case(r["stamp_id"], s.appeal_days) is not None
-            if r["owner_id"] == oid or (r["status"] != "active" and not held) or RANK[r["band"]] < RANK["high"] or \
-                    r["stamp_id"] in (apart or ()):
+            if r["owner_id"] == oid or (r["status"] != "active" and not held) or RANK[r["band"]] < RANK["high"]:
                 continue
             if not r["evidence"].get("copy_idx") and not r["evidence"].get("marker"):
                 # Only a copy refuses a registration, or makes the newcomer a co-owner (0.7.7). Unrelated projects
@@ -1019,30 +1011,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if uses_of(d["policy"]) != uses_of(policy):
                 why.append("the policies differ")
             refusing = decisive(r)
-            if why and r["status"] == "active" and overlaps is not None:
-                # A copy does not refuse an owner whose own earlier stamp finds the same file high (fifth review of
-                # 0.7.7). That owner registered similar files first, and this stamp came after them. Through 0.7.6 a
-                # registration high against an earlier stamp was refused, so a variant of the owner's files, such as
-                # a build of their next version, could not be stamped by someone else first. Now it is listed, and
-                # its owner told, so it must not then refuse the earlier owner's own copy of it. Copies only: a file
-                # that carries this stamp's marker still refuses.
-                copies = {i for i in r["evidence"].get("copy_idx", []) if i < len(checked)}
-                before = [t for t in found if t["owner_id"] == oid and t["status"] == "active" and t["seq"] < r["seq"]
-                          and copies & set(t["evidence"].get("high_idx", []))]
-                spared = copies & {i for t in before for i in t["evidence"].get("high_idx", [])}
-                refusing = [i for i in refusing if i not in spared]
-                if not refusing:
-                    similar.append({**r, "earlier": sorted(t["stamp_id"] for t in before), "copies": len(spared)})
-                    continue
-            listed = refusing + [i for i in ordered(r) if i not in set(refusing)]
             # of those, the files that refuse by its marker alone, and are no copy: named apart (fifth review)
+            copied = set(r["evidence"].get("copy_idx", []))
             marked = [i for i in refusing if r["evidence"].get("marker") and r["stamp_id"] in markers_of(checked[i])
-                      and i not in set(r["evidence"].get("copy_idx", []))]
+                      and i not in copied]
             others.append({
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
-                "page": page_url(d["id"]), "matched_files": paths(r, listed),
-                "matched_idx": [position[i] for i in listed if i < len(position)],
+                "page": page_url(d["id"]), "matched_files": paths(r),
+                "matched_idx": [position[i] for i in ordered(r) if i < len(position)],
                 # the files that refuse, which the list above starts with (0.7.7 review)
                 "copy_files": paths(r, refusing),
                 "copy_idx": [position[i] for i in refusing if i < len(position)],
@@ -1059,9 +1036,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     continue
                 o = store.owner_public(d["owner_id"]) or {}
                 overlaps.append({
-                    "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
-                    # copies of its files that the newcomer's own earlier stamps find high: they refuse nothing
-                    "via": "earlier" if r.get("earlier") else "similar",
+                    "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"], "via": "similar",
                     "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
                     "page": page_url(d["id"]), "matched_files": paths(r),
                     "matched_idx": [position[i] for i in places(r) if i < len(position)],
@@ -1069,7 +1044,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                               "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                     # beside the newcomer's own signed copies, which count only for copies signed alike (0.7.7)
                     **({"signed_copies": r["signed_copies"]} if r.get("signed_copies") else {}),
-                    **({"earlier": r["earlier"], "copies": r["copies"]} if r.get("earlier") else {}),
                 })
             # Stamps the older layers find high are named above. One that a newcomer's signed copies passed (0.7.2) is
             # left out here too, as through 0.7.6: its signed copies can carry its marker, which would lift any text
@@ -1201,8 +1175,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not told(x["owner"]["id"], x["stamp"], kind, sid):
                 store.create_alert(x["owner"]["id"], x["stamp"], kind, {
                     "new_stamp": sid, "new_owner": oid, "band": x["band"],
-                    **({"signed_copies": x["signed_copies"]} if x.get("signed_copies") else {}),
-                    **({"earlier": x["earlier"], "copies": x["copies"]} if x.get("earlier") else {})})
+                    **({"signed_copies": x["signed_copies"]} if x.get("signed_copies") else {})})
 
     def tell_co_owners(co_owners: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner who shares content with a new stamp, once for each pair of stamps."""
@@ -2707,16 +2680,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                           if f["cond_key"] else {})}
                       for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
                                               "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]   # all, in parts
-            # Live stamps that already disagree with this one over a copy are no co-owners, and neither holds the
-            # other's policy back: a case decides between them. Such a pair is registered only when a copy of a
-            # later stamp's file is spared by the newcomer's own earlier stamp of similar files (0.7.7). Co-owners
-            # are the stamps that share the content under its present policy.
-            now_ = coexist(d["owner_id"], shared, d["policy"], bool(d["exclusive"]), refuse=False)
-            apart = {x["stamp"] for x in now_ if x["conflict"] and (store.stamp(x["stamp"]) or {}).get("status") ==
-                     "active"}
-            co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False, apart=apart)
+            co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):
-                coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), apart=apart)  # refuses, with the reasons
+                coexist(d["owner_id"], shared, policy, bool(d["exclusive"]))  # refuses, with the reasons
         if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
             # Shared content: the change waits until every co-owner has asked for the same policy, then all
             # stamps change at once, so the registry never holds two policies for the same content.

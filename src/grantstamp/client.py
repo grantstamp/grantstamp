@@ -71,12 +71,7 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                     old[f] = sorted({*(old.get(f) or []), *x[f]})
             if _BANDS.get(x.get("band"), 0) > _BANDS.get(old.get("band"), 0):
                 old["band"] = x["band"]
-            if x.get("via") == "earlier" or old.get("via") == "earlier":
-                # copies that the newcomer's own earlier stamps find high, in one upload or more (0.7.7)
-                old["earlier"] = sorted({*(old.get("earlier") or []), *(x.get("earlier") or [])})
-                old["copies"] = int(old.get("copies") or 0) + int(x.get("copies") or 0)
-                old["via"] = "earlier"
-            elif x.get("via") == "similar":   # found by the older layers in one upload, by prose alone in another
+            if x.get("via") == "similar":   # found by the older layers in one upload, by prose alone in another
                 old["via"] = "similar"
     shared = {x.get("stamp"): x for x in res.get("co_owners") or []}
     if res.get("overlaps"):

@@ -265,57 +265,6 @@ def test_a_refusal_names_the_copies_first(registry, owner):
     assert x["copy_files"] == ["#25"] and x["matched_files"][0] == "#25"   # the client sends places, not paths
 
 
-def test_a_later_stamp_does_not_refuse_the_earlier_owner_its_copies(registry, owner):
-    """A copy does not refuse an owner whose own earlier stamp finds the same file high (fifth review of 0.7.7). A
-    variant of the owner's files that someone else stamped first, such as a build of the owner's next version, is
-    listed. It must not then refuse the owner's own copy of it, as it could not stand at all through 0.7.6."""
-    first = _first(owner, [_file("11" * 32, strings=POOL[:40])])
-    other = _newcomer(registry)
-    variant = _file("22" * 32, strings=POOL[:40] + POOL[200:212])     # all 40 strings and 12 more: high, no copy
-    res = other.register({"files": [variant]}, title="next", version="2")
-    later = res["stamp"]["id"]
-    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(first, "similar")]
-    # the first owner registers the same variant: a copy of the later stamp's file, and high against its own
-    res = owner["client"].register({"files": [dict(variant)]}, title="next", version="2")
-    assert [(x["stamp"], x["via"], x["earlier"], x["copies"]) for x in res["overlaps"]] == \
-        [(later, "earlier", [first], 1)]
-    told = [a for a in other.alerts()["alerts"] if a["kind"] == "overlap"]
-    assert [(a["detail"]["new_stamp"], a["detail"]["earlier"], a["detail"]["copies"]) for a in told] == \
-        [(res["stamp"]["id"], [first], 1)]
-    # the two stamps disagree over a copy, and a case decides between them: neither holds the other's policy back
-    mine = res["stamp"]["id"]
-    assert "pending" not in owner["client"].set_policy(mine, {"preset": "open"})
-    assert "pending" not in other.set_policy(later, {"preset": "open"})
-    assert "pending" not in owner["client"].set_policy(mine, {"preset": "standard"})
-
-
-def test_only_an_earlier_own_stamp_of_the_same_file_spares_a_copy(registry, owner):
-    """An own stamp that holds no file like the copy, or that came after the stamp copied, spares nothing. And of
-    the copies in one upload, only those that an earlier own stamp finds high are spared."""
-    other = _newcomer(registry)
-    _first(owner, [_file("11" * 32, strings=POOL[300:340])])                     # unrelated to what follows
-    theirs = {**_file("33" * 32, strings=POOL[100:140]), "path": "theirs"}
-    other.register({"files": [theirs]}, title="theirs", version="1")
-    with pytest.raises(RegistryError) as exc:
-        owner["client"].register({"files": [dict(theirs)]}, title="copy", version="1", dry_run=True)
-    assert exc.value.status == 409 and exc.value.detail["existing"][0]["copy_idx"] == [0]
-    # an own stamp high against it, registered after it, spares nothing either
-    res = owner["client"].register({"files": [_file("44" * 32, strings=POOL[100:140] + POOL[350:362])]},
-                                   title="after", version="1")
-    assert [x["via"] for x in res["overlaps"]] == ["similar"]
-    with pytest.raises(RegistryError) as exc:
-        owner["client"].register({"files": [dict(theirs)]}, title="copy", version="1", dry_run=True)
-    assert exc.value.status == 409
-    # a later stamp with a variant of an earlier own file, and a file of its own: only the variant is spared
-    mine = _first(owner, [_file("55" * 32, strings=POOL[0:40])])
-    variant, own = _file("66" * 32, strings=POOL[0:40] + POOL[380:392]), _file("77" * 32, strings=POOL[40:80])
-    later = other.register({"files": [variant, own]}, title="later", version="1")["stamp"]["id"]
-    with pytest.raises(RegistryError) as exc:
-        owner["client"].register({"files": [dict(variant), dict(own)]}, title="both", version="1", dry_run=True)
-    x = next(e for e in exc.value.detail["existing"] if e["stamp"] == later)
-    assert x["copy_idx"] == [1] and x["matched_idx"][0] == 1 and mine != later
-
-
 def test_a_file_under_1_kib_is_no_copy(registry, owner):
     """A copy is a file of 1 KiB or more on both sides, whichever layer shows it, as an exact copy is: so small a
     file says nothing of who owns it (fifth review of 0.7.7). It is listed, and checks find it as before."""
