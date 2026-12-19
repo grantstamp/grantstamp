@@ -1014,10 +1014,10 @@ options:
 </code></pre>
 <h3 id="grantstamp-admin"><code>grantstamp admin</code><a class="anchor" href="#grantstamp-admin" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp admin [-h] [--db DB]
-                        {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,withdraw-key,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats} ...
+                        {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,withdraw-key,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,count-holders,stats} ...
 
 positional arguments:
-  {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,withdraw-key,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,stats}
+  {verify-domain,log-key,log-registries,build-map,rotate-map-key,trust-agent,stamp-status,verify-identity,notice,queue,export-owner,erase-identity,withdraw-key,purge-stamp,owner-status,approve-recovery,agent-limit,owner-edit,disputes,resolve,drop-stored-key,count-holders,stats}
     log-key             print the log's verifier key from the stored registry key (compare
                         before pinning)
     log-registries      put a signed root or list of registries into the log (0.7)
@@ -1038,6 +1038,9 @@ positional arguments:
     drop-stored-key     delete the copy of the registry key that the database holds, once
                         GRANTSTAMP_REGISTRY_KEY gives it, so a copy of the database cannot
                         open what is sealed
+    count-holders       count every stored row again, and mark exactly those that may count
+                        for someone, so searches read fewer (0.7.7). A registry does this
+                        itself when it starts, while it holds up to two million rows
 
 options:
   -h, --help            show this help message and exit
@@ -1246,6 +1249,13 @@ options:
   -h, --help   show this help message and exit
   --different  also when the stored key is not the one GRANTSTAMP_REGISTRY_KEY gives. Keep a
                copy first
+</code></pre>
+<h4 id="grantstamp-admin-count-holders"><code>grantstamp admin count-holders</code><a class="anchor" href="#grantstamp-admin-count-holders" title="Link to this section">#</a></h4>
+<pre><code class="language-text">usage: grantstamp admin count-holders [-h] [--check]
+
+options:
+  -h, --help  show this help message and exit
+  --check     count, and change nothing: rows that count must all be marked
 </code></pre>
 <h4 id="grantstamp-admin-stats"><code>grantstamp admin stats</code><a class="anchor" href="#grantstamp-admin-stats" title="Link to this section">#</a></h4>
 <pre><code class="language-text">usage: grantstamp admin stats [-h]

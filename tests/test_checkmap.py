@@ -110,6 +110,7 @@ def test_unlisted_stamps_registered_in_the_same_second_rank_alike_through_the_ma
 
 def test_a_flood_beside_signed_only_files_never_stops_a_map_being_made(reg, builds):
     """A fingerprint counts for at most as many files as one map entry names, signed-only ones included."""
+    from grantstamp_server import holders
     from grantstamp_server.matching import MAX_HOLDERS
 
     store = reg["app"].state.store
@@ -120,6 +121,7 @@ def test_a_flood_beside_signed_only_files_never_stops_a_map_being_made(reg, buil
     oid = c.create_owner("Key Holder", "k@example.com", None)["owner"]["id"]
     sid = c.register({"files": [{**one, "path": "signed"}]}, title="Signed", policy=POLICY, exclusive=False)["stamp"]["id"]
     store.db.execute("UPDATE files SET cond_key = ? WHERE stamp_id = ?", ("ab" * 32, sid))   # as if signed-only
+    holders.mark_everything(store.db)   # the rows a signed-only file counts for differ: none may be left out
     store.add_codesign_key(oid, "ab" * 32, "Key Holder", None)
     assert reg["maps"].refresh(force=True)["format"] == "sealed3"
 

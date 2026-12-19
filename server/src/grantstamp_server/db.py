@@ -103,7 +103,6 @@ CREATE TABLE IF NOT EXISTS feats (
   h BIGINT NOT NULL,
   file_id BIGINT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS feats_lh ON feats (layer, h);
 CREATE INDEX IF NOT EXISTS feats_file ON feats (file_id);
 
 CREATE TABLE IF NOT EXISTS stamp_markers (
@@ -365,6 +364,8 @@ COLUMNS = [
     ("files", "dispute_key", "TEXT"),      # in a client's store from a check map only: the key disputing it (0.7.2)
     ("files", "prose_s", "INTEGER"),       # the prose layer's sampling rate and feature count (0.7.5)
     ("files", "prose_k", "INTEGER"),
+    ("feats", "counted", "SMALLINT NOT NULL DEFAULT 1"),   # the row may count for someone (holders.py, 0.7.7)
+    ("files", "counted", "SMALLINT NOT NULL DEFAULT 1"),   # the file may count for its exact hash (0.7.7)
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.
@@ -508,6 +509,12 @@ class Database:
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
+            # a search reads only the rows that may count (holders.py, 0.7.7), and counting again reads the rest. The
+            # two indexes hold what the one on (layer, h) held, so the database grows by nothing
+            self._raw_execute("CREATE INDEX IF NOT EXISTS feats_counted ON feats (layer, h) WHERE counted = 1", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS feats_uncounted ON feats (layer, h) WHERE counted = 0", ())
+            self._raw_execute("DROP INDEX IF EXISTS feats_lh", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS files_sha_counted ON files (sha256) WHERE counted = 1", ())
 
     def _columns(self, table: str) -> set[str]:
         if self.dialect == "postgres":

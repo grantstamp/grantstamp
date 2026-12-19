@@ -184,3 +184,36 @@ def builds(tmp_path_factory):
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
     yield
+
+
+@pytest.fixture(autouse=True)
+def marks_hold():
+    """After every test, every registry it opened still marks each row that counts for someone (holders.py, 0.7.7).
+    A search reads only marked rows, so a row that counts and is not marked would lose a match. A registry whose
+    marks were never cleared has none missing, so only the others are counted again."""
+    try:
+        from grantstamp_server import db as dbmod
+        from grantstamp_server import holders
+    except ImportError:  # pragma: no cover
+        yield
+        return
+    opened: list = []
+    real = dbmod.Database.__init__
+
+    def init(self, url: str) -> None:
+        real(self, url)
+        opened.append(self)
+    dbmod.Database.__init__ = init
+    try:
+        yield
+    finally:
+        dbmod.Database.__init__ = real
+    for db in opened:
+        try:
+            cleared = db.one("SELECT 1 AS x FROM feats WHERE counted = 0 LIMIT 1") or \
+                db.one("SELECT 1 AS x FROM files WHERE counted = 0 LIMIT 1")
+        except Exception:  # noqa: BLE001  (a database the test closed or dropped: nothing to read)
+            cleared = None
+        if cleared:
+            got = holders.audit(db)
+            assert got["missing"] == 0, f"rows that count are not marked: {got}"

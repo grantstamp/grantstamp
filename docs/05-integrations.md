@@ -214,6 +214,7 @@ Operator commands need the same `GRANTSTAMP_REGISTRY_KEY` as the registry, since
 | remove the copy of the registry key that a database kept from its first start, once `GRANTSTAMP_REGISTRY_KEY` gives it (the registry's log says when there is one) | `grantstamp admin --db ... drop-stored-key` |
 | correct an owner's name, website or private contact | `grantstamp admin --db ... owner-edit own_... --name "..." --url https://... --contact ...` (logged, without the private contact) |
 | free the space a junk stamp took | `grantstamp admin --db ... purge-stamp stamp_... --note "..."` (suspends it and deletes its fingerprints) |
+| make searches read only the rows that can count, on a registry of over two million rows (a smaller one does it when it starts, 0.7.7) | `grantstamp admin --db ... count-holders`. With `--check` it counts and changes nothing, and `missing` must be 0. It changes no answer, so it is not logged |
 | stats | `grantstamp admin --db ... stats` or `GET /v1/stats` |
 
 Run these from your own machine with the Neon connection string. Each one is written to the transparency log.

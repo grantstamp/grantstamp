@@ -1085,7 +1085,12 @@ class Store:
 
     def purge_files(self, sid: str) -> None:
         """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
+        from . import holders
+
         with self.db.transaction():
+            holders.lock(self.db)
+            fids = [int(r["id"]) for r in self.db.query("SELECT id FROM files WHERE stamp_id = ?", (sid,))]
+            groups, shas = holders.marked_groups(self.db, fids)   # what they may have counted for
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
@@ -1100,6 +1105,7 @@ class Store:
                     self.db.execute("UPDATE first_map_docs SET doc = ? WHERE map_entry = ?",
                                     (json.dumps(doc, sort_keys=True, separators=(",", ":")), r["map_entry"]))
             self.db.execute("DELETE FROM first_maps WHERE stamp_id = ?", (sid,))
+            holders.recount(self.db, groups, shas)   # take the places these files held
 
     def database_bytes(self) -> int | None:
         if self.db.dialect != "postgres":
@@ -1131,11 +1137,18 @@ class Store:
                          cause: dict[str, Any] | None = None) -> None:
         """``cause`` names the case and the arbiter's statement behind the change, when there is one. It is
         kept with the stamp too, so that a case restores only a stamp that a case suspended."""
+        from . import holders
+
         kept = cause or {"by": "registry"}   # never empty from 0.6.0 on: an empty cause means "before 0.6.0"
-        self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
-                        "status_cause = ? WHERE id = ?",
-                        (status, conflict_with, now(), json.dumps(kept, sort_keys=True), sid))
-        self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
+        with self.db.transaction():
+            holders.lock(self.db)
+            was = self.db.one("SELECT status FROM stamps WHERE id = ?", (sid,))
+            self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
+                            "status_cause = ? WHERE id = ?",
+                            (status, conflict_with, now(), json.dumps(kept, sort_keys=True), sid))
+            self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
+            # its files may count for less now, or for more: the marks follow (0.7.7)
+            holders.on_status(self.db, sid, was["status"] if was else None, status)
 
     def infer_status_causes(self) -> int:
         """Stamps suspended before 0.6.0 kept no cause. Where a case still keeps such a stamp suspended (upheld
@@ -1211,9 +1224,14 @@ class Store:
     def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]], ids: list[int] | None = None) -> dict[str, int]:
         """Store file records and their features. Background features are dropped. With ids, also collect each
         file's id, in order."""
+        from . import holders  # holders imports matching, which imports store
+
         n_feats = 0
         added_bytes = 0
+        stored: list[tuple[int, int, int]] = []          # every feature row, for the marks (0.7.7)
+        made: list[tuple[int, str, int, bool]] = []      # each file: id, SHA-256, size, third-party
         with self.db.transaction():
+            holders.lock(self.db)   # files and their marks are stored in the order of their ids
             for e in files:
                 # a third-party file is listed, and carries no claim: no features, no procedures, no marker (0.7.2)
                 third = bool(e.get("third_party"))
@@ -1239,6 +1257,8 @@ class Store:
                 rows = [] if third else [(lid, h, fid) for lid, h in feature_rows(e)]
                 self.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", rows)
                 n_feats += len(rows)
+                stored.extend(rows)
+                made.append((fid, str(e["sha256"]).lower(), int(e.get("size", 0)), third))
                 if ids is not None:
                     ids.append(fid)
                 for m in ([] if third else e.get("markers", []) or []):
@@ -1248,6 +1268,7 @@ class Store:
                     added_bytes += int(e.get("size", 0))                         # is counted in the archive
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
+            holders.count_new(self.db, stored, made)   # each new row marked only if it may count for someone
         return {"files": len(files), "features": n_feats}
 
     # ------------------------------------------------------------ what each upload commits to (from 0.6.4)

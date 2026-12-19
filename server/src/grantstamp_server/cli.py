@@ -93,6 +93,8 @@ def admin(args) -> None:
         except (OSError, ValueError) as exc:
             raise SystemExit(f"grantstamp admin log-registries: cannot read {args.file}: {exc}") from exc
         res = ops.log_registries(store, envelope)
+    elif args.admin_cmd == "count-holders":
+        res = ops.count_holders(store, env.common_owners, check=args.check)
     elif args.admin_cmd == "owner-edit":
         res = ops.edit_owner(store, args.owner, name=args.name, url=args.url, contact=args.contact)
     else:

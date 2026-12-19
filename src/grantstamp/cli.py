@@ -2308,6 +2308,10 @@ def build_parser() -> argparse.ArgumentParser:
                                                 "open what is sealed")
     x.add_argument("--different", action="store_true",
                    help="also when the stored key is not the one GRANTSTAMP_REGISTRY_KEY gives. Keep a copy first")
+    x = asub.add_parser("count-holders", help="count every stored row again, and mark exactly those that may count for "
+                                              "someone, so searches read fewer (0.7.7). A registry does this itself "
+                                              "when it starts, while it holds up to two million rows")
+    x.add_argument("--check", action="store_true", help="count, and change nothing: rows that count must all be marked")
     asub.add_parser("stats")
     ad.set_defaults(func=cmd_admin)
     return p

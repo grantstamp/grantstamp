@@ -62,6 +62,7 @@ from grantstamp.fingerprint.sampling import sampled_floor, sampled_like_a_client
 
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
+from . import holders
 from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
@@ -214,6 +215,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
+    holders.adopt(store.db, s.common_owners)   # a search reads only the rows that may count for someone (0.7.7)
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
         last = store.db.one("SELECT l.digest, o.seq AS opened FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
