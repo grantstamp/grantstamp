@@ -103,7 +103,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
     meta: dict[int, dict[str, Any]] = {}
     if candidate_fids:
         for r in db.in_batches(
-                f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
+                f"SELECT id, stamp_id, owner_id, size, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
                 "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
@@ -217,6 +217,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
         return per_stamp[sid]
 
     signer_of = {q.idx: q.signer for q in qfiles}
+    size_of = {q.idx: q.size for q in qfiles}
     plain = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
     signer_read = {q.idx for q in qfiles if q.signer_read}
     # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
@@ -272,7 +273,10 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                     continue   # the very bytes, and the caller's client read them: they carry no such signature
                 disputes[(fm["stamp_id"], qi)].add((o, k))
         stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev,
-                                                    "support": RANK[other] >= RANK["medium"]})
+                                                    "support": RANK[other] >= RANK["medium"],
+                                                    # a file under 1 KiB on either side is no copy (0.7.7)
+                                                    "big": size_of[qi] >= M.MIN_EXACT_BYTES and
+                                                    int(fm["size"] or 0) >= M.MIN_EXACT_BYTES})
 
     for q in qfiles:
         for m in q.markers:
@@ -340,7 +344,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
-                **({"copy_idx": sorted({p["q"] for p in pairs if _copy(p["ev"])})[:M.MAX_QUERY_FILES],
+                **({"copy_idx": sorted({p["q"] for p in pairs if p["big"] and _copy(p["ev"])})[:M.MAX_QUERY_FILES],
                     "high_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["high"]})[:M.MAX_QUERY_FILES]}
                    if copies else {}),
             },

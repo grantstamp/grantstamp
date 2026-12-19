@@ -36,12 +36,14 @@ def _layer(rng: random.Random, pool: list[int], s: int, n: int) -> dict:
     return {"s": s, "h": [_hex(h) for h in got]}
 
 
-def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhashes: list[int], recipe: str) -> dict:
+def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhashes: list[int], recipe: str,
+          large: bool = False) -> dict:
     e: dict = {"sha256": f"{rng.randrange(1 << 20):064x}" if rng.random() < 0.8 else "ab" * 32,
-               "size": rng.choice((10, 2000, 5000)), "kind": rng.choice(("code", "text", "text", "image"))}
+               "size": rng.choice((1023, 1024, 5000) if large else (10, 2000, 5000)),
+               "kind": rng.choice(("code", "text", "text", "image"))}
     for name in LAYERS:
         if rng.random() < 0.6:
-            lay = _layer(rng, pools[name], rng.choice((0, 0, 0, 1, 2)), rng.randrange(1, 40))
+            lay = _layer(rng, pools[name], rng.choice((0, 0, 0, 1, 2)), rng.randrange(1, 260 if large else 40))
             if lay["h"]:
                 e[name] = lay
     if rng.random() < 0.3:
@@ -55,23 +57,28 @@ def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhas
     return e
 
 
-def _world(seed: int, tmp_path):
+def _world(seed: int, tmp_path, large: bool = False):
+    """A random registry and a check. Large ones hold files of up to some 260 features a layer, so that copies inside
+    a file (COPY_INSIDE) are found, and files of 1,023 and 1,024 bytes, on both sides of the floor for copies."""
     rng = random.Random(seed)
     store = Store(Database(f"sqlite:///{tmp_path}/r{seed}.db"))
-    pools = {name: [rng.getrandbits(64) for _ in range(rng.choice((30, 80, 200)))] for name in LAYERS}
+    pools = {name: [rng.getrandbits(64) for _ in range(rng.choice((300, 600) if large else (30, 80, 200)))]
+             for name in LAYERS}
     keys = [f"{rng.getrandbits(256):064x}" for _ in range(3)]
     dhashes = [rng.getrandbits(64) for _ in range(5)] + [0, 1 << rng.randrange(64), (1 << 64) - 1]   # flat ones too
     recipe = "sha256:" + "1" * 64
     owners = [store.create_owner(f"o{i}", None, None, public_jwk(generate_key()))["id"] for i in range(rng.randrange(1, 6))]
     stamps = []
+    registered: list[dict] = []
     for k in range(rng.randrange(1, 9)):
         oid = rng.choice(owners)
         sid = store.create_stamp(oid, f"s{k}", "1", None, None, {"default": "ask"})
-        files = [_file(rng, pools, keys, dhashes, recipe) for _ in range(rng.randrange(1, 12))]
+        files = [_file(rng, pools, keys, dhashes, recipe, large) for _ in range(rng.randrange(1, 12))]
         for e in files:
             if rng.random() < 0.15:
                 e["markers"] = [sid]
         store.add_files(sid, oid, files)
+        registered.extend(files)
         status = rng.choice(STATUSES)
         if status != "active":
             store.set_stamp_status(sid, status)
@@ -83,7 +90,21 @@ def _world(seed: int, tmp_path):
             store.db.execute("UPDATE files SET origin = ? WHERE id = ?", ("sha256:" + "0" * 64, row["id"]))
     query = []
     for _ in range(rng.randrange(1, 15)):
-        e = _file(rng, pools, keys, dhashes, recipe)
+        e = _file(rng, pools, keys, dhashes, recipe, large)
+        if large and registered and rng.random() < 0.5:
+            # a near copy of a registered file, or one with it inside: a few features gone, or many added
+            base = rng.choice(registered)
+            e = {**json.loads(json.dumps(base)), "sha256": f"{rng.getrandbits(256):064x}",
+                 "size": rng.choice((1023, 1024, 5000))}
+            for name in LAYERS:
+                if name in e and "h" in e[name]:
+                    hs = list(e[name]["h"])
+                    if rng.random() < 0.5:
+                        hs = [h for h in hs if rng.random() > 0.06]
+                    else:
+                        extra = _layer(rng, pools[name], e[name]["s"], rng.randrange(1, 200))["h"]
+                        hs = sorted(set(hs) | set(extra))
+                    e[name] = {**e[name], "h": hs}
         e.pop("conditional_on", None)
         e.pop("third_party", None)
         if rng.random() < 0.2:
@@ -96,7 +117,8 @@ def _world(seed: int, tmp_path):
     bundle = {"files": query, **({"signers": "read"} if rng.random() < 0.5 else {})}
     kw = {"common_owners": rng.choice((2, 3, 3)), "statuses": rng.choice((("active", "conflict"), ("active", "suspended"))),
           "without": rng.choice(((), (), ("prose",))),
-          "exclude_owner": rng.choice((None, None, rng.choice(owners))), "copies": rng.choice((False, True))}
+          "exclude_owner": rng.choice((None, None, rng.choice(owners))),
+          "copies": True if large else rng.choice((False, True))}
     return store, bundle, kw
 
 
@@ -115,6 +137,20 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
         store.db.close()
         seen += len(want)
     assert seen > 100   # the worlds do match
+
+
+def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path):
+    """Files of up to some 260 features a layer reach the copy found inside a file, and sizes either side of 1 KiB
+    reach the floor for copies (fifth review of 0.7.7). Both matchers must agree on them too."""
+    copies = 0
+    for seed in range(60):
+        store, bundle, kw = _world(seed + 9000, tmp_path, large=True)
+        want = match_pairwise(store, bundle, **kw)
+        got = matching.match(store, bundle, **kw)
+        assert json.dumps(got) == json.dumps(want), (seed, kw)
+        store.db.close()
+        copies += sum(len(r["evidence"].get("copy_idx", [])) for r in want)
+    assert copies > 20   # the worlds do hold copies
 
 
 def test_bulk_grading_rounds_shares_as_python_does():

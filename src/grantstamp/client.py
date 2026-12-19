@@ -52,7 +52,7 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
         have = {x.get("stamp"): x for x in res.get(key) or []}
         for x in more.get(key) or []:
             x = dict(x)
-            for f in ("matched_idx", "copy_idx"):   # the copies too, which a co-owner's entry names (0.7.7)
+            for f in ("matched_idx", "copy_idx", "marker_idx"):   # the copies too, which a co-owner's entry names (0.7.7)
                 if isinstance(x.get(f), list):
                     x[f] = [i + start for i in x[f] if isinstance(i, int)]
             old = have.get(x.get("stamp"))
@@ -61,16 +61,22 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                 have[x.get("stamp")] = x
                 continue
             old["matched_files"] = _places(old.get("matched_files"), x.get("matched_files"))
-            if old.get("copy_files") or x.get("copy_files"):
-                old["copy_files"] = _places(old.get("copy_files"), x.get("copy_files"))
+            for f in ("copy_files", "marker_files"):
+                if old.get(f) or x.get(f):
+                    old[f] = _places(old.get(f), x.get(f))
             if old.get("signed_copies") or x.get("signed_copies"):   # each upload's own, added up (0.7.7)
                 old["signed_copies"] = int(old.get("signed_copies") or 0) + int(x.get("signed_copies") or 0)
-            for f in ("matched_idx", "copy_idx"):
+            for f in ("matched_idx", "copy_idx", "marker_idx"):
                 if isinstance(x.get(f), list):
                     old[f] = sorted({*(old.get(f) or []), *x[f]})
             if _BANDS.get(x.get("band"), 0) > _BANDS.get(old.get("band"), 0):
                 old["band"] = x["band"]
-            if x.get("via") == "similar":   # found by the older layers in one upload, by prose alone in another
+            if x.get("via") == "earlier" or old.get("via") == "earlier":
+                # copies that the newcomer's own earlier stamps find high, in one upload or more (0.7.7)
+                old["earlier"] = sorted({*(old.get("earlier") or []), *(x.get("earlier") or [])})
+                old["copies"] = int(old.get("copies") or 0) + int(x.get("copies") or 0)
+                old["via"] = "earlier"
+            elif x.get("via") == "similar":   # found by the older layers in one upload, by prose alone in another
                 old["via"] = "similar"
     shared = {x.get("stamp"): x for x in res.get("co_owners") or []}
     if res.get("overlaps"):

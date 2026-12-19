@@ -471,7 +471,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     meta: dict[int, dict[str, Any]] = {}
     if len(cands):
         for r in db.in_batches(
-                f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
+                f"SELECT id, stamp_id, owner_id, size, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
                 "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", cands.tolist()):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
@@ -506,6 +506,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     f_cond = np.zeros(nf, dtype=bool)
     f_live = np.zeros(nf, dtype=bool)      # its stamp is one this search reports
     f_prose_k = np.zeros(nf, dtype=np.int64)
+    f_size = np.zeros(nf, dtype=np.int64)   # by the registrant's word, as for exact copies
     f_s = {name: np.zeros(nf, dtype=np.int64) for name in SIM_LAYERS}
     f_k = {name: np.zeros(nf, dtype=np.int64) for name in SIM_LAYERS}
     for i, f in enumerate(fids.tolist()):
@@ -518,6 +519,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         f_cond[i] = bool(fm["cond_key"])
         f_live[i] = sid in stamps
         f_prose_k[i] = int(fm["prose_k"] or 0)
+        f_size[i] = int(fm["size"] or 0)
         for name in SIM_LAYERS:
             f_s[name][i] = int(fm[f"{name}_s"] or 0)
             f_k[name][i] = int(fm[f"{name}_k"] or 0)
@@ -857,7 +859,13 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         "recipe": rec_c[sel], "recipe_name": [rec_name.get(i) for i in sel.tolist()], "dhash": dh[sel],
     }
     if copies:
-        pairs["copy"] = copy_pairs(exact, lay_hits, lay_sides)[sel]
+        # a file under MIN_EXACT_BYTES, on either side, is no copy, as it is no exact one: so small a file says
+        # nothing of who owns it (fifth review of 0.7.7)
+        q_size = np.zeros(nq, dtype=np.int64)
+        for q in qfiles:
+            q_size[q.idx] = q.size
+        big = (q_size[P_q] >= MIN_EXACT_BYTES) & (f_size[P_p] >= MIN_EXACT_BYTES)
+        pairs["copy"] = (copy_pairs(exact, lay_hits, lay_sides) & big)[sel]
     return _graded(pairs, qfiles, stamps, {v: k for k, v in stamp_code.items()}, disputes)
 
 
@@ -875,10 +883,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 # least 20 in double quotes, are unchanged. Others, as a smaller file with a line added, are listed, the client asks
 # before it registers, their owner is told, and checks still find them high through winnow. A registry sees only
 # what a client sends, so no refusal stops a copier. In the lab, replayed through the registry, this refused every
-# byte-for-byte copy and every copy with a line added to each text file. Those were refused over 3,525 of their
-# files, where winnow had made 4,704 copies. It refused 26 of 30 copies with a seventh of their lines removed and a
-# tenth changed. Of the 151 unrelated repositories, 18 were refused where 119 were, each over files both hold. They
-# are the same 18 as with winnow.
+# byte-for-byte copy and every copy with a line added to each text file. Those were refused over 3,334 of their
+# files, where winnow had made 4,704 copies. It refused 25 of 30 copies with a seventh of their lines removed and a
+# tenth changed. Of the 151 unrelated repositories, 17 were refused where 119 were, each over files both hold. With
+# winnow there was one more, over a Sphinx make.bat of 760 bytes. A file under MIN_EXACT_BYTES, on either side, is
+# no copy, as it is no exact one (fifth review).
 COPY_SHARE = 0.9
 COPY_INSIDE = 100
 
