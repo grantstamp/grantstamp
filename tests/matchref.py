@@ -362,7 +362,8 @@ def _copy(ev: dict[str, Any], code: bool) -> bool:
         e = ev.get(name)
         if not e or (name == "winnow" and not code):
             continue
-        both = e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query"] >= M.COPY_SHARE and e["c_ref"] >= M.COPY_SHARE
+        floor = M.COPY_INSIDE if name == "winnow" else M.THRESHOLDS[name]["high"][0]
+        both = e["hits"] >= floor and e["c_query"] >= M.COPY_SHARE and e["c_ref"] >= M.COPY_SHARE
         if both or (e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE):
             return True
     return False

@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import re
 import secrets
 import time
 from typing import Any, Callable, Iterable
@@ -61,9 +60,6 @@ COMMIT_KIND = "stamp.commit"   # an upload's commitment in an entry of its own, 
 COMMIT_KINDS = (COMMIT_KIND, "stamp.roots")   # "stamp.roots" is its own upload: files committed later
 
 
-HEX16 = re.compile(r"[0-9a-fA-F]{16}")   # an image hash as stored (drop_flat_image_bands)
-
-
 def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
     """The features stored for one uploaded file, as (layer id, signed 64-bit value): recipe features, the
     similarity layers without background features, and the image hash's bands. Each once, however often the
@@ -80,8 +76,10 @@ def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
     if e.get("dhash"):
         from .matching import informative  # here: matching imports this module
 
-        if informative(e["dhash"]):   # a flat image's hash counts for nothing, and its bands would find only such
-            rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))   # hashes (0.7.7 review)
+        # A flat image's hash counts for nothing, and its bands would find only such hashes (0.7.7 review). Bands
+        # an older release stored stay: their uploads' commitments hold them, and matching passes over them.
+        if informative(e["dhash"]):
+            rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
     return list(dict.fromkeys(rows))
 
 
@@ -1089,26 +1087,6 @@ class Store:
             f"SELECT {total} FROM files WHERE owner_id NOT IN "
             "(SELECT owner_id FROM domains WHERE verified_at IS NOT NULL)")
         return {"total": int(every["n"]), "unverified": int(unverified["n"])}  # type: ignore[index]
-
-    def drop_flat_image_bands(self) -> int:
-        """Delete the stored bands of image hashes that count for nothing (matching.informative), once. Each such band
-        made every flat image a candidate of a check with an image whose band was blank, to be dropped there. Returns
-        how many files had them."""
-        from .matching import informative
-
-        if self.meta_get("flat_image_bands_dropped"):
-            return 0
-        # Before 0.6.4 an image hash was stored unchecked, and an empty one made no bands. Only a hash of 16 hex
-        # digits can have made bands (second review of 0.7.7)
-        flat = [int(r["id"]) for r in self.db.query("SELECT id, dhash FROM files WHERE dhash IS NOT NULL")
-                if HEX16.fullmatch(str(r["dhash"])) and not informative(str(r["dhash"]))]
-        with self.db.transaction():
-            for i in range(0, len(flat), 900):
-                part = flat[i:i + 900]
-                self.db.execute(f"DELETE FROM feats WHERE layer = ? AND file_id IN ({','.join('?' for _ in part)})",
-                                [LAYER_IDS["dhash"], *part])
-            self.meta_set("flat_image_bands_dropped", str(now()))
-        return len(flat)
 
     def purge_files(self, sid: str) -> None:
         """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""

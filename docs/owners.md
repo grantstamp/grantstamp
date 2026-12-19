@@ -89,6 +89,8 @@ Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched.
 
+From release 0.7.7, only a copy refuses: a file that is one of their files byte for byte, or nearly so. Unrelated projects share generated files, notebook structure and stock text, so files that are only similar do not refuse. Such stamps are listed under `overlaps`, and their owners are told. The refusal names your copies first. They are often files neither of you wrote, such as a vendored library or a public data set. Leave them out with `--exclude` and register again.
+
 From release 0.7.5, one layer does not refuse on its own: prose, which finds a text whatever its line breaks and case. Texts that many files carry match through it too. So a registration whose text matches another owner's stamp only through prose is stored. The answer lists those stamps under `overlaps`. The client shows them and asks before it registers, at a terminal. Without one, as in a script, it registers and says so. Each of their owners is told once for each such stamp of theirs. If such a stamp copies your text, open a case.
 
 The refusal is signed by the registry. It names you, the earlier stamps it cites and why, and a digest of the files you sent. The client saves it in `~/.grantstamp/refusals/`. You can show it in a case, or to another registry.
@@ -186,6 +188,7 @@ You are alerted when:
 - one caller keeps probing near-misses
 - another owner registers as a co-owner of your shared content, or proposes a new shared policy
 - another owner registers text that matches your stamp at high through the prose layer alone (0.7.5)
+- another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
 If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.

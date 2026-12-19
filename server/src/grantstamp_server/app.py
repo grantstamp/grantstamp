@@ -114,6 +114,11 @@ def alert_text(a: dict[str, Any]) -> str:
                 f"layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the text is a copy of "
                 "yours, open a case.")
     if k == "overlap":
+        if d.get("signed_copies"):   # beside copies signed with that owner's own key, which another alert names
+            return (f"another owner registered files that match this stamp {d.get('band')} ({d.get('new_stamp')}). "
+                    f"Besides {d.get('signed_copies')} file(s) signed with a key that owner proved, none of them is "
+                    "a copy of its files. Only a copy refuses a registration. If the files come from yours, open a "
+                    "case.")
         return (f"another owner registered files that match this stamp {d.get('band')}, none of them a copy of its "
                 f"files ({d.get('new_stamp')}). Only a copy refuses a registration. If the files come from yours, "
                 "open a case.")
@@ -214,7 +219,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
-    store.drop_flat_image_bands()   # bands of image hashes that count for nothing (0.7.7)
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
         last = store.db.one("SELECT l.digest, o.seq AS opened FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
@@ -992,7 +996,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 support = {str(checked[i].get("sha256") or "").lower() or i
                            for i in ev.get("support_idx", []) if i < len(checked) and i not in keyed}
                 if any(i not in keyed for i in ev.get("high_idx", [])) or len(support) >= 3:
-                    similar.append({**r, "band": "high", "evidence": {
+                    similar.append({**r, "band": "high", "signed_copies": len(key_files), "evidence": {
                         **ev, "query_idx": rest, "copy_idx": [], "marker": False, "manifest": False}})
                 continue
             o = store.owner_public(d["owner_id"]) or {}
@@ -1030,7 +1034,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "matched_idx": [position[i] for i in places(r) if i < len(position)],
                     "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                               "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
+                    # beside the newcomer's own signed copies, which count only for copies signed alike (0.7.7)
+                    **({"signed_copies": r["signed_copies"]} if r.get("signed_copies") else {}),
                 })
+            # Stamps the older layers find high are named above. One that a newcomer's signed copies passed (0.7.2) is
+            # left out here too, as through 0.7.6: its signed copies can carry its marker, which would lift any text
+            # to high in this search. A text copy beside such copies is found by checks (third review of 0.7.7).
             high = {r["stamp_id"] for r in found if RANK[r["band"]] >= RANK["high"]}
             for r in wide:   # stamps only prose finds high: reported and told, never refused (fifteenth review)
                 held = r["status"] == "suspended" and store.holding_case(r["stamp_id"], s.appeal_days) is not None
@@ -1156,8 +1165,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         for x in overlaps:
             kind = "prose-overlap" if x.get("via") == "prose" else "overlap"
             if not told(x["owner"]["id"], x["stamp"], kind, sid):
-                store.create_alert(x["owner"]["id"], x["stamp"], kind, {"new_stamp": sid, "new_owner": oid,
-                                                                       "band": x["band"]})
+                store.create_alert(x["owner"]["id"], x["stamp"], kind, {
+                    "new_stamp": sid, "new_owner": oid, "band": x["band"],
+                    **({"signed_copies": x["signed_copies"]} if x.get("signed_copies") else {})})
 
     def tell_co_owners(co_owners: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner who shares content with a new stamp, once for each pair of stamps."""

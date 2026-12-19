@@ -105,7 +105,7 @@ CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
-ROW_BUDGET = 1_000_000   # rows of checked features and the files they count for, made at once in a layer (0.7.7)
+ROW_BUDGET = 250_000   # rows of checked features and the files they count for, made at once in a layer (0.7.7)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
 # ones as the map (0.7.2).
@@ -437,6 +437,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             continue
         hs = np.fromiter((r["h"] for r in rows), dtype=np.int64, count=len(rows)).view(np.uint64)
         fs = np.fromiter((r["file_id"] for r in rows), dtype=np.int64, count=len(rows))
+        del rows   # the driver's rows take far more memory than these arrays (third review of 0.7.7)
         o = np.lexsort((fs, hs))
         hs, fs = hs[o], fs[o]
         once = np.r_[True, (hs[1:] != hs[:-1]) | (fs[1:] != fs[:-1])]   # a file counts once for each feature
@@ -865,12 +866,14 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
 # A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
 # or more, or that hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
-# layer, or of each other's winnow fingerprints when the checked file is code. Winnow reads every name and string as
-# one token, so in JSON and other data it sees only structure: in the lab's 151 repositories it made 17,925 pairs
-# of unrelated notebooks high. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE features or
-# more, is a copy too, so a copy padded with new text stays one. In the lab, this refused every byte-for-byte copy,
-# every copy with a line added to each text file, and 28 of 30 copies with a seventh of their lines removed and a
-# tenth changed, and 4 of the 119 unrelated repositories refused before, each of which holds the other's files.
+# layer. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE features or more, is a copy too,
+# so a copy padded with new text stays one. Winnow counts only when the checked file is code, and only from
+# COPY_INSIDE features found. It reads every name and string as one token, so it sees only structure. In JSON and
+# other data that made 17,925 pairs of unrelated notebooks high in the lab's 151 repositories. In code, files a tool
+# writes from one template share all of it: Django's manage.py, settings and migrations, protobuf's modules, with 16
+# to 55 features each (third review). In the lab, replayed through the registry, this refused every byte-for-byte
+# copy, every copy with a line added to each text file, and 26 of 30 copies with a seventh of their lines removed and
+# a tenth changed. Of the 151 unrelated repositories, 18 were refused where 119 were, each over files both hold.
 COPY_SHARE = 0.9
 COPY_INSIDE = 100
 
@@ -882,8 +885,8 @@ def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any
         if name not in sides:
             continue
         h, (cq, cr) = hits[name], sides[name]
-        near = ((h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)) | \
-            ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
+        floor = COPY_INSIDE if name == "winnow" else THRESHOLDS[name]["high"][0]
+        near = ((h >= floor) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)) | ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
         out |= (near & code) if name == "winnow" else near
     return out
 
