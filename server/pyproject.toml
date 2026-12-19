@@ -23,6 +23,7 @@ classifiers = [
 ]
 dependencies = [
   "grantstamp==0.7.6",
+  "numpy>=1.24",
   "fastapi>=0.110",
   # The registry reads a request's body in its middleware and lets Starlette replay it to the handler (app.py,
   # read_body). That rests on how Starlette 1.x does it, so a new major version waits until the tests pass on it.

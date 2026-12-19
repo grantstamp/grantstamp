@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The registry grades every pair of files at once.** A check or an upload compares each of its files with every registered file that shares a feature with it. The registry graded those pairs one at a time in Python. So an upload of 2,000 files that share some boilerplate with an icon set took over a minute, and the time per file grew with the registry. It now grades them all at once with arrays, and gives the same answer in every element. Against a registry of the lab's repositories, an upload of 2,000 icons now takes 1 to 2 seconds where it took 12 to 16. The earlier matcher is kept in the tests, which compare the two on random registries, and a replay of the lab's registrations compared both on every call.
+- **Fixed: a check through a map could fail with an error** when a file there was disputed both by a key the map names and by a signed-only claim. Both are now listed.
+
 ## 0.7.6 (2026-12-19)
 
 Text is normalized in time and memory in step with its length, on Windows and on older Pythons too. No fingerprint changes.
