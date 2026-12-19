@@ -282,7 +282,6 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
             stamp_slot(q.manifest_stamp)["manifest"] = True
 
     sha_of = {q.idx: q.sha256 for q in qfiles}
-    code_q = {q.idx for q in qfiles if q.kind == "code"}
     results = []
     for sid, slot in per_stamp.items():
         pairs = slot["pairs"]
@@ -341,7 +340,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
-                **({"copy_idx": sorted({p["q"] for p in pairs if _copy(p["ev"], p["q"] in code_q)})[:M.MAX_QUERY_FILES],
+                **({"copy_idx": sorted({p["q"] for p in pairs if _copy(p["ev"])})[:M.MAX_QUERY_FILES],
                     "high_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["high"]})[:M.MAX_QUERY_FILES]}
                    if copies else {}),
             },
@@ -354,16 +353,15 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
     return results
 
 
-def _copy(ev: dict[str, Any], code: bool) -> bool:
+def _copy(ev: dict[str, Any]) -> bool:
     """Whether a pair is a copy, as matching.copy_pairs() decides it (0.7.7), one pair at a time."""
     if ev.get("exact"):
         return True
-    for name in ("chunks", "strings", "winnow"):
+    for name in ("chunks", "strings"):   # winnow makes no copy (0.7.7)
         e = ev.get(name)
-        if not e or (name == "winnow" and not code):
+        if not e:
             continue
-        floor = M.COPY_INSIDE if name == "winnow" else M.THRESHOLDS[name]["high"][0]
-        both = e["hits"] >= floor and e["c_query"] >= M.COPY_SHARE and e["c_ref"] >= M.COPY_SHARE
+        both = e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query"] >= M.COPY_SHARE and e["c_ref"] >= M.COPY_SHARE
         if both or (e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE):
             return True
     return False

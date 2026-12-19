@@ -63,6 +63,8 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
             old["matched_files"] = _places(old.get("matched_files"), x.get("matched_files"))
             if old.get("copy_files") or x.get("copy_files"):
                 old["copy_files"] = _places(old.get("copy_files"), x.get("copy_files"))
+            if old.get("signed_copies") or x.get("signed_copies"):   # each upload's own, added up (0.7.7)
+                old["signed_copies"] = int(old.get("signed_copies") or 0) + int(x.get("signed_copies") or 0)
             for f in ("matched_idx", "copy_idx"):
                 if isinstance(x.get(f), list):
                     old[f] = sorted({*(old.get(f) or []), *x[f]})

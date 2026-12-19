@@ -857,37 +857,41 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         "recipe": rec_c[sel], "recipe_name": [rec_name.get(i) for i in sel.tolist()], "dhash": dh[sel],
     }
     if copies:
-        code = np.zeros(nq, dtype=bool)
-        for q in qfiles:
-            code[q.idx] = q.kind == "code"
-        pairs["copy"] = copy_pairs(exact, lay_hits, lay_sides, code[P_q])[sel]
+        pairs["copy"] = copy_pairs(exact, lay_hits, lay_sides)[sel]
     return _graded(pairs, qfiles, stamps, {v: k for k, v in stamp_code.items()}, disputes)
 
 
 # A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
-# or more, or that hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
-# layer. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE features or more, is a copy too,
-# so a copy padded with new text stays one. Winnow counts only when the checked file is code, and only from
-# COPY_INSIDE features found. It reads every name and string as one token, so it sees only structure. In JSON and
-# other data that made 17,925 pairs of unrelated notebooks high in the lab's 151 repositories. In code, files a tool
-# writes from one template share all of it: Django's manage.py, settings and migrations, protobuf's modules, with 16
-# to 55 features each (third review). In the lab, replayed through the registry, this refused every byte-for-byte
-# copy, every copy with a line added to each text file, and 26 of 30 copies with a seventh of their lines removed and
-# a tenth changed. Of the 151 unrelated repositories, 18 were refused where 119 were, each over files both hold.
+# or more. Or the two hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
+# layer. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE chunks or strings or more, is a
+# copy too, so a copy padded with new text stays one. Winnow makes no copy. It reads every name and string as one
+# token, so it sees only structure. In JSON and other data that made 17,925 pairs of unrelated notebooks high in the
+# lab's 151 repositories. Code a tool writes from one template shares all of it: small Django migrations, settings
+# and manage.py, and protobuf's modules, hold 16 to 55 features each (third review). And the features of such code
+# stop growing with its size. Two large migrations of unrelated apps hold 90% of each other's, and a file made of
+# common structure would refuse others (fourth review). Tools that find plagiarism by such structure, as MOSS and
+# JPlag, show what they find to a person, and code from one template is a known kind of clone (Kapser and Godfrey,
+# 2008). So a near copy of code is a copy only when 90% of its chunks, of some 6 KiB each, or of its strings, at
+# least 20 in double quotes, are unchanged. Others, as a smaller file with a line added, are listed, the client asks
+# before it registers, their owner is told, and checks still find them high through winnow. A registry sees only
+# what a client sends, so no refusal stops a copier. In the lab, replayed through the registry, this refused every
+# byte-for-byte copy and every copy with a line added to each text file. Those were refused over 3,525 of their
+# files, where winnow had made 4,704 copies. It refused 26 of 30 copies with a seventh of their lines removed and a
+# tenth changed. Of the 151 unrelated repositories, 18 were refused where 119 were, each over files both hold. They
+# are the same 18 as with winnow.
 COPY_SHARE = 0.9
 COPY_INSIDE = 100
 
 
-def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any]], code: Any) -> Any:
+def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any]]) -> Any:
     """Which pairs are copies (COPY_SHARE), from each layer's hits and both shares, rounded as the bands read them."""
     out = exact.copy()
-    for name in ("chunks", "strings", "winnow"):
+    for name in ("chunks", "strings"):
         if name not in sides:
             continue
         h, (cq, cr) = hits[name], sides[name]
-        floor = COPY_INSIDE if name == "winnow" else THRESHOLDS[name]["high"][0]
-        near = ((h >= floor) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)) | ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
-        out |= (near & code) if name == "winnow" else near
+        out |= ((h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)) | \
+            ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
     return out
 
 

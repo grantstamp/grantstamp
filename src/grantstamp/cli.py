@@ -712,8 +712,10 @@ def cmd_register(args):
                 _print_owners(prose, paths)
                 print()
             if similar:
-                print("note: some files match these stamps of other owners, but none of them is a copy of their "
-                      "files. Only a copy refuses a registration. Unrelated projects share generated files and "
+                signed = " besides those signed with a key you proved," if any(x.get("signed_copies") for x in similar) \
+                    else ""
+                print(f"note: some files match these stamps of other owners, but{signed} none of them is a copy of "
+                      "their files. Only a copy refuses a registration. Unrelated projects share generated files and "
                       "boilerplate. If you register, their owners are told. If the files are theirs, leave them out "
                       "with --exclude. If they are yours, register and open a case about their stamp.\n")
                 _print_owners(similar, paths)
@@ -781,10 +783,12 @@ def cmd_register(args):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")
     told_prose = [x["stamp"] for x in res.get("overlaps") or [] if x.get("via") == "prose"]
     told_similar = [x["stamp"] for x in res.get("overlaps") or [] if x.get("via") != "prose"]
+    signed_too = any(x.get("signed_copies") for x in res.get("overlaps") or [] if x.get("via") != "prose")
     if told_prose:
         print("owners told of it, as their stamps' text matches it through prose alone: " + ", ".join(told_prose))
     if told_similar:
-        print("owners told of it, as their stamps match it with no file a copy: " + ", ".join(told_similar))
+        print("owners told of it, as their stamps match it with no file a copy"
+              + (" besides those signed with your proven key" if signed_too else "") + ": " + ", ".join(told_similar))
     if res["conflicts"]:
         print("WARNING: this content overlaps another owner's stamp; it is marked as a conflict:")
         for cf in res["conflicts"]:
@@ -1205,8 +1209,10 @@ def cmd_alerts(args):
                          f"prose layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the "
                          "text is a copy of yours, open a case")
         elif a["kind"] == "overlap":
-            print(head + f"another owner registered files that match this stamp {d.get('band')}, none of them a copy "
-                         f"of its files ({d.get('new_stamp')}). Only a copy refuses a registration. If the files come "
+            besides = (f"Besides {d['signed_copies']} file(s) signed with a key that owner proved, none of them is a "
+                       "copy of its files" if d.get("signed_copies") else "None of them is a copy of its files")
+            print(head + f"another owner registered files that match this stamp {d.get('band')} "
+                         f"({d.get('new_stamp')}). {besides}. Only a copy refuses a registration. If the files come "
                          "from yours, open a case")
         else:
             print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")

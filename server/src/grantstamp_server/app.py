@@ -946,7 +946,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         def ordered(r: dict[str, Any]) -> list[int]:
             """The files that match a stamp, those that can refuse first, so that the cap on the list keeps them."""
             first = decisive(r)
-            return first + [i for i in places(r) if i not in set(first)]
+            seen = set(first)
+            return first + [i for i in places(r) if i not in seen]
 
         def paths(r: dict[str, Any], which: list[int] | None = None) -> list[str]:
             return [str(checked[i].get("path") or f"file {i + 1}")[:300]
@@ -2174,8 +2175,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if open_case:
                     cases.append(open_case["id"])
                     continue
+                # the uploads that hold the copies that conflict, not every file that matches (fourth review of 0.7.7)
                 held = [got["uploads"][k] for k in
-                        sorted({upload_of[i] for i in x.get("matched_idx", []) if 0 <= i < len(upload_of)}) or [0]]
+                        sorted({upload_of[i] for i in (x.get("copy_idx") or x.get("matched_idx") or [])
+                                if 0 <= i < len(upload_of)}) or [0]]
                 seqs, times = [u["entry"]["seq"] for u in held], [u["witnessed"] for u in held]
                 one = len(held) == 1
                 if None in times:
