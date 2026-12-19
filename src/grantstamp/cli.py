@@ -702,12 +702,21 @@ def cmd_register(args):
                       "proven. They will be listed as third-party files, which carry no claim. If the key is yours, "
                       "prove it first with `grantstamp owner publisher`, then register. If the files are someone "
                       "else's, you can leave them out with --exclude.\n")
-            if overlaps:
+            prose = [x for x in overlaps if x.get("via") == "prose"]
+            similar = [x for x in overlaps if x.get("via") != "prose"]
+            if prose:
                 print("note: the text of some files matches these stamps of other owners through the prose layer "
                       "alone. Prose does not refuse a registration. If you register, their owners are told. If the "
                       "text is theirs, leave those files out with --exclude. If it is yours, register and open a case "
                       "about their stamp.\n")
-                _print_owners(overlaps, paths)
+                _print_owners(prose, paths)
+                print()
+            if similar:
+                print("note: some files match these stamps of other owners, but none of them is a copy of their "
+                      "files. Only a copy refuses a registration. Unrelated projects share generated files and "
+                      "boilerplate. If you register, their owners are told. If the files are theirs, leave them out "
+                      "with --exclude. If they are yours, register and open a case about their stamp.\n")
+                _print_owners(similar, paths)
                 print()
             if pre.get("in_dispute"):
                 print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
@@ -742,7 +751,7 @@ def cmd_register(args):
         yes = _ask("Register anyway? [y/N] ")
         if yes is False:
             sys.exit("nothing was registered")
-        if yes is None:   # prose refuses nothing, so with no one to ask it registers, and says so
+        if yes is None:   # an overlap refuses nothing, so with no one to ask it registers, and says so
             print("there is no terminal to ask, so it registers. Use --dry-run first to see overlaps.\n")
     def keep(sid: str, i: int, upload: dict) -> None:
         # each upload exactly as sent, kept as soon as the registry accepts it: moving the stamp needs them
@@ -770,9 +779,12 @@ def cmd_register(args):
     print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
     if res.get("receipt"):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")
-    if res.get("overlaps"):
-        print("owners told of it, as their stamps' text matches it through prose alone: "
-              + ", ".join(x["stamp"] for x in res["overlaps"]))
+    told_prose = [x["stamp"] for x in res.get("overlaps") or [] if x.get("via") == "prose"]
+    told_similar = [x["stamp"] for x in res.get("overlaps") or [] if x.get("via") != "prose"]
+    if told_prose:
+        print("owners told of it, as their stamps' text matches it through prose alone: " + ", ".join(told_prose))
+    if told_similar:
+        print("owners told of it, as their stamps match it with no file a copy: " + ", ".join(told_similar))
     if res["conflicts"]:
         print("WARNING: this content overlaps another owner's stamp; it is marked as a conflict:")
         for cf in res["conflicts"]:
@@ -881,8 +893,8 @@ def cmd_owner_move(args):
         try:
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
-            if res.get("overlaps"):   # stamps there whose text only prose finds in it: their owners were told
-                print("  its text matches through prose alone, and their owners were told: "
+            if res.get("overlaps"):   # stamps there that it overlaps without a copy: their owners were told
+                print("  it matches these stamps there with no file a copy, and their owners were told: "
                       + ", ".join(x["stamp"] for x in res["overlaps"]))
         except RegistryError as exc:
             d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
@@ -1182,6 +1194,10 @@ def cmd_alerts(args):
             print(head + f"another owner registered files whose text matches this stamp {d.get('band')} through the "
                          f"prose layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the "
                          "text is a copy of yours, open a case")
+        elif a["kind"] == "overlap":
+            print(head + f"another owner registered files that match this stamp {d.get('band')}, none of them a copy "
+                         f"of its files ({d.get('new_stamp')}). Only a copy refuses a registration. If the files come "
+                         "from yours, open a case")
         else:
             print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
     if res["summary"]:

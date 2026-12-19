@@ -26,6 +26,7 @@ to the user's own registry, and only those (check_registries).
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import time
 from typing import Any, Callable, Sequence
@@ -41,7 +42,8 @@ from grantstamp.util import hex_to_u64, u64_to_i64
 
 from . import rules
 from .db import Database
-from .matching import MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, match, parse_query
+from .matching import (MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, informative, match,
+                       parse_query)
 from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
@@ -301,6 +303,12 @@ LICENCES = "licence tokens"
 MAX_LICENCES = 8   # licence tokens sent for one check, as the registry reads at most that many
 
 
+def _image_hash(e: Any) -> bool:
+    """Whether a file carries an image hash that can match: 16 hex digits, from an image that is not flat (0.7.7)."""
+    d = e.get("dhash") if isinstance(e, dict) else None
+    return isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d) is not None and informative(d)
+
+
 def residual(bundle: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
     """What only the user's own registry can check, and nothing else (0.7, Section 2): each file's image hash and
     the features of owners' own procedures. No file's hash, size, name, path, markers, signature or other layer
@@ -312,7 +320,7 @@ def residual(bundle: dict[str, Any]) -> tuple[dict[str, Any], list[int]]:
         if not isinstance(e, dict):
             continue
         part: dict[str, Any] = {}
-        if isinstance(e.get("dhash"), str):
+        if _image_hash(e):   # a flat image's hash counts for nothing anywhere (matching.DHASH_FLAT)
             part["dhash"] = e["dhash"]
         if isinstance(e.get("recipes"), dict) and e["recipes"]:
             part["recipes"] = e["recipes"]
@@ -631,7 +639,7 @@ def check_registries(bundle: dict[str, Any], use: str, regs: list[Any], *, own: 
     not_checked = [{"registry": p["registry"], "layers": [IMAGES, RECIPES]} for p in per
                    if "error" not in p and not (p["own"] and own_ok)]
     qfiles = bundle.get("files") or []
-    images = {i for i, e in enumerate(qfiles) if isinstance(e, dict) and e.get("dhash")}
+    images = {i for i, e in enumerate(qfiles) if _image_hash(e)}
     exact = {i for p in per for m in found(p) for i in m["evidence"].get("exact_idx", [])}
     unchecked = sorted(images - exact) if not_checked else []
     if unchecked and STRICT.get(decision, 0) < STRICT["ask"]:

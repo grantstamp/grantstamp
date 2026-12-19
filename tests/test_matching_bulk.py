@@ -60,7 +60,7 @@ def _world(seed: int, tmp_path):
     store = Store(Database(f"sqlite:///{tmp_path}/r{seed}.db"))
     pools = {name: [rng.getrandbits(64) for _ in range(rng.choice((30, 80, 200)))] for name in LAYERS}
     keys = [f"{rng.getrandbits(256):064x}" for _ in range(3)]
-    dhashes = [rng.getrandbits(64) for _ in range(5)]
+    dhashes = [rng.getrandbits(64) for _ in range(5)] + [0, 1 << rng.randrange(64), (1 << 64) - 1]   # flat ones too
     recipe = "sha256:" + "1" * 64
     owners = [store.create_owner(f"o{i}", None, None, public_jwk(generate_key()))["id"] for i in range(rng.randrange(1, 6))]
     stamps = []
@@ -96,7 +96,7 @@ def _world(seed: int, tmp_path):
     bundle = {"files": query, **({"signers": "read"} if rng.random() < 0.5 else {})}
     kw = {"common_owners": rng.choice((2, 3, 3)), "statuses": rng.choice((("active", "conflict"), ("active", "suspended"))),
           "without": rng.choice(((), (), ("prose",))),
-          "exclude_owner": rng.choice((None, None, rng.choice(owners)))}
+          "exclude_owner": rng.choice((None, None, rng.choice(owners))), "copies": rng.choice((False, True))}
     return store, bundle, kw
 
 

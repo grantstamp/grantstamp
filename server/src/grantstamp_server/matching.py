@@ -113,6 +113,22 @@ COND_PER_KEY = 64   # signed-only files of one key that a fingerprint counts for
 COND_ALL = 256      # and of all keys together, within MAX_HOLDERS
 
 
+# An image hash with at most DHASH_FLAT bits set, or at most DHASH_FLAT clear, comes from an image that is flat, or
+# nearly so, at the 9 by 8 pixels it is made from: empty images, icons whose shape is only in their alpha channel,
+# the dark first frame of a terminal recording. Any two such hashes differ in at most 2 * DHASH_FLAT = 10 bits, so
+# they would always match at medium or above, whatever the images show. They say nothing, and count for nothing in
+# checks or at registration (0.7.7). In the lab's 151 repositories, such hashes made 6,597 of the 6,705 pairs of
+# images of different repositories within 4 bits, and 14,832 of the 16,280 within 5 to 10. An exact copy of such an
+# image still matches by its bytes.
+DHASH_FLAT = 5
+
+
+def informative(dhash: str) -> bool:
+    """Whether an image hash, 16 hex digits, says anything about its image (DHASH_FLAT)."""
+    bits = bin(int(dhash, 16)).count("1")
+    return DHASH_FLAT < bits < 64 - DHASH_FLAT
+
+
 class QueryError(ValueError):
     pass
 
@@ -262,7 +278,7 @@ def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[
                 if hs and isinstance(rid, str):
                     q.recipes[rid] = (max(0, min(63, s)), hs)
         d = e.get("dhash")
-        if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d):
+        if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d) and informative(d):
             q.dhash = d.lower()
         q.markers = markers_of(e)
         q.manifest_stamp = manifest_stamp_of(e)
@@ -363,10 +379,13 @@ def _first_holders_of(pos: Any, holds: Any, owners: Any, asked: Any, common_owne
 
 def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
-          without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+          without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
     """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review).
+
+    ``copies`` adds to each stamp's evidence ``copy_idx``: the checked files that are copies of one of its files
+    (copy_pairs). Only a copy refuses a registration (0.7.7). The search for conflicts asks for it.
 
     Every pair of a checked file and a registered file that share a feature is graded at once, with arrays (0.7.7).
     Through 0.7.6 match() graded one pair at a time in Python, so a check of 2,000 files that share a little
@@ -614,7 +633,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             c = np.where(short, np.maximum(c_q, np.minimum(c_r, PROSE_SHORT_C)), np.maximum(c_q, c_r))
         else:
             c = np.maximum(c_q, c_r)
-        lay_ev[name] = (pq, pp, hits, _round4(c), first_row, np.full(len(pq), 1 + li, dtype=np.int64))
+        lay_ev[name] = (pq, pp, hits, _round4(c), first_row, np.full(len(pq), 1 + li, dtype=np.int64),
+                        _round4(c_q), _round4(c_r))
 
     # exact copies, owners' procedures and image hashes, as match() always found them: few
     exact_ev: dict[tuple[int, int], tuple[bool, int]] = {}   # (checked file, place) -> (confirmed, order)
@@ -659,7 +679,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             n_in = 0
             for f in dhash_cands.get(q.idx, ()):
                 im = meta.get(f)
-                if im and im.get("dhash") and im["stamp_id"] in stamps:
+                if im and im.get("dhash") and informative(im["dhash"]) and im["stamp_id"] in stamps:
                     d = hamming(q.dhash, im["dhash"])
                     if d <= 10:
                         dhash_ev[(q.idx, place[f])] = (d, n_in)
@@ -671,7 +691,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     if extra:
         keys.append(np.array([qi * nf + p for qi, p in extra], dtype=np.int64))
     if not keys:
-        return _graded(_no_pairs(), qfiles, stamps, {}, {})
+        return _graded(_no_pairs(copies), qfiles, stamps, {}, {})
     allk = np.unique(np.concatenate(keys))
     n = len(allk)
     P_q, P_p = allk // nf, allk % nf
@@ -685,13 +705,18 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
     lay_hits: dict[str, Any] = {}
     lay_c: dict[str, Any] = {}
-    for name, (pq, pp, hh, cc, fr, ph) in lay_ev.items():
+    lay_sides: dict[str, tuple[Any, Any]] = {}   # each layer's shares, of the checked file and the registered one
+    for name, (pq, pp, hh, cc, fr, ph, cq, cr) in lay_ev.items():
         idx = np.searchsorted(allk, pq * nf + pp)
         hv = np.zeros(n, dtype=np.int64)
         cv = np.full(n, np.nan)
         hv[idx] = hh
         cv[idx] = cc
         lay_hits[name], lay_c[name] = hv, cv
+        if copies:
+            qv, rv = np.zeros(n), np.zeros(n)
+            qv[idx], rv[idx] = cq, cr
+            lay_sides[name] = (qv, rv)
         first_place(idx, ph, fr)
     exact = np.zeros(n, dtype=bool)
     confirmed = np.zeros(n, dtype=bool)
@@ -797,18 +822,49 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                           else lay_c[name][sel]) for name in lay_c},
         "recipe": rec_c[sel], "recipe_name": [rec_name.get(i) for i in sel.tolist()], "dhash": dh[sel],
     }
+    if copies:
+        code = np.zeros(nq, dtype=bool)
+        for q in qfiles:
+            code[q.idx] = q.kind == "code"
+        pairs["copy"] = copy_pairs(exact, lay_hits, lay_sides, code[P_q])[sel]
     return _graded(pairs, qfiles, stamps, {v: k for k, v in stamp_code.items()}, disputes)
+
+
+# A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
+# or more, or that hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
+# layer, or of each other's winnow fingerprints when the checked file is code. Winnow reads every name and string as
+# one token, so in JSON and other data it sees only structure: in the lab's 151 repositories it made 17,925 pairs
+# of unrelated notebooks high. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE features or
+# more, is a copy too, so a copy padded with new text stays one. In the lab, this refused every byte-for-byte copy,
+# every copy with a line added to each text file, and 28 of 30 copies with a seventh of their lines removed and a
+# tenth changed, and 4 of the 119 unrelated repositories refused before, each of which holds the other's files.
+COPY_SHARE = 0.9
+COPY_INSIDE = 100
+
+
+def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any]], code: Any) -> Any:
+    """Which pairs are copies (COPY_SHARE), from each layer's hits and both shares, rounded as the bands read them."""
+    out = exact.copy()
+    for name in ("chunks", "strings", "winnow"):
+        if name not in sides:
+            continue
+        h, (cq, cr) = hits[name], sides[name]
+        near = ((h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)) | \
+            ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
+        out |= (near & code) if name == "winnow" else near
+    return out
 
 
 _PHASE_EXACT, _PHASE_RECIPE, _PHASE_DHASH = 0, 1 + len(SIM_LAYERS), 2 + len(SIM_LAYERS)
 
 
-def _no_pairs() -> dict[str, Any]:
+def _no_pairs(copies: bool) -> dict[str, Any]:
     """No pair stands: a stamp can still match through a marker or a manifest."""
     none = np.zeros(0, dtype=np.int64)
     return {"q": none, "file": none, "stamp": none, "band": none.astype(np.int8), "c": none.astype(np.float64),
             "support": none.astype(bool), "exact": none.astype(bool), "confirmed": none.astype(bool), "layers": {},
-            "recipe": none.astype(np.float64), "recipe_name": [], "dhash": none}
+            "recipe": none.astype(np.float64), "recipe_name": [], "dhash": none,
+            **({"copy": none.astype(bool)} if copies else {})}
 
 
 def _graded(pairs: dict[str, Any], qfiles: list[QFile], stamps: dict[str, dict[str, Any]],
@@ -902,6 +958,8 @@ def _graded(pairs: dict[str, Any], qfiles: list[QFile], stamps: dict[str, dict[s
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(recipes)} if recipes else {}),
+                **({"copy_idx": sorted(set(qs[pairs["copy"][rows]].tolist()))[:MAX_QUERY_FILES]}
+                   if "copy" in pairs else {}),
             },
             # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The
             # caller counts a dispute only while that owner holds the key alone. Never shown to callers.

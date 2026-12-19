@@ -98,12 +98,13 @@ def test_an_owner_procedure_finds_content_the_built_in_layers_miss(registry, own
     other.write_text("\n".join(f"An entirely different sentence number {i} about gardening in spring." for i in range(30)))
     assert agent.check(fingerprint(other, Options(recipes=own)), use="analyze")["verdict"]["band"] == "none"
 
-    # desk rejection sees it too: another owner cannot stamp the transcript
+    # the registration of the transcript sees it too. A procedure is its owner's own rule, which no one else can
+    # check, so it refuses no registration (0.7.7): the stamp is listed, at high, and its owner told
     squatter = make_client(registry, generate_key())
     squatter.create_owner("Squatter")
-    with pytest.raises(RegistryError) as e:
-        squatter.register(fingerprint(copy, Options(cap=REF_CAP, recipes=own)), title="My transcript", policy=POLICY)
-    assert e.value.status == 409
+    res = squatter.register(fingerprint(copy, Options(cap=REF_CAP, recipes=own)), title="My transcript", policy=POLICY)
+    assert [(x["stamp"], x["band"], x["via"]) for x in res["overlaps"]] == [(stamp["id"], "high", "similar")]
+    assert [a["detail"]["new_stamp"] for a in c.alerts()["alerts"] if a["kind"] == "overlap"] == [res["stamp"]["id"]]
 
 
 def test_the_registry_refuses_bad_or_unpublished_procedures(registry, owner, tmp_path):

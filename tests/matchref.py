@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
-"""The registry's matcher as it was through 0.7.6, which grades one pair of files at a time. Kept as the reference
-for tests: grantstamp_server.matching.match() grades every pair at once and must give the same answer, element for
-element, the order of each stamp's layers included (0.7.7). Read the module's tunables at call time, as match() does,
-so a test that changes one changes it for both."""
+"""The registry's matcher as it was through 0.7.6, which grades one pair of files at a time, with the rules
+added since, such as the one for flat images. Kept as the reference for tests: grantstamp_server.matching.match()
+grades every pair at once and must give the same answer, element for element, the order of each stamp's layers
+included (0.7.7). It reads the module's tunables at call time, as match() does, so a test that changes one changes
+it for both."""
 
 from __future__ import annotations
 
@@ -16,14 +17,15 @@ from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import i64_to_u64, u64_to_i64
 from grantstamp_server import matching as M
 from grantstamp_server.matching import (
-    PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _corroborated, _layer_band, _lower, _prose_short, _score, held_and_more, parse_query,
+    PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _corroborated, _layer_band, _lower, _prose_short, _score,
+    held_and_more, informative, parse_query,
 )
 from grantstamp_server.store import LAYER_COLUMNS, LAYER_IDS, Store
 
 
 def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
-          without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+          without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
     """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
@@ -201,7 +203,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
         if q.dhash:
             for f in dhash_cands.get(q.idx, ()):
                 fm = meta.get(f)
-                if fm and fm.get("dhash") and fm["stamp_id"] in stamps:
+                if fm and fm.get("dhash") and informative(fm["dhash"]) and fm["stamp_id"] in stamps:
                     d = hamming(q.dhash, fm["dhash"])
                     if d <= 10:
                         evidence[(q.idx, f)]["dhash"] = d
@@ -280,6 +282,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
             stamp_slot(q.manifest_stamp)["manifest"] = True
 
     sha_of = {q.idx: q.sha256 for q in qfiles}
+    code_q = {q.idx for q in qfiles if q.kind == "code"}
     results = []
     for sid, slot in per_stamp.items():
         pairs = slot["pairs"]
@@ -338,6 +341,8 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
+                **({"copy_idx": sorted({p["q"] for p in pairs if _copy(p["ev"], p["q"] in code_q)})[:M.MAX_QUERY_FILES]}
+                   if copies else {}),
             },
             # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The
             # caller counts a dispute only while that owner holds the key alone. Never shown to callers.
@@ -346,3 +351,17 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
         })
     results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results
+
+
+def _copy(ev: dict[str, Any], code: bool) -> bool:
+    """Whether a pair is a copy, as matching.copy_pairs() decides it (0.7.7), one pair at a time."""
+    if ev.get("exact"):
+        return True
+    for name in ("chunks", "strings", "winnow"):
+        e = ev.get(name)
+        if not e or (name == "winnow" and not code):
+            continue
+        both = e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query"] >= M.COPY_SHARE and e["c_ref"] >= M.COPY_SHARE
+        if both or (e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE):
+            return True
+    return False
