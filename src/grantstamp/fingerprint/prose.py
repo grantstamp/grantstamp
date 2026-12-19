@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The Grantstamp Authors
-"""Prose fingerprints (0.7.5): the words of a plain-text file, whatever its case, spacing or line breaks.
+"""Prose fingerprints (0.7.5): the words of a plain-text file, lowercased, whatever its spacing or line breaks.
 
 The code layer (winnow.py) turns every name into one token, so code survives renaming. To it, prose is mostly
 names, so it says little there (0.7.4). This layer follows the winnowing paper's own recipe for text (Schleimer,
@@ -61,13 +61,17 @@ The steps are protocol rules, so the browser checker (site/assets/grantstamp-che
    every layer (sampling.py). Each distinct k-gram is hashed once.
 
 Time and memory are bounded: windows are taken in slices, a run of equal k-grams, such as a long row of one
-letter, is hashed once, and the stream stops at MAX_STREAM. An ordinary 8 MiB text takes about a second and
-300 MB here. A text made to have as many k-grams selected as possible takes some 7 seconds and 750 MB, and
-up to about 17 seconds and 0.9 GB for its whole entry, the other layers included (seventh review).
+letter, is hashed once, and the stream stops at MAX_STREAM. NFKC takes time in step with the text, and gives what
+unicodedata.normalize gives (normalization.py). An ordinary 8 MiB text takes about a second and 300 MB here. A text
+made to have as many k-grams selected as possible takes some 7 seconds and 750 MB, and up to about 17 seconds and
+0.9 GB for its whole entry, the other layers included (seventh review).
 
-Unicode: Python 3.10 to 3.13 know Unicode 13.0 to 15.1, and browsers know newer versions. They agree on every
-character assigned up to the oldest of those. A text that uses characters assigned later may fingerprint
-differently in another runtime.
+Unicode: steps 5 and 6 use this Python's Unicode data. Version 1 is fixed for a text whose characters after step 4
+were all assigned in Unicode 13.0, which Python 3.10 knows. Python 3.10 to 3.15 know Unicode 13.0 to 17.0, and they
+and the browser checker in Node.js agree on every such text. tests/data/prose_v1_vectors.json pins that, and
+tests/test_prose_vectors.py checks it. A character assigned later can change the stream in a runtime that knows it,
+as a letter kept or as a mark that changes how a letter composes. Any change to what these steps give is a new layer
+version (protocol Section 22).
 """
 
 from __future__ import annotations
@@ -79,6 +83,7 @@ from html.entities import html5
 
 import numpy as np
 
+from ..normalization import nfkc
 from . import cdc
 from .filetypes import SNIFF, UTF16_XML, is_markup, is_metadata, utf16_units
 from .sampling import DOMAIN_PROSE
@@ -348,7 +353,7 @@ def cap_marks(text: str) -> str:
 def normalize(text: str) -> str:
     """Letters and digits only (steps 5 and 6): no controls, default-ignorables or noncharacters, then NFKC and
     lowercasing, with final sigma as sigma, and no Hangul fillers."""
-    return _NOT_KEPT.sub("", unicodedata.normalize("NFKC", cap_marks(drop_ignored(text))).lower()
+    return _NOT_KEPT.sub("", nfkc(cap_marks(drop_ignored(text))).lower()
                          .replace("\u03c2", "\u03c3").translate(_FILLERS))
 
 
@@ -370,7 +375,7 @@ def normalized(data: bytes, name: str = "") -> bytes:
     """What the k-grams run over: a file's letters and digits, as UTF-8, at most MAX_STREAM bytes. After NFKC every
     step works on one character at a time (final sigma becomes sigma either way), so the text is taken in pieces,
     and no more of it than fills the stream."""
-    text = unicodedata.normalize("NFKC", cap_marks(drop_ignored(read(data, name))))
+    text = nfkc(cap_marks(drop_ignored(read(data, name))))
     out, size = [], 0
     for s in range(0, len(text), SLICE):
         piece = _NOT_KEPT.sub("", text[s:s + SLICE].lower().replace("\u03c2", "\u03c3").translate(_FILLERS))

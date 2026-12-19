@@ -108,7 +108,7 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
         if lay:
             entry["winnow"] = lay
     if "prose" in opts.layers and n <= prose.MAX_BYTES and reads_as_text(kind, bytes(view[:65536]), name):
-        # the words of plain text, whatever their case, spacing or line breaks (0.7.5). Winnow stays too, so that
+        # the words of plain text, lowercased, whatever their spacing or line breaks (0.7.5). Winnow stays too, so that
         # stamps and clients from before 0.7.5 still match through it
         lay = _layer(filter_layer("prose", prose.fingerprints(bytes(view), name)), opts.cap)
         if lay:

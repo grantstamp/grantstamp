@@ -1354,6 +1354,31 @@ def test_a_refusal_names_only_the_files_of_the_search_that_decided_it(registry, 
     assert err.value.status == 400
 
 
+def _client_encodes_deep_json(monkeypatch) -> None:
+    """Let the client encode nesting deeper than Python's recursion limit, so the registry gets to refuse it. Python
+    3.10 and 3.11 encode JSON within that limit, 3.12 and later within a limit of their own. The limit is raised
+    only while the client encodes, and set back before the request goes out, so the registry reads with its own."""
+    import json as real_json
+    import sys
+
+    from grantstamp import client as client_mod
+
+    class DeepJSON:
+        def __getattr__(self, name):
+            return getattr(real_json, name)
+
+        @staticmethod
+        def dumps(*args, **kwargs):
+            limit = sys.getrecursionlimit()
+            sys.setrecursionlimit(max(limit, 10_000))
+            try:
+                return real_json.dumps(*args, **kwargs)
+            finally:
+                sys.setrecursionlimit(limit)
+
+    monkeypatch.setattr(client_mod, "json", DeepJSON())
+
+
 @needs_server
 def test_malformed_uploads_are_refused_with_400_never_500(registry, owner, monkeypatch):
     """Every path that takes an upload refuses what it cannot store or digest with 400: at registration, at uploads
@@ -1371,6 +1396,7 @@ def test_malformed_uploads_are_refused_with_400_never_500(registry, owner, monke
     deep: list = []
     for _ in range(1500):
         deep = [deep]
+    _client_encodes_deep_json(monkeypatch)
     odd_files = ({**own, "markers": [sid, 5]}, {**own, "markers": ["st\u0000amp"]}, {**own, "kind": "te\u0000xt"},
                  {**own, "kind": "x" * 41}, {**own, "extra": 1.5}, {**own, "extra": deep})
     for odd in odd_files:

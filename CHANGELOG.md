@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.6 (2026-12-19)
+
+Text is normalized in time and memory in step with its length, on Windows and on older Pythons too. No fingerprint changes.
+
+- **Text is normalized in time and memory in step with its length.** The prose layer, owners' procedures and order proofs normalize text through a helper that gives exactly what Python's own NFKC and NFKD give, character for character. Before, Python's own normalize could take minutes on crafted text, in two cases. On Windows, CPython grows its output 10 characters at a time while a text grows, and Windows copies the block each time, so 8 MiB of U+FDFA took 13 minutes. On Python releases without CPython's fix for CVE-2026-3276, such as 3.10.20, a long run of combining marks took time that grows with the square of the run. One crafted file could then hold an owners' procedure for hours. The helper decomposes such text first, in linear time, so normalize has nothing left to grow and little to move.
+- **Measured.** On a Windows laptop with Python 3.13.11, every crafted input of 8 MiB took under a minute, and the prose layer of that text took 2 seconds, against 805 with 0.7.5. The helper gave Python's own result for 386,401 real texts, about 1.7 billion characters, from Wikipedia in 27 languages and from 151 repositories. Tests check every code point on every supported Python, so every feature stays the same.
+- **The prose layer stays as released.** Known-answer vectors pin the prose layer as release 0.7.5 computes it. They hold 67 files with their streams and features, and two long texts made by a rule. They also hold a digest of what each of the 281,392 characters of Unicode 13.0 gives, alone and before an acute accent. Every supported Python and the browser checker are tested against them. A change to how a layer's features are computed is a new layer version (protocol, Sections 4.7 and 22).
+- **The same features in every runtime.** Python 3.10 to 3.15, with NumPy 1.24 to 2.5, and the browser checker in Node.js 22 give the same output for each character of Unicode 13.0 alone. They give the same features for 751 generated texts made only of such characters, 533 translations of the UDHR and 17,300 Wikipedia articles in 58 languages. Python 3.15 and Node.js, which both know Unicode 17.0, agree on every code point. Tests now run on Python 3.14 and 3.15 too, and a test that could not run on Python 3.10 and 3.11 now does.
+- **Docs.** The limits of the prose layer now say what a copy in capitals loses, and which characters version 1 does not fix.
+
 ## 0.7.5 (2026-12-16)
 
 Plain text gets a fingerprint layer of its own, so a changed copy of a text matches again, and unrelated texts do not.

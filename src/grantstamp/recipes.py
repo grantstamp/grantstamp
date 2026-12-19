@@ -29,9 +29,9 @@ import hashlib
 import json
 import re
 import string
-import unicodedata
 from typing import Any
 
+from .normalization import nfkc
 from .util import canonical_json
 
 FORMAT = "grantstamp.recipe/1"
@@ -188,7 +188,7 @@ def _text_op(op: str, st: dict[str, Any], s: str) -> str:
     if op == "lower":
         return s.lower()
     if op == "nfkc":
-        return unicodedata.normalize("NFKC", s)
+        return nfkc(s)
     if op == "collapse":
         return _SPACE.sub(" ", s).strip()
     if op == "trim":
