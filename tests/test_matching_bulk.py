@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
-"""The registry grades every pair at once since 0.7.7 (matching.match), and reads only the rows marked as ones that
-may count (holders.py). Its answer must be the earlier matcher's (tests/matchref.py), which reads every row, in every
-element, the order of each stamp's layers included. Here both run on random registries made to reach every rule:
-owners past the first holders, statuses, third-party and signed-only files, files in dispute, sampled layers, prose,
-winnow in plain text, owners' procedures, image hashes and markers."""
+"""The registry grades every pair at once since 0.7.7 (matching.match). Its answer must be the earlier matcher's
+(tests/matchref.py) in every element, the order of each stamp's layers included. Here both run on random
+registries made to reach every rule: owners past the first holders, statuses, third-party and signed-only files,
+files in dispute, sampled layers, prose, winnow in plain text, owners' procedures, image hashes and markers."""
 
 import json
 import random
@@ -12,7 +11,7 @@ import random
 import pytest
 
 try:
-    from grantstamp_server import holders, matching
+    from grantstamp_server import matching
     from grantstamp_server.db import Database
     from grantstamp_server.store import Store
 
@@ -59,7 +58,6 @@ def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhas
 def _world(seed: int, tmp_path):
     rng = random.Random(seed)
     store = Store(Database(f"sqlite:///{tmp_path}/r{seed}.db"))
-    holders.adopt(store.db, rng.choice((2, 3, 3)))   # marks kept, and searches that follow their rule or another
     pools = {name: [rng.getrandbits(64) for _ in range(rng.choice((30, 80, 200)))] for name in LAYERS}
     keys = [f"{rng.getrandbits(256):064x}" for _ in range(3)]
     dhashes = [rng.getrandbits(64) for _ in range(5)] + [0, 1 << rng.randrange(64), (1 << 64) - 1]   # flat ones too
@@ -114,7 +112,6 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
         want = match_pairwise(store, bundle, **kw)
         got = matching.match(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
-        assert holders.audit(store.db)["missing"] == 0, seed
         store.db.close()
         seen += len(want)
     assert seen > 100   # the worlds do match

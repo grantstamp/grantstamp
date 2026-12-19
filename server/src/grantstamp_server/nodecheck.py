@@ -68,12 +68,11 @@ def _local_store(opened: Opened, feats: dict[str, list[str]], toks: dict[str, li
                     feat_rows.append((LAYER_IDS[layer], u64_to_i64(hex_to_u64(value)), h + 1))
     now = int(time.time())
     for st in opened.stamps.values():
-        # every row here is marked, so the marks hold for any status (holders.py, 0.7.7)
         db.execute("INSERT INTO stamps (id, owner_id, title, version, policy, status, created, updated, exclusive, listed, "
-                   "seq, marks_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   "seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (st["name"], st["owner"], st.get("title") or "", st.get("version"), json.dumps(st.get("policy") or {}),
                     st.get("status"), st.get("created"), now, 1 if st.get("exclusive") else 0, 1 if st.get("listed") else 0,
-                    int(st.get("seq") or 0), st.get("status")))
+                    int(st.get("seq") or 0)))
     for h, f in sorted(opened.files.items()):
         st = opened.stamps[f["stamp"]]
         # a size the exact rule lets through: the map has an exact entry only for a file of at least that size

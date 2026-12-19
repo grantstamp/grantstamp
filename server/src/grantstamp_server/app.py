@@ -62,7 +62,6 @@ from grantstamp.fingerprint.sampling import sampled_floor, sampled_like_a_client
 
 from . import admin as admin_ops
 from . import arbiter as arbiter_mod
-from . import holders
 from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
@@ -216,7 +215,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
     store.drop_flat_image_bands()   # bands of image hashes that count for nothing (0.7.7)
-    holders.adopt(store.db, s.common_owners)   # a search reads only the rows that may count for someone (0.7.7)
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
         last = store.db.one("SELECT l.digest, o.seq AS opened FROM log l LEFT JOIN log_openings o ON o.seq = l.seq "
@@ -508,7 +506,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
         cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
         cached("seal", 600, store.keep_less)   # what an older registry wrote during a deploy gets sealed too
-        cached("marks", 60, lambda: holders.heal(store.db))   # and the marks of stamps whose status it changed (0.7.7)
         renew_snapshots()
         if store.db.on_use is not None:   # the wake budget's counts survive a restart
             store.meta_set("wake", json.dumps(app.state.wake.state()))

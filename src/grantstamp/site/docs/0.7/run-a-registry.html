@@ -379,10 +379,6 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <td><code>grantstamp admin --db ... purge-stamp stamp_... --note "..."</code> (suspends it and deletes its fingerprints)</td>
 </tr>
 <tr>
-<td>make searches read only the rows that can count, on a registry of over two million rows (a smaller one does it when it starts, 0.7.7)</td>
-<td><code>grantstamp admin --db ... count-holders</code>. With <code>--check</code> it counts and changes nothing, and <code>missing</code> must be 0. It changes no answer, so it is not logged</td>
-</tr>
-<tr>
 <td>stats</td>
 <td><code>grantstamp admin --db ... stats</code> or <code>GET /v1/stats</code></td>
 </tr>

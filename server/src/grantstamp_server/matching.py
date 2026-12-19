@@ -393,27 +393,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     Through 0.7.6 match() graded one pair at a time in Python, so a check of 2,000 files that share a little
     boilerplate with an icon set took over a minute (lab kit 0.1.9). The answer is the same in every element, the
     order of each stamp's layers included: tests/matchref.py keeps the earlier matcher, and the tests compare the
-    two.
-
-    A search reads only the rows marked as ones that may count for someone (holders.py, 0.7.7). Where the marks
-    follow another rule, or a stamp's status changed without them, it reads every row, as through 0.7.6. When a
-    status change or a purge came in while it read, it reads again, every row: it may have read the marks of one
-    state and the statuses of another."""
-    from . import holders  # here: holders reads this module's limits
-
-    kw = {"common_owners": common_owners, "exclude_owner": exclude_owner, "statuses": statuses, "without": without,
-          "copies": copies}
-    marked, gen = holders.search_view(store.db, common_owners, statuses)
-    got = _match(store, bundle, everything=not marked, **kw)
-    if marked and holders.generation(store.db) != gen:
-        got = _match(store, bundle, everything=True, **kw)
-    return got
-
-
-def _match(store: Store, bundle: dict[str, Any], *, common_owners: int, exclude_owner: str | None,
-           statuses: tuple[str, ...], without: tuple[str, ...], copies: bool, everything: bool) -> list[dict[str, Any]]:
-    from . import holders  # here: holders reads this module's limits
-
+    two."""
     db = store.db
     qfiles = parse_query(bundle, presence=without)
     if not qfiles:
@@ -424,8 +404,8 @@ def _match(store: Store, bundle: dict[str, Any], *, common_owners: int, exclude_
     shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
     # the registered file must be large enough too, by its own word, as in the check map: one claimed as small
     # matches nothing exactly, and counts toward no one's commonness. A third-party file holds nothing (0.7.2).
-    # only the rows that may count for someone, as the registry marks them, or with everything all of them (0.7.7)
-    exact_rows = holders.exact_rows(db, shas, everything=everything)
+    exact_rows = db.in_batches("SELECT id, stamp_id, owner_id, sha256, origin, cond_key FROM files WHERE size >= ? AND "
+                               "COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})", shas, prefix=[MIN_EXACT_BYTES])
     # Only live stamps hold a hash, and it counts for the first owners to hold it here (first_holders). Suspended
     # and withdrawn stamps hold nothing, so they never keep anyone else out. Asked for, as the conflict check asks
     # for suspended ones, they come in besides, and take no one's place (held_and_more).
@@ -451,7 +431,8 @@ def _match(store: Store, bundle: dict[str, Any], *, common_owners: int, exclude_
         all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]}) if name not in without else []
         if not all_h:
             continue
-        rows = holders.feature_rows(db, LAYER_IDS[name], [u64_to_i64(h) for h in all_h], everything=everything)
+        rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
+                             [u64_to_i64(h) for h in all_h], prefix=[LAYER_IDS[name]], raw=True)
         if not rows:
             continue
         hs = np.fromiter((r["h"] for r in rows), dtype=np.int64, count=len(rows)).view(np.uint64)
@@ -464,15 +445,16 @@ def _match(store: Store, bundle: dict[str, Any], *, common_owners: int, exclude_
     recipe_h = sorted({h for q in qfiles for _s, hs_ in q.recipes.values() for h in hs_})
     recipe_m: dict[int, list[int]] = defaultdict(list)
     if recipe_h:
-        for r in holders.feature_rows(db, LAYER_IDS["recipe"], [u64_to_i64(h) for h in recipe_h], everything=everything):
+        for r in db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
+                               [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):
             if int(r["file_id"]) not in recipe_m[i64_to_u64(r["h"])]:
                 recipe_m[i64_to_u64(r["h"])].append(int(r["file_id"]))
         candidate.append(np.array([f for v in recipe_m.values() for f in v], dtype=np.int64))
     dhash_cands: dict[int, set[int]] = defaultdict(set)  # q.idx -> fids
     band_vals = sorted({b for q in qfiles if q.dhash for b in dhash_bands(q.dhash)})
     if band_vals:
-        rows = db.in_batches("SELECT h, file_id FROM feats WHERE counted = 1 AND layer = ? AND h IN ({IN})", band_vals,
-                             prefix=[LAYER_IDS["dhash"]])   # always marked: every holder counts
+        rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})", band_vals,
+                             prefix=[LAYER_IDS["dhash"]])
         band_to_fids: dict[int, set[int]] = defaultdict(set)
         for r in rows:
             band_to_fids[int(r["h"])].add(int(r["file_id"]))

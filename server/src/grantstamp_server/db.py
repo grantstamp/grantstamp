@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS feats (
   h BIGINT NOT NULL,
   file_id BIGINT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS feats_lh ON feats (layer, h);
 CREATE INDEX IF NOT EXISTS feats_file ON feats (file_id);
 
 CREATE TABLE IF NOT EXISTS stamp_markers (
@@ -364,9 +365,6 @@ COLUMNS = [
     ("files", "dispute_key", "TEXT"),      # in a client's store from a check map only: the key disputing it (0.7.2)
     ("files", "prose_s", "INTEGER"),       # the prose layer's sampling rate and feature count (0.7.5)
     ("files", "prose_k", "INTEGER"),
-    ("feats", "counted", "SMALLINT NOT NULL DEFAULT 1"),   # the row may count for someone (holders.py, 0.7.7)
-    ("files", "counted", "SMALLINT NOT NULL DEFAULT 1"),   # the file may count for its exact hash (0.7.7)
-    ("stamps", "marks_status", "TEXT"),   # the status the marks of its files were kept for (holders.py, 0.7.7)
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.
@@ -378,8 +376,6 @@ ON_ADD = {
     # have none: 0, so that a later upload does not stand in for it, and they break ties by their id as before
     ("stamps", "seq"): "UPDATE stamps SET seq = COALESCE((SELECT MIN(u.seq) FROM upload_commits u WHERE "
                        "u.stamp_id = stamps.id), 0)",
-    # every row is marked when the marks are added, which is right for any status
-    ("stamps", "marks_status"): "UPDATE stamps SET marks_status = status",
 }
 
 AUTOID = {
@@ -512,15 +508,6 @@ class Database:
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
-            # a search reads only the rows that may count (holders.py, 0.7.7), and counting again reads the rest. The
-            # two indexes hold what the one on (layer, h) held, so the indexes of feats grow by nothing
-            self._raw_execute("CREATE INDEX IF NOT EXISTS feats_counted ON feats (layer, h) WHERE counted = 1", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS feats_uncounted ON feats (layer, h) WHERE counted = 0", ())
-            self._raw_execute("DROP INDEX IF EXISTS feats_lh", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS files_sha_counted ON files (sha256) WHERE counted = 1", ())
-            # stamps whose status changed without their marks, as a release before 0.7.7 changes it (holders.heal)
-            stale = "status IS NOT marks_status" if self.dialect == "sqlite" else "status IS DISTINCT FROM marks_status"
-            self._raw_execute(f"CREATE INDEX IF NOT EXISTS stamps_marks_stale ON stamps (id) WHERE {stale}", ())
 
     def _columns(self, table: str) -> set[str]:
         if self.dialect == "postgres":

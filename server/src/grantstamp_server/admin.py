@@ -77,22 +77,6 @@ def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]
     return store.stamp_public(stamp_id) or {}
 
 
-def count_holders(store: Store, common_owners: int, *, check: bool = False) -> dict[str, Any]:
-    """count-holders: count every stored row again under the registry's rule, and mark exactly the rows that may
-    count for someone (holders.py, 0.7.7). A registry does this itself when it starts, while it holds at most
-    holders.STARTUP_ROWS marked rows. With check, count and change nothing: missing must be 0."""
-    from . import holders
-
-    if check:
-        return {"rule": holders.rule(common_owners), "follows": holders.reads_marked(store.db, common_owners, ()),
-                "stale_stamps": len(holders.stale_stamps(store.db)), **holders.audit(store.db)}
-    holders.follow(store.db, common_owners)   # the rule, and every row marked again if it changed
-    healed = holders.heal(store.db)           # stamps whose status a release before 0.7.7 changed
-    marked, cleared, done = holders.tighten(store.db)
-    return {"rule": holders.rule(common_owners), "stale_stamps_put_right": healed, "marked": marked,
-            "cleared": cleared, "counted_everything": done}
-
-
 def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:
     """Suspend a stamp and delete its fingerprints, to free the space a junk registration took."""
     if not store.stamp(stamp_id):
