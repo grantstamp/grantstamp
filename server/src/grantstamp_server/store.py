@@ -74,7 +74,10 @@ def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
         hashes = [hex_to_u64(hx) for hx in lay["h"]]   # each layer's background removed at once (twelfth review)
         rows.extend((LAYER_IDS[name], u64_to_i64(h)) for h in filter_layer(name, hashes))
     if e.get("dhash"):
-        rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
+        from .matching import informative  # here: matching imports this module
+
+        if informative(e["dhash"]):   # a flat image's hash counts for nothing, and its bands would find only such
+            rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))   # hashes (0.7.7 review)
     return list(dict.fromkeys(rows))
 
 
@@ -724,7 +727,7 @@ class Store:
         t = now()
         self.db.execute(
             "INSERT INTO stamps (id, owner_id, title, version, kind, description, policy, status, listed, "
-            "exclusive, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+            "exclusive, created, updated, marks_status) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 'active')",
             (sid, owner_id, title, version, kind, description, json.dumps(policy), 1 if listed else 0,
              1 if exclusive else 0, t, t),
         )
@@ -1083,14 +1086,30 @@ class Store:
             "(SELECT owner_id FROM domains WHERE verified_at IS NOT NULL)")
         return {"total": int(every["n"]), "unverified": int(unverified["n"])}  # type: ignore[index]
 
+    def drop_flat_image_bands(self) -> int:
+        """Delete the stored bands of image hashes that count for nothing (matching.informative), once. Each such band
+        made every flat image a candidate of a check with an image whose band was blank, to be dropped there. Returns
+        how many files had them."""
+        from .matching import informative
+
+        if self.meta_get("flat_image_bands_dropped"):
+            return 0
+        flat = [int(r["id"]) for r in self.db.query("SELECT id, dhash FROM files WHERE dhash IS NOT NULL")
+                if not informative(r["dhash"])]
+        with self.db.transaction():
+            for i in range(0, len(flat), 900):
+                part = flat[i:i + 900]
+                self.db.execute(f"DELETE FROM feats WHERE layer = ? AND file_id IN ({','.join('?' for _ in part)})",
+                                [LAYER_IDS["dhash"], *part])
+            self.meta_set("flat_image_bands_dropped", str(now()))
+        return len(flat)
+
     def purge_files(self, sid: str) -> None:
         """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
         from . import holders
 
         with self.db.transaction():
-            holders.lock(self.db)
-            fids = [int(r["id"]) for r in self.db.query("SELECT id FROM files WHERE stamp_id = ?", (sid,))]
-            groups, shas = holders.marked_groups(self.db, fids)   # what they may have counted for
+            groups, shas = holders.before_purge(self.db, sid)   # what its files may have counted for (0.7.7)
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
@@ -1142,13 +1161,13 @@ class Store:
         kept = cause or {"by": "registry"}   # never empty from 0.6.0 on: an empty cause means "before 0.6.0"
         with self.db.transaction():
             holders.lock(self.db)
-            was = self.db.one("SELECT status FROM stamps WHERE id = ?", (sid,))
+            was = self.db.one("SELECT marks_status FROM stamps WHERE id = ?", (sid,))
             self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
                             "status_cause = ? WHERE id = ?",
                             (status, conflict_with, now(), json.dumps(kept, sort_keys=True), sid))
             self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
-            # its files may count for less now, or for more: the marks follow (0.7.7)
-            holders.on_status(self.db, sid, was["status"] if was else None, status)
+            # its files may count for less now, or for more: the marks follow, from the status they were kept for
+            holders.on_status(self.db, sid, was["marks_status"] if was else None, status)
 
     def infer_status_causes(self) -> int:
         """Stamps suspended before 0.6.0 kept no cause. Where a case still keeps such a stamp suspended (upheld
@@ -1228,7 +1247,7 @@ class Store:
 
         n_feats = 0
         added_bytes = 0
-        stored: list[tuple[int, int, int]] = []          # every feature row, for the marks (0.7.7)
+        stored: list[tuple[int, int, int]] = []          # every feature row, stored with its mark (0.7.7)
         made: list[tuple[int, str, int, bool]] = []      # each file: id, SHA-256, size, third-party
         with self.db.transaction():
             holders.lock(self.db)   # files and their marks are stored in the order of their ids
@@ -1255,7 +1274,6 @@ class Store:
                     self.db.execute("INSERT INTO stamp_recipes (stamp_id, digest) VALUES (?, ?) "
                                     "ON CONFLICT (stamp_id, digest) DO NOTHING", (sid, rid))
                 rows = [] if third else [(lid, h, fid) for lid, h in feature_rows(e)]
-                self.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", rows)
                 n_feats += len(rows)
                 stored.extend(rows)
                 made.append((fid, str(e["sha256"]).lower(), int(e.get("size", 0)), third))
@@ -1266,9 +1284,13 @@ class Store:
                         self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
                 if not e.get("member") and "!/" not in str(e.get("path", "")):   # a file inside an archive
                     added_bytes += int(e.get("size", 0))                         # is counted in the archive
+            # each feature row is stored marked only if it may count for someone, as the older marks decide (0.7.7)
+            mark, never = holders.marks_for_new(self.db, stored, made)
+            self.db.executemany("INSERT INTO feats (layer, h, file_id, counted) VALUES (?, ?, ?, ?)",
+                                [(lid, h, fid, 1 if m else 0) for (lid, h, fid), m in zip(stored, mark.tolist())])
+            holders.set_new_file_marks(self.db, never)
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
-            holders.count_new(self.db, stored, made)   # each new row marked only if it may count for someone
         return {"files": len(files), "features": n_feats}
 
     # ------------------------------------------------------------ what each upload commits to (from 0.6.4)

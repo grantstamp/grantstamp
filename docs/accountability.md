@@ -54,7 +54,7 @@ The registry does not check signatures when files are registered. What a registr
 
 ## No conflicting stamps
 
-A stamp is exclusive, or shared with other owners who use the same policy. Before anything is stored, the registry looks for live stamps of other owners of which a new file is a copy. From release 0.7.7, a copy is a file that is one of the stamp's files byte for byte, from 1 KiB. Or it holds 90% of the file's chunks or strings, while they hold 90% of it. Winnow fingerprints count the same way when the file is code. A file that holds 90% of one of the stamp's files inside it, by at least 100 features, is a copy too, so text added around a copy changes nothing. A file that carries the stamp's marker counts as a copy when anything else matches.
+A stamp is exclusive, or shared with other owners who use the same policy. Before anything is stored, the registry looks for live stamps of other owners of which a new file is a copy. From release 0.7.7, a copy is a file that is one of the stamp's files byte for byte, from 1 KiB. Or it holds 90% of the file's chunks or strings, while they hold 90% of it, with at least 4 chunks or 20 strings found. Winnow fingerprints count the same way when the file is code. A file that holds 90% of one of the stamp's files inside it, by at least 100 features, is a copy too. So text added around a copy of a file of that size changes nothing. A file that carries the stamp's marker counts as a copy when anything else matches.
 
 | Earlier stamp | New stamp | Policies | Result |
 | --- | --- | --- | --- |

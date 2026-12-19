@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
-"""An image hash of a flat image says nothing (0.7.7). Any two hashes with at most 5 bits set, or at most 5 clear,
-differ in at most 10 bits, so they would always match. They count for nothing in checks, at registration and in a
+"""An image hash of a flat image says nothing (0.7.7). Any two hashes with at most 5 bits set, or any two with at
+most 5 clear, differ in at most 10 bits, so they would always match. They count for nothing in checks, at registration and in a
 check through maps, and an exact copy still matches by its bytes."""
 
 import pytest
@@ -67,3 +67,24 @@ def test_a_check_through_maps_sends_no_flat_image_hash():
                                               {"sha256": "33" * 32, "size": 9, "dhash": "not hex"}]})
     assert idx == [1]
     assert [f["dhash"] for f in sent["files"]] == [SHAPED]
+
+
+def test_a_flat_image_stores_no_bands(registry, owner):
+    """Its bands would make every flat image a candidate of any check with a blank band, to be dropped there. Bands
+    a registry stored before are deleted once, when it starts (0.7.7 review)."""
+    from grantstamp_server.store import LAYER_IDS
+
+    store = registry["app"].state.store
+    owner["client"].register({"files": [_image("11" * 32, "0000000000000000"), _image("22" * 32, SHAPED)]},
+                             title="pictures", version="1")
+    bands = {r["sha256"]: r["n"] for r in store.db.query(
+        "SELECT f.sha256, COUNT(t.h) AS n FROM files f LEFT JOIN feats t ON t.file_id = f.id AND t.layer = ? "
+        "GROUP BY f.sha256", (LAYER_IDS["dhash"],))}
+    assert bands == {"11" * 32: 0, "22" * 32: 4}
+    flat = store.db.one("SELECT id FROM files WHERE sha256 = ?", ("11" * 32,))["id"]
+    store.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)",   # as a registry before kept them
+                         [(LAYER_IDS["dhash"], b, flat) for b in range(4)])
+    store.db.execute("DELETE FROM meta WHERE k = 'flat_image_bands_dropped'")
+    assert store.drop_flat_image_bands() == 1 and store.drop_flat_image_bands() == 0
+    assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ? AND layer = ?",
+                        (flat, LAYER_IDS["dhash"]))["n"] == 0

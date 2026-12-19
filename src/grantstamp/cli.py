@@ -823,10 +823,15 @@ def _print_owners(items: list[dict[str, Any]], paths: list[str] | None = None) -
         if o:
             print(f"    owner: {o.get('name')} (name chosen by the account); {label}; "
                   f"contact: {o.get('public_contact') or 'none given'}; {x['page']}")
-        if x.get("matched_files"):
-            named = [local_path(str(f), paths) for f in x["matched_files"][:8]]   # the registry knows no paths
-            print(f"    your files that match it: {', '.join(named)}"
-                  + (" ..." if len(x["matched_files"]) > 8 else ""))
+        copies = [str(f) for f in x.get("copy_files") or []]   # the files that refuse, from 0.7.7
+        if copies:
+            named = [local_path(f, paths) for f in copies[:8]]   # the registry knows no paths
+            print(f"    your files that are copies of its files: {', '.join(named)}" + (" ..." if len(copies) > 8 else ""))
+        rest = [str(f) for f in x.get("matched_files") or [] if str(f) not in set(copies)]
+        if rest:
+            named = [local_path(f, paths) for f in rest[:8]]
+            print(f"    {'your other files that match it' if copies else 'your files that match it'}: {', '.join(named)}"
+                  + (" ..." if len(rest) > 8 else ""))
         for why in x.get("conflict", []):
             print(f"    conflict: {why}")
 
@@ -893,9 +898,14 @@ def cmd_owner_move(args):
         try:
             res = dest.import_stamp(origin.base, ticket, s)
             print(f"{s['stamp']} moved: it is {res['stamp']['id']} at {args.to}, first logged at {origin.base}")
-            if res.get("overlaps"):   # stamps there that it overlaps without a copy: their owners were told
+            prose = [x["stamp"] for x in res.get("overlaps") or [] if x.get("via") == "prose"]
+            similar = [x["stamp"] for x in res.get("overlaps") or [] if x.get("via") != "prose"]
+            if prose:   # stamps there that it overlaps without a copy: their owners were told
+                print("  its text matches these stamps there through the prose layer alone, and their owners were "
+                      "told: " + ", ".join(prose))
+            if similar:
                 print("  it matches these stamps there with no file a copy, and their owners were told: "
-                      + ", ".join(x["stamp"] for x in res["overlaps"]))
+                      + ", ".join(similar))
         except RegistryError as exc:
             d = exc.detail if isinstance(exc.detail, dict) else {"error": exc.detail}
             if exc.status == 409 and "moved here before" in str(d.get("error")):

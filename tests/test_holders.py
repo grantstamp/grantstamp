@@ -11,7 +11,6 @@ import random
 import sqlite3
 
 import pytest
-
 from conftest import sqlite_only
 
 try:
@@ -190,7 +189,8 @@ def test_an_upload_that_is_not_the_last_keeps_its_marks(tmp_path):
     rows = [(int(r["layer"]), int(r["h"]), int(r["file_id"])) for r in store.db.query(
         "SELECT layer, h, file_id FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))]
     files = [(f, "00" * 32, 3000, False) for f in first]
-    assert holders.count_new(store.db, rows, files) == 0
+    mark, never = holders.marks_for_new(store.db, rows, files)
+    assert mark.all() and never == []
     assert {m for f, m in _marks(store, 7).items() if f in first} == {1}
 
 
@@ -291,3 +291,163 @@ def test_marks_hold_through_random_changes(tmp_path, monkeypatch, limits):
                 compared += 1
         store.db.close()
     assert compared == 320 and found > 100
+
+
+def _named(store, results):
+    names = {r["id"]: r["title"] for r in store.db.query("SELECT id, title FROM stamps")}
+    return sorted(names[r["stamp_id"]] for r in results)
+
+
+def test_a_restored_stamp_brings_its_owners_other_files_back(tmp_path):
+    """X1 and X2 are one owner's. While X1 is withdrawn, X is no longer among the first two owners, so X2's marks go.
+    Restored, X1 brings X back, and X2 must count again (0.7.7 review)."""
+    store = _store(tmp_path, "restore")
+    x, b, c = (_owner(store, i) for i in range(3))
+    ids = {}
+    for title, who in (("X1", x), ("B", b), ("C", c), ("X2", x)):
+        ids[title] = _register(store, who, _shared(1), title)
+    assert _named(store, _same(store, _query())) == ["B", "X1", "X2"]
+    store.set_stamp_status(ids["X1"], "withdrawn")
+    assert _named(store, _same(store, _query())) == ["B", "C"]
+    store.set_stamp_status(ids["X1"], "active")
+    assert _named(store, _same(store, _query())) == ["B", "X1", "X2"]
+    assert holders.audit(store.db)["missing"] == 0
+
+
+def test_a_case_that_restores_a_suspended_stamp_brings_its_owner_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(matching, "MAX_HOLDERS", 3)
+    store = _store(tmp_path, "case")
+    p, q, r, x, b, c = (_owner(store, i) for i in range(6))
+    ids = {}
+    for title, who in (("P", p), ("Q", q), ("R", r), ("X1", x), ("B", b), ("C", c), ("X2", x)):
+        ids[title] = _register(store, who, _shared(1), title)
+    for t in ("P", "Q", "R", "X1"):   # past MAX_HOLDERS suspended files, X1's rows are unmarked, and so are X2's
+        store.set_stamp_status(ids[t], "suspended", cause={"case": "c" + t})
+    assert _named(store, _same(store, _query())) == ["B", "C"]
+    store.set_stamp_status(ids["X1"], "active", cause={"case": "cX1"})   # the case is decided for X
+    assert _named(store, _same(store, _query())) == ["B", "X1", "X2"]
+    assert holders.audit(store.db)["missing"] == 0
+
+
+def test_a_status_an_older_release_changed_is_put_right(tmp_path):
+    """0.7.6 suspends, withdraws and purges without the marks. While a stamp's status and the status its marks were
+    kept for differ, a search reads every row, and heal() puts the marks right (0.7.7 review)."""
+    store = _store(tmp_path, "older")
+    owners = [_owner(store, i) for i in range(3)]
+    ids = [_register(store, o, _shared(1), f"s{i}") for i, o in enumerate(owners)]
+    assert _named(store, _same(store, _query())) == ["s0", "s1"]
+    # as 0.7.6 withdraws and purges s0
+    store.db.execute("UPDATE stamps SET status = 'withdrawn' WHERE id = ?", (ids[0],))
+    store.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (ids[0],))
+    store.db.execute("DELETE FROM files WHERE stamp_id = ?", (ids[0],))
+    assert not holders.reads_marked(store.db, 3, ("active", "conflict"))
+    assert _named(store, _same(store, _query())) == ["s1", "s2"]
+    assert holders.heal(store.db) == 1
+    assert holders.reads_marked(store.db, 3, ("active", "conflict")) and holders.audit(store.db)["missing"] == 0
+    assert _named(store, _same(store, _query())) == ["s1", "s2"]
+    # and as 0.7.6 suspends s1, which keeps its files
+    store.db.execute("UPDATE stamps SET status = 'suspended' WHERE id = ?", (ids[1],))
+    assert holders.heal(store.db) == 1 and holders.audit(store.db)["missing"] == 0
+    assert _named(store, _same(store, _query())) == ["s2"]
+    # and a stamp it made, which keeps no marks status
+    late = _owner(store, 9)
+    sid = store.create_stamp(late, "s9", "1", None, None, {"default": "ask"})
+    store.db.execute("UPDATE stamps SET marks_status = NULL WHERE id = ?", (sid,))
+    store.add_files(sid, late, _shared(1))
+    assert not holders.reads_marked(store.db, 3, ("active", "conflict"))
+    assert holders.heal(store.db) == 1 and holders.audit(store.db)["missing"] == 0
+    _same(store, _query())
+
+
+def test_rows_stored_twice_count_once(tmp_path, monkeypatch):
+    """Registries before 0.6.6 kept a feature row twice for some files. Such a file takes one place (0.7.7 review)."""
+    from grantstamp.util import u64_to_i64
+
+    monkeypatch.setattr(matching, "MAX_HOLDERS", 3)
+    store = _store(tmp_path, "twice")
+    p, q, r = (_owner(store, i) for i in range(3))
+    ids = {t: _register(store, o, _shared(1), t) for t, o in (("P", p), ("Q", q))}
+    f1 = store.db.one("SELECT id FROM files WHERE stamp_id = ?", (ids["P"],))["id"]
+    store.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)",
+                         [(LAYER_IDS["winnow"], u64_to_i64(h), f1) for h in SHARED])
+    for t in ("P", "Q"):
+        store.set_stamp_status(ids[t], "suspended", cause={"case": "c" + t})
+    sid = store.create_stamp(r, "R", "1", None, None, {"default": "ask"})
+    store.set_stamp_status(sid, "suspended", cause={"case": "cR"})
+    store.add_files(sid, r, _shared(1))
+    assert _named(store, _same(store, _query(), statuses=("active", "suspended"))) == ["P", "Q", "R"]
+    assert holders.audit(store.db)["missing"] == 0
+
+
+def test_counting_stops_when_the_rule_changes(tmp_path, monkeypatch):
+    """Counting every row runs in parts. Another process that changes the rule between parts stops it, and nothing
+    is cleared under the rule it began with after that (0.7.7 review)."""
+    store = _store(tmp_path, "race")
+    owners = [_owner(store, i) for i in range(4)]
+    for i, o in enumerate(owners):
+        _register(store, o, _shared(1), f"s{i}")
+    store.db.execute("UPDATE feats SET counted = 1")
+    real, calls = holders.lock, [0]
+
+    def lock(db):
+        real(db)
+        calls[0] += 1
+        if calls[0] == 2:   # the second part: another registry took the lock first, with 4 owners
+            monkeypatch.setattr(holders, "lock", real)
+            holders.follow(db, 4)
+    monkeypatch.setattr(holders, "lock", lock)
+    _up, _down, done = holders.tighten(store.db, bucket_rows=20)
+    assert not done
+    assert holders.owners_of_rule(store.db) == 4 and holders.audit(store.db)["missing"] == 0
+    assert holders._meta(store.db, holders.TIGHT_KEY) is None
+
+
+def test_a_search_that_meets_a_status_change_reads_again(tmp_path, monkeypatch):
+    """A search reads marked rows, then files and statuses. A status change between them would leave it with the
+    marks of one state and the statuses of another, so the search reads again, every row (0.7.7 review)."""
+    store = _store(tmp_path, "between")
+    owners = [_owner(store, i) for i in range(3)]
+    ids = [_register(store, o, _shared(1), f"s{i}") for i, o in enumerate(owners)]
+    real, done = holders.feature_rows, []
+
+    def rows_then_change(db, layer_id, hs, *, everything=False):
+        got = real(db, layer_id, hs, everything=everything)
+        if not done:
+            done.append(1)
+            store.set_stamp_status(ids[0], "suspended")   # comes in after the rows were read
+        return got
+    monkeypatch.setattr(holders, "feature_rows", rows_then_change)
+    got = matching.match(store, _query())
+    monkeypatch.setattr(holders, "feature_rows", real)
+    assert _named(store, got) == ["s1", "s2"] == _named(store, match_pairwise(store, _query()))
+
+
+def test_procedures_count_for_the_first_owners(tmp_path):
+    """An owner's procedure counts for the first two owners to hold it, as every feature does, and as 0.7.6 counted it
+    (0.7.7 review)."""
+    store = _store(tmp_path, "recipes")
+    rid = "sha256:" + "1" * 64
+    feats = [f"{0x1000 + i:016x}" for i in range(12)]
+    for n in range(3):
+        oid = _owner(store, n)
+        sid = store.create_stamp(oid, f"s{n}", "1", None, None, {"default": "ask"})
+        store.add_files(sid, oid, [{"sha256": f"{n + 1:064x}", "size": 5000, "kind": "code",
+                                    "recipes": {rid: {"s": 0, "h": feats}}}])
+    bundle = {"files": [{"sha256": "ff" * 32, "size": 5000, "kind": "code", "recipes": {rid: {"s": 0, "h": feats}}}]}
+    assert _named(store, _same(store, bundle)) == ["s0", "s1"]
+    assert holders.audit(store.db) == {**holders.audit(store.db), "missing": 0, "extra": 0}
+
+
+def test_the_operator_counts_every_row_again(tmp_path):
+    from grantstamp_server import admin
+
+    store = _store(tmp_path, "admin")
+    owners = [_owner(store, i) for i in range(4)]
+    for i, o in enumerate(owners):
+        _register(store, o, _shared(2), f"s{i}")
+    store.db.execute("UPDATE feats SET counted = 1")   # as a large registry left after it started
+    got = admin.count_holders(store, 3, check=True)
+    assert got["missing"] == 0 and got["extra"] == 2 * 2 * len(SHARED) and got["follows"] and got["stale_stamps"] == 0
+    got = admin.count_holders(store, 3)
+    assert got["counted_everything"] and got["cleared"] >= 2 * 2 * len(SHARED)
+    assert admin.count_holders(store, 3, check=True)["extra"] == 0

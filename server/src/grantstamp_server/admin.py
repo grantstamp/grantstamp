@@ -85,10 +85,12 @@ def count_holders(store: Store, common_owners: int, *, check: bool = False) -> d
 
     if check:
         return {"rule": holders.rule(common_owners), "follows": holders.reads_marked(store.db, common_owners, ()),
-                **holders.audit(store.db)}
+                "stale_stamps": len(holders.stale_stamps(store.db)), **holders.audit(store.db)}
     holders.follow(store.db, common_owners)   # the rule, and every row marked again if it changed
-    marked, cleared = holders.tighten(store.db)
-    return {"rule": holders.rule(common_owners), "marked": marked, "cleared": cleared, **holders.audit(store.db)}
+    healed = holders.heal(store.db)           # stamps whose status a release before 0.7.7 changed
+    marked, cleared, done = holders.tighten(store.db)
+    return {"rule": holders.rule(common_owners), "stale_stamps_put_right": healed, "marked": marked,
+            "cleared": cleared, "counted_everything": done}
 
 
 def purge_stamp(store: Store, stamp_id: str, note: str = "") -> dict[str, Any]:

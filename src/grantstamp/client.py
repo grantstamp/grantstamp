@@ -63,6 +63,8 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                 old["matched_idx"] = sorted({*(old.get("matched_idx") or []), *x["matched_idx"]})
             if _BANDS.get(x.get("band"), 0) > _BANDS.get(old.get("band"), 0):
                 old["band"] = x["band"]
+            if x.get("via") == "similar":   # found by the older layers in one upload, by prose alone in another
+                old["via"] = "similar"
     shared = {x.get("stamp"): x for x in res.get("co_owners") or []}
     if res.get("overlaps"):
         kept = []

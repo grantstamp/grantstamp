@@ -100,3 +100,35 @@ def test_shared_content_makes_co_owners_only_through_a_copy(registry, owner):
     res = _newcomer(registry, "Third owner").register({"files": [_file("11" * 32, strings=POOL[:40])]},
                                                       title="same", version="1", exclusive=False)
     assert [x["stamp"] for x in res["co_owners"]] == [sid]
+
+
+def test_signed_copies_are_decided_on_the_copies_alone(registry, owner):
+    """A newcomer's copies signed with its own proven key count only for copies it signed (0.7.2). A file that is
+    only similar refuses nothing, so it does not stop that either: it is listed (0.7.7 review)."""
+    store = registry["app"].state.store
+    key = "cd" * 32
+    sid = _first(owner, [_file("aa" * 32, kind="pe", strings=POOL[:40]), _file("bb" * 32, strings=POOL[100:140])])
+    c = make_client(registry, generate_key())
+    nid = c.create_owner("Second owner", "x@second.example", "https://second.example")["owner"]["id"]
+    store.add_codesign_key(nid, key, "N", None)
+    copy = {**_file("aa" * 32, kind="pe", strings=POOL[:40]), "signed_by": {"key": key, "publisher": "N"}}
+    similar = _file("cc" * 32, strings=POOL[100:128] + POOL[300:312])      # 28 of 40: high, and no copy
+    res = c.register({"files": [copy, similar]}, title="both", version="1", dry_run=True)
+    assert res.get("signed_only") == 1
+    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
+
+
+def test_a_refusal_names_the_copies_first(registry, owner):
+    """Only a copy refuses, so a refusal names its copies, first and apart, whatever else matches (0.7.7 review)."""
+    rng = random.Random(1)
+    pool = [rng.getrandbits(64) for _ in range(2000)]
+    common = pool[:10]
+    mine = [_file(f"{i:064x}", strings=common + pool[100 + 30 * i:130 + 30 * i]) for i in range(1, 30)]
+    _first(owner, mine + [_file("ff" * 32, strings=pool[1500:1540])])
+    theirs = [_file(f"{i + 1000:064x}", strings=common + pool[1600 + 10 * i:1610 + 10 * i]) for i in range(25)]
+    theirs.append(_file("ff" * 32, strings=pool[1500:1540]))   # the copy, file 26
+    with pytest.raises(RegistryError) as exc:
+        _newcomer(registry).register({"files": theirs}, title="second", version="1", dry_run=True)
+    x = exc.value.detail["existing"][0]
+    assert x["copy_idx"] == [25] and x["matched_idx"][0] == 25
+    assert x["copy_files"] == ["#25"] and x["matched_files"][0] == "#25"   # the client sends places, not paths

@@ -215,6 +215,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     peers = parse_peers(s.peers)
     arbiters = arbiter_mod.parse_arbiters(s.arbiter_keys)
     store.infer_status_causes()        # stamps suspended before 0.6.0 kept no cause: name the case, if one holds them
+    store.drop_flat_image_bands()   # bands of image hashes that count for nothing (0.7.7)
     holders.adopt(store.db, s.common_owners)   # a search reads only the rows that may count for someone (0.7.7)
     if arbiters or store.db.one("SELECT 1 AS x FROM log WHERE kind = 'registry.arbiters' LIMIT 1"):
         listed = {"arbiters": arbiter_mod.jwks(arbiters)}   # anyone can compare it with the descriptor
@@ -507,6 +508,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # files that no upload's commitment covers, from before 0.7, get their roots, a few stamps at a time
         cached("roots", 600, lambda: background(store.commit_old_uploads, "the roots of earlier uploads"))
         cached("seal", 600, store.keep_less)   # what an older registry wrote during a deploy gets sealed too
+        cached("marks", 60, lambda: holders.heal(store.db))   # and the marks of stamps whose status it changed (0.7.7)
         renew_snapshots()
         if store.db.on_use is not None:   # the wake budget's counts survive a restart
             store.meta_set("wake", json.dumps(app.state.wake.state()))
@@ -931,8 +933,23 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 got |= {i for i, f in enumerate(hinted_files) if manifest_stamp_of(f) == sid}
             return sorted(got)
 
-        def paths(r: dict[str, Any]) -> list[str]:
-            return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in places(r)][:20]
+        def decisive(r: dict[str, Any]) -> list[int]:
+            """The newcomer's files that can refuse it over this stamp: copies of its files, and files that carry its
+            marker (0.7.7)."""
+            ev, sid = r["evidence"], r["stamp_id"]
+            got = {i for i in ev.get("copy_idx", []) if i < len(checked)}
+            if ev.get("marker"):
+                got |= {i for i, f in enumerate(checked) if sid in markers_of(f)}
+            return sorted(got)
+
+        def ordered(r: dict[str, Any]) -> list[int]:
+            """The files that match a stamp, those that can refuse first, so that the cap on the list keeps them."""
+            first = decisive(r)
+            return first + [i for i in places(r) if i not in set(first)]
+
+        def paths(r: dict[str, Any], which: list[int] | None = None) -> list[str]:
+            return [str(checked[i].get("path") or f"file {i + 1}")[:300]
+                    for i in (ordered(r) if which is None else which)][:20]
 
         for r in mine:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
@@ -960,13 +977,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             d = store.stamp(r["stamp_id"])
             if not d:
                 continue
-            strong = [i for i in r["evidence"].get("strong_idx", []) if i < len(checked)]
-            signed = {own_key(i) for i in strong}
-            if strong and None not in signed and not signed & {k["key"] for k in store.codesign_keys(d["owner_id"])}:
-                for i in strong:          # the newcomer's own signed files: they count only for copies it signed
+            # Signed by the newcomer's own key, which the earlier owner has not proven: the newcomer's copies count only
+            # for copies it signed (0.7.2). Decided on the files that refuse, the copies and those with its marker:
+            # a file that is only similar refuses nothing, so it must not stop this either (0.7.7 review).
+            key_files = decisive(r)
+            signed = {own_key(i) for i in key_files}
+            if key_files and None not in signed and not signed & {k["key"] for k in store.codesign_keys(d["owner_id"])}:
+                for i in key_files:
                     conditional[position[i]] = own_key(i)   # type: ignore[assignment]
                 if passed is not None:
-                    passed.append({"stamp": d["id"], "owner": d["owner_id"], "files": len(strong)})
+                    passed.append({"stamp": d["id"], "owner": d["owner_id"], "files": len(key_files)})
+                if any(i not in set(key_files) for i in r["evidence"].get("strong_idx", []) if i < len(checked)):
+                    similar.append(r)   # its other files at high are listed, as for any stamp found similar
                 continue
             o = store.owner_public(d["owner_id"]) or {}
             why = []
@@ -982,7 +1004,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
                 "page": page_url(d["id"]), "matched_files": paths(r),
-                "matched_idx": [position[i] for i in places(r) if i < len(position)],
+                "matched_idx": [position[i] for i in ordered(r) if i < len(position)],
+                # the files that refuse, which the list above starts with (0.7.7 review)
+                "copy_files": paths(r, decisive(r)),
+                "copy_idx": [position[i] for i in decisive(r) if i < len(position)],
                 "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                           "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 "conflict": why,

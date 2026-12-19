@@ -47,8 +47,8 @@ def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhas
                 e[name] = lay
     if rng.random() < 0.3:
         e["dhash"] = _hex(rng.choice(dhashes) ^ (1 << rng.randrange(64) if rng.random() < 0.5 else 0))
-    if rng.random() < 0.1:
-        e["recipes"] = {recipe: _layer(rng, pools["chunks"], rng.choice((0, 1)), rng.randrange(1, 20))}
+    if rng.random() < 0.3:   # often enough that three owners share a procedure's features (0.7.7 review)
+        e["recipes"] = {recipe: _layer(rng, pools["chunks"][:12], rng.choice((0, 1)), rng.randrange(1, 12))}
     if rng.random() < 0.1:
         e["conditional_on"] = rng.choice(keys)
     if rng.random() < 0.05:
@@ -102,12 +102,15 @@ def _world(seed: int, tmp_path):
     return store, bundle, kw
 
 
-@pytest.mark.parametrize("cap", [1024, 3])
-def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, monkeypatch, cap):
+@pytest.mark.parametrize("cap,budget", [(1024, 1_000_000), (3, 1_000_000), (1024, 7), (3, 1)])
+def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, monkeypatch, cap, budget):
+    """With the usual caps, and with tiny ones: a feature that counts for 3 files at most, and rows made a slice of
+    a few at a time, so that pairs fall in several slices."""
     monkeypatch.setattr(matching, "MAX_HOLDERS", cap)
+    monkeypatch.setattr(matching, "ROW_BUDGET", budget)
     seen = 0
     for seed in range(120):
-        store, bundle, kw = _world(seed * 7 + cap, tmp_path)
+        store, bundle, kw = _world(seed * 7 + cap + budget % 5, tmp_path)
         want = match_pairwise(store, bundle, **kw)
         got = matching.match(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)

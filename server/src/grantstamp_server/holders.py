@@ -4,29 +4,40 @@
 
 A feature counts for the files of the first owners to hold it here, at most MAX_HOLDERS of them
 (matching.first_holders). The search for conflicts also asks for the first MAX_HOLDERS files of suspended stamps
-(matching.held_and_more). An exact hash counts the same way. Every other file that holds a feature counts for
-nothing. Through 0.7.6 a search still read them all, and chose among them. In the lab's replay of 151 public
-repositories (E12), the registration searches read 8.5 times the rows that count. Rows per uploaded file grew from
-265 with up to 25 stamps to 3,001 with 125 to 151, and the database took 55 to 67 percent of the time (D8).
+(matching.held_and_more). An exact hash and an owner's procedure count the same way. Every other file that holds a
+feature counts for nothing. Through 0.7.6 a search still read them all, and chose among them. In the lab's replay
+of 151 public repositories (E12), the registration searches read 7.3 times the rows that count. Rows read per
+uploaded file grew from 265 with up to 25 stamps to 3,001 with 125 to 151 (D8).
 
 So each row of feats, and each file for its exact hash, has a mark: counted. A search reads only marked rows. The
-rule kept here is that every row that can count is marked. A row marked when it counts for no one costs a read and
+rule kept here is that every row that can count is marked. A row marked that counts for no one costs a read and
 changes nothing. A search still picks the first holders from what it reads, and first_holders() of any set that
-holds the rows that count, within all the rows, gives the rows that count. A row is marked when it is stored. Its
-mark is cleared only where the registry has worked out, from every row that might count, that it counts for no one:
+holds the rows that count, within all the rows, gives the rows that count: a file the full set leaves out never
+changes what the full set keeps.
 
-- the rows of a new upload, against the marked rows of each of their features (count_new). A new file comes after
-  every file stored before it, so the marked rows decide on their own.
-- after a stamp's files may count less, as when it is suspended, withdrawn or purged: each feature they were marked
-  for is counted again from all of its rows (recount), since a later file may take their place.
-- every row, when the rule first holds or changes (tighten).
+Marks are kept in these places only:
 
-Files that may count more, as when a stamp is restored or suspended, are marked again, which is always safe.
+- The rows of a new upload get their marks as they are stored (marks_for_new), from the older marked rows of each
+  of their features. A new file comes after every file stored before it, so those rows decide on their own. Uploads
+  take a lock, and an upload after whose first file another file was stored keeps every mark.
+- When a stamp's files may count for less, as when it is suspended, withdrawn or purged, each feature they were
+  marked for is counted again from all of its rows (recount), since a later file may take their place.
+- When a stamp's files start to hold again, as when it is restored, its owner may be among the first owners again,
+  so every row of every file of that owner is marked. No other owner's file can count for more then.
+- When the rule changes, every row is marked again. Every row is counted again when a registry first starts under a
+  rule, if it is small enough, and with `grantstamp admin count-holders` (tighten).
 
-Marks follow a rule: how many owners share a feature (common_owners) and matching's limits. The rule is kept in
-meta. Where it differs from the code's limits or a search's own common_owners, no mark is cleared, and a search
-reads every row, as through 0.7.6. Only the fingerprint layers are marked this way. Image hashes and owners'
-procedures count for every file that holds them, so their rows stay marked.
+Each stamp keeps the status its marks were kept for (marks_status). A release before 0.7.7 that changes a status, or
+purges a stamp, on the same database leaves the two apart. While any stamp's are apart, a search reads every row, and
+the registry puts the marks right when it starts and as it sweeps (heal).
+
+Status changes, purges and new rules add one to a count kept in meta (holders_gen). A search reads it before and
+after it reads, and reads again, every row, when it changed in between: it may have read the marks of one state and
+the statuses of another.
+
+The marks follow a rule: how many owners share a feature (common_owners), matching's limits, and the layers below.
+The rule is kept in meta. Where it differs from the code's or a search's own, no mark is cleared, and a search reads
+every row, as through 0.7.6. Image hashes count for every file that holds them, so their rows stay marked.
 """
 
 from __future__ import annotations
@@ -47,17 +58,23 @@ logger = logging.getLogger("grantstamp.holders")
 
 RULE_KEY = "holders_rule"     # the rule the marks follow
 TIGHT_KEY = "holders_tight"   # the rule under which every row was last counted again
+GEN_KEY = "holders_gen"       # one more at each change of who may count: status changes, purges, new rules
 ASKED = ("suspended",)        # the statuses a search asks for besides HOLDING: the search for conflicts asks for it
-FEATURE_LAYERS = tuple(LAYER_IDS[n] for n in matching.SIM_LAYERS)   # the layers first_holders() decides
+FEATURE_LAYERS = tuple(LAYER_IDS[n] for n in (*matching.SIM_LAYERS, "recipe"))   # those first_holders() decides
+VERSION = 1                   # of how marks are kept: a new one marks every row again
 LOCK_KEY = 0x67730707         # Postgres: one writer of marks at a time, across processes
 STARTUP_ROWS = 2_000_000      # a registry with more rows is counted again by `grantstamp admin count-holders`
+BATCH = 900
+
+# A stamp whose marks were kept for another status than its own, as an older release leaves it (db.py indexes it)
+STALE = {"sqlite": "status IS NOT marks_status", "postgres": "status IS DISTINCT FROM marks_status"}
 
 
 def rule(common_owners: int) -> str:
     """The rule marks follow, with the code's limits as they are now."""
-    return (f"owners={int(common_owners)};holders={matching.MAX_HOLDERS};per_key={matching.COND_PER_KEY};"
+    return (f"v={VERSION};owners={int(common_owners)};holders={matching.MAX_HOLDERS};per_key={matching.COND_PER_KEY};"
             f"keys={matching.COND_ALL};exact={matching.MIN_EXACT_BYTES};holding={','.join(matching.HOLDING)};"
-            f"asked={','.join(ASKED)}")
+            f"asked={','.join(ASKED)};layers={','.join(str(x) for x in FEATURE_LAYERS)}")
 
 
 def _meta(db: Database, key: str) -> str | None:
@@ -69,17 +86,39 @@ def _meta_set(db: Database, key: str, value: str) -> None:
     db.execute("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", (key, value))
 
 
-def reads_marked(db: Database, common_owners: int, statuses: Iterable[str]) -> bool:
-    """Whether a search may read the marked rows alone. No rule yet means no mark was ever cleared."""
+def _bump(db: Database) -> None:
+    _meta_set(db, GEN_KEY, str(int(_meta(db, GEN_KEY) or 0) + 1))
+
+
+def generation(db: Database) -> str:
+    return _meta(db, GEN_KEY) or "0"
+
+
+def stale_stamps(db: Database) -> list[dict[str, Any]]:
+    return db.query(f"SELECT id, status, marks_status FROM stamps WHERE {STALE[db.dialect]}")
+
+
+def search_view(db: Database, common_owners: int, statuses: Iterable[str]) -> tuple[bool, str]:
+    """For a search: whether it may read the marked rows alone, and the count to compare once it has read. No rule
+    yet means no mark was ever cleared."""
+    gen = generation(db)
     if not set(statuses) <= set(matching.HOLDING) | set(ASKED):
-        return False
+        return False, gen
     got = _meta(db, RULE_KEY)
-    return got is None or got == rule(common_owners)
+    if got is not None and got != rule(common_owners):
+        return False, gen
+    if db.one(f"SELECT 1 AS x FROM stamps WHERE {STALE[db.dialect]} LIMIT 1"):
+        return False, gen
+    return True, gen
+
+
+def reads_marked(db: Database, common_owners: int, statuses: Iterable[str]) -> bool:
+    return search_view(db, common_owners, statuses)[0]
 
 
 def owners_of_rule(db: Database) -> int | None:
-    """The common_owners the marks follow, while the code's limits are still the rule's. Otherwise None, and no
-    mark may be cleared."""
+    """The common_owners the marks follow, while the code's rule is still the one kept. Otherwise None, and no mark
+    may be cleared."""
     got = _meta(db, RULE_KEY)
     if not got:
         return None
@@ -99,14 +138,19 @@ def lock(db: Database) -> None:
 # ------------------------------------------------------------------ which rows count
 def counting(group: np.ndarray, fid: np.ndarray, info: dict[int, tuple[str, str | None, str]],
              common_owners: int) -> np.ndarray:
-    """Which rows count, for rows sorted by group and then by file id, each file once in a group. info names each
-    file that is not third-party: (owner, the key a signed-only file counts for, its stamp's status). A file it does
-    not name counts for nothing. The rows that count are those first_holders() keeps of the HOLDING files, and the
-    first MAX_HOLDERS files of suspended stamps, as held_and_more() takes them for a search that asks."""
+    """Which rows count, for rows sorted by group and then by file id. info names each file that is not third-party:
+    (owner, the key a signed-only file counts for, its stamp's status). A file it does not name counts for nothing.
+    The rows that count are those first_holders() keeps of the HOLDING files, and the first MAX_HOLDERS files of
+    suspended stamps, as held_and_more() takes them for a search that asks. A file stored twice in one group, as
+    registries before 0.6.6 kept some, is one file there, and its rows count or not together."""
     n = len(fid)
     out = np.zeros(n, dtype=bool)
     if not n or not info:
         return out
+    same = np.r_[False, (group[1:] == group[:-1]) & (fid[1:] == fid[:-1])]
+    if same.any():
+        once = ~same
+        return counting(group[once], fid[once], info, common_owners)[np.cumsum(once) - 1]
     ids = np.array(sorted(info), dtype=np.int64)
     owner_code: dict[str, int] = {}
     f_own = np.array([owner_code.setdefault(info[int(f)][0], len(owner_code)) for f in ids], dtype=np.int64)
@@ -146,24 +190,16 @@ def counting(group: np.ndarray, fid: np.ndarray, info: dict[int, tuple[str, str 
     return out
 
 
-def _info(db: Database, fids: Iterable[int]) -> dict[int, tuple[str, str | None, str]]:
+def _info(db: Database, fids: Iterable[int], *, exact: bool = False) -> dict[int, tuple[str, str | None, str]]:
+    """What counting() needs to know of these files. For exact hashes, a file under MIN_EXACT_BYTES holds none."""
     ids = sorted({int(f) for f in fids})
     if not ids:
         return {}
+    size = "AND f.size >= ? " if exact else ""
     return {int(r["id"]): (r["owner_id"], r["cond_key"], r["status"]) for r in db.in_batches(
         "SELECT f.id, f.owner_id, f.cond_key, s.status FROM files f JOIN stamps s ON s.id = f.stamp_id "
-        "WHERE COALESCE(f.third_party, 0) = 0 AND f.id IN ({IN})", ids)}
-
-
-def _exact_info(db: Database, fids: Iterable[int]) -> dict[int, tuple[str, str | None, str]]:
-    """As _info, for exact hashes: a file under MIN_EXACT_BYTES holds no exact hash (matching)."""
-    ids = sorted({int(f) for f in fids})
-    if not ids:
-        return {}
-    return {int(r["id"]): (r["owner_id"], r["cond_key"], r["status"]) for r in db.in_batches(
-        "SELECT f.id, f.owner_id, f.cond_key, s.status FROM files f JOIN stamps s ON s.id = f.stamp_id "
-        "WHERE COALESCE(f.third_party, 0) = 0 AND f.size >= ? AND f.id IN ({IN})", ids,
-        prefix=[matching.MIN_EXACT_BYTES])}
+        f"WHERE COALESCE(f.third_party, 0) = 0 {size}AND f.id IN ({{IN}})", ids,
+        prefix=[matching.MIN_EXACT_BYTES] if exact else [])}
 
 
 # ------------------------------------------------------------------ reading
@@ -188,103 +224,139 @@ def exact_rows(db: Database, shas: list[str], *, everything: bool = False) -> li
     return out
 
 
+def _arrays(rows: list[Any], marked: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    n = len(rows)
+    h = np.fromiter((int(r["h"]) for r in rows), dtype=np.int64, count=n)
+    f = np.fromiter((int(r["file_id"]) for r in rows), dtype=np.int64, count=n)
+    return h, f, np.full(n, marked, dtype=np.int8)
+
+
+def _order(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    h = np.concatenate([p[0] for p in parts])
+    f = np.concatenate([p[1] for p in parts])
+    m = np.concatenate([p[2] for p in parts])
+    o = np.lexsort((f, h))
+    return h[o], f[o], m[o]
+
+
 def _all_rows(db: Database, layer_id: int, hs: list[int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Every row of these features, with its mark: (h, file id, counted), sorted by h and file id, each pair once."""
-    got = [(int(r["h"]), int(r["file_id"]), 1) for r in db.in_batches(
-        "SELECT h, file_id FROM feats WHERE counted = 1 AND layer = ? AND h IN ({IN})", hs, prefix=[layer_id], raw=True)]
-    got += [(int(r["h"]), int(r["file_id"]), 0) for r in db.in_batches(
-        "SELECT h, file_id FROM feats WHERE counted = 0 AND layer = ? AND h IN ({IN})", hs, prefix=[layer_id], raw=True)]
-    return _sorted(got)
-
-
-def _sorted(got: list[tuple[int, int, int]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if not got:
-        z = np.zeros(0, dtype=np.int64)
-        return z, z, z
-    a = np.array(got, dtype=np.int64)
-    o = np.lexsort((-a[:, 2], a[:, 1], a[:, 0]))   # a pair stored twice: its marked row first
-    a = a[o]
-    once = np.r_[True, (a[1:, 0] != a[:-1, 0]) | (a[1:, 1] != a[:-1, 1])]
-    return a[once, 0], a[once, 1], a[once, 2]
+    """Every row of these features, with its mark: (h, file id, counted), sorted by h and file id."""
+    return _order([_arrays(db.in_batches(f"SELECT h, file_id FROM feats WHERE counted = {v} AND layer = ? AND "
+                                         "h IN ({IN})", hs, prefix=[layer_id], raw=True), v) for v in (1, 0)])
 
 
 def _set_feature_marks(db: Database, layer_id: int, h: np.ndarray, f: np.ndarray, want: np.ndarray,
                        have: np.ndarray) -> tuple[int, int]:
-    up = [(int(f_), layer_id, int(h_)) for h_, f_ in zip(h[want & (have == 0)], f[want & (have == 0)])]
-    down = [(int(f_), layer_id, int(h_)) for h_, f_ in zip(h[~want & (have == 1)], f[~want & (have == 1)])]
-    if up:
-        db.executemany("UPDATE feats SET counted = 1 WHERE file_id = ? AND layer = ? AND h = ?", up)
-    if down:
-        db.executemany("UPDATE feats SET counted = 0 WHERE file_id = ? AND layer = ? AND h = ?", down)
-    return len(up), len(down)
+    """Set the marks that differ from want, feature by feature. Each statement names the mark it changes, so it reads
+    that partial index, and the rows of that feature alone. Returns the marks set and cleared."""
+    done = {1: 0, 0: 0}
+    for to in (1, 0):
+        pick = (want if to else ~want) & (have != to)
+        if not pick.any():
+            continue
+        hp, fp = h[pick], f[pick]
+        cut = np.flatnonzero(np.r_[True, hp[1:] != hp[:-1], True]).tolist()
+        single = []
+        for a, b in pairwise(cut):
+            if b - a == 1:
+                single.append((layer_id, int(hp[a]), int(fp[a])))
+                continue
+            ids = [int(x) for x in fp[a:b]]
+            for i in range(0, len(ids), BATCH):
+                part = ids[i:i + BATCH]
+                db.execute(f"UPDATE feats SET counted = {to} WHERE counted = {1 - to} AND layer = ? AND h = ? "
+                           f"AND file_id IN ({','.join('?' for _ in part)})", [layer_id, int(hp[a]), *part])
+        if single:
+            db.executemany(f"UPDATE feats SET counted = {to} WHERE counted = {1 - to} AND layer = ? AND h = ? "
+                           "AND file_id = ?", single)
+        done[to] = int(pick.sum())
+    return done[1], done[0]
+
+
+def _set_file_marks(db: Database, ids: list[int], to: int) -> None:
+    for i in range(0, len(ids), BATCH):
+        part = ids[i:i + BATCH]
+        db.execute(f"UPDATE files SET counted = {to} WHERE id IN ({','.join('?' for _ in part)})", part)
+
+
+def _exact_marks(db: Database, rows: list[Any], c: int) -> tuple[list[int], list[int]]:
+    """For files rows (id, sha256, counted): those to mark and those to clear, counted from all of them."""
+    if not rows:
+        return [], []
+    code = {s: k for k, s in enumerate(sorted({r["sha256"] for r in rows}))}
+    a = np.array([(code[r["sha256"]], int(r["id"]), int(r["counted"])) for r in rows], dtype=np.int64)
+    a = a[np.lexsort((a[:, 1], a[:, 0]))]
+    want = counting(a[:, 0], a[:, 1], _info(db, a[:, 1].tolist(), exact=True), c)
+    return [int(x) for x in a[want & (a[:, 2] == 0), 1]], [int(x) for x in a[~want & (a[:, 2] == 1), 1]]
 
 
 # ------------------------------------------------------------------ keeping the marks
-def count_new(db: Database, rows: list[tuple[int, int, int]], files: list[tuple[int, str, int, bool]]) -> int:
-    """Clear the marks of a new upload's rows that count for no one. rows: (layer, h, file id) as stored. files: (id,
-    sha256, size, third-party) of the upload's files. Within the upload's transaction, after its rows are stored.
-    Only the older marked rows of the upload's features are read: a feature no older row is marked for counts for
-    every new file that holds it, unless more than MAX_HOLDERS do, or a new file is signed-only or of a stamp that
-    holds nothing. Returns how many marks were cleared."""
+def marks_for_new(db: Database, rows: list[tuple[int, int, int]], files: list[tuple[int, str, int, bool]]
+                  ) -> tuple[np.ndarray, list[int]]:
+    """The marks of a new upload, worked out before its feature rows are stored: for each of rows, (layer, h, file
+    id), whether it may count, and the upload's files that hold no exact hash that counts. files: (id, sha256, size,
+    third-party), stored already. Within the upload's transaction. Only the older marked rows of the upload's
+    features are read. A feature that no older row is marked for counts for every new file that holds it, unless
+    more than MAX_HOLDERS of them do, or a new file is signed-only or of a stamp that holds nothing. Where the rule
+    does not hold, or a file was stored after the upload's first, every row is marked."""
+    mark = np.ones(len(rows), dtype=bool)
     c = owners_of_rule(db)
     if c is None or not files:
-        return 0
+        return mark, []
     lock(db)
     new = np.array(sorted({int(f[0]) for f in files}), dtype=np.int64)
     low = int(new[0])
     later = db.one("SELECT COUNT(*) AS n FROM files WHERE id >= ?", (low,))
     if int(later["n"]) != len(new):   # type: ignore[index]
         logger.warning("files came after this upload's first file: its marks stay")
-        return 0
+        return mark, []
     info_new = _info(db, new.tolist())
     every = c < 2 or any(k or status not in matching.HOLDING for _o, k, status in info_new.values())
-    cleared = 0
     arr = np.array(rows, dtype=np.int64).reshape(-1, 3)
     for lid in FEATURE_LAYERS:
-        m = arr[:, 0] == lid
-        if not m.any():
+        at_rows = np.flatnonzero(arr[:, 0] == lid)
+        if not len(at_rows):
             continue
-        xh, xf = arr[m, 1], arr[m, 2]
+        xh, xf = arr[at_rows, 1], arr[at_rows, 2]
         uh, cnt = np.unique(xh, return_counts=True)
-        older = db.in_batches("SELECT h, file_id FROM feats WHERE counted = 1 AND layer = ? AND file_id < ? AND h IN ({IN})",
-                              uh.tolist(), prefix=[lid, low], raw=True)
-        oh = np.fromiter((int(r["h"]) for r in older), dtype=np.int64, count=len(older))
-        of = np.fromiter((int(r["file_id"]) for r in older), dtype=np.int64, count=len(older))
+        oh, of, _m = _arrays(db.in_batches("SELECT h, file_id FROM feats WHERE counted = 1 AND layer = ? AND "
+                                           "file_id < ? AND h IN ({IN})", uh.tolist(), prefix=[lid, low], raw=True))
         decide = uh if every else np.unique(np.concatenate([oh, uh[cnt > matching.MAX_HOLDERS]]))
         if not len(decide):
             continue
         xm = np.isin(xh, decide)
-        h, f = np.concatenate([oh, xh[xm]]), np.concatenate([of, xf[xm]])
+        h = np.concatenate([oh, xh[xm]])
+        f = np.concatenate([of, xf[xm]])
+        where = np.concatenate([np.full(len(oh), -1, dtype=np.int64), at_rows[xm]])
         o = np.lexsort((f, h))
-        h, f = h[o], f[o]
-        want = counting(h, f, {**info_new, **_info(db, of.tolist())}, c)
-        drop = (f >= low) & ~want
-        if drop.any():
-            db.executemany("UPDATE feats SET counted = 0 WHERE file_id = ? AND layer = ? AND h = ?",
-                           [(int(f_), lid, int(h_)) for h_, f_ in zip(h[drop], f[drop])])
-            cleared += int(drop.sum())
+        want = counting(h[o], f[o], {**info_new, **_info(db, of.tolist())}, c)
+        w = where[o]
+        mine = w >= 0
+        mark[w[mine]] = want[mine]
     # exact hashes: a small or third-party file holds none
     never = [int(i) for i, _s, size, third in files if third or int(size) < matching.MIN_EXACT_BYTES]
     held = [(int(i), str(s).lower()) for i, s, size, third in files if not third and int(size) >= matching.MIN_EXACT_BYTES]
     shas = sorted({s for _i, s in held})
     if shas:
-        cols = ("SELECT id, sha256 FROM files WHERE counted = 1 AND id < ? AND size >= ? AND "
-                "COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})")
-        older_x = [(r["sha256"], int(r["id"])) for r in db.in_batches(cols, shas, prefix=[low, matching.MIN_EXACT_BYTES])]
+        older_x = [(r["sha256"], int(r["id"])) for r in db.in_batches(
+            "SELECT id, sha256 FROM files WHERE counted = 1 AND id < ? AND size >= ? AND COALESCE(third_party, 0) = 0 "
+            "AND sha256 IN ({IN})", shas, prefix=[low, matching.MIN_EXACT_BYTES])]
         per: dict[str, int] = defaultdict(int)
         for _i, s in held:
             per[s] += 1
-        pick = set(shas) if every else {s for s, _i in older_x} | {s for s, n in per.items() if n > matching.MAX_HOLDERS}
+        pick = set(shas) if every else {s for s, _i in older_x} | {s for s, k in per.items() if k > matching.MAX_HOLDERS}
         if pick:
             code = {s: k for k, s in enumerate(sorted(pick))}
             got = [(code[s], i) for s, i in older_x if s in code] + [(code[s], i) for i, s in held if s in code]
             a = np.array(sorted(got), dtype=np.int64).reshape(-1, 2)
-            want = counting(a[:, 0], a[:, 1], _exact_info(db, a[:, 1].tolist()), c)
+            want = counting(a[:, 0], a[:, 1], _info(db, a[:, 1].tolist(), exact=True), c)
             never += [int(x) for x in a[(a[:, 1] >= low) & ~want, 1]]
-    for i in range(0, len(never), 900):
-        db.execute(f"UPDATE files SET counted = 0 WHERE id IN ({','.join('?' for _ in never[i:i + 900])})",
-                   never[i:i + 900])
-    return cleared + len(never)
+    return mark, never
+
+
+def set_new_file_marks(db: Database, never: list[int]) -> None:
+    """The upload's files that hold no exact hash that counts (marks_for_new)."""
+    _set_file_marks(db, never, 0)
 
 
 def marked_groups(db: Database, fids: list[int]) -> tuple[dict[int, set[int]], set[str]]:
@@ -304,7 +376,7 @@ def marked_groups(db: Database, fids: list[int]) -> tuple[dict[int, set[int]], s
 def recount(db: Database, groups: dict[int, set[int]], shas: set[str], *, all_of_them: bool = False) -> tuple[int, int]:
     """Count these features and exact hashes again from all their rows, and mark exactly the rows that count.
     Unless all_of_them, only those with an unmarked row, since a feature whose rows are all marked is already safe.
-    Returns the marks set and cleared."""
+    Within a transaction. Returns the marks set and cleared."""
     c = owners_of_rule(db)
     if c is None:
         return 0, 0
@@ -322,52 +394,91 @@ def recount(db: Database, groups: dict[int, set[int]], shas: set[str], *, all_of
         u, d = _set_feature_marks(db, lid, h, f, want, have)
         up, down = up + u, down + d
     if shas:
-        rows = db.in_batches("SELECT id, sha256, counted FROM files WHERE sha256 IN ({IN})", sorted(shas))
-        code = {s: k for k, s in enumerate(sorted(shas))}
-        got = [(code[r["sha256"]], int(r["id"]), int(r["counted"])) for r in rows if r["sha256"] in code]
-        if got:
-            a = np.array(got, dtype=np.int64)
-            a = a[np.lexsort((a[:, 1], a[:, 0]))]
-            want = counting(a[:, 0], a[:, 1], _exact_info(db, a[:, 1].tolist()), c)
-            ups = [int(x) for x in a[want & (a[:, 2] == 0), 1]]
-            downs = [int(x) for x in a[~want & (a[:, 2] == 1), 1]]
-            for ids, v in ((ups, 1), (downs, 0)):
-                for i in range(0, len(ids), 900):
-                    db.execute(f"UPDATE files SET counted = {v} WHERE id IN ({','.join('?' for _ in ids[i:i + 900])})",
-                               ids[i:i + 900])
-            up, down = up + len(ups), down + len(downs)
+        ups, downs = _exact_marks(db, db.in_batches("SELECT id, sha256, counted FROM files WHERE sha256 IN ({IN})",
+                                                    sorted(shas)), c)
+        _set_file_marks(db, ups, 1)
+        _set_file_marks(db, downs, 0)
+        up, down = up + len(ups), down + len(downs)
     return up, down
 
 
+def _mark_files(db: Database, fids: list[int]) -> None:
+    """Every row of these files may count: marked, which is always safe."""
+    for i in range(0, len(fids), BATCH):
+        part = fids[i:i + BATCH]
+        marks = ",".join("?" for _ in part)
+        db.execute(f"UPDATE feats SET counted = 1 WHERE counted = 0 AND file_id IN ({marks})", part)
+        db.execute(f"UPDATE files SET counted = 1 WHERE counted = 0 AND size >= ? AND COALESCE(third_party, 0) = 0 "
+                   f"AND id IN ({marks})", [matching.MIN_EXACT_BYTES, *part])
+
+
 def on_status(db: Database, sid: str, old: str | None, new: str) -> None:
-    """After a stamp's status changed from old to new, within the same transaction."""
-    if owners_of_rule(db) is None or old == new:
+    """After a stamp's status changed to new, within the same transaction. old is the status its marks were kept
+    for, which None leaves unknown, as for a stamp an older release made: then its files may count for less too.
+    Records the status its marks are kept for from now on."""
+    db.execute("UPDATE stamps SET marks_status = ? WHERE id = ?", (new, sid))
+    if old == new:
         return
-    holding = set(matching.HOLDING)
-    less = (old in holding and new not in holding) or (old in ASKED and new not in ASKED)
-    more = (new in holding and old not in holding) or (new in ASKED and old not in ASKED)
-    if not (less or more):
+    holding, asked = set(matching.HOLDING), set(ASKED)
+    less = old is None or (old in holding and new not in holding) or (old in asked and new not in asked)
+    enters = new in holding and old not in holding
+    joins = new in asked and old not in asked
+    if not (less or enters or joins):
         return
     lock(db)
-    fids = [int(r["id"]) for r in db.query("SELECT id FROM files WHERE stamp_id = ?", (sid,))]
-    if not fids:
+    _bump(db)
+    if owners_of_rule(db) is None:
         return
+    fids = [int(r["id"]) for r in db.query("SELECT id FROM files WHERE stamp_id = ?", (sid,))]
     groups, shas = marked_groups(db, fids) if less else ({}, set())
-    if more:   # they may count now: marked, which is always safe
-        for i in range(0, len(fids), 900):
-            part = fids[i:i + 900]
-            marks = ",".join("?" for _ in part)
-            db.execute(f"UPDATE feats SET counted = 1 WHERE counted = 0 AND file_id IN ({marks})", part)
-            db.execute(f"UPDATE files SET counted = 1 WHERE counted = 0 AND size >= ? AND COALESCE(third_party, 0) = 0 "
-                       f"AND id IN ({marks})", [matching.MIN_EXACT_BYTES, *part])
+    if enters:   # its owner may be among the first owners again: every file of that owner may count again
+        stamp = db.one("SELECT owner_id FROM stamps WHERE id = ?", (sid,))
+        if stamp:
+            _mark_files(db, [int(r["id"]) for r in db.query(
+                "SELECT f.id FROM files f JOIN stamps s ON s.id = f.stamp_id WHERE s.owner_id = ?",
+                (stamp["owner_id"],))])
+        db.execute("DELETE FROM meta WHERE k = ?", (TIGHT_KEY,))
+    elif joins:   # its files may take suspended places, which gives no other file more
+        _mark_files(db, fids)
+        db.execute("DELETE FROM meta WHERE k = ?", (TIGHT_KEY,))
     if less:   # another file may take their place
         recount(db, groups, shas)
+
+
+def before_purge(db: Database, sid: str) -> tuple[dict[int, set[int]], set[str]]:
+    """Before a stamp's rows are deleted, within the same transaction: what to count again once they are gone."""
+    lock(db)
+    _bump(db)
+    return marked_groups(db, [int(r["id"]) for r in db.query("SELECT id FROM files WHERE stamp_id = ?", (sid,))])
 
 
 def mark_everything(db: Database) -> None:
     """Every row may count again: safe whatever the rule, and what a search read through 0.7.6."""
     db.execute("UPDATE feats SET counted = 1 WHERE counted = 0")
     db.execute("UPDATE files SET counted = 1 WHERE counted = 0")
+    db.execute("DELETE FROM meta WHERE k = ?", (TIGHT_KEY,))
+
+
+def heal(db: Database) -> int:
+    """Put right the marks of stamps whose status changed without them, as a release before 0.7.7 changes it. A stamp
+    that held, and holds no files now, may have been purged that way: what its files held is not known any more, so
+    every row is marked again. Returns how many stamps were put right."""
+    if not stale_stamps(db):
+        return 0
+    with db.transaction():
+        lock(db)
+        _bump(db)
+        stale = stale_stamps(db)
+        counted = set(matching.HOLDING) | set(ASKED)
+        if any(r["marks_status"] in counted and not db.one("SELECT 1 AS x FROM files WHERE stamp_id = ? LIMIT 1",
+                                                            (r["id"],)) for r in stale):
+            mark_everything(db)
+            db.execute(f"UPDATE stamps SET marks_status = status WHERE {STALE[db.dialect]}")
+        else:
+            for r in stale:
+                on_status(db, r["id"], r["marks_status"], r["status"])
+    logger.warning("marks put right for %d stamps whose status an older release changed", len(stale))
+    return len(stale)
 
 
 def follow(db: Database, common_owners: int) -> None:
@@ -381,92 +492,90 @@ def follow(db: Database, common_owners: int) -> None:
             if got is not None:
                 mark_everything(db)
             _meta_set(db, RULE_KEY, want)
+            _bump(db)
 
 
 def adopt(db: Database, common_owners: int, *, tighten_rows: int = STARTUP_ROWS) -> bool:
-    """At the registry's start: follow the rule, then, once for each rule, count every row again, if the registry
-    holds at most tighten_rows marked rows. Returns whether every row has been counted under this rule."""
+    """At the registry's start: follow the rule, put right what an older release changed, then, once for each rule,
+    count every row again, if the registry holds at most tighten_rows marked rows. Returns whether every row has been
+    counted under this rule since."""
     follow(db, common_owners)
+    heal(db)
     if _meta(db, TIGHT_KEY) == rule(common_owners):
         return True
     n = int(db.one("SELECT COUNT(*) AS n FROM feats WHERE counted = 1")["n"])   # type: ignore[index]
     if n > tighten_rows:
         logger.warning("the registry holds %d marked rows: run `grantstamp admin count-holders` to read fewer", n)
         return False
-    tighten(db)
-    return True
+    return tighten(db)[2]
 
 
-def tighten(db: Database, bucket_rows: int = 500_000) -> tuple[int, int]:
+def _buckets(db: Database, lid: int, bucket_rows: int) -> list[tuple[int, int | None]]:
+    n = 0
+    for v in (1, 0):
+        row = db.one(f"SELECT COUNT(*) AS n FROM feats WHERE counted = {v} AND layer = ?", (lid,))
+        n += int(row["n"]) if row else 0
+    parts = max(1, -(-n // bucket_rows))
+    edges = [-(1 << 63) + (k * (1 << 64)) // parts for k in range(parts)]
+    return [(lo, hi) for lo, hi in pairwise(edges)] + [(edges[-1], None)]
+
+
+def _bucket_rows(db: Database, lid: int, lo: int, hi: int | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    parts = []
+    for v in (1, 0):
+        sql = f"SELECT h, file_id FROM feats WHERE counted = {v} AND layer = ? AND h >= ?"
+        parts.append(_arrays(db.query(sql + " AND h < ?", (lid, lo, hi), raw=True) if hi is not None else
+                             db.query(sql, (lid, lo), raw=True), v))
+    return _order(parts)
+
+
+def tighten(db: Database, bucket_rows: int = 500_000) -> tuple[int, int, bool]:
     """Count every feature and exact hash again, and mark exactly the rows that count. In parts, each in its own
-    transaction. Returns the marks set and cleared."""
+    transaction, each under the rule it began with: if the rule changes meanwhile, it stops. Returns the marks set and
+    cleared, and whether it counted everything."""
     c = owners_of_rule(db)
     if c is None:
-        return 0, 0
+        return 0, 0, False
+    want_rule = rule(c)
     up = down = 0
     for lid in FEATURE_LAYERS:
-        n = 0
-        for v in (1, 0):
-            row = db.one(f"SELECT COUNT(*) AS n FROM feats WHERE counted = {v} AND layer = ?", (lid,))
-            n += int(row["n"]) if row else 0
-        parts = max(1, -(-n // bucket_rows))
-        edges = [-(1 << 63) + (k * (1 << 64)) // parts for k in range(parts)] + [1 << 63]
-        for lo, hi in pairwise(edges):
+        for lo, hi in _buckets(db, lid, bucket_rows):
             with db.transaction():
                 lock(db)
-                got = []
-                for v in (1, 0):
-                    sql = f"SELECT h, file_id FROM feats WHERE counted = {v} AND layer = ? AND h >= ?" + \
-                          (" AND h < ?" if hi < (1 << 63) else "")
-                    got += [(int(r["h"]), int(r["file_id"]), v) for r in
-                            db.query(sql, (lid, lo, hi) if hi < (1 << 63) else (lid, lo), raw=True)]
-                h, f, have = _sorted(got)
+                if _meta(db, RULE_KEY) != want_rule:
+                    return up, down, False
+                h, f, have = _bucket_rows(db, lid, lo, hi)
                 want = counting(h, f, _info(db, f.tolist()), c)
                 u, d = _set_feature_marks(db, lid, h, f, want, have)
                 up, down = up + u, down + d
     with db.transaction():
         lock(db)
-        rows = db.query("SELECT id, sha256, counted FROM files")
-        shas = sorted({r["sha256"] for r in rows})
-        code = {s: k for k, s in enumerate(shas)}
-        if rows:
-            a = np.array([(code[r["sha256"]], int(r["id"]), int(r["counted"])) for r in rows], dtype=np.int64)
-            a = a[np.lexsort((a[:, 1], a[:, 0]))]
-            want = counting(a[:, 0], a[:, 1], _exact_info(db, a[:, 1].tolist()), c)
-            for ids, v in (([int(x) for x in a[want & (a[:, 2] == 0), 1]], 1),
-                           ([int(x) for x in a[~want & (a[:, 2] == 1), 1]], 0)):
-                for i in range(0, len(ids), 900):
-                    db.execute(f"UPDATE files SET counted = {v} WHERE id IN ({','.join('?' for _ in ids[i:i + 900])})",
-                               ids[i:i + 900])
-                if v:
-                    up += len(ids)
-                else:
-                    down += len(ids)
-        _meta_set(db, TIGHT_KEY, _meta(db, RULE_KEY) or "")
-    return up, down
+        if _meta(db, RULE_KEY) != want_rule:
+            return up, down, False
+        ups, downs = _exact_marks(db, db.query("SELECT id, sha256, counted FROM files"), c)
+        _set_file_marks(db, ups, 1)
+        _set_file_marks(db, downs, 0)
+        up, down = up + len(ups), down + len(downs)
+        if not stale_stamps(db):
+            _meta_set(db, TIGHT_KEY, want_rule)
+    return up, down, True
 
 
-def audit(db: Database) -> dict[str, int]:
+def audit(db: Database, bucket_rows: int = 500_000) -> dict[str, int]:
     """Every row that counts, and whether it is marked: missing counts rows that count and are not marked, which
-    must be none. extra counts marked rows that count for no one."""
+    must be none. extra counts marked rows that count for no one. Read in parts, as tighten() reads."""
     c = owners_of_rule(db)
     out = {"missing": 0, "extra": 0, "rows": 0}
     if c is None:
         return out
     for lid in FEATURE_LAYERS:
-        got = [(int(r["h"]), int(r["file_id"]), v) for v in (1, 0) for r in db.query(
-            f"SELECT h, file_id FROM feats WHERE counted = {v} AND layer = ?", (lid,), raw=True)]
-        h, f, have = _sorted(got)
-        want = counting(h, f, _info(db, f.tolist()), c)
-        out["missing"] += int((want & (have == 0)).sum())
-        out["extra"] += int((~want & (have == 1)).sum())
-        out["rows"] += len(h)
-    rows = db.query("SELECT id, sha256, counted FROM files")
-    if rows:
-        code = {s: k for k, s in enumerate(sorted({r["sha256"] for r in rows}))}
-        a = np.array([(code[r["sha256"]], int(r["id"]), int(r["counted"])) for r in rows], dtype=np.int64)
-        a = a[np.lexsort((a[:, 1], a[:, 0]))]
-        want = counting(a[:, 0], a[:, 1], _exact_info(db, a[:, 1].tolist()), c)
-        out["missing"] += int((want & (a[:, 2] == 0)).sum())
-        out["extra"] += int((~want & (a[:, 2] == 1)).sum())
+        for lo, hi in _buckets(db, lid, bucket_rows):
+            h, f, have = _bucket_rows(db, lid, lo, hi)
+            want = counting(h, f, _info(db, f.tolist()), c)
+            out["missing"] += int((want & (have == 0)).sum())
+            out["extra"] += int((~want & (have == 1)).sum())
+            out["rows"] += len(h)
+    ups, downs = _exact_marks(db, db.query("SELECT id, sha256, counted FROM files"), c)
+    out["missing"] += len(ups)
+    out["extra"] += len(downs)
     return out

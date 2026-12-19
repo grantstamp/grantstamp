@@ -105,6 +105,7 @@ CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
+ROW_BUDGET = 1_000_000   # rows of checked features and the files they count for, made at once in a layer (0.7.7)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
 # ones as the map (0.7.2).
@@ -115,8 +116,9 @@ COND_ALL = 256      # and of all keys together, within MAX_HOLDERS
 
 # An image hash with at most DHASH_FLAT bits set, or at most DHASH_FLAT clear, comes from an image that is flat, or
 # nearly so, at the 9 by 8 pixels it is made from: empty images, icons whose shape is only in their alpha channel,
-# the dark first frame of a terminal recording. Any two such hashes differ in at most 2 * DHASH_FLAT = 10 bits, so
-# they would always match at medium or above, whatever the images show. They say nothing, and count for nothing in
+# the dark first frame of a terminal recording. Any two such hashes of one kind, both nearly clear or both nearly
+# set, differ in at most 2 * DHASH_FLAT = 10 bits, so they would always match at medium or above, whatever the
+# images show. They say nothing, and count for nothing in
 # checks or at registration (0.7.7). In the lab's 151 repositories, such hashes made 6,597 of the 6,705 pairs of
 # images of different repositories within 4 bits, and 14,832 of the 16,280 within 5 to 10. An exact copy of such an
 # image still matches by its bytes.
@@ -125,7 +127,7 @@ DHASH_FLAT = 5
 
 def informative(dhash: str) -> bool:
     """Whether an image hash, 16 hex digits, says anything about its image (DHASH_FLAT)."""
-    bits = bin(int(dhash, 16)).count("1")
+    bits = int(dhash, 16).bit_count()
     return DHASH_FLAT < bits < 64 - DHASH_FLAT
 
 
@@ -391,10 +393,28 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     Through 0.7.6 match() graded one pair at a time in Python, so a check of 2,000 files that share a little
     boilerplate with an icon set took over a minute (lab kit 0.1.9). The answer is the same in every element, the
     order of each stamp's layers included: tests/matchref.py keeps the earlier matcher, and the tests compare the
-    two."""
-    db = store.db
+    two.
+
+    A search reads only the rows marked as ones that may count for someone (holders.py, 0.7.7). Where the marks
+    follow another rule, or a stamp's status changed without them, it reads every row, as through 0.7.6. When a
+    status change or a purge came in while it read, it reads again, every row: it may have read the marks of one
+    state and the statuses of another."""
     from . import holders  # here: holders reads this module's limits
 
+    kw = {"common_owners": common_owners, "exclude_owner": exclude_owner, "statuses": statuses, "without": without,
+          "copies": copies}
+    marked, gen = holders.search_view(store.db, common_owners, statuses)
+    got = _match(store, bundle, everything=not marked, **kw)
+    if marked and holders.generation(store.db) != gen:
+        got = _match(store, bundle, everything=True, **kw)
+    return got
+
+
+def _match(store: Store, bundle: dict[str, Any], *, common_owners: int, exclude_owner: str | None,
+           statuses: tuple[str, ...], without: tuple[str, ...], copies: bool, everything: bool) -> list[dict[str, Any]]:
+    from . import holders  # here: holders reads this module's limits
+
+    db = store.db
     qfiles = parse_query(bundle, presence=without)
     if not qfiles:
         return []
@@ -404,9 +424,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
     # the registered file must be large enough too, by its own word, as in the check map: one claimed as small
     # matches nothing exactly, and counts toward no one's commonness. A third-party file holds nothing (0.7.2).
-    # Only the rows that may count for someone are read, as the registry marks them (holders.py, 0.7.7). Where the
-    # marks follow another rule, every row is read, as through 0.7.6.
-    everything = not holders.reads_marked(db, common_owners, statuses)
+    # only the rows that may count for someone, as the registry marks them, or with everything all of them (0.7.7)
     exact_rows = holders.exact_rows(db, shas, everything=everything)
     # Only live stamps hold a hash, and it counts for the first owners to hold it here (first_holders). Suspended
     # and withdrawn stamps hold nothing, so they never keep anyone else out. Asked for, as the conflict check asks
@@ -446,8 +464,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     recipe_h = sorted({h for q in qfiles for _s, hs_ in q.recipes.values() for h in hs_})
     recipe_m: dict[int, list[int]] = defaultdict(list)
     if recipe_h:
-        for r in db.in_batches("SELECT h, file_id FROM feats WHERE counted = 1 AND layer = ? AND h IN ({IN})",
-                               [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):   # always marked
+        for r in holders.feature_rows(db, LAYER_IDS["recipe"], [u64_to_i64(h) for h in recipe_h], everything=everything):
             if int(r["file_id"]) not in recipe_m[i64_to_u64(r["h"])]:
                 recipe_m[i64_to_u64(r["h"])].append(int(r["file_id"]))
         candidate.append(np.array([f for v in recipe_m.values() for f in v], dtype=np.int64))
@@ -483,6 +500,15 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             status_by_stamp[r["id"]] = r["status"]
             if r["status"] in statuses and r["owner_id"] != exclude_owner:
                 stamps[r["id"]] = r
+    # an owner's procedure counts for the first owners to hold it, as every feature does (0.7.2). Through 0.7.6
+    # match() took it through held_and_more(), and so does this, since the bulk matcher left it out (0.7.7 review)
+    for h in list(recipe_m):
+        got = [f for f in recipe_m[h] if f in meta]
+        recipe_m[h] = held_and_more(got, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
+                                    {f: meta[f]["owner_id"] for f in got}, common_owners,
+                                    {f: meta[f]["cond_key"] for f in got})
+        if not recipe_m[h]:
+            del recipe_m[h]
 
     # each registered file by its place in fids, which is sorted
     fids = np.array(sorted(meta), dtype=np.int64)
@@ -594,24 +620,46 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if not len(QI):
             continue
         cnt = ucount[at]
-        total = int(cnt.sum())
-        rows_p = kp[np.repeat(ustart[at] - (np.cumsum(cnt) - cnt), cnt) + np.arange(total)]
-        rows_q = np.repeat(QI, cnt)
-        rows_h = np.repeat(QH, cnt)
-        rows_i = np.arange(total)
-        live = f_live[rows_p]
-        rows_p, rows_q, rows_h, rows_i = rows_p[live], rows_q[live], rows_h[live], rows_i[live]
-        if not len(rows_p):
+        ends = np.cumsum(cnt)
+        # Each checked feature and file it counts for is one row. They are made a slice of the checked features at a
+        # time, each slice of at most ROW_BUDGET rows, and their pairs are added up across slices. All at once, a
+        # check of a few files that list features held by a thousand files each took gigabytes (0.7.7 review)
+        k_parts, h_parts_, f_parts, s_parts = [], [], [], []
+        lo = 0
+        while lo < len(QI):
+            base = int(ends[lo] - cnt[lo])
+            hi = max(lo + 1, int(np.searchsorted(ends, base + ROW_BUDGET, side="right")))
+            c_ = cnt[lo:hi]
+            tot = int(c_.sum())
+            rows_p = kp[np.repeat(ustart[at[lo:hi]] - (np.cumsum(c_) - c_), c_) + np.arange(tot)]
+            rows_q = np.repeat(QI[lo:hi], c_)
+            rows_h = np.repeat(QH[lo:hi], c_)
+            rows_i = base + np.arange(tot)
+            lo = hi
+            live = f_live[rows_p]
+            rows_p, rows_q, rows_h, rows_i = rows_p[live], rows_q[live], rows_h[live], rows_i[live]
+            if not len(rows_p):
+                continue
+            s = np.maximum(sq_of[rows_q], f_s[name][rows_p])
+            kept = (s <= 0) | (_leading_zeros(rows_h) >= s)
+            key = rows_q * nf + rows_p
+            o = np.argsort(key, kind="stable")
+            key_s = key[o]
+            cut = np.flatnonzero(np.r_[True, key_s[1:] != key_s[:-1]])
+            k_parts.append(key_s[cut])
+            h_parts_.append(np.add.reduceat(kept[o].astype(np.int64), cut))
+            f_parts.append(np.minimum.reduceat(rows_i[o], cut))
+            s_parts.append(s[o][cut])
+        if not k_parts:
             continue
-        s = np.maximum(sq_of[rows_q], f_s[name][rows_p])
-        kept = (s <= 0) | (_leading_zeros(rows_h) >= s)
-        key = rows_q * nf + rows_p
-        o = np.argsort(key, kind="stable")
-        key_s = key[o]
-        cut = np.flatnonzero(np.r_[True, key_s[1:] != key_s[:-1]])
-        hits = np.add.reduceat(kept[o].astype(np.int64), cut)
-        first_row = np.minimum.reduceat(rows_i[o], cut)
-        pq, pp, ps = key_s[cut] // nf, key_s[cut] % nf, s[o][cut]
+        key_u, hits, first_row, ps = k_parts[0], h_parts_[0], f_parts[0], s_parts[0]
+        if len(k_parts) > 1:   # a pair whose features fell in several slices: its hits added, its first row kept
+            K, Hh, Fr, S = (np.concatenate(x) for x in (k_parts, h_parts_, f_parts, s_parts))
+            o = np.argsort(K, kind="stable")
+            K = K[o]
+            cut = np.flatnonzero(np.r_[True, K[1:] != K[:-1]])
+            key_u, hits, first_row, ps = K[cut], np.add.reduceat(Hh[o], cut), np.minimum.reduceat(Fr[o], cut), S[o][cut]
+        pq, pp = key_u // nf, key_u % nf
         # the checked file's features that the pair's rate keeps: those whose leading zeros reach it (all at 0)
         qn = np.searchsorted(lz_keys, pq * 128 + 128) - np.searchsorted(lz_keys, pq * 128 + np.maximum(ps, 0))
         good = (hits > 0) & (qn > 0)
