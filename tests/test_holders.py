@@ -12,6 +12,8 @@ import sqlite3
 
 import pytest
 
+from conftest import sqlite_only
+
 try:
     from grantstamp_server import holders, matching
     from grantstamp_server.db import Database
@@ -207,6 +209,7 @@ def test_the_marked_query_reads_its_partial_index(tmp_path):
     assert "files_sha_counted" in plan
 
 
+@sqlite_only
 def test_a_registry_from_076_is_marked_when_it_starts(tmp_path):
     path = tmp_path / "old.db"
     store = Store(Database(f"sqlite:///{path}"))

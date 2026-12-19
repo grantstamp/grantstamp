@@ -82,6 +82,56 @@ def _all_on_postgres(base: str) -> None:
 if os.environ.get("GRANTSTAMP_TEST_ALL_PG"):
     _all_on_postgres(os.environ["GRANTSTAMP_TEST_ALL_PG"])
 
+_opened: list = []   # weak references to the registries opened in the running test (marks_hold)
+
+
+def _track_registries() -> None:
+    try:
+        from grantstamp_server import db as dbmod
+    except ImportError:  # pragma: no cover
+        return
+    import weakref
+
+    real = dbmod.Database.__init__
+
+    def init(self, url: str) -> None:
+        real(self, url)
+        _opened.append(weakref.ref(self))
+    dbmod.Database.__init__ = init
+
+
+_track_registries()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    """marks_hold: once a test has passed, every registry it opened and its fixtures still hold marks each row that
+    counts for someone (holders.py, 0.7.7). A search reads only marked rows, so a row that counts and is not marked
+    would lose a match. A registry whose marks were never cleared has none missing, so only the others are counted
+    again. Registries are held weakly, so one the test let go is closed as before: Postgres takes only so many
+    connections. Tests that make many registries check each one themselves (tests/test_holders.py,
+    tests/test_matching_bulk.py)."""
+    _opened.clear()
+    result = yield
+    try:
+        from grantstamp_server import holders
+    except ImportError:  # pragma: no cover
+        return result
+    for ref in _opened:
+        db = ref()
+        if db is None:
+            continue
+        try:
+            cleared = db.one("SELECT 1 AS x FROM feats WHERE counted = 0 LIMIT 1") or \
+                db.one("SELECT 1 AS x FROM files WHERE counted = 0 LIMIT 1")
+        except Exception:  # noqa: BLE001  (a database the test closed or dropped: nothing to read)
+            cleared = None
+        if cleared:
+            got = holders.audit(db)
+            assert got["missing"] == 0, f"rows that count are not marked: {got}"
+    return result
+
+
 # A test of SQLite itself: with every registry on Postgres there is no SQLite to test.
 sqlite_only = pytest.mark.skipif(bool(os.environ.get("GRANTSTAMP_TEST_ALL_PG")),
                                  reason="a test of SQLite itself, and GRANTSTAMP_TEST_ALL_PG keeps every registry on Postgres")
@@ -184,36 +234,3 @@ def builds(tmp_path_factory):
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
     yield
-
-
-@pytest.fixture(autouse=True)
-def marks_hold():
-    """After every test, every registry it opened still marks each row that counts for someone (holders.py, 0.7.7).
-    A search reads only marked rows, so a row that counts and is not marked would lose a match. A registry whose
-    marks were never cleared has none missing, so only the others are counted again."""
-    try:
-        from grantstamp_server import db as dbmod
-        from grantstamp_server import holders
-    except ImportError:  # pragma: no cover
-        yield
-        return
-    opened: list = []
-    real = dbmod.Database.__init__
-
-    def init(self, url: str) -> None:
-        real(self, url)
-        opened.append(self)
-    dbmod.Database.__init__ = init
-    try:
-        yield
-    finally:
-        dbmod.Database.__init__ = real
-    for db in opened:
-        try:
-            cleared = db.one("SELECT 1 AS x FROM feats WHERE counted = 0 LIMIT 1") or \
-                db.one("SELECT 1 AS x FROM files WHERE counted = 0 LIMIT 1")
-        except Exception:  # noqa: BLE001  (a database the test closed or dropped: nothing to read)
-            cleared = None
-        if cleared:
-            got = holders.audit(db)
-            assert got["missing"] == 0, f"rows that count are not marked: {got}"

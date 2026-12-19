@@ -102,15 +102,17 @@ def _world(seed: int, tmp_path):
     return store, bundle, kw
 
 
-@pytest.mark.parametrize("holders", [1024, 3])
-def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, monkeypatch, holders):
-    monkeypatch.setattr(matching, "MAX_HOLDERS", holders)
+@pytest.mark.parametrize("cap", [1024, 3])
+def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, monkeypatch, cap):
+    monkeypatch.setattr(matching, "MAX_HOLDERS", cap)
     seen = 0
     for seed in range(120):
-        store, bundle, kw = _world(seed * 7 + holders, tmp_path)
+        store, bundle, kw = _world(seed * 7 + cap, tmp_path)
         want = match_pairwise(store, bundle, **kw)
         got = matching.match(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
+        assert holders.audit(store.db)["missing"] == 0, seed
+        store.db.close()
         seen += len(want)
     assert seen > 100   # the worlds do match
 
