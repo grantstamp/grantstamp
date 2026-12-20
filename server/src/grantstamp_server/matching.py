@@ -106,6 +106,8 @@ MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
 ROW_BUDGET = 250_000   # the rows, or checked features, that one step makes or reads at once (0.7.7, 0.7.8)
 GROUP_COST = 500_000   # the most a group of checked files costs, whose pairs are graded together (GROUPS, 0.7.8)
+MAX_COST = 100_000_000   # the most one request may cost, counted as a group's cost is (BOUNDS, 0.7.8)
+MAX_ANSWER = 1_000_000   # the most pairs of a stamp and a checked file one answer may name (BOUNDS, 0.7.8)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
 # ones as the map (0.7.2).
@@ -381,13 +383,17 @@ def _first_holders_of(pos: Any, holds: Any, owners: Any, asked: Any, common_owne
 
 def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
-          without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
+          without: tuple[str, ...] = (), copies: bool = False, max_cost: int | None = None,
+          max_answer: int | None = None) -> list[dict[str, Any]]:
     """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review).
 
     ``copies`` adds to each stamp's evidence ``copy_idx``: the checked files that are copies of one of its files, the
     same bytes (COPIES below). Only a copy refuses a registration (0.7.7). The search for conflicts asks for it.
+
+    ``max_cost`` and ``max_answer`` bound the request, or MAX_COST and MAX_ANSWER when they are None. A request past
+    either is refused with QueryError (BOUNDS below).
 
     The pairs of a checked file and a registered file that share a feature are graded with arrays (0.7.7), a group
     of checked files at a time (0.7.8, GROUPS below). Through 0.7.6 match() graded one pair at a time in Python, so
@@ -646,6 +652,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             cost[q.idx] += sum(len(recipe_m.get(h, ())) for h in hs_)
         if q.dhash:
             cost[q.idx] += sum(len(band_to_fids.get(b, ())) for b in dhash_bands(q.dhash))
+    total = int(cost.sum())
+    most = MAX_COST if max_cost is None else max_cost
+    if total > most:   # refused before any group is graded (BOUNDS)
+        raise QueryError(f"this check is too large to grade at once: its cost is {total:,}, and a request here may "
+                         f"cost at most {most:,}. Check fewer files at a time")
     groups: list[tuple[int, int]] = []
     g_start, g_cost = 0, 0
     for qi in range(nq):
@@ -654,7 +665,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             g_start, g_cost = qi, 0
         g_cost += int(cost[qi])
     groups.append((g_start, nq))
-    stamps_of = _Stamps(copies, {v: k for k, v in stamp_code.items()}, f_stamp, nq)
+    stamps_of = _Stamps(copies, {v: k for k, v in stamp_code.items()}, f_stamp, nq,
+                        MAX_ANSWER if max_answer is None else max_answer)
     disputes: dict[tuple[str, int], set[tuple[str, str]]] = defaultdict(set)   # (stamp, query file) -> (owner, key)
     for g0, g1 in groups:
         _group_pairs(R, g0, g1, stamps_of, disputes)
@@ -1070,6 +1082,15 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
 # checked file's bytes, procedures and image bands, and the signed-only twins once read. The free hosted instance
 # has 512 MB.
 
+#
+# BOUNDS. One request costs at most MAX_COST, worked out before any group is graded, and its answer names at most
+# MAX_ANSWER pairs of a stamp and a checked file, counted as the groups come. Past either, it is refused with a
+# clear error, so it never holds or takes more (0.7.8). The registry's operator can raise both. GitHub's GraphQL API
+# works out a call's load from its arguments before it runs, and refuses one of more than 500,000 nodes.
+# Elasticsearch refuses a response of more aggregation buckets than its search.max_buckets allows. Measured in the
+# lab (20 Dec): each of 151 public repositories, checked against all of them, cost at most 23.4 million and named at
+# most 10,269 pairs. At its bound, an answer and one group took about 170 MB here.
+
 
 _PHASE_EXACT, _PHASE_RECIPE, _PHASE_DHASH = 0, 1 + len(SIM_LAYERS), 2 + len(SIM_LAYERS)
 
@@ -1083,9 +1104,11 @@ class _Stamps:
     STRONG, SUPPORT, EXACT, CONFIRMED, HIGH = 1, 2, 4, 8, 16
     NAMES = (*SIM_LAYERS, "recipe", "dhash_bits")   # the answer names a stamp's layers in this order within a pair
 
-    def __init__(self, copies: bool, stamp_name: dict[int, str], f_stamp: Any, nq: int) -> None:
+    def __init__(self, copies: bool, stamp_name: dict[int, str], f_stamp: Any, nq: int, most: int) -> None:
         ns = len(stamp_name)
         self.copies, self.stamp_name, self.f_stamp, self.nq = copies, stamp_name, f_stamp, nq
+        self.most = most            # the most pairs of a stamp and a checked file the answer may name (BOUNDS)
+        self.named = 0
         self.n = np.zeros(ns, dtype=np.int64)          # the stamp's pairs so far
         self.top = np.full(ns, -1, dtype=np.int64)     # its highest band
         self.c = np.zeros(ns)                           # its largest share at that band
@@ -1145,6 +1168,10 @@ class _Stamps:
         o = np.argsort(code, kind="stable")
         code = code[o]
         cut = np.flatnonzero(np.r_[True, code[1:] != code[:-1]])
+        self.named += len(cut)
+        if self.named > self.most:   # counted as the groups come, so the request never holds more (BOUNDS)
+            raise QueryError(f"this check matches too much to answer at once: it finds more than {self.most:,} "
+                             "pairs of a stamp and a file. Check fewer files at a time")
         self.codes.append(code[cut])
         self.flags.append(np.bitwise_or.reduceat(flags[o], cut))
         self.matched[pairs["p"]] = True

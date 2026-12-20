@@ -175,7 +175,10 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     store = _local_store(sealed, {**feats, "exact": exact_feats}, {**toks, "exact": exact_toks})
     found_by_marker = {sealed.stamps[sh]["name"] for sh in sealed.markers.values() if sh in sealed.stamps}
     graded = {**bundle, "files": [_markers_found(e, found_by_marker) for e in bundle.get("files", [])]}
-    results = match(store, graded, common_owners=int(view.notice["common_owners"]))
+    try:
+        results = match(store, graded, common_owners=int(view.notice["common_owners"]))
+    except QueryError as exc:   # past a bound on one request (0.7.8)
+        raise MapError(f"the bundle cannot be checked: {exc}") from None
     by_name = {st["name"]: st for st in sealed.stamps.values()}
     # the key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature
     signer: dict[int, str] = {}

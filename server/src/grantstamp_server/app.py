@@ -1094,13 +1094,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         that of its best file, several strong files corroborate as in one check, and so does a marker."""
         if len(files) <= MAX_QUERY_FILES:
             return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses, without=without,
-                         copies=copies)
+                         copies=copies, max_cost=s.max_cost, max_answer=s.max_answer)
         merged: dict[str, dict[str, Any]] = {}
         lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx",
                  *(("copy_idx", "high_idx") if copies else ()))
+        named = 0   # the pairs of a stamp and a file the merged answer names: bounded as one answer is (0.7.8)
         for start in range(0, len(files), MAX_QUERY_FILES):
             part = match(store, {"files": files[start:start + MAX_QUERY_FILES]}, common_owners=s.common_owners,
-                         statuses=statuses, without=without, copies=copies)
+                         statuses=statuses, without=without, copies=copies, max_cost=s.max_cost,
+                         max_answer=s.max_answer - named)
+            named += sum(r["evidence"]["files_matched"] for r in part)
             for r in part:
                 ev = {**r["evidence"], **{k: [i + start for i in r["evidence"].get(k, [])] for k in lists}}
                 disputes = {q + start: pairs for q, pairs in r.get("disputes", {}).items()}
@@ -3087,7 +3090,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "license_tokens must be a list")
         qd = digest_sent(bundle)   # before matching: what cannot be digested is not matched or counted
         try:
-            found = match(store, bundle, common_owners=s.common_owners)
+            found = match(store, bundle, common_owners=s.common_owners, max_cost=s.max_cost, max_answer=s.max_answer)
         except QueryError as exc:
             raise HTTPException(400, str(exc)) from exc
         store.bump("checks")

@@ -205,6 +205,7 @@ git remote add origin https://github.com/&lt;org&gt;/grantstamp.git &amp;&amp; g
 <li><code>GRANTSTAMP_DB</code>: the Neon connection string.</li>
 <li><code>GRANTSTAMP_PUBLIC_URL</code>: <code>https://registry.grantstamp.io</code>.</li>
 <li><code>GRANTSTAMP_REGISTRY_KEY</code>: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with <code>python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"</code>.</li>
+<li>Optional: <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_ANSWER</code>, the most one check or upload may cost and the most pairs of a stamp and a file its answer may name. The defaults, 100 million and one million, are far above what real checks need (the implementation notes, under Matching and bands).</li>
 <li><code>GRANTSTAMP_LINKEDIN_CLIENT_ID</code> and <code>GRANTSTAMP_LINKEDIN_CLIENT_SECRET</code>: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and <code>https://registry.grantstamp.io/v1/identity/linkedin/callback</code> listed under Auth &gt; Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.</li>
 </ul>
 <p>Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.</p>

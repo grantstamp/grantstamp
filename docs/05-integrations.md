@@ -72,6 +72,7 @@ Storage is what fills first. It was measured at about 76 KB of database per regi
     - `GRANTSTAMP_DB`: the Neon connection string.
     - `GRANTSTAMP_PUBLIC_URL`: `https://registry.grantstamp.io`.
     - `GRANTSTAMP_REGISTRY_KEY`: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with `python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"`.
+    - Optional: `GRANTSTAMP_MAX_COST` and `GRANTSTAMP_MAX_ANSWER`, the most one check or upload may cost and the most pairs of a stamp and a file its answer may name. The defaults, 100 million and one million, are far above what real checks need (the implementation notes, under Matching and bands).
     - `GRANTSTAMP_LINKEDIN_CLIENT_ID` and `GRANTSTAMP_LINKEDIN_CLIENT_SECRET`: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and `https://registry.grantstamp.io/v1/identity/linkedin/callback` listed under Auth > Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.
 
     Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.
