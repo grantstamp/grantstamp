@@ -3,8 +3,8 @@
 """The registry's matcher as it was through 0.7.6, which grades one pair of files at a time, with the rules
 added since, such as the one for flat images. Kept as the reference for tests: grantstamp_server.matching.match()
 grades pairs with arrays, a group of checked files at a time, and must give the same answer, element for element,
-the order of each stamp's layers included (0.7.7, 0.7.8). It reads the module's tunables at call time, as match() does, so a test that changes one changes
-it for both."""
+the order of each stamp's layers included (0.7.7, 0.7.8). It reads the module's tunables at call time, as match()
+does, so a test that changes one changes it for both."""
 
 from __future__ import annotations
 

@@ -46,7 +46,6 @@ from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 BANDS = ("none", "low", "medium", "high", "exact")
 RANK = {b: i for i, b in enumerate(BANDS)}
-MAX_QUERY_FILES = 5000
 SIM_LAYERS = ("chunks", "strings", "winnow", "symbols", "prose")
 
 # (min hits, min containment) per band, per layer
@@ -105,8 +104,8 @@ CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
-ROW_BUDGET = 250_000   # rows of checked features and the files they count for, made at once in a layer (0.7.7)
-GROUP_ROWS = 500_000   # the cost of a group of checked files, whose pairs are graded together (GROUPS, 0.7.8)
+ROW_BUDGET = 250_000   # the rows, or checked features, that one step makes or reads at once (0.7.7, 0.7.8)
+GROUP_COST = 500_000   # the most a group of checked files costs, whose pairs are graded together (GROUPS, 0.7.8)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
 # ones as the map (0.7.2).
@@ -650,7 +649,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     groups: list[tuple[int, int]] = []
     g_start, g_cost = 0, 0
     for qi in range(nq):
-        if qi > g_start and g_cost + int(cost[qi]) > GROUP_ROWS:
+        if qi > g_start and g_cost + int(cost[qi]) > GROUP_COST:
             groups.append((g_start, qi))
             g_start, g_cost = qi, 0
         g_cost += int(cost[qi])
@@ -688,8 +687,8 @@ _TWINS = ("SELECT f.sha256, f.owner_id, f.cond_key FROM files f JOIN stamps s ON
 
 @dataclass
 class _Req:
-    """What every group of a request reads (GROUPS). Arrays named f_ are by a registered file's place in fids, and
-    the others by checked file."""
+    """What every group of a request reads (GROUPS). Arrays named f_ are by a registered file's place in fids. q_key,
+    plain, prosed and sq_of are by checked file."""
     db: Any
     qfiles: list[QFile]
     nf: int
@@ -714,27 +713,24 @@ class _Req:
     stamps: dict[str, dict[str, Any]]
     signer_of: dict[int, Any]
     signer_read: set[int]
-    # The very bytes of a stamp's file that another owner registered as signed-only, with their key, by sha256:
-    # asked for as the files that need them come (0.7.8 review)
     twins: dict[str, set[tuple[str | None, str]]] = field(default_factory=lambda: defaultdict(set))
-    asked: set[str] = field(default_factory=set)
-    disputed: Any = None   # for each place: 0 not known yet, 1 nothing disputes it, 2 a key may
+    disputed: Any = None   # for each place, whether a key may dispute its file: known once a group needs it
 
-    def learn_disputes(self, ps: Any) -> None:
-        """Whether a key may dispute each file of these places: a key a check map names, or a signed-only file
-        of another owner with the same bytes."""
-        if self.disputed is None:
-            self.disputed = np.zeros(self.nf, dtype=np.int8)
-        todo = ps[self.disputed[ps] == 0]
-        if not len(todo):
+    def learn_disputes(self) -> None:
+        """The very bytes of a stamp's file that another owner registered as signed-only, with their key, by sha256.
+        A copy of them, or a changed one, that the key did not sign is then claimed by both. Bytes the key holder
+        did not register are disputed by no one, so a near copy registered to dispute a file does nothing. Read for
+        every live file found, all at once, when a group first has a pair that a key could dispute. One read keeps
+        the round trips of 0.7.7, and every group sees the same registry (0.7.8 review)."""
+        if self.disputed is not None:
             return
-        fms = [self.meta[f] for f in self.fids[todo].tolist()]
-        shas = sorted({fm["sha256"] for fm in fms} - self.asked)
+        shas = sorted({fm["sha256"] for fm in self.meta.values()
+                       if not fm.get("cond_key") and fm["stamp_id"] in self.stamps})
         if shas:
             for r in self.db.in_batches(_TWINS, shas):
                 self.twins[r["sha256"]].add((r["owner_id"], r["cond_key"]))
-            self.asked.update(shas)
-        self.disputed[todo] = [2 if (fm.get("dispute_key") or fm["sha256"] in self.twins) else 1 for fm in fms]
+        self.disputed = np.array([bool(self.meta[f].get("dispute_key") or self.meta[f]["sha256"] in self.twins)
+                                  for f in self.fids.tolist()], dtype=bool)
 
 
 def _merged(parts: list[tuple[Any, Any, Any, Any]]) -> tuple[Any, Any, Any, Any]:
@@ -893,8 +889,8 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
     for q in R.qfiles[g0:g1]:
         if q.dhash:
             near: set[int] = set()
-            for b in dhash_bands(q.dhash):
-                near |= R.band_to_fids.get(b, set())
+            for band_v in dhash_bands(q.dhash):
+                near |= R.band_to_fids.get(band_v, set())
             n_in = 0
             for f in near:
                 im = R.meta.get(f)
@@ -1004,9 +1000,11 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
     # ------------------------------------------------------------ pairs that stand, and files in dispute
     # a claim that counts only for copies signed with its owner's key stands only for a copy so signed
     stands = (band > 0) & ~(R.f_cond[P_p] & (R.q_key[P_q] != R.f_key[P_p]))
-    strong = stands & ~R.f_cond[P_p] & (band >= 2)
-    R.learn_disputes(np.unique(P_p[strong]))
-    for i in np.flatnonzero(strong & (R.disputed[P_p] == 2)).tolist():
+    disputable = stands & ~R.f_cond[P_p] & (band >= 2)
+    if disputable.any():
+        R.learn_disputes()
+        disputable &= R.disputed[P_p]
+    for i in np.flatnonzero(disputable).tolist():
         fm = R.meta[int(R.fids[P_p[i]])]
         qi = int(P_q[i])
         # a check map names the key that disputes a file, its holder's standing checked when the map was made
@@ -1060,14 +1058,17 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
 # layer, so this saves the grading, not the counting. Measured on a registry of eight icon sets (20 Dec): a check of
 # 1,000 icons made 1.9 million pairs, and 263,000 of them reached a band.
 #
-# GROUPS. A request's checked files are taken in groups that cost at most GROUP_ROWS, one file at least. A file
-# costs one for each of its features, one for each row they make, and one for each pair it can make another way: with
-# the files that hold its bytes, its procedures or its image's bands. Each group's features and pairs are made when
-# the group starts, and freed before the next one (0.7.8). Every pair is one checked file and one registered file, so
-# a group holds all the evidence of its pairs. Pairs keep the order match() appended them in, so the answer is the
-# same. Between groups a request keeps what its answer lists: for each stamp, the checked files it was found in, as a
-# code and a byte of flags each (_Stamps). Still read for the whole request are its checked files, the features
-# found, the registered files they count for, and those files' rows. The free hosted instance has 512 MB.
+# GROUPS. A request's checked files are taken in groups that cost at most GROUP_COST, one file at least. A file
+# costs one for each of its features in a layer where some were found, and one for each row they make. It also costs
+# at most the pairs it can make another way: one for each file that holds its bytes, and for each file that holds a
+# feature of its procedures or a band of its image. Each group's features and pairs are made when the group starts,
+# and freed before the next one (0.7.8). Every pair is one checked file and one registered file, so a group holds all
+# the evidence of its pairs. Pairs keep the order match() appended them in, so the answer is the same. Between groups
+# a request keeps what its answer lists: for each stamp, the checked files it was found in, as a code and a byte of
+# flags each (_Stamps), and the files in dispute. It also keeps, for the whole request, its checked files, the
+# features found, the registered files they count for and those files' rows. So it keeps the files that hold each
+# checked file's bytes, procedures and image bands, and the signed-only twins once read. The free hosted instance
+# has 512 MB.
 
 
 _PHASE_EXACT, _PHASE_RECIPE, _PHASE_DHASH = 0, 1 + len(SIM_LAYERS), 2 + len(SIM_LAYERS)

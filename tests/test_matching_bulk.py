@@ -130,7 +130,7 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
     few at a time, so that pairs fall in several slices, and groups of one or two checked files (0.7.8)."""
     monkeypatch.setattr(matching, "MAX_HOLDERS", cap)
     monkeypatch.setattr(matching, "ROW_BUDGET", budget)
-    monkeypatch.setattr(matching, "GROUP_ROWS", group)
+    monkeypatch.setattr(matching, "GROUP_COST", group)
     seen = 0
     for seed in range(120):
         store, bundle, kw = _world(seed * 7 + cap + budget % 5, tmp_path)
@@ -146,7 +146,7 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
 def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path, monkeypatch, group):
     """Files of up to some 260 features a layer, near copies of registered files, and sizes either side of 1 KiB, at
     the floor for exact copies, in one group or in groups of a file or two. Both matchers must agree on them too."""
-    monkeypatch.setattr(matching, "GROUP_ROWS", group)
+    monkeypatch.setattr(matching, "GROUP_COST", group)
     copies = 0
     for seed in range(60):
         store, bundle, kw = _world(seed + 9000, tmp_path, large=True)
