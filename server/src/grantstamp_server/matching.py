@@ -429,16 +429,25 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     raw: dict[str, tuple[Any, Any]] = {}   # layer -> (feature as uint64, file id), each pair once
     candidate = [np.array([int(r["id"]) for r in exact_rows], dtype=np.int64)]
     for name in SIM_LAYERS:
-        all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]}) if name not in without else []
-        if not all_h:
+        mine = [np.array(q.layers[name][1], dtype=np.uint64) for q in qfiles if name in q.layers] \
+            if name not in without else []
+        if not mine:
             continue
-        rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
-                             [u64_to_i64(h) for h in all_h], prefix=[LAYER_IDS[name]], raw=True)
-        if not rows:
+        all_h = np.unique(np.concatenate(mine))   # each feature once, in order, as the database is asked for them
+        del mine
+        # the driver's rows take far more memory than these arrays, so each batch is kept as arrays as it comes
+        # (third review of 0.7.7, and 0.7.8)
+        h_parts, f_parts = [], []
+        for rows in db.in_batches_iter("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
+                                       all_h.view(np.int64), prefix=[LAYER_IDS[name]], raw=True):
+            h_parts.append(np.fromiter((r["h"] for r in rows), dtype=np.int64, count=len(rows)))
+            f_parts.append(np.fromiter((r["file_id"] for r in rows), dtype=np.int64, count=len(rows)))
+        del all_h
+        hs = np.concatenate(h_parts).view(np.uint64)
+        fs = np.concatenate(f_parts)
+        del h_parts, f_parts
+        if not len(hs):
             continue
-        hs = np.fromiter((r["h"] for r in rows), dtype=np.int64, count=len(rows)).view(np.uint64)
-        fs = np.fromiter((r["file_id"] for r in rows), dtype=np.int64, count=len(rows))
-        del rows   # the driver's rows take far more memory than these arrays (third review of 0.7.7)
         o = np.lexsort((fs, hs))
         hs, fs = hs[o], fs[o]
         once = np.r_[True, (hs[1:] != hs[:-1]) | (fs[1:] != fs[:-1])]   # a file counts once for each feature
@@ -534,39 +543,51 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             break
         at = np.minimum(np.searchsorted(fids, fs), nf - 1)
         known = fids[at] == fs       # third-party files hold nothing
-        hs, fs, pos = hs[known], fs[known], at[known]
-        if not len(hs):
+        all_h, all_f, all_p = hs[known], fs[known], at[known]
+        del hs, fs, at, known
+        if not len(all_h):
             continue
-        starts = np.flatnonzero(np.r_[True, hs[1:] != hs[:-1]])
-        ng = len(starts)
-        grp = np.repeat(np.arange(ng), np.diff(np.r_[starts, len(hs)]))
-        holds = f_holds[pos]
-        n_holding = np.bincount(grp, weights=holds, minlength=ng)
-        n_more = np.bincount(grp, weights=(~holds) & f_asked[pos], minlength=ng)
-        any_cond = np.bincount(grp, weights=f_cond[pos], minlength=ng) > 0
-        okey = np.where(holds, f_owner[pos], -1)
-        o = np.lexsort((okey, grp))
-        g2, k2 = grp[o], okey[o]
-        new_owner = np.r_[True, (g2[1:] != g2[:-1]) | (k2[1:] != k2[:-1])] & (k2 >= 0)
-        n_owners = np.bincount(g2, weights=new_owner, minlength=ng)
-        simple = (~any_cond) & (n_holding <= MAX_HOLDERS) & (n_owners <= common_owners - 1) & (n_more <= MAX_HOLDERS)
-        take = simple[grp] & f_asked[pos]
-        # held_and_more() lists the holding files first and the others after them, each in the order of their ids
-        out_h, out_p, out_o = [hs[take]], [pos[take]], [np.where(holds[take], 0, 1 << 40) + pos[take]]
-        for g in np.flatnonzero(~simple).tolist():
-            a, b = int(starts[g]), int(starts[g + 1]) if g + 1 < ng else len(hs)
-            if any_cond[g]:   # signed-only files have places of their own: held_and_more() itself decides
-                group = [int(f) for f in fs[a:b]]
-                got = held_and_more(group, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
-                                    {f: meta[f]["owner_id"] for f in group}, common_owners,
-                                    {f: meta[f]["cond_key"] for f in group})
-                got_p = np.array([place[f] for f in got], dtype=np.int64)
-            else:
-                got_p = _first_holders_of(pos[a:b], holds[a:b], f_owner[pos[a:b]], f_asked[pos[a:b]], common_owners)
-            if len(got_p):
-                out_h.append(np.full(len(got_p), hs[a], dtype=np.uint64))
-                out_p.append(got_p)
-                out_o.append(np.arange(len(got_p), dtype=np.int64))
+        out_h, out_p, out_o = [], [], []
+        # the rows of whole features, about ROW_BUDGET at a time, so that the counts below take little memory (0.7.8)
+        bounds = np.flatnonzero(np.r_[True, all_h[1:] != all_h[:-1]])
+        cuts = bounds[np.r_[True, (bounds[1:] // ROW_BUDGET) != (bounds[:-1] // ROW_BUDGET)]]
+        for c0, c1 in zip(cuts.tolist(), np.r_[cuts[1:], len(all_h)].tolist()):
+            hs, fs, pos = all_h[c0:c1], all_f[c0:c1], all_p[c0:c1]
+            starts = np.flatnonzero(np.r_[True, hs[1:] != hs[:-1]])
+            ng = len(starts)
+            grp = np.repeat(np.arange(ng), np.diff(np.r_[starts, len(hs)]))
+            holds = f_holds[pos]
+            n_holding = np.bincount(grp, weights=holds, minlength=ng)
+            n_more = np.bincount(grp, weights=(~holds) & f_asked[pos], minlength=ng)
+            any_cond = np.bincount(grp, weights=f_cond[pos], minlength=ng) > 0
+            okey = np.where(holds, f_owner[pos], -1)
+            o = np.lexsort((okey, grp))
+            g2, k2 = grp[o], okey[o]
+            new_owner = np.r_[True, (g2[1:] != g2[:-1]) | (k2[1:] != k2[:-1])] & (k2 >= 0)
+            n_owners = np.bincount(g2, weights=new_owner, minlength=ng)
+            simple = (~any_cond) & (n_holding <= MAX_HOLDERS) & (n_owners <= common_owners - 1) & \
+                (n_more <= MAX_HOLDERS)
+            take = simple[grp] & f_asked[pos]
+            # held_and_more() lists the holding files first and the others after them, each in the order of their ids
+            out_h.append(hs[take])
+            out_p.append(pos[take])
+            out_o.append(np.where(holds[take], 0, 1 << 40) + pos[take])
+            for g in np.flatnonzero(~simple).tolist():
+                a, b = int(starts[g]), int(starts[g + 1]) if g + 1 < ng else len(hs)
+                if any_cond[g]:   # signed-only files have places of their own: held_and_more() itself decides
+                    group = [int(f) for f in fs[a:b]]
+                    got = held_and_more(group, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
+                                        {f: meta[f]["owner_id"] for f in group}, common_owners,
+                                        {f: meta[f]["cond_key"] for f in group})
+                    got_p = np.array([place[f] for f in got], dtype=np.int64)
+                else:
+                    got_p = _first_holders_of(pos[a:b], holds[a:b], f_owner[pos[a:b]], f_asked[pos[a:b]],
+                                              common_owners)
+                if len(got_p):
+                    out_h.append(np.full(len(got_p), hs[a], dtype=np.uint64))
+                    out_p.append(got_p)
+                    out_o.append(np.arange(len(got_p), dtype=np.int64))
+        del all_h, all_f, all_p
         kh, kp, ko = np.concatenate(out_h), np.concatenate(out_p), np.concatenate(out_o)
         if len(kh):
             o = np.lexsort((ko, kh))

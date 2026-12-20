@@ -690,6 +690,16 @@ class Database:
             out.extend(self.query(sql_template.replace("{IN}", marks), list(prefix) + list(batch), raw=raw))
         return out
 
+    def in_batches_iter(self, sql_template: str, values: Sequence[Any], prefix: Sequence[Any] = (), size: int = 900, *,
+                        raw: bool = False) -> Iterator[list[Any]]:
+        """in_batches(), a batch of rows at a time, so that a caller that reads many rows keeps only a smaller form of
+        each batch (0.7.8). ``values`` may be a NumPy array: each batch goes as Python numbers."""
+        for i in range(0, len(values), size):
+            batch = values[i:i + size]
+            batch = batch.tolist() if hasattr(batch, "tolist") else list(batch)
+            marks = ",".join("?" for _ in batch)
+            yield self.query(sql_template.replace("{IN}", marks), list(prefix) + batch, raw=raw)
+
     def close(self) -> None:
         with self.lock:
             self.conn.close()

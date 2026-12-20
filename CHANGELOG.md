@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **A request no longer holds every pair at once.** The registry grades every pair of a checked file and a registered file that share a feature. It now takes the checked files a group at a time, grades only the pairs that can reach a band, and adds those that stand to each stamp's evidence as each group is done. The answers are the same in every element, as a reference matcher and real repositories show. On a registry of eight icon sets, the registry's peak memory during a check of 2,000 icons fell from 1.4 GB to 232 MB, and its time from 7.5 to 2.6 seconds. During a check of 5,000 icons, the most one request may hold, it peaks at 258 MB. The free hosted instance has 512 MB. This lifts 0.7.7's known limit on the memory of one request.
+- **A request no longer holds every pair at once.** The registry grades every pair of a checked file and a registered file that share a feature. It now takes the checked files a group at a time, grades only the pairs that can reach a band, and adds those that stand to each stamp's evidence as each group is done. The answers are the same in every element, as a reference matcher and real repositories show. On a registry of eight icon sets, the registry's peak memory during a check of 2,000 icons fell from 1.4 GB to 232 MB, and its time from 7.5 to 2.6 seconds. During a check of 5,000 icons, the most one request may hold, it peaks at 258 MB. The free hosted instance has 512 MB. This lifts 0.7.7's known limit on the memory of one request. The rows that hold a request's features are also read and counted a slice at a time, with the same answers.
 
 ## 0.7.7 (2026-12-20)
 
