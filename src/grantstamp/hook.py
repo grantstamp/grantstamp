@@ -277,7 +277,7 @@ def check_target(p: Path, use: str) -> dict[str, Any]:
     tdir = home_dir() / "licenses"
     if tdir.exists():
         tokens = [x.read_text().strip() for x in sorted(tdir.glob("*.jws"))]
-    c = Client(os.environ.get(brand.ENV_PREFIX + "REGISTRY") or default_registry(), key, timeout=8)
+    c = Client(os.environ.get(brand.ENV_PREFIX + "REGISTRY") or default_registry(), key, timeout=8, busy_tries=0)
     from .fingerprint import Options
 
     res = c.check_with_tokens(fingerprint(p, Options(recipes=c.recipes())), use=use, tokens=tokens)
@@ -294,7 +294,7 @@ def exact_copy(sha: str, cache: dict[str, Any]) -> bool:
     prefix = sha[:5]
     hit = cache.get(f"range:{prefix}")
     if hit is None:
-        c = Client(os.environ.get(brand.ENV_PREFIX + "REGISTRY") or default_registry(), None, timeout=4)
+        c = Client(os.environ.get(brand.ENV_PREFIX + "REGISTRY") or default_registry(), None, timeout=4, busy_tries=0)
         suffixes = c._request("GET", f"/v1/range/{prefix}", sign=False).get("suffixes", [])
         hit = cache[f"range:{prefix}"] = {"t": time.time(), "s": suffixes}
     return sha[5:] in set(hit["s"])

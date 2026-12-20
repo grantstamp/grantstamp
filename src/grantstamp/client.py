@@ -173,13 +173,14 @@ def token_covers(token: str, stamp_id: str, owner_id: str) -> bool:
 class Client:
     def __init__(self, registry: str | None = None, key: Ed25519PrivateKey | None = None, *,
                  signature_agent: str | None = None, http: httpx.Client | None = None,
-                 timeout: float = 60.0, solve_pow: bool = True):
+                 timeout: float = 60.0, solve_pow: bool = True, busy_tries: int = BUSY_TRIES):
         self.base = (registry or default_registry()).rstrip("/")
         self.key = key
         self.signature_agent = signature_agent
         self.solve_pow = solve_pow
         self.http = http or httpx.Client(timeout=timeout, headers={"user-agent": f"grantstamp-py/{__version__}"})
         self.sleep: Callable[[float], None] = time.sleep   # tests set it
+        self.busy_tries = busy_tries   # 0 for a caller that must answer at once, such as the hook
 
     # ------------------------------------------------------------ transport
     def _request(self, method: str, path: str, body: Any = None, *, sign: bool | None = None,
@@ -203,7 +204,7 @@ class Client:
                 pow_needed = True
                 continue
             wait = busy_for(r)
-            if wait is not None and busy < BUSY_TRIES:   # busy with another request: come back when it says
+            if wait is not None and busy < self.busy_tries:   # busy with another request: come back when it says
                 busy += 1
                 self.sleep(wait)
                 continue
@@ -277,7 +278,14 @@ class Client:
             body["purpose"] = purpose
         if license_tokens:
             body["license_tokens"] = license_tokens
-        return self._request("POST", "/v1/check", body, sign=sign)
+        try:
+            return self._request("POST", "/v1/check", body, sign=sign)
+        except RegistryError as exc:
+            if exc.status != 413:
+                raise
+            size = len(json.dumps(body, separators=(",", ":"))) / 2**20
+            raise RegistryError(413, f"this check is {size:.1f} MiB, more than the registry takes at once. Check part "
+                                     f"of it at a time, such as one folder ({exc.detail})") from None
 
     def recipes(self, max_age: int = 3600) -> tuple[dict[str, Any], ...]:
         """The fingerprint procedures owners of live stamps defined, to pass as ``Options(recipes=...)``

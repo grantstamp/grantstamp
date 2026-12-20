@@ -194,9 +194,23 @@ def test_a_client_comes_back_when_the_registry_is_busy():
         c.status()
     assert e.value.status == 503 and slept == [1] * BUSY_TRIES
     slept.clear()
-    answers[:] = [httpx.Response(503, headers={"retry-after": "600"}, json={"detail": "resting", "resting": {"until": 9}}),
+    answers[:] = [httpx.Response(503, headers={"retry-after": "600"},
+                                 json={"detail": "resting", "resting": {"until": 9}}),
                   httpx.Response(503, headers={"retry-after": "120"}, json={"detail": "busy"})]
     for _ in range(2):
         with pytest.raises(RegistryError):
             c.status()
     assert slept == []
+    c.busy_tries = 0   # as the hook asks, which must answer at once
+    answers[:] = [httpx.Response(503, headers={"retry-after": "2"}, json={"detail": "busy"})]
+    with pytest.raises(RegistryError):
+        c.status()
+    assert slept == []
+
+
+def test_a_check_too_large_for_the_registry_says_what_to_do():
+    c = Client("http://registry.test", None, solve_pow=False, http=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(413, json={"detail": "request body larger than 100 bytes"}))))
+    with pytest.raises(RegistryError) as e:
+        c.check({"files": FILES})
+    assert e.value.status == 413 and "Check part of it at a time" in e.value.detail
