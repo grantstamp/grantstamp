@@ -158,6 +158,25 @@ def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path, monke
     assert copies > 20   # the worlds do hold copies
 
 
+def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monkeypatch):
+    """Reads of the feature table that hold only as many rows as the most-held feature has files, so that batches of
+    features split, down to one feature, and the next batch is sized from the last (0.7.8, READS)."""
+    split = 0
+    for seed in range(60):
+        store, bundle, kw = _world(seed * 11 + 5000, tmp_path, large=seed % 2 == 1)
+        most = store.db.query("SELECT MAX(n) AS m FROM (SELECT COUNT(*) AS n FROM feats GROUP BY layer, h) AS c")[0]["m"]
+        monkeypatch.setattr(matching, "READ_ROWS", max(1, int(most or 1)))
+        want = match_pairwise(store, bundle, **kw)
+        reads = []
+        orig = store.db.query
+        store.db.query = lambda sql, params=(), **k: reads.append(sql) or orig(sql, params, **k)
+        got = matching.match(store, bundle, **kw)
+        assert json.dumps(got) == json.dumps(want), (seed, kw)
+        split += sum("FROM feats WHERE layer" in q for q in reads)
+        store.db.close()
+    assert split > 200   # many reads, so batches did split
+
+
 def test_bulk_grading_rounds_shares_as_python_does():
     import numpy as np
 

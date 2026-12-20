@@ -41,19 +41,34 @@ def _checked(n: int) -> dict:
                        "chunks": {"s": 0, "h": sorted(FEATS + OTHER)}} for i in range(n)]}
 
 
-def test_the_cost_is_features_and_rows_and_past_it_nothing_is_graded(tmp_path, monkeypatch):
-    """The check's file has 15 chunks, 10 of them held by one registered file: a cost of 15 + 10 = 25. At 25 it is
-    graded, and at 24 it is refused before any group, whether the bound is the module's or the caller's."""
+def test_the_cost_is_rows_read_features_and_rows_made_and_past_it_nothing_is_graded(tmp_path, monkeypatch):
+    """The check's file has 15 chunks, 10 of them held by one registered file. It reads 10 rows of the feature table,
+    and makes 10 rows of a feature and a file it counts for: a cost of 10 + 15 + 10 = 35. At 35 it is graded, and at
+    34 it is refused before any group, whether the bound is the module's or the caller's. Below 10 the reads alone
+    pass it."""
     store = _store(tmp_path)
-    assert matching.match(store, _checked(1), max_cost=25)
+    assert matching.match(store, _checked(1), max_cost=35)
     calls = []
     monkeypatch.setattr(matching, "_group_pairs", lambda *a, **k: calls.append(a))
     with pytest.raises(matching.QueryError, match="Check fewer files at a time"):
-        matching.match(store, _checked(1), max_cost=24)
-    monkeypatch.setattr(matching, "MAX_COST", 24)
+        matching.match(store, _checked(1), max_cost=34)
+    with pytest.raises(matching.QueryError, match="its cost passes 9"):
+        matching.match(store, _checked(1), max_cost=9)
+    monkeypatch.setattr(matching, "MAX_COST", 34)
     with pytest.raises(matching.QueryError, match="too large to grade at once"):
         matching.match(store, _checked(1))
     assert not calls
+
+
+def test_a_feature_held_by_more_files_than_one_read_holds_is_refused(tmp_path, monkeypatch):
+    """Three stamps hold the ten features, so each is held by three files. Reads of two rows split every batch, down to
+    one feature, which alone needs three. Reads of three rows grade it."""
+    store = _store(tmp_path, stamps=3)
+    monkeypatch.setattr(matching, "READ_ROWS", 3)
+    assert matching.match(store, _checked(1))
+    monkeypatch.setattr(matching, "READ_ROWS", 2)
+    with pytest.raises(matching.QueryError, match="held by more than 2 registered files"):
+        matching.match(store, _checked(1))
 
 
 @pytest.mark.parametrize("group", [500_000, 1])

@@ -41,7 +41,7 @@ import numpy as np
 from grantstamp.fingerprint.background import filter_layer
 from grantstamp.fingerprint.image import bands as dhash_bands, hamming
 from grantstamp.fingerprint.sampling import keep
-from grantstamp.util import hex_to_u64, u64_to_i64, i64_to_u64
+from grantstamp.util import hex_to_u64
 from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 BANDS = ("none", "low", "medium", "high", "exact")
@@ -104,8 +104,9 @@ CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
-ROW_BUDGET = 250_000   # the rows, or checked features, that one step makes or reads at once (0.7.7, 0.7.8)
+ROW_BUDGET = 250_000   # the rows, or checked features, that one step makes or counts at once (0.7.7, 0.7.8)
 GROUP_COST = 500_000   # the most a group of checked files costs, whose pairs are graded together (GROUPS, 0.7.8)
+READ_ROWS = 250_000   # the most rows of the feature table that one read holds (READS, 0.7.8)
 MAX_COST = 100_000_000   # the most one request may cost, counted as a group's cost is (BOUNDS, 0.7.8)
 MAX_ANSWER = 1_000_000   # the most pairs of a stamp and a checked file one answer may name (BOUNDS, 0.7.8)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
@@ -381,6 +382,154 @@ def _first_holders_of(pos: Any, holds: Any, owners: Any, asked: Any, common_owne
     return np.concatenate([kept, more])
 
 
+_FEATS = "SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN}) LIMIT ?"
+
+
+class _Reads:
+    """The rows a request reads from the feature table, a batch of features at a time, each batch of at most
+    READ_ROWS rows. A batch that would hold more is split, so a request never holds more rows of the database at once.
+    The rows read count toward the request's cost (BOUNDS), and a feature that alone is held by more files than a batch
+    holds is refused (READS, 0.7.8)."""
+
+    def __init__(self, db: Any, most: int) -> None:
+        self.db, self.most, self.n = db, most, 0
+
+    def rows(self, layer: int, values: Any) -> Iterator[tuple[Any, Any]]:
+        """(feature, file id) of these features, as int64 arrays, a batch at a time. values: int64, each once."""
+        i, size = 0, 900
+        while i < len(values):
+            part = values[i:i + size]
+            got = self.db.query(_FEATS.replace("{IN}", ",".join("?" * len(part))),
+                                [layer, *part.tolist(), READ_ROWS + 1], raw=True)
+            if len(got) > READ_ROWS:
+                if len(part) == 1:
+                    raise QueryError(f"a feature of this check is held by more than {READ_ROWS:,} registered files, "
+                                     "more than one request may read here")
+                size = max(1, len(part) // 2)
+                continue
+            self.n += len(got)
+            if self.n > self.most:
+                raise QueryError(f"this check is too large to grade at once: its cost passes {self.most:,}, the "
+                                 "most a request here may cost. Check fewer files at a time")
+            i += len(part)
+            # the next batch is as many features as fill about half a batch's rows, at the rate this one held them
+            size = min(900, max(1, int(READ_ROWS // 2 * len(part) / len(got)))) if got else 900
+            yield (np.fromiter((r["h"] for r in got), dtype=np.int64, count=len(got)),
+                   np.fromiter((r["file_id"] for r in got), dtype=np.int64, count=len(got)))
+
+
+class _Holders:
+    """Who holds each file that a feature's rows name: its stamp's status, its owner, and the key it counts for if it
+    is signed-only. Read for those files alone, so that each feature's first holders are counted before any file's
+    own row is read (READS, 0.7.8). A third-party file is not read: it holds nothing."""
+
+    _SQL = ("SELECT f.id, f.owner_id, f.cond_key, s.status FROM files f LEFT JOIN stamps s ON s.id = f.stamp_id "
+            "WHERE COALESCE(f.third_party, 0) = 0 AND f.id IN ({IN})")
+
+    def __init__(self, db: Any, statuses: tuple[str, ...]) -> None:
+        self.db, self.statuses = db, statuses
+        self.fid = np.zeros(0, dtype=np.int64)   # sorted, and the arrays below in its order
+        self.status = np.zeros(0, dtype=np.int64)
+        self.owner = np.zeros(0, dtype=np.int64)
+        self.key = np.zeros(0, dtype=np.int64)
+        self.names: dict[Any, int] = {}           # a status, an owner or a key, by its code
+        self.of: list[Any] = []
+
+    def _code(self, x: Any) -> int:
+        if x not in self.names:
+            self.names[x] = len(self.of)
+            self.of.append(x)
+        return self.names[x]
+
+    def read(self, fids: Any) -> Any:
+        """The place of each of these files in fid, after reading those not read yet. -1 for a file not found."""
+        new = np.setdiff1d(fids, self.fid)
+        if len(new):
+            rows = self.db.in_batches(self._SQL, new.tolist())
+            got = np.array([int(r["id"]) for r in rows], dtype=np.int64)
+            status = np.array([self._code(("status", r["status"])) for r in rows], dtype=np.int64)
+            owner = np.array([self._code(("owner", r["owner_id"])) for r in rows], dtype=np.int64)
+            key = np.array([self._code(("key", r["cond_key"])) if r["cond_key"] else -1 for r in rows],
+                           dtype=np.int64)
+            o = np.argsort(np.concatenate([self.fid, got]), kind="stable")
+            self.fid = np.concatenate([self.fid, got])[o]
+            self.status = np.concatenate([self.status, status])[o]
+            self.owner = np.concatenate([self.owner, owner])[o]
+            self.key = np.concatenate([self.key, key])[o]
+        if not len(self.fid):
+            return np.full(len(fids), -1, dtype=np.int64)
+        at = np.minimum(np.searchsorted(self.fid, fids), len(self.fid) - 1)
+        return np.where(self.fid[at] == fids, at, -1)
+
+    def flags(self, at: Any) -> tuple[Any, Any]:
+        """For files at these places: whether their stamp holds fingerprints (HOLDING), and whether it is asked for."""
+        holding = np.array([self.of[c][1] in HOLDING for c in range(len(self.of))], dtype=bool) if self.of else \
+            np.zeros(0, dtype=bool)
+        asked = np.array([self.of[c][1] in self.statuses for c in range(len(self.of))], dtype=bool) if self.of else \
+            np.zeros(0, dtype=bool)
+        return holding[self.status[at]], asked[self.status[at]]
+
+
+def _first_holders_in(hs: Any, fs: Any, holders: _Holders, statuses: tuple[str, ...],
+                      common_owners: int) -> tuple[Any, Any]:
+    """The rows of one batch of whole features that count: each feature's first holders, as held_and_more() keeps
+    them. Returns (feature, file id), by feature as uint64 and each feature's files in held_and_more's order. A batch
+    holds a run of features in that order, so batches read in order join in order."""
+    empty = np.zeros(0, dtype=np.int64)
+    if not len(hs):
+        return empty, empty
+    o = np.lexsort((fs, hs))
+    hs, fs = hs[o], fs[o]
+    once = np.r_[True, (hs[1:] != hs[:-1]) | (fs[1:] != fs[:-1])]   # a file counts once for each feature
+    hs, fs = hs[once], fs[once]
+    at = holders.read(fs)
+    known = at >= 0   # third-party files hold nothing
+    hs, fs, at = hs[known], fs[known], at[known]
+    if not len(hs):
+        return empty, empty
+    starts = np.flatnonzero(np.r_[True, hs[1:] != hs[:-1]])
+    ng = len(starts)
+    grp = np.repeat(np.arange(ng), np.diff(np.r_[starts, len(hs)]))
+    holds, asked = holders.flags(at)
+    cond = holders.key[at] >= 0
+    owner = holders.owner[at]
+    n_holding = np.bincount(grp, weights=holds, minlength=ng)
+    n_more = np.bincount(grp, weights=(~holds) & asked, minlength=ng)
+    any_cond = np.bincount(grp, weights=cond, minlength=ng) > 0
+    okey = np.where(holds, owner, -1)
+    o = np.lexsort((okey, grp))
+    g2, k2 = grp[o], okey[o]
+    new_owner = np.r_[True, (g2[1:] != g2[:-1]) | (k2[1:] != k2[:-1])] & (k2 >= 0)
+    n_owners = np.bincount(g2, weights=new_owner, minlength=ng)
+    # A feature whose files are all live, of at most common_owners - 1 owners, at most MAX_HOLDERS of them and none
+    # signed-only, counts for all of them that a search asks for. Others go through held_and_more() itself.
+    simple = (~any_cond) & (n_holding <= MAX_HOLDERS) & (n_owners <= common_owners - 1) & (n_more <= MAX_HOLDERS)
+    take = simple[grp] & asked
+    # held_and_more() lists the holding files first and the others after them, each in the order of their ids
+    out_h, out_f = [hs[take]], [fs[take]]
+    out_hi, out_lo = [np.where(holds[take], 0, 1)], [fs[take]]
+    for g in np.flatnonzero(~simple).tolist():
+        a, b = int(starts[g]), int(starts[g + 1]) if g + 1 < ng else len(hs)
+        if any_cond[g]:   # signed-only files have places of their own: held_and_more() itself decides
+            group = fs[a:b].tolist()
+            by = dict(zip(group, at[a:b].tolist()))
+            got = np.array(held_and_more(
+                group, lambda f: holders.of[holders.status[by[f]]][1], statuses,
+                {f: holders.of[holders.owner[by[f]]][1] for f in group}, common_owners,
+                {f: holders.of[holders.key[by[f]]][1] if holders.key[by[f]] >= 0 else None for f in group}),
+                dtype=np.int64)
+        else:
+            got = _first_holders_of(fs[a:b], holds[a:b], owner[a:b], asked[a:b], common_owners)
+        if len(got):
+            out_h.append(np.full(len(got), hs[a], dtype=np.int64))
+            out_f.append(got)
+            out_hi.append(np.zeros(len(got), dtype=np.int64))
+            out_lo.append(np.arange(len(got), dtype=np.int64))
+    kh, kf = np.concatenate(out_h), np.concatenate(out_f)
+    o = np.lexsort((np.concatenate(out_lo), np.concatenate(out_hi), kh.view(np.uint64)))
+    return kh[o], kf[o]
+
+
 def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
           without: tuple[str, ...] = (), copies: bool = False, max_cost: int | None = None,
@@ -430,8 +579,15 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             by_sha[sha] = [rows_of[f] for f in kept]
     del exact_rows, grouped
 
-    # ------------------------------------------------------------ feature lookups, as arrays
-    raw: dict[str, tuple[Any, Any]] = {}   # layer -> (feature as uint64, file id), each pair once
+    # ------------------------------------------------------------ feature lookups, a batch of features at a time
+    # Each batch's rows are counted for each feature's first holders at once, with what the Holders read of the files
+    # they name, and only the rows that count are kept. Full rows are read only for the files that count. A feature
+    # can be held by tens of thousands of files, of which at most MAX_HOLDERS count (0.7.8, READS below).
+    most = MAX_COST if max_cost is None else max_cost
+    reads = _Reads(db, most)
+    reads.n += sum(len(v) for v in by_sha.values())
+    holders = _Holders(db, statuses)
+    counted: dict[str, tuple[Any, Any]] = {}   # layer -> (feature, file id), in held_and_more's order
     candidate = [np.array([int(r["id"]) for rows in by_sha.values() for r in rows], dtype=np.int64)]
     for name in SIM_LAYERS:
         mine = [np.array(q.layers[name][1], dtype=np.uint64) for q in qfiles if name in q.layers] \
@@ -440,43 +596,31 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             continue
         all_h = np.unique(np.concatenate(mine))   # each feature once, in order, as the database is asked for them
         del mine
-        # the driver's rows take far more memory than these arrays, so each batch is kept as arrays as it comes
-        # (third review of 0.7.7, and 0.7.8)
-        h_parts, f_parts = [], []
-        for rows in db.in_batches_iter("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
-                                       all_h.view(np.int64), prefix=[LAYER_IDS[name]], raw=True):
-            h_parts.append(np.fromiter((r["h"] for r in rows), dtype=np.int64, count=len(rows)))
-            f_parts.append(np.fromiter((r["file_id"] for r in rows), dtype=np.int64, count=len(rows)))
+        parts = [_first_holders_in(hs, fs, holders, statuses, common_owners)
+                 for hs, fs in reads.rows(LAYER_IDS[name], all_h.view(np.int64))]
         del all_h
-        hs = np.concatenate(h_parts).view(np.uint64)
-        fs = np.concatenate(f_parts)
-        del h_parts, f_parts
-        if not len(hs):
+        if not parts:
             continue
-        o = np.lexsort((fs, hs))
-        hs, fs = hs[o], fs[o]
-        once = np.r_[True, (hs[1:] != hs[:-1]) | (fs[1:] != fs[:-1])]   # a file counts once for each feature
-        raw[name] = (hs[once], fs[once])
-        candidate.append(fs[once])
-    recipe_h = sorted({h for q in qfiles for _s, hs_ in q.recipes.values() for h in hs_})
+        kh, kf = (np.concatenate(x) for x in zip(*parts))
+        del parts
+        counted[name] = (kh.view(np.uint64), kf)
+        candidate.append(kf)
+    del holders
+    recipe_h = np.array(sorted({h for q in qfiles for _s, hs_ in q.recipes.values() for h in hs_}), dtype=np.uint64)
     recipe_m: dict[int, list[int]] = defaultdict(list)
-    if recipe_h:
-        for r in db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
-                               [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):
-            if int(r["file_id"]) not in recipe_m[i64_to_u64(r["h"])]:
-                recipe_m[i64_to_u64(r["h"])].append(int(r["file_id"]))
-        candidate.append(np.array([f for v in recipe_m.values() for f in v], dtype=np.int64))
+    for hs, fs in reads.rows(LAYER_IDS["recipe"], recipe_h.view(np.int64)):
+        for h, f in zip(hs.view(np.uint64).tolist(), fs.tolist()):
+            if f not in recipe_m[h]:
+                recipe_m[h].append(f)
+        candidate.append(fs)
     del recipe_h
     # the files that share a band with a checked image, by band. Each checked image's are joined when its group comes
     band_to_fids: dict[int, set[int]] = defaultdict(set)
-    band_vals = sorted({b for q in qfiles if q.dhash for b in dhash_bands(q.dhash)})
-    if band_vals:
-        rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})", band_vals,
-                             prefix=[LAYER_IDS["dhash"]])
-        for r in rows:
-            band_to_fids[int(r["h"])].add(int(r["file_id"]))
-        candidate.append(np.array([int(r["file_id"]) for r in rows], dtype=np.int64))
-        del rows
+    band_vals = np.array(sorted({b for q in qfiles if q.dhash for b in dhash_bands(q.dhash)}), dtype=np.int64)
+    for hs, fs in reads.rows(LAYER_IDS["dhash"], band_vals):
+        for h, f in zip(hs.tolist(), fs.tolist()):
+            band_to_fids[h].add(f)
+        candidate.append(fs)
     marker_stamps = {m for q in qfiles for m in q.markers} | {q.manifest_stamp for q in qfiles if q.manifest_stamp}
 
     # ------------------------------------------------------------ file and stamp metadata
@@ -513,12 +657,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     nf = len(fids)
     place = {int(f): i for i, f in enumerate(fids.tolist())}
     stamp_code: dict[str, int] = {}
-    owner_code: dict[str, int] = {}
     key_code: dict[str, int] = {}
     f_stamp = np.zeros(nf, dtype=np.int64)
-    f_owner = np.zeros(nf, dtype=np.int64)
-    f_holds = np.zeros(nf, dtype=bool)     # its stamp holds fingerprints (HOLDING)
-    f_asked = np.zeros(nf, dtype=bool)     # its stamp has one of statuses
     f_cond = np.zeros(nf, dtype=bool)
     f_key = np.full(nf, -2, dtype=np.int64)   # the key a signed-only file counts for, by its code
     f_live = np.zeros(nf, dtype=bool)      # its stamp is one this search reports
@@ -529,9 +669,6 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         fm = meta[f]
         sid = fm["stamp_id"]
         f_stamp[i] = stamp_code.setdefault(sid, len(stamp_code))
-        f_owner[i] = owner_code.setdefault(fm["owner_id"], len(owner_code))
-        f_holds[i] = status_by_stamp.get(sid) in HOLDING
-        f_asked[i] = status_by_stamp.get(sid) in statuses
         f_cond[i] = bool(fm["cond_key"])
         if fm["cond_key"]:
             f_key[i] = key_code.setdefault(fm["cond_key"], len(key_code))
@@ -541,67 +678,16 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             f_s[name][i] = int(fm[f"{name}_s"] or 0)
             f_k[name][i] = int(fm[f"{name}_k"] or 0)
 
-    # ------------------------------------------------------------ the files each feature counts for
-    # a feature counts for the files of the first owners to hold it here, as an exact hash does and as the check map
-    # names them: later holders never take it from earlier ones (0.7.2). A feature whose files are all live, of at
-    # most common_owners - 1 owners, at most MAX_HOLDERS of them and none signed-only, counts for all of them that a
-    # search asks for. Others go through held_and_more() itself.
+    # ------------------------------------------------------------ the files each feature counts for, by place
     held: dict[str, tuple[Any, Any]] = {}   # layer -> (feature, place), each feature's files in held_and_more's order
-    for name in list(raw):
-        hs0, fs0 = raw.pop(name)   # each layer's lookups freed once read (0.7.8 review)
+    for name in list(counted):
+        kh, kf = counted.pop(name)
         if not nf:
             continue
-        at = np.minimum(np.searchsorted(fids, fs0), nf - 1)
-        known = fids[at] == fs0       # third-party files hold nothing
-        all_h, all_f, all_p = hs0[known], fs0[known], at[known]
-        del hs0, fs0, at, known
-        if not len(all_h):
-            continue
-        out_h, out_p, out_o = [], [], []
-        # the rows of whole features, about ROW_BUDGET at a time, so that the counts below take little memory (0.7.8)
-        bounds = np.flatnonzero(np.r_[True, all_h[1:] != all_h[:-1]])
-        cuts = bounds[np.r_[True, (bounds[1:] // ROW_BUDGET) != (bounds[:-1] // ROW_BUDGET)]]
-        for c0, c1 in zip(cuts.tolist(), np.r_[cuts[1:], len(all_h)].tolist()):
-            hs, fs, pos = all_h[c0:c1], all_f[c0:c1], all_p[c0:c1]
-            starts = np.flatnonzero(np.r_[True, hs[1:] != hs[:-1]])
-            ng = len(starts)
-            grp = np.repeat(np.arange(ng), np.diff(np.r_[starts, len(hs)]))
-            holds = f_holds[pos]
-            n_holding = np.bincount(grp, weights=holds, minlength=ng)
-            n_more = np.bincount(grp, weights=(~holds) & f_asked[pos], minlength=ng)
-            any_cond = np.bincount(grp, weights=f_cond[pos], minlength=ng) > 0
-            okey = np.where(holds, f_owner[pos], -1)
-            o = np.lexsort((okey, grp))
-            g2, k2 = grp[o], okey[o]
-            new_owner = np.r_[True, (g2[1:] != g2[:-1]) | (k2[1:] != k2[:-1])] & (k2 >= 0)
-            n_owners = np.bincount(g2, weights=new_owner, minlength=ng)
-            simple = (~any_cond) & (n_holding <= MAX_HOLDERS) & (n_owners <= common_owners - 1) & \
-                (n_more <= MAX_HOLDERS)
-            take = simple[grp] & f_asked[pos]
-            # held_and_more() lists the holding files first and the others after them, each in the order of their ids
-            out_h.append(hs[take])
-            out_p.append(pos[take])
-            out_o.append(np.where(holds[take], 0, 1 << 40) + pos[take])
-            for g in np.flatnonzero(~simple).tolist():
-                a, b = int(starts[g]), int(starts[g + 1]) if g + 1 < ng else len(hs)
-                if any_cond[g]:   # signed-only files have places of their own: held_and_more() itself decides
-                    group = [int(f) for f in fs[a:b]]
-                    got = held_and_more(group, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
-                                        {f: meta[f]["owner_id"] for f in group}, common_owners,
-                                        {f: meta[f]["cond_key"] for f in group})
-                    got_p = np.array([place[f] for f in got], dtype=np.int64)
-                else:
-                    got_p = _first_holders_of(pos[a:b], holds[a:b], f_owner[pos[a:b]], f_asked[pos[a:b]],
-                                              common_owners)
-                if len(got_p):
-                    out_h.append(np.full(len(got_p), hs[a], dtype=np.uint64))
-                    out_p.append(got_p)
-                    out_o.append(np.arange(len(got_p), dtype=np.int64))
-        del all_h, all_f, all_p
-        kh, kp, ko = np.concatenate(out_h), np.concatenate(out_p), np.concatenate(out_o)
-        if len(kh):
-            o = np.lexsort((ko, kh))
-            held[name] = (kh[o], kp[o])
+        at = np.minimum(np.searchsorted(fids, kf), nf - 1)
+        known = fids[at] == kf   # a file gone since its holders were read holds nothing
+        if known.any():
+            held[name] = (kh[known], at[known])
 
     # ------------------------------------------------------------ what every group reads (GROUPS below)
     found: dict[str, tuple[Any, Any, Any, Any]] = {}   # layer -> (feature, its first row, its rows, their files)
@@ -652,8 +738,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             cost[q.idx] += sum(len(recipe_m.get(h, ())) for h in hs_)
         if q.dhash:
             cost[q.idx] += sum(len(band_to_fids.get(b, ())) for b in dhash_bands(q.dhash))
-    total = int(cost.sum())
-    most = MAX_COST if max_cost is None else max_cost
+    total = int(cost.sum()) + reads.n
     if total > most:   # refused before any group is graded (BOUNDS)
         raise QueryError(f"this check is too large to grade at once: its cost is {total:,}, and a request here may "
                          f"cost at most {most:,}. Check fewer files at a time")
@@ -1083,13 +1168,22 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
 # has 512 MB.
 
 #
-# BOUNDS. One request costs at most MAX_COST, worked out before any group is graded, and its answer names at most
-# MAX_ANSWER pairs of a stamp and a checked file, counted as the groups come. Past either, it is refused with a
-# clear error, so it never holds or takes more (0.7.8). The registry's operator can raise both. GitHub's GraphQL API
-# works out a call's load from its arguments before it runs, and refuses one of more than 500,000 nodes.
-# Elasticsearch refuses a response of more aggregation buckets than its search.max_buckets allows. Measured in the
-# lab (20 Dec): each of 151 public repositories, checked against all of them, cost at most 23.4 million and named at
-# most 10,269 pairs. At its bound, an answer and one group took about 170 MB here.
+# BOUNDS. One request costs at most MAX_COST: the rows it reads from the feature table, counted as they come, and
+# what its groups cost, worked out before any group is graded. Its answer names at most MAX_ANSWER pairs of a stamp
+# and a checked file, counted as the groups come. Past either, it is refused with a clear error, so it never holds or
+# takes more (0.7.8). The registry's operator can raise both. GitHub's GraphQL API works out a call's load from its
+# arguments before it runs, and refuses one of more than 500,000 nodes. Elasticsearch refuses a response of more
+# aggregation buckets than its search.max_buckets allows. Measured in the lab (20 Dec): each of 151 public
+# repositories, checked against all of them, cost at most 25.2 million and named at most 10,269 pairs. At its bound,
+# an answer and one group took about 170 MB here.
+#
+# READS. A request reads the feature table's rows for its checked features a batch of features at a time. Each batch
+# holds at most READ_ROWS rows, and one that would hold more is split (_Reads). Each feature's rows come in one batch,
+# so its first holders are counted as the batch comes, from who holds each file: its stamp's status, its owner and
+# its key (_Holders). Only the rows that count are kept, and full rows are read only for their files. A feature
+# can be held by tens of thousands of files, of which at most MAX_HOLDERS count. In the lab's registry of 151
+# repositories, one winnow feature was held by 46,134 files, and real checks read up to 3.4 million rows. A feature
+# held by more files than one read holds is refused, which none there comes near (20 Dec).
 
 
 _PHASE_EXACT, _PHASE_RECIPE, _PHASE_DHASH = 0, 1 + len(SIM_LAYERS), 2 + len(SIM_LAYERS)
