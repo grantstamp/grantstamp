@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
-"""The registry grades every pair at once since 0.7.7 (matching.match). Its answer must be the earlier matcher's
-(tests/matchref.py) in every element, the order of each stamp's layers included. Here both run on random
+"""The registry grades pairs with arrays since 0.7.7, a group of checked files at a time since 0.7.8 (matching.match).
+Its answer must be the earlier matcher's (tests/matchref.py) in every element, the order of each stamp's layers
+included. Here both run on random
 registries made to reach every rule: owners past the first holders, statuses, third-party and signed-only files,
 files in dispute, sampled layers, prose, winnow in plain text, owners' procedures, image hashes and markers."""
 
@@ -122,12 +123,14 @@ def _world(seed: int, tmp_path, large: bool = False):
     return store, bundle, kw
 
 
-@pytest.mark.parametrize("cap,budget", [(1024, 1_000_000), (3, 1_000_000), (1024, 7), (3, 1)])
-def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, monkeypatch, cap, budget):
-    """With the usual caps, and with tiny ones: a feature that counts for 3 files at most, and rows made a slice of
-    a few at a time, so that pairs fall in several slices."""
+@pytest.mark.parametrize("cap,budget,group", [(1024, 1_000_000, 500_000), (3, 1_000_000, 500_000), (1024, 7, 500_000),
+                                              (3, 1, 500_000), (1024, 1_000_000, 1), (3, 7, 2)])
+def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, monkeypatch, cap, budget, group):
+    """With the usual caps, and with tiny ones: a feature that counts for 3 files at most, rows made a slice of a
+    few at a time, so that pairs fall in several slices, and groups of one or two checked files (0.7.8)."""
     monkeypatch.setattr(matching, "MAX_HOLDERS", cap)
     monkeypatch.setattr(matching, "ROW_BUDGET", budget)
+    monkeypatch.setattr(matching, "GROUP_ROWS", group)
     seen = 0
     for seed in range(120):
         store, bundle, kw = _world(seed * 7 + cap + budget % 5, tmp_path)
@@ -139,9 +142,11 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
     assert seen > 100   # the worlds do match
 
 
-def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path):
+@pytest.mark.parametrize("group", [500_000, 300])
+def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path, monkeypatch, group):
     """Files of up to some 260 features a layer, near copies of registered files, and sizes either side of 1 KiB, at
-    the floor for exact copies. Both matchers must agree on them too."""
+    the floor for exact copies, in one group or in groups of a file or two. Both matchers must agree on them too."""
+    monkeypatch.setattr(matching, "GROUP_ROWS", group)
     copies = 0
     for seed in range(60):
         store, bundle, kw = _world(seed + 9000, tmp_path, large=True)
