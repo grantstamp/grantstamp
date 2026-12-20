@@ -828,19 +828,20 @@ def _print_owners(items: list[dict[str, Any]], paths: list[str] | None = None) -
             print(f"    owner: {o.get('name')} (name chosen by the account); {label}; "
                   f"contact: {o.get('public_contact') or 'none given'}; {x['page']}")
         refuse = [str(f) for f in x.get("copy_files") or []]   # the files that refuse, from 0.7.7
-        marked = {str(f) for f in x.get("marker_files") or []}   # of those, the ones that carry its marker only
-        copies = [f for f in refuse if f not in marked]
+        marked = [str(f) for f in x.get("marker_files") or []]   # of those, the ones that carry its marker only
+        apart = set(marked)
+        copies = [f for f in refuse if f not in apart]
         if copies:
             named = [local_path(f, paths) for f in copies[:8]]   # the registry knows no paths
             print(f"    your files that are copies of its files: {', '.join(named)}" + (" ..." if len(copies) > 8 else ""))
-        if marked:
-            named = [local_path(f, paths) for f in [f for f in refuse if f in marked][:8]]   # in the registry's order
+        if marked:   # each list is capped apart, so a marker file can be named here and not among the copies
+            named = [local_path(f, paths) for f in marked[:8]]
             print(f"    your files that carry its marker: {', '.join(named)}" + (" ..." if len(marked) > 8 else ""))
-        refused = set(refuse)
+        refused = set(refuse) | apart
         rest = [str(f) for f in x.get("matched_files") or [] if str(f) not in refused]
         if rest:
             named = [local_path(f, paths) for f in rest[:8]]
-            print(f"    {'your other files that match it' if refuse else 'your files that match it'}: {', '.join(named)}"
+            print(f"    {'your other files that match it' if refused else 'your files that match it'}: {', '.join(named)}"
                   + (" ..." if len(rest) > 8 else ""))
         for why in x.get("conflict", []):
             print(f"    conflict: {why}")

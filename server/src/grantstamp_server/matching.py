@@ -871,8 +871,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
 # A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
 # or more. Or the two hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
-# layer. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE chunks or strings or more, is a
-# copy too, so a copy padded with new text stays one. Winnow makes no copy. It reads every name and string as one
+# layer. One file found COPY_SHARE inside the other is a copy too, by chunks only: the checked file inside a
+# registered one, an excerpt, from as many chunks as high asks for, and a registered file inside the checked one,
+# padded with new text, from COPY_INSIDE chunks. Lines that many files share can be put together into a file that
+# lies inside theirs, so strings make no such copy (seventh review). Winnow makes no copy. It reads every name and string as one
 # token, so it sees only structure. In JSON and other data that made 17,925 pairs of unrelated notebooks high in the
 # lab's 151 repositories. Code a tool writes from one template shares all of it: small Django migrations, settings
 # and manage.py, and protobuf's modules, hold 16 to 55 features each (third review). And the features of such code
@@ -884,10 +886,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 # before it registers, their owner is told, and checks still find them high through winnow. A registry sees only
 # what a client sends, so no refusal stops a copier. In the lab, replayed through the registry, this refused every
 # byte-for-byte copy and every copy with a line added to each text file. Those were refused over 3,334 of their
-# files, where winnow had made 4,704 copies. It refused 25 of 30 copies with a seventh of their lines removed and a
-# tenth changed. Of the 151 unrelated repositories, 17 were refused where 119 were, each over files both hold. With
-# winnow there was one more, over a Sphinx make.bat of 760 bytes. A file under MIN_EXACT_BYTES, on either side, is
-# no copy, as it is no exact one (fifth review).
+# files, where winnow had made 4,704 copies. It refused 24 of 30 copies with a seventh of their lines removed and a
+# tenth changed. Of the 151 unrelated repositories, 15 were refused where 119 were, each over files both hold. With
+# winnow there was one more, over a Sphinx make.bat of 760 bytes, and with strings inside two more, over a list of
+# GitHub's API routes in two Go routers. A file under MIN_EXACT_BYTES, on either side, is no copy, as it is no exact
+# one (fifth review).
 COPY_SHARE = 0.9
 COPY_INSIDE = 100
 
@@ -899,8 +902,14 @@ def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any
         if name not in sides:
             continue
         h, (cq, cr) = hits[name], sides[name]
-        out |= ((h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)) | \
-            ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
+        out |= (h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)
+    if "chunks" in sides:
+        # One file inside the other, by chunks only: runs of the same bytes, which no one can put together from lines
+        # that many files share, as strings can be (seventh review). The checked file inside a registered one, an
+        # excerpt, from as many chunks as high asks for: the newcomer can leave such a file out. A registered file
+        # inside the checked one from COPY_INSIDE chunks, since a bundle holds the libraries it ships.
+        h, (cq, cr) = hits["chunks"], sides["chunks"]
+        out |= ((h >= THRESHOLDS["chunks"]["high"][0]) & (cq >= COPY_SHARE)) | ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
     return out
 
 

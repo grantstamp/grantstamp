@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
 """Only a copy refuses a registration (0.7.7). A copy is a file that is one of the earlier stamp's files byte for
-byte, or that holds 90% of its chunks or strings and they of it, or that holds 90% of the earlier file inside it.
-Winnow makes no copy. Another owner's stamp that the older layers find high without a copy is listed under
+byte, or that holds 90% of its chunks or strings and they of it, or one of the two found 90% inside the other by
+chunks. Winnow makes no copy. Another owner's stamp that the older layers find high without a copy is listed under
 overlaps, and its owner is told. Checks grade as before."""
 
 import random
@@ -66,11 +66,32 @@ def test_a_near_copy_is_refused_and_a_similar_file_is_listed(registry, owner):
 
 
 def test_a_padded_copy_is_still_a_copy(registry, owner):
-    _first(owner, [_file("11" * 32, strings=POOL[:120])])
-    padded = _file("44" * 32, strings=POOL[:120] + POOL[200:380])          # all 120 inside, 40% of the new file
+    _first(owner, [_file("11" * 32, chunks=POOL[:120])])
+    padded = _file("44" * 32, chunks=POOL[:120] + POOL[200:380])           # all 120 inside, 40% of the new file
     with pytest.raises(RegistryError) as exc:
         _newcomer(registry).register({"files": [padded]}, title="padded", version="1")
     assert exc.value.status == 409
+
+
+def test_an_excerpt_is_a_copy(registry, owner):
+    """A file whose chunks lie inside a registered file is an excerpt of it, a copy, from as many chunks as high asks
+    for (seventh review of 0.7.7). Through 0.7.6 it was refused as a high match, and it must not register and then
+    decide checks of the original."""
+    _first(owner, [_file("11" * 32, chunks=POOL[:150], strings=POOL[200:300])])
+    excerpt = _file("44" * 32, chunks=POOL[:127], strings=POOL[200:285])     # 85% of the original, all of it inside
+    with pytest.raises(RegistryError) as exc:
+        _newcomer(registry).register({"files": [excerpt]}, title="excerpt", version="1")
+    assert exc.value.status == 409 and exc.value.detail["existing"][0]["copy_idx"] == [0]
+
+
+def test_lines_that_many_files_share_make_no_copy_inside_another(registry, owner):
+    """Strings of plain text are whole lines, and lines that many files share, such as a lock file's entries, can be
+    put together into a file that lies inside theirs. So strings make no copy of one file inside another, and such
+    a file refuses no one (seventh review of 0.7.7). Both ways, at 90%, they still do."""
+    sid = _first(owner, [_file("11" * 32, strings=POOL[:100])])               # 100 common lines, and nothing else
+    lock = _file("44" * 32, strings=POOL[:100] + POOL[200:500])              # a lock file that holds them all
+    res = _newcomer(registry).register({"files": [lock]}, title="app", version="1")
+    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
 
 
 def test_winnow_alone_makes_no_copy(registry, owner):

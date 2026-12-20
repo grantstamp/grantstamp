@@ -68,6 +68,12 @@
 <td>function-level embeddings<br>asset perceptual hashes for audio and meshes</td>
 </tr>
 <tr>
+<td>Griefing checks with a near copy</td>
+<td>register a near copy of someone's file with a stricter policy, so that checks of the original ask</td>
+<td>from 0.7.7 the near copy is listed, not refused, and checks take the strictest decision<br>its owner is told at once and can open a case<br>an excerpt, a file whose chunks lie inside theirs, is a copy and refused<br>a claim with no origin asks, and never denies</td>
+<td>order proofs for near copies (0.7.11)</td>
+</tr>
+<tr>
 <td>False ownership claim</td>
 <td>register someone else's popular build</td>
 <td>owners must be on record<br>a registration that overlaps an existing stamp at high or exact is refused, from 0.7.7 only over a copy of one of its files<br>from 0.7.7, one that overlaps it at high with no copy is stored, listed and its earlier owner told<br>from 0.7.5, one that overlaps it only through prose, alone or with a marker, is stored, listed and its earlier owner told<br>from 0.7.2, a claim that shows no origin can only ask: deny needs a file signed with a key the owner proved, or an arbiter's confirmation of the exact file<br>cases, notices and suspensions<br>transparency log<br>fair-use ceilings per owner</td>
@@ -82,7 +88,7 @@
 <tr>
 <td>Griefing with markers</td>
 <td>paste another owner's marker into unrelated files</td>
-<td>a marker alone gives medium (which becomes ask, not deny)<br>high needs corroborating evidence</td>
+<td>a marker alone gives medium (which becomes ask, not deny)<br>high needs corroborating evidence<br>at registration, a file with an earlier stamp's marker refuses the upload that holds it when anything else there matches, as in 0.7.6, and only that upload's sender can put it there</td>
 <td>signed markers bound to build hashes</td>
 </tr>
 <tr>

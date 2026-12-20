@@ -363,9 +363,9 @@ def _copy(ev: dict[str, Any]) -> bool:
         return True
     for name in ("chunks", "strings"):   # winnow makes no copy (0.7.7)
         e = ev.get(name)
-        if not e:
-            continue
-        both = e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query"] >= M.COPY_SHARE and e["c_ref"] >= M.COPY_SHARE
-        if both or (e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE):
+        if e and e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query"] >= M.COPY_SHARE and \
+                e["c_ref"] >= M.COPY_SHARE:
             return True
-    return False
+    e = ev.get("chunks")   # one file inside the other, by chunks only (seventh review of 0.7.7)
+    return bool(e) and ((e["hits"] >= M.THRESHOLDS["chunks"]["high"][0] and e["c_query"] >= M.COPY_SHARE) or
+                        (e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE))
