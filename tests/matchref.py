@@ -366,6 +366,5 @@ def _copy(ev: dict[str, Any]) -> bool:
         if e and e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query"] >= M.COPY_SHARE and \
                 e["c_ref"] >= M.COPY_SHARE:
             return True
-    e = ev.get("chunks")   # one file inside the other, by chunks only (seventh review of 0.7.7)
-    return bool(e) and ((e["hits"] >= M.THRESHOLDS["chunks"]["high"][0] and e["c_query"] >= M.COPY_SHARE) or
-                        (e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE))
+    e = ev.get("chunks")   # a registered file inside the checked one, by chunks only (seventh review of 0.7.7)
+    return bool(e) and e["hits"] >= M.COPY_INSIDE and e["c_ref"] >= M.COPY_SHARE

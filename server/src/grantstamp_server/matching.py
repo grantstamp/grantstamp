@@ -871,10 +871,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
 # A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
 # or more. Or the two hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
-# layer. One file found COPY_SHARE inside the other is a copy too, by chunks only: the checked file inside a
-# registered one, an excerpt, from as many chunks as high asks for, and a registered file inside the checked one,
-# padded with new text, from COPY_INSIDE chunks. Lines that many files share can be put together into a file that
-# lies inside theirs, so strings make no such copy (seventh review). Winnow makes no copy. It reads every name and string as one
+# layer. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE chunks or more, is a copy too, so
+# a copy padded with new text stays one. By chunks only: lines that many files share can be put together into a
+# file that lies inside theirs, so strings make no such copy (seventh review). Nor is the checked file inside a
+# registered one a copy, an excerpt, for the reasons in copy_pairs (eighth review). Winnow makes no copy. It reads every name and string as one
 # token, so it sees only structure. In JSON and other data that made 17,925 pairs of unrelated notebooks high in the
 # lab's 151 repositories. Code a tool writes from one template shares all of it: small Django migrations, settings
 # and manage.py, and protobuf's modules, hold 16 to 55 features each (third review). And the features of such code
@@ -904,12 +904,12 @@ def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any
         h, (cq, cr) = hits[name], sides[name]
         out |= (h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)
     if "chunks" in sides:
-        # One file inside the other, by chunks only: runs of the same bytes, which no one can put together from lines
-        # that many files share, as strings can be (seventh review). The checked file inside a registered one, an
-        # excerpt, from as many chunks as high asks for: the newcomer can leave such a file out. A registered file
-        # inside the checked one from COPY_INSIDE chunks, since a bundle holds the libraries it ships.
+        # A registered file inside the checked one, by chunks only: runs of the same bytes, which no one can put
+        # together from lines that many files share, as strings can be (seventh review). The checked file inside a
+        # registered one is no copy: an excerpt cut anywhere but at a chunk's edge loses its first and last chunks,
+        # and such a rule let a later file that holds an owner's files refuse that owner (eighth review).
         h, (cq, cr) = hits["chunks"], sides["chunks"]
-        out |= ((h >= THRESHOLDS["chunks"]["high"][0]) & (cq >= COPY_SHARE)) | ((h >= COPY_INSIDE) & (cr >= COPY_SHARE))
+        out |= (h >= COPY_INSIDE) & (cr >= COPY_SHARE)
     return out
 
 

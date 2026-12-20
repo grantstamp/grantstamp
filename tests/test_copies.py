@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
 """Only a copy refuses a registration (0.7.7). A copy is a file that is one of the earlier stamp's files byte for
-byte, or that holds 90% of its chunks or strings and they of it, or one of the two found 90% inside the other by
-chunks. Winnow makes no copy. Another owner's stamp that the older layers find high without a copy is listed under
+byte, or that holds 90% of its chunks or strings and they of it, or that holds 90% of the earlier file inside it,
+by chunks. Winnow makes no copy. Another owner's stamp that the older layers find high without a copy is listed under
 overlaps, and its owner is told. Checks grade as before."""
 
 import random
@@ -73,15 +73,15 @@ def test_a_padded_copy_is_still_a_copy(registry, owner):
     assert exc.value.status == 409
 
 
-def test_an_excerpt_is_a_copy(registry, owner):
-    """A file whose chunks lie inside a registered file is an excerpt of it, a copy, from as many chunks as high asks
-    for (seventh review of 0.7.7). Through 0.7.6 it was refused as a high match, and it must not register and then
-    decide checks of the original."""
-    _first(owner, [_file("11" * 32, chunks=POOL[:150], strings=POOL[200:300])])
+def test_an_excerpt_is_listed(registry, owner):
+    """A file whose chunks lie inside a registered file is an excerpt of it, and is no copy (eighth review of 0.7.7).
+    An excerpt cut anywhere but at a chunk's edge loses its first and last chunks, so a rule for excerpts found few
+    real ones. And it let a later file that holds an owner's files refuse that owner's own next registration. An
+    excerpt is listed, its original's owner is told, and checks find both, as for any near copy."""
+    sid = _first(owner, [_file("11" * 32, chunks=POOL[:150], strings=POOL[200:300])])
     excerpt = _file("44" * 32, chunks=POOL[:127], strings=POOL[200:285])     # 85% of the original, all of it inside
-    with pytest.raises(RegistryError) as exc:
-        _newcomer(registry).register({"files": [excerpt]}, title="excerpt", version="1")
-    assert exc.value.status == 409 and exc.value.detail["existing"][0]["copy_idx"] == [0]
+    res = _newcomer(registry).register({"files": [excerpt]}, title="excerpt", version="1")
+    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
 
 
 def test_lines_that_many_files_share_make_no_copy_inside_another(registry, owner):
