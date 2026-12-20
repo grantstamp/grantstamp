@@ -865,10 +865,12 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 # pair read different numbers. A rule for earlier owners dated stamps, not files. A rule for excerpts and the rule
 # for one file inside another worked one way only. A pair's two shares were read one exactly and one estimated,
 # which a registrant could raise with features a higher rate keeps. And a feature counts for the first owners that
-# hold it, so the features a pair shared depended on other files, and on when the question was asked. The same
-# bytes depend on neither. So only they refuse, and near copies wait for a rule that reads both files alone, the
-# same way whichever is new, planned with the earlier owner's versions. Winnow would make no copy in any case: it
-# reads only structure, which code a tool writes from one template shares (third and fourth reviews).
+# hold it, so the features a pair shared depended on other files, and on when the question was asked. Two files
+# are the same bytes or not whichever is new. A hash too counts only for its first owners, in the order the files
+# came, so an earlier owner's file keeps its place while its stamp is live (eleventh review). So only the same
+# bytes refuse, and near copies wait for a rule that reads both files alone, the same way whichever is new, planned
+# with the earlier owner's versions. Winnow would make no copy in any case: it reads only structure, which code a
+# tool writes from one template shares (third and fourth reviews).
 #
 # Measured in the lab's replays (20 Dec): of 151 unrelated public repositories, 10 are refused where 0.7.6 refused
 # 119, each over a file both hold byte for byte. Of 120 copies of 30 of them, 89 are refused, every one that holds an

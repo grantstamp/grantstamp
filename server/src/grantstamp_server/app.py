@@ -870,7 +870,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
         One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
         signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
-        did not prove, when those are all of the newcomer's files that match it strongly. They are registered
+        did not prove, when those are all of the newcomer's files that refuse: its copies of the stamp's files, the
+        same bytes, and files that carry its marker (0.7.7). They are registered
         as claims that count only for a checked copy signed with that key (``conditional_on``). Nothing ties
         a reported signature to its file, so such a claim takes nothing from the earlier stamp: copies that
         the key did not sign still follow the earlier stamp, and only the key's holder can sign one. Each earlier

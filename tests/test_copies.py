@@ -60,11 +60,11 @@ def test_a_near_copy_is_listed(registry, owner):
     assert found[sid] == "high"
 
 
-def test_no_later_file_refuses_its_first_owner_again(registry, owner):
-    """A file registered later must never get its first owner's own file refused, the same file registered again
-    (sixth to tenth reviews of 0.7.7). The near copies those reviews used, each listed, now refuse nothing: one
-    that holds the owner's file and more, an excerpt of it, and a file of crafted features that a higher rate keeps,
-    beside a component that others held first."""
+def test_no_later_near_copy_refuses_its_first_owner_again(registry, owner):
+    """A near copy registered later must never get its first owner's own file refused, the same file registered
+    again (sixth to tenth reviews of 0.7.7). The near copies those reviews used are listed and refuse nothing. One
+    holds the owner's file and more, after a component that others held first. One is an excerpt of it. And one is
+    made of crafted features that a higher rate keeps."""
     rng = random.Random(9)
 
     def kept(n: int) -> list[int]:   # features that a rate of 1 keeps: their first bit clear
@@ -102,7 +102,7 @@ def test_winnow_alone_makes_no_copy(registry, owner):
 
 def test_winnow_makes_no_copy_of_small_code_from_one_template(registry, owner):
     """Code a tool writes from one template shares all its structure, so winnow finds every feature, and few of them.
-    Below 100 found, winnow makes no copy: two unrelated apps' migrations register (third review of 0.7.7)."""
+    Winnow makes no copy: two unrelated apps' migrations register (third review of 0.7.7)."""
     from grantstamp.fingerprint.bundle import entry_from_bytes
 
     def migration(app: str, model: str, fields: tuple[str, str], size: int) -> bytes:
@@ -280,8 +280,8 @@ def test_a_refusal_names_the_copies_first(registry, owner):
 
 
 def test_a_file_under_1_kib_is_no_copy(registry, owner):
-    """A copy is a file of 1 KiB or more on both sides, whichever layer shows it, as an exact copy is: so small a
-    file says nothing of who owns it (fifth review of 0.7.7). It is listed, and checks find it as before."""
+    """A copy is the same bytes, in files of 1 KiB or more on both sides: so small a file says nothing of who owns
+    it (fifth review of 0.7.7). It is listed, and checks find it as before."""
     small = {**_file("11" * 32, strings=POOL[:25]), "size": 609}
     sid = _first(owner, [small])
     res = _newcomer(registry).register({"files": [dict(small)]}, title="small", version="1")
@@ -290,6 +290,17 @@ def test_a_file_under_1_kib_is_no_copy(registry, owner):
     _first(owner, [big])
     with pytest.raises(RegistryError):
         _newcomer(registry, "Third owner").register({"files": [dict(big)]}, title="big", version="1")
+
+
+def test_a_size_stated_under_1_kib_on_either_side_makes_no_copy(registry, owner):
+    """Sizes are the registrant's word. An exact copy stated under 1 KiB is no copy, so it is only listed. And the
+    first owner's file, registered again at its own size, is no copy of it either (eleventh review of 0.7.7)."""
+    mine = {**_file("11" * 32, strings=POOL[:40]), "size": 4096}
+    sid = _first(owner, [mine])
+    res = _newcomer(registry).register({"files": [{**mine, "size": 1000}]}, title="told small", version="1")
+    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
+    again = owner["client"].register({"files": [dict(mine)]}, title="again", version="2")
+    assert [(x["stamp"], x["via"]) for x in again["overlaps"]] == [(res["stamp"]["id"], "similar")]
 
 
 def test_a_refusal_names_the_files_with_its_marker_apart(registry, owner):

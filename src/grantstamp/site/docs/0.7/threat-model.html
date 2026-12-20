@@ -70,8 +70,8 @@
 <tr>
 <td>Griefing checks with a near copy</td>
 <td>register a near copy of someone's file with a stricter policy, so that checks of the original ask</td>
-<td>from 0.7.7 the near copy is listed, not refused, and checks take the strictest decision<br>its owner is told at once and can open a case<br>a claim with no origin asks, and never denies<br>an excerpt, or a copy padded with new text, registers the same way</td>
-<td>order proofs for near copies (0.7.11)</td>
+<td>from 0.7.7 the near copy is listed, not refused, and checks take the strictest decision<br>its owner is told at once when the registry finds it high, and can open a case<br>a claim with no origin asks, and never denies<br>an excerpt, or a copy padded with new text, registers the same way</td>
+<td>order proofs for near copies (0.7.11)<br>an alert when a stamp found only at medium makes checks of an owner's files ask</td>
 </tr>
 <tr>
 <td>False ownership claim</td>
@@ -317,7 +317,7 @@
 <tbody>
 <tr>
 <td>Send one's own signature with someone else's files</td>
-<td>The registry checks no signatures at upload. Files sent with one's own key become signed-only: they match only copies that key signed, never the first owner's</td>
+<td>The registry checks no signatures at upload. Exact copies sent with one's own key become signed-only: they match only copies that key signed, never the first owner's. From 0.7.7 a near copy sent so is listed, as any near copy is, and can make checks of the original ask</td>
 <td></td>
 </tr>
 <tr>
