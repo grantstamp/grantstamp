@@ -163,10 +163,14 @@ def test_first_come_first_served_and_the_later_owner_is_told_who_and_why(strict,
     first.register(bundle(builds), title="Starfall Courier", policy=STANDARD)
     late, late_id = new_owner(strict, "Rockstar")
 
-    for variant in ("release", "stripped", "debug_O0"):                        # a recompiled copy conflicts too
-        with pytest.raises(RegistryError) as e:
-            late.register(bundle(builds, variant), title="Starfall Courier", policy=STANDARD, dry_run=True)
-        assert e.value.status == 409
+    with pytest.raises(RegistryError) as e:                 # the same bytes
+        late.register(bundle(builds), title="Starfall Courier", policy=STANDARD, dry_run=True)
+    assert e.value.status == 409
+    # A stripped or rebuilt copy, whose strings are the same, and a debug build that adds its own: only the same
+    # bytes refuse (0.7.7). Each is listed, high, and its owner told.
+    for variant in ("stripped", "size_Os", "debug_O0"):
+        seen = late.register(bundle(builds, variant), title="Starfall Courier", policy=STANDARD, dry_run=True)
+        assert [(x["band"], x["via"]) for x in seen["overlaps"]] == [("high", "similar")]
     x = e.value.detail["existing"][0]
     assert x["owner"]["identity"]["name"] == "Early Bird" and x["owner"]["public_contact"] == "early@bird.example"
     # the refusal is signed by the registry, names the later owner, and cites the earlier stamp and the reason

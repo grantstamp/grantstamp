@@ -36,6 +36,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from grantstamp.fingerprint.background import filter_layer
 from grantstamp.fingerprint.image import bands as dhash_bands, hamming
 from grantstamp.fingerprint.sampling import keep
@@ -103,12 +105,30 @@ CORROBORATE = {"strings": (3, 0.1), "chunks": (3, 0.1)}
 # The size is the checked file's own, which the checker measured, so a stamp cannot claim a small file is large.
 MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
+ROW_BUDGET = 250_000   # rows of checked features and the files they count for, made at once in a layer (0.7.7)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
 # ones as the map (0.7.2).
 MAX_HOLDERS = 1024
 COND_PER_KEY = 64   # signed-only files of one key that a fingerprint counts for (0.7.2)
 COND_ALL = 256      # and of all keys together, within MAX_HOLDERS
+
+
+# An image hash with at most DHASH_FLAT bits set, or at most DHASH_FLAT clear, comes from an image that is flat, or
+# nearly so, at the 9 by 8 pixels it is made from: empty images, icons whose shape is only in their alpha channel,
+# the dark first frame of a terminal recording. Any two such hashes of one kind, both nearly clear or both nearly
+# set, differ in at most 2 * DHASH_FLAT = 10 bits, so they would always match at medium or above, whatever the
+# images show. They say nothing, and count for nothing in
+# checks or at registration (0.7.7). In the lab's 151 repositories, such hashes made 6,597 of the 6,705 pairs of
+# images of different repositories within 4 bits, and 14,832 of the 16,280 within 5 to 10. An exact copy of such an
+# image still matches by its bytes.
+DHASH_FLAT = 5
+
+
+def informative(dhash: str) -> bool:
+    """Whether an image hash, 16 hex digits, says anything about its image (DHASH_FLAT)."""
+    bits = int(dhash, 16).bit_count()
+    return DHASH_FLAT < bits < 64 - DHASH_FLAT
 
 
 class QueryError(ValueError):
@@ -260,7 +280,7 @@ def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[
                 if hs and isinstance(rid, str):
                     q.recipes[rid] = (max(0, min(63, s)), hs)
         d = e.get("dhash")
-        if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d):
+        if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d) and informative(d):
             q.dhash = d.lower()
         q.markers = markers_of(e)
         q.manifest_stamp = manifest_stamp_of(e)
@@ -290,6 +310,12 @@ def _corroborated(ev: dict[str, Any]) -> bool:
                for name, (hits, c) in CORROBORATE.items())
 
 
+def _by_owner_and_key(x: tuple[str | None, str]) -> tuple[str, str]:
+    """Sorts a stamp's disputes. An owner unknown here, as a check map names a disputing key, sorts first: sorting
+    the tuples as they are raised TypeError when such an entry met one with an owner (0.7.7)."""
+    return (x[0] or "", x[1])
+
+
 def _score(band: str, c: float) -> float:
     if band == "exact":
         return 1.0
@@ -302,16 +328,77 @@ def _score(band: str, c: float) -> float:
     return 0.0
 
 
+def _round4(x: Any) -> Any:
+    """Python's round(v, 4) of each element of a float array: numpy's rounding, and Python's own wherever v * 10**4
+    lies near a half, the only place where the two can differ. Bands compare rounded shares, so they must agree."""
+    y = x * 1e4
+    out = np.rint(y) / 1e4
+    near = np.abs((y - np.floor(y)) - 0.5) < 1e-6
+    if near.any():
+        idx = np.flatnonzero(near)
+        out[idx] = [round(float(v), 4) for v in x[idx]]
+    return out
+
+
+def _leading_zeros(h: Any) -> Any:
+    """The leading zero bits of each unsigned 64-bit value. keep(h, s) holds exactly when s <= 0 or s is at most
+    this count, so a rate keeps the features whose count reaches it."""
+    rest = h.astype(np.uint64)
+    length = np.zeros(rest.shape, dtype=np.int64)
+    for shift in (32, 16, 8, 4, 2, 1):
+        big = rest >= (np.uint64(1) << np.uint64(shift))
+        length += np.where(big, shift, 0)
+        rest = np.where(big, rest >> np.uint64(shift), rest)
+    length += (rest != 0).astype(np.int64)
+    return 64 - length
+
+
+def _bands_of(layer: str, hits: Any, c: Any) -> Any:
+    """_layer_band() of each pair, as its rank: 0 none, 1 low, 2 medium, 3 high."""
+    out = np.zeros(hits.shape, dtype=np.int8)
+    for rank, band in ((1, "low"), (2, "medium"), (3, "high")):
+        min_hits, min_c = THRESHOLDS[layer][band]
+        out = np.where((hits >= min_hits) & (c >= min_c), np.int8(rank), out)
+    return out
+
+
+def _first_holders_of(pos: Any, holds: Any, owners: Any, asked: Any, common_owners: int) -> Any:
+    """held_and_more() for the files of one feature when none is signed-only, by their places, which are in the
+    order of their ids: the files of the first common_owners - 1 owners among those whose stamps hold, at most
+    MAX_HOLDERS of them, those a search asks for, and then the asked-for files of stamps that hold nothing, at most
+    MAX_HOLDERS of them."""
+    h_pos, h_own = pos[holds], owners[holds]
+    if len(h_own):
+        firsts = np.unique(h_own, return_index=True)
+        allowed = firsts[0][np.argsort(firsts[1], kind="stable")][:max(common_owners - 1, 0)]
+        plain = h_pos[np.isin(h_own, allowed)][:MAX_HOLDERS]
+        kept = plain[asked[np.searchsorted(pos, plain)]]
+    else:
+        kept = h_pos
+    more = pos[~holds & asked][:MAX_HOLDERS]
+    return np.concatenate([kept, more])
+
+
 def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
-          without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+          without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
     """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
-    pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
+    pair whose files both carry prose, as a check does (0.7.5, eighteenth review).
+
+    ``copies`` adds to each stamp's evidence ``copy_idx``: the checked files that are copies of one of its files, the
+    same bytes (COPIES below). Only a copy refuses a registration (0.7.7). The search for conflicts asks for it.
+
+    Every pair of a checked file and a registered file that share a feature is graded at once, with arrays (0.7.7).
+    Through 0.7.6 match() graded one pair at a time in Python, so a check of 2,000 files that share a little
+    boilerplate with an icon set took over a minute (lab kit 0.1.9). The answer is the same in every element, the
+    order of each stamp's layers included: tests/matchref.py keeps the earlier matcher, and the tests compare the
+    two."""
     db = store.db
     qfiles = parse_query(bundle, presence=without)
     if not qfiles:
         return []
+    nq = len(qfiles)
 
     # ------------------------------------------------------------ exact
     shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
@@ -337,31 +424,33 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             by_sha[sha] = [rows_of[f] for f in kept]
     exact_rows = [r for rows in by_sha.values() for r in rows]
 
-    # ------------------------------------------------------------ feature lookups
-    hits_by_layer: dict[str, dict[int, list[int]]] = {}
-    candidate_fids: set[int] = {r["id"] for r in exact_rows}
+    # ------------------------------------------------------------ feature lookups, as arrays
+    raw: dict[str, tuple[Any, Any]] = {}   # layer -> (feature as uint64, file id), each pair once
+    candidate = [np.array([int(r["id"]) for r in exact_rows], dtype=np.int64)]
     for name in SIM_LAYERS:
         all_h = sorted({h for q in qfiles for h in q.layers.get(name, (0, []))[1]}) if name not in without else []
         if not all_h:
             continue
         rows = db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
-                             [u64_to_i64(h) for h in all_h], prefix=[LAYER_IDS[name]])
-        m: dict[int, list[int]] = defaultdict(list)
-        for r in rows:   # a file counts once for each feature, however often an upload listed it
-            if int(r["file_id"]) not in m[i64_to_u64(r["h"])]:
-                m[i64_to_u64(r["h"])].append(int(r["file_id"]))
-            candidate_fids.add(int(r["file_id"]))
-        hits_by_layer[name] = m
-    recipe_h = sorted({h for q in qfiles for _s, hs in q.recipes.values() for h in hs})
+                             [u64_to_i64(h) for h in all_h], prefix=[LAYER_IDS[name]], raw=True)
+        if not rows:
+            continue
+        hs = np.fromiter((r["h"] for r in rows), dtype=np.int64, count=len(rows)).view(np.uint64)
+        fs = np.fromiter((r["file_id"] for r in rows), dtype=np.int64, count=len(rows))
+        del rows   # the driver's rows take far more memory than these arrays (third review of 0.7.7)
+        o = np.lexsort((fs, hs))
+        hs, fs = hs[o], fs[o]
+        once = np.r_[True, (hs[1:] != hs[:-1]) | (fs[1:] != fs[:-1])]   # a file counts once for each feature
+        raw[name] = (hs[once], fs[once])
+        candidate.append(fs[once])
+    recipe_h = sorted({h for q in qfiles for _s, hs_ in q.recipes.values() for h in hs_})
+    recipe_m: dict[int, list[int]] = defaultdict(list)
     if recipe_h:
-        m = defaultdict(list)
         for r in db.in_batches("SELECT h, file_id FROM feats WHERE layer = ? AND h IN ({IN})",
                                [u64_to_i64(h) for h in recipe_h], prefix=[LAYER_IDS["recipe"]]):
-            if int(r["file_id"]) not in m[i64_to_u64(r["h"])]:
-                m[i64_to_u64(r["h"])].append(int(r["file_id"]))
-            candidate_fids.add(int(r["file_id"]))
-        hits_by_layer["recipe"] = m
-
+            if int(r["file_id"]) not in recipe_m[i64_to_u64(r["h"])]:
+                recipe_m[i64_to_u64(r["h"])].append(int(r["file_id"]))
+        candidate.append(np.array([f for v in recipe_m.values() for f in v], dtype=np.int64))
     dhash_cands: dict[int, set[int]] = defaultdict(set)  # q.idx -> fids
     band_vals = sorted({b for q in qfiles if q.dhash for b in dhash_bands(q.dhash)})
     if band_vals:
@@ -370,133 +459,358 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         band_to_fids: dict[int, set[int]] = defaultdict(set)
         for r in rows:
             band_to_fids[int(r["h"])].add(int(r["file_id"]))
-            candidate_fids.add(int(r["file_id"]))
+        candidate.append(np.array([int(r["file_id"]) for r in rows], dtype=np.int64))
         for q in qfiles:
             if q.dhash:
                 for b in dhash_bands(q.dhash):
                     dhash_cands[q.idx] |= band_to_fids.get(b, set())
-
     marker_stamps = {m for q in qfiles for m in q.markers} | {q.manifest_stamp for q in qfiles if q.manifest_stamp}
 
     # ------------------------------------------------------------ file and stamp metadata
+    cands = np.unique(np.concatenate(candidate))
     meta: dict[int, dict[str, Any]] = {}
-    if candidate_fids:
+    if len(cands):
         for r in db.in_batches(
                 f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
-                "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
+                "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", cands.tolist()):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
     stamps: dict[str, dict[str, Any]] = {}
-    live_stamps: set[str] = set()
     status_by_stamp: dict[str, str] = {}
     if stamp_ids:
         for r in db.in_batches("SELECT id, owner_id, status, created, seq FROM stamps WHERE id IN ({IN})",
                                sorted(stamp_ids)):
             status_by_stamp[r["id"]] = r["status"]
-            if r["status"] in statuses:
-                live_stamps.add(r["id"])
-                if r["owner_id"] != exclude_owner:
-                    stamps[r["id"]] = r
+            if r["status"] in statuses and r["owner_id"] != exclude_owner:
+                stamps[r["id"]] = r
+    # an owner's procedure counts for the first owners to hold it, as every feature does (0.7.2). Through 0.7.6
+    # match() took it through held_and_more(), and so does this, since the bulk matcher left it out (0.7.7 review)
+    for h in list(recipe_m):
+        got = [f for f in recipe_m[h] if f in meta]
+        recipe_m[h] = held_and_more(got, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
+                                    {f: meta[f]["owner_id"] for f in got}, common_owners,
+                                    {f: meta[f]["cond_key"] for f in got})
+        if not recipe_m[h]:
+            del recipe_m[h]
 
-    # a feature counts for the files of the first owners to hold it here, as an exact hash does and as the check
-    # map names them: later holders never take it from earlier ones (0.7.2)
-    for name, m in hits_by_layer.items():
-        for h in list(m):
-            held = [f for f in m[h] if f in meta]
-            m[h] = held_and_more(held, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
-                                 {f: meta[f]["owner_id"] for f in held}, common_owners,
-                                 {f: meta[f]["cond_key"] for f in held})
-            if not m[h]:
-                del m[h]
+    # each registered file by its place in fids, which is sorted
+    fids = np.array(sorted(meta), dtype=np.int64)
+    nf = len(fids)
+    place = {int(f): i for i, f in enumerate(fids.tolist())}
+    stamp_code: dict[str, int] = {}
+    owner_code: dict[str, int] = {}
+    f_stamp = np.zeros(nf, dtype=np.int64)
+    f_owner = np.zeros(nf, dtype=np.int64)
+    f_holds = np.zeros(nf, dtype=bool)     # its stamp holds fingerprints (HOLDING)
+    f_asked = np.zeros(nf, dtype=bool)     # its stamp has one of statuses
+    f_cond = np.zeros(nf, dtype=bool)
+    f_live = np.zeros(nf, dtype=bool)      # its stamp is one this search reports
+    f_prose_k = np.zeros(nf, dtype=np.int64)
+    f_s = {name: np.zeros(nf, dtype=np.int64) for name in SIM_LAYERS}
+    f_k = {name: np.zeros(nf, dtype=np.int64) for name in SIM_LAYERS}
+    for i, f in enumerate(fids.tolist()):
+        fm = meta[f]
+        sid = fm["stamp_id"]
+        f_stamp[i] = stamp_code.setdefault(sid, len(stamp_code))
+        f_owner[i] = owner_code.setdefault(fm["owner_id"], len(owner_code))
+        f_holds[i] = status_by_stamp.get(sid) in HOLDING
+        f_asked[i] = status_by_stamp.get(sid) in statuses
+        f_cond[i] = bool(fm["cond_key"])
+        f_live[i] = sid in stamps
+        f_prose_k[i] = int(fm["prose_k"] or 0)
+        for name in SIM_LAYERS:
+            f_s[name][i] = int(fm[f"{name}_s"] or 0)
+            f_k[name][i] = int(fm[f"{name}_k"] or 0)
 
-    # ------------------------------------------------------------ per query file evidence
-    # evidence[(q.idx, fid)] = dict
-    evidence: dict[tuple[int, int], dict[str, Any]] = defaultdict(dict)
-    prosed = {q.idx for q in qfiles if q.kind in PROSE_KINDS and "prose" in q.layers}
-    for q in qfiles:
-        for r in (by_sha.get(q.sha256, []) if q.size >= MIN_EXACT_BYTES else []):
-            ev = evidence[(q.idx, int(r["id"]))]
-            ev["exact"] = True
-            if r.get("origin"):   # an arbiter confirmed that this exact file comes from the stamp's owner (0.7.2)
-                ev["confirmed"] = True
-        for name, (sq, hs) in q.layers.items():
-            m = hits_by_layer.get(name)
-            if not m:
+    # ------------------------------------------------------------ the files each feature counts for
+    # a feature counts for the files of the first owners to hold it here, as an exact hash does and as the check map
+    # names them: later holders never take it from earlier ones (0.7.2). A feature whose files are all live, of at
+    # most common_owners - 1 owners, at most MAX_HOLDERS of them and none signed-only, counts for all of them that a
+    # search asks for. Others go through held_and_more() itself.
+    held: dict[str, tuple[Any, Any]] = {}   # layer -> (feature, place), each feature's files in held_and_more's order
+    for name, (hs, fs) in raw.items():
+        if not nf:
+            break
+        at = np.minimum(np.searchsorted(fids, fs), nf - 1)
+        known = fids[at] == fs       # third-party files hold nothing
+        hs, fs, pos = hs[known], fs[known], at[known]
+        if not len(hs):
+            continue
+        starts = np.flatnonzero(np.r_[True, hs[1:] != hs[:-1]])
+        ng = len(starts)
+        grp = np.repeat(np.arange(ng), np.diff(np.r_[starts, len(hs)]))
+        holds = f_holds[pos]
+        n_holding = np.bincount(grp, weights=holds, minlength=ng)
+        n_more = np.bincount(grp, weights=(~holds) & f_asked[pos], minlength=ng)
+        any_cond = np.bincount(grp, weights=f_cond[pos], minlength=ng) > 0
+        okey = np.where(holds, f_owner[pos], -1)
+        o = np.lexsort((okey, grp))
+        g2, k2 = grp[o], okey[o]
+        new_owner = np.r_[True, (g2[1:] != g2[:-1]) | (k2[1:] != k2[:-1])] & (k2 >= 0)
+        n_owners = np.bincount(g2, weights=new_owner, minlength=ng)
+        simple = (~any_cond) & (n_holding <= MAX_HOLDERS) & (n_owners <= common_owners - 1) & (n_more <= MAX_HOLDERS)
+        take = simple[grp] & f_asked[pos]
+        # held_and_more() lists the holding files first and the others after them, each in the order of their ids
+        out_h, out_p, out_o = [hs[take]], [pos[take]], [np.where(holds[take], 0, 1 << 40) + pos[take]]
+        for g in np.flatnonzero(~simple).tolist():
+            a, b = int(starts[g]), int(starts[g + 1]) if g + 1 < ng else len(hs)
+            if any_cond[g]:   # signed-only files have places of their own: held_and_more() itself decides
+                group = [int(f) for f in fs[a:b]]
+                got = held_and_more(group, lambda f: status_by_stamp.get(meta[f]["stamp_id"]), statuses,
+                                    {f: meta[f]["owner_id"] for f in group}, common_owners,
+                                    {f: meta[f]["cond_key"] for f in group})
+                got_p = np.array([place[f] for f in got], dtype=np.int64)
+            else:
+                got_p = _first_holders_of(pos[a:b], holds[a:b], f_owner[pos[a:b]], f_asked[pos[a:b]], common_owners)
+            if len(got_p):
+                out_h.append(np.full(len(got_p), hs[a], dtype=np.uint64))
+                out_p.append(got_p)
+                out_o.append(np.arange(len(got_p), dtype=np.int64))
+        kh, kp, ko = np.concatenate(out_h), np.concatenate(out_p), np.concatenate(out_o)
+        if len(kh):
+            o = np.lexsort((ko, kh))
+            held[name] = (kh[o], kp[o])
+
+    # ------------------------------------------------------------ the evidence of every pair, layer by layer
+    # For each layer, the pairs of a checked file and a registered file with evidence: (checked file, place, hits,
+    # rounded share, first row, phase). The first row and the phase place each pair where match() inserted it
+    # through 0.7.6: by checked file, then exact rows, then each layer in turn, then by the checked file's features
+    # in order and each feature's files in order. That order is the order of each stamp's layers in the answer.
+    lay_ev: dict[str, tuple[Any, ...]] = {}
+    for li, name in enumerate(SIM_LAYERS):
+        if name not in held:
+            continue
+        kh, kp = held[name]
+        uh, ustart = np.unique(kh, return_index=True)
+        ucount = np.diff(np.r_[ustart, len(kh)])
+        q_parts, h_parts = [], []
+        sq_of = np.zeros(nq, dtype=np.int64)
+        for q in qfiles:
+            lay = q.layers.get(name)
+            if not lay:
                 continue
+            sq_of[q.idx] = lay[0]
+            q_parts.append(np.full(len(lay[1]), q.idx, dtype=np.int64))
+            h_parts.append(np.array(lay[1], dtype=np.uint64))
+        if not q_parts:
+            continue
+        QI, QH = np.concatenate(q_parts), np.concatenate(h_parts)
+        # each checked file's features by their leading zeros, so the features a rate keeps are counted by a search
+        lz_keys = np.sort(QI * 128 + _leading_zeros(QH))
+        at = np.minimum(np.searchsorted(uh, QH), len(uh) - 1)
+        hit = uh[at] == QH
+        QI, QH, at = QI[hit], QH[hit], at[hit]
+        if not len(QI):
+            continue
+        cnt = ucount[at]
+        ends = np.cumsum(cnt)
+        # Each checked feature and file it counts for is one row. They are made a slice of the checked features at a
+        # time, each slice of at most ROW_BUDGET rows, and their pairs are added up across slices. All at once, a
+        # check of a few files that list features held by a thousand files each took gigabytes (0.7.7 review)
+        k_parts, h_parts_, f_parts, s_parts = [], [], [], []
+        lo = 0
+        while lo < len(QI):
+            base = int(ends[lo] - cnt[lo])
+            hi = max(lo + 1, int(np.searchsorted(ends, base + ROW_BUDGET, side="right")))
+            c_ = cnt[lo:hi]
+            tot = int(c_.sum())
+            rows_p = kp[np.repeat(ustart[at[lo:hi]] - (np.cumsum(c_) - c_), c_) + np.arange(tot)]
+            rows_q = np.repeat(QI[lo:hi], c_)
+            rows_h = np.repeat(QH[lo:hi], c_)
+            rows_i = base + np.arange(tot)
+            lo = hi
+            live = f_live[rows_p]
+            rows_p, rows_q, rows_h, rows_i = rows_p[live], rows_q[live], rows_h[live], rows_i[live]
+            if not len(rows_p):
+                continue
+            s = np.maximum(sq_of[rows_q], f_s[name][rows_p])
+            kept = (s <= 0) | (_leading_zeros(rows_h) >= s)
+            key = rows_q * nf + rows_p
+            o = np.argsort(key, kind="stable")
+            key_s = key[o]
+            cut = np.flatnonzero(np.r_[True, key_s[1:] != key_s[:-1]])
+            k_parts.append(key_s[cut])
+            h_parts_.append(np.add.reduceat(kept[o].astype(np.int64), cut))
+            f_parts.append(np.minimum.reduceat(rows_i[o], cut))
+            s_parts.append(s[o][cut])
+        if not k_parts:
+            continue
+        key_u, hits, first_row, ps = k_parts[0], h_parts_[0], f_parts[0], s_parts[0]
+        if len(k_parts) > 1:   # a pair whose features fell in several slices: its hits added, its first row kept
+            K, Hh, Fr, S = (np.concatenate(x) for x in (k_parts, h_parts_, f_parts, s_parts))
+            o = np.argsort(K, kind="stable")
+            K = K[o]
+            cut = np.flatnonzero(np.r_[True, K[1:] != K[:-1]])
+            key_u, hits, first_row, ps = K[cut], np.add.reduceat(Hh[o], cut), np.minimum.reduceat(Fr[o], cut), S[o][cut]
+        pq, pp = key_u // nf, key_u % nf
+        # the checked file's features that the pair's rate keeps: those whose leading zeros reach it (all at 0)
+        qn = np.searchsorted(lz_keys, pq * 128 + 128) - np.searchsorted(lz_keys, pq * 128 + np.maximum(ps, 0))
+        good = (hits > 0) & (qn > 0)
+        pq, pp, ps, hits, qn, first_row = pq[good], pp[good], ps[good], hits[good], qn[good], first_row[good]
+        if not len(pq):
+            continue
+        sf = f_s[name][pp]
+        kf = f_k[name][pp]
+        rn = np.where(kf > 0, kf / np.power(2.0, (ps - sf).astype(np.float64)), 0.0)
+        hf = hits.astype(np.float64)
+        c_q = hf / qn.astype(np.float64)
+        c_r = np.where(rn != 0, np.minimum(1.0, hf / np.where(rn != 0, rn, 1.0)), 0.0)
+        if name == "prose":
+            short = hits < PROSE_MIN_REF
+            for i in np.flatnonzero(short & (sf > sq_of[pq])).tolist():
+                # the registered side set the rate, and little was found: the few features it kept may be lucky
+                # ones, which would raise the checked file's share too (sixth review). Only the part found is taken
+                # low, so a checked file that is all the passage keeps its share (seventh review). Few pairs.
+                h_, s_, sq_ = int(hits[i]), int(ps[i]), int(sq_of[pq[i]])
+                low = _lower(h_, 2.0 ** (sq_ - s_))
+                c_q[i] = low / (low + int(qn[i]) - h_) if low > 0 else 0.0
+            c = np.where(short, np.maximum(c_q, np.minimum(c_r, PROSE_SHORT_C)), np.maximum(c_q, c_r))
+        else:
+            c = np.maximum(c_q, c_r)
+        lay_ev[name] = (pq, pp, hits, _round4(c), first_row, np.full(len(pq), 1 + li, dtype=np.int64))
+
+    # exact copies, owners' procedures and image hashes, as match() always found them: few
+    exact_ev: dict[tuple[int, int], tuple[bool, int]] = {}   # (checked file, place) -> (confirmed, order)
+    for q in qfiles:
+        for j, r in enumerate(by_sha.get(q.sha256, []) if q.size >= MIN_EXACT_BYTES else []):
+            f = int(r["id"])
+            if f in place and meta[f]["stamp_id"] in stamps:
+                # an arbiter confirmed that this exact file comes from the stamp's owner (0.7.2)
+                exact_ev[(q.idx, place[f])] = (bool(r.get("origin")), j)
+    recipe_ev: dict[tuple[int, int], dict[str, Any]] = {}
+    recipe_order: dict[tuple[int, int], int] = {}
+    for q in qfiles:   # the same procedure on both sides, or nothing
+        n_in = 0
+        for rid, (sq, own_hs) in q.recipes.items():
             per_file: dict[int, list[int]] = defaultdict(list)
-            for h in hs:
-                for f in m.get(h, ()):
-                    per_file[f].append(h)
-            qn_cache: dict[int, int] = {}
-            for f, matched in per_file.items():
-                fm = meta.get(f)
-                if not fm or fm["stamp_id"] not in stamps:
-                    continue
-                sf = int(fm[f"{name}_s"] or 0)
-                kf = int(fm[f"{name}_k"] or 0)
-                s = max(sq, sf)
-                if s not in qn_cache:
-                    qn_cache[s] = sum(1 for h in hs if keep(h, s))
-                qn = qn_cache[s]
-                mh = [h for h in matched if keep(h, s)]
-                hits = len(mh)
-                if not hits or not qn:
-                    continue
-                rn = kf / (2 ** (s - sf)) if kf else 0
-                c_q = hits / qn
-                c_r = min(1.0, hits / rn) if rn else 0.0
-                short = name == "prose" and _prose_short(hits)
-                if short and sf > sq:
-                    # the registered side set the rate, and little was found: the few features it kept may be lucky
-                    # ones, which would raise the checked file's share too (sixth review). Only the part found is
-                    # taken low, so a checked file that is all the passage keeps its share (seventh review). Large
-                    # finds keep theirs.
-                    low = _lower(hits, 2.0 ** (sq - s))
-                    c_q = low / (low + qn - hits) if low > 0 else 0.0
-                c = max(c_q, min(c_r, PROSE_SHORT_C) if short else c_r)
-                ev = evidence[(q.idx, f)]
-                ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}
-        for rid, (sq, hs) in q.recipes.items():  # the same procedure on both sides, or nothing
-            m = hits_by_layer.get("recipe") or {}
-            per_file = defaultdict(list)
-            for h in hs:
-                for f in m.get(h, ()):
+            for h in own_hs:
+                for f in recipe_m.get(h, ()):
                     per_file[f].append(h)
             for f, matched in per_file.items():
-                fm = meta.get(f)
-                ref = json.loads(fm["recipes"] or "{}").get(rid) if fm and fm["stamp_id"] in stamps else None
+                rm = meta.get(f)
+                ref = json.loads(rm["recipes"] or "{}").get(rid) if rm and rm["stamp_id"] in stamps else None
                 if not ref:
                     continue
-                sf, kf = int(ref[0]), int(ref[1])
-                s = max(sq, sf)
-                qn = sum(1 for h in hs if keep(h, s))
-                hits = sum(1 for h in matched if keep(h, s))
-                if not hits or not qn:
+                sf_, kf_ = int(ref[0]), int(ref[1])
+                s_ = max(sq, sf_)
+                qn_ = sum(1 for h in own_hs if keep(h, s_))
+                hits_ = sum(1 for h in matched if keep(h, s_))
+                if not hits_ or not qn_:
                     continue
-                rn = kf / (2 ** (s - sf)) if kf else 0
-                c_q, c_r = hits / qn, (min(1.0, hits / rn) if rn else 0.0)
-                best = evidence[(q.idx, f)].get("recipe")
-                if not best or max(c_q, c_r) > best["c"]:
-                    evidence[(q.idx, f)]["recipe"] = {"hits": hits, "c": round(max(c_q, c_r), 4), "c_query": round(c_q, 4),
-                                                      "c_ref": round(c_r, 4), "recipe": rid}
+                rn_ = kf_ / (2 ** (s_ - sf_)) if kf_ else 0
+                c_q_, c_r_ = hits_ / qn_, (min(1.0, hits_ / rn_) if rn_ else 0.0)
+                pair = (q.idx, place[f])
+                if pair not in recipe_order:
+                    recipe_order[pair] = n_in
+                    n_in += 1
+                best = recipe_ev.get(pair)
+                if not best or max(c_q_, c_r_) > best["c"]:
+                    recipe_ev[pair] = {"hits": hits_, "c": round(max(c_q_, c_r_), 4), "recipe": rid}
+    dhash_ev: dict[tuple[int, int], tuple[int, int]] = {}   # (checked file, place) -> (bits, order)
+    for q in qfiles:
         if q.dhash:
+            n_in = 0
             for f in dhash_cands.get(q.idx, ()):
-                fm = meta.get(f)
-                if fm and fm.get("dhash") and fm["stamp_id"] in stamps:
-                    d = hamming(q.dhash, fm["dhash"])
+                im = meta.get(f)
+                if im and im.get("dhash") and informative(im["dhash"]) and im["stamp_id"] in stamps:
+                    d = hamming(q.dhash, im["dhash"])
                     if d <= 10:
-                        evidence[(q.idx, f)]["dhash"] = d
+                        dhash_ev[(q.idx, place[f])] = (d, n_in)
+                        n_in += 1
 
-    # ------------------------------------------------------------ grade per pair, aggregate per stamp
-    per_stamp: dict[str, dict[str, Any]] = {}
+    # ------------------------------------------------------------ every pair with evidence, one row each
+    keys = [v[0] * nf + v[1] for v in lay_ev.values()]
+    extra = list(exact_ev) + list(recipe_ev) + list(dhash_ev)
+    if extra:
+        keys.append(np.array([qi * nf + p for qi, p in extra], dtype=np.int64))
+    if not keys:
+        return _graded(_no_pairs(copies), qfiles, stamps, {}, {})
+    allk = np.unique(np.concatenate(keys))
+    n = len(allk)
+    P_q, P_p = allk // nf, allk % nf
+    rank_phase = np.full(n, 1 << 20, dtype=np.int64)
+    rank_sub = np.full(n, 1 << 40, dtype=np.int64)
 
-    def stamp_slot(sid: str) -> dict[str, Any]:
-        if sid not in per_stamp:
-            per_stamp[sid] = {"pairs": [], "marker": False, "manifest": False}
-        return per_stamp[sid]
+    def first_place(idx: Any, phase: Any, sub: Any) -> None:
+        earlier = (phase < rank_phase[idx]) | ((phase == rank_phase[idx]) & (sub < rank_sub[idx]))
+        rank_phase[idx[earlier]] = phase[earlier]
+        rank_sub[idx[earlier]] = sub[earlier]
 
+    lay_hits: dict[str, Any] = {}
+    lay_c: dict[str, Any] = {}
+    for name, (pq, pp, hh, cc, fr, ph) in lay_ev.items():
+        idx = np.searchsorted(allk, pq * nf + pp)
+        hv = np.zeros(n, dtype=np.int64)
+        cv = np.full(n, np.nan)
+        hv[idx] = hh
+        cv[idx] = cc
+        lay_hits[name], lay_c[name] = hv, cv
+        first_place(idx, ph, fr)
+    exact = np.zeros(n, dtype=bool)
+    confirmed = np.zeros(n, dtype=bool)
+    rec_hits = np.zeros(n, dtype=np.int64)
+    rec_c = np.full(n, np.nan)
+    rec_name: dict[int, str] = {}
+    dh = np.full(n, -1, dtype=np.int64)
+    one = np.zeros(1, dtype=np.int64)
+    for (qi, p), (conf, j) in exact_ev.items():
+        i = int(np.searchsorted(allk, qi * nf + p))
+        exact[i], confirmed[i] = True, conf
+        first_place(one + i, one + _PHASE_EXACT, one + j)
+    for (qi, p), ev in recipe_ev.items():
+        i = int(np.searchsorted(allk, qi * nf + p))
+        rec_hits[i], rec_c[i], rec_name[i] = ev["hits"], ev["c"], ev["recipe"]
+        first_place(one + i, one + _PHASE_RECIPE, one + recipe_order[(qi, p)])
+    for (qi, p), (d, j) in dhash_ev.items():
+        i = int(np.searchsorted(allk, qi * nf + p))
+        dh[i] = d
+        first_place(one + i, one + _PHASE_DHASH, one + j)
+
+    # ------------------------------------------------------------ grade each pair
+    plain = np.zeros(nq, dtype=bool)
+    prosed = np.zeros(nq, dtype=bool)
+    for q in qfiles:
+        plain[q.idx] = q.kind in PROSE_KINDS
+        prosed[q.idx] = q.kind in PROSE_KINDS and "prose" in q.layers
+    corroborated = np.zeros(n, dtype=bool)   # strings or chunks agree on this pair (0.7.4)
+    for name, (min_hits, min_c) in CORROBORATE.items():
+        if name in lay_c:
+            corroborated |= (lay_hits[name] >= min_hits) & (np.nan_to_num(lay_c[name]) >= min_c)
+    band = np.where(exact, 4, 0).astype(np.int8)
+    best_c = np.where(exact, 1.0, 0.0)
+    other = band.copy()   # the band without prose
+    winnow_gone = np.zeros(n, dtype=bool)
+    for name in (*SIM_LAYERS, "recipe"):
+        if name == "recipe":
+            hv, cv = rec_hits, rec_c
+        elif name in lay_c:
+            hv, cv = lay_hits[name], lay_c[name]
+        else:
+            continue
+        present = ~np.isnan(cv)
+        cvv = np.nan_to_num(cv)
+        b = np.where(present, _bands_of(name, hv, cvv), 0).astype(np.int8)
+        if name == "winnow":
+            alone = present & plain[P_q] & ~corroborated
+            # both carry prose, which speaks for plain text (0.7.5). Otherwise winnow alone, in plain text, is low
+            winnow_gone = alone & prosed[P_q] & (f_prose_k[P_p] > 0)
+            present = present & ~winnow_gone
+            b = np.where(winnow_gone, 0, np.where(alone & (b > 1), 1, b)).astype(np.int8)
+        if name != "prose":
+            other = np.where(present & (b > other), b, other).astype(np.int8)
+        up = present & ((b > band) | ((b == band) & (cvv > best_c) & (band != 4)))
+        best_c = np.where(up, cvv, best_c)
+        band = np.where(present & (b > band), b, band).astype(np.int8)
+    image = dh >= 0
+    image_band = np.where(dh <= 4, 3, 2).astype(np.int8)
+    other = np.where(image & (image_band > other), image_band, other).astype(np.int8)
+    lifted = image & (image_band > band)
+    best_c = np.where(lifted, 1 - dh / 64, best_c)
+    band = np.where(lifted, image_band, band).astype(np.int8)
+
+    # ------------------------------------------------------------ pairs that stand, and files in dispute
+    stands = band > 0
     signer_of = {q.idx: q.signer for q in qfiles}
-    plain = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
     signer_read = {q.idx for q in qfiles if q.signer_read}
     # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
     # their key. A copy of them, or a changed one, that the key did not sign is then claimed by both. Bytes the key
@@ -509,50 +823,89 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
                                "('active', 'conflict') AND f.sha256 IN ({IN})", plain_shas):
             twins[r["sha256"]].add((r["owner_id"], r["cond_key"]))
     disputes: dict[tuple[str, int], set[tuple[str, str]]] = defaultdict(set)   # (stamp, query file) -> (owner, key)
-    for (qi, f), ev in evidence.items():
-        fm = meta.get(f)
-        if not fm or fm["stamp_id"] not in stamps:
+    p_fid = fids[P_p]
+    for i in np.flatnonzero(stands & f_cond[P_p]).tolist():
+        if signer_of.get(int(P_q[i])) != meta[int(p_fid[i])]["cond_key"]:
+            stands[i] = False   # a claim that counts only for copies signed with its owner's key, and this one is not
+    for i in np.flatnonzero(stands & ~f_cond[P_p] & (band >= 2)).tolist():
+        fm = meta[int(p_fid[i])]
+        if not (fm.get("dispute_key") or fm["sha256"] in twins):
             continue
-        band, best_c = "none", 0.0
-        other = "none"   # the band without prose
-        if ev.get("exact"):
-            band, best_c, other = "exact", 1.0, "exact"
-        for name in (*SIM_LAYERS, "recipe"):
-            if name in ev:
-                b = _layer_band(name, ev[name]["hits"], ev[name]["c"])
-                if name == "winnow" and qi in plain and not _corroborated(ev):
-                    if qi in prosed and int(fm["prose_k"] or 0) > 0:
-                        del ev["winnow"]   # both carry prose, which speaks for plain text (0.7.5)
-                        continue
-                    if RANK[b] > RANK["low"]:
-                        b = "low"   # winnow alone, in plain text (PROSE_KINDS)
-                if name != "prose" and RANK[b] > RANK[other]:
-                    other = b
-                if RANK[b] > RANK[band] or (b == band and ev[name]["c"] > best_c and band != "exact"):
-                    band, best_c = b, ev[name]["c"]
-        if "dhash" in ev:
-            b = "high" if ev["dhash"] <= 4 else "medium"
-            if RANK[b] > RANK[other]:
-                other = b
-            if RANK[b] > RANK[band]:
-                band, best_c = b, 1 - ev["dhash"] / 64
-        if band == "none":
-            continue
-        if fm.get("cond_key"):
-            if signer_of.get(qi) != fm["cond_key"]:
-                continue   # a claim that counts only for copies signed with its owner's key, and this one is not
-        elif RANK[band] >= RANK["medium"]:
-            # a check map names the key that disputes a file, its holder's standing checked when the map was made
-            named = {(None, fm["dispute_key"])} if fm.get("dispute_key") else set()
-            for o, k in twins.get(fm["sha256"], set()) | named:
-                if o == fm["owner_id"] or signer_of.get(qi) == k:
-                    continue   # the owner's own, or a copy the key signed: its holder's stamp decides that one
-                if ev.get("exact") and qi in signer_read:
-                    continue   # the very bytes, and the caller's client read them: they carry no such signature
-                disputes[(fm["stamp_id"], qi)].add((o, k))
-        stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev,
-                                                    "support": RANK[other] >= RANK["medium"]})
+        qi = int(P_q[i])
+        # a check map names the key that disputes a file, its holder's standing checked when the map was made
+        named = {(None, fm["dispute_key"])} if fm.get("dispute_key") else set()
+        for who, k in twins.get(fm["sha256"], set()) | named:
+            if who == fm["owner_id"] or signer_of.get(qi) == k:
+                continue   # the owner's own, or a copy the key signed: its holder's stamp decides that one
+            if exact[i] and qi in signer_read:
+                continue   # the very bytes, and the caller's client read them: they carry no such signature
+            disputes[(fm["stamp_id"], qi)].add((who, k))   # type: ignore[arg-type]
 
+    sel = np.flatnonzero(stands)
+    sel = sel[np.lexsort((rank_sub[sel], rank_phase[sel], P_q[sel]))]   # the order match() appended them in
+    pairs = {
+        "q": P_q[sel], "file": p_fid[sel], "stamp": f_stamp[P_p[sel]], "band": band[sel], "c": best_c[sel],
+        "support": other[sel] >= 2, "exact": exact[sel], "confirmed": confirmed[sel],
+        "layers": {name: (np.where(winnow_gone[sel], np.nan, lay_c[name][sel]) if name == "winnow"
+                          else lay_c[name][sel]) for name in lay_c},
+        "recipe": rec_c[sel], "recipe_name": [rec_name.get(i) for i in sel.tolist()], "dhash": dh[sel],
+    }
+    if copies:
+        pairs["copy"] = exact[sel]   # COPIES below
+    return _graded(pairs, qfiles, stamps, {v: k for k, v in stamp_code.items()}, disputes)
+
+
+# COPIES. A copy, for a registration (0.7.7), is a pair of a checked file and a registered file that are the same
+# bytes, of 1 KiB or more on both sides. Only a copy refuses a registration or makes a co-owner, with a file that
+# carries the stamp's marker. Every other stamp found high is listed, and its owner told.
+#
+# Near copies were copies too in the first builds of 0.7.7: files that hold 90% of each other's chunks or strings,
+# or one 90% inside the other. Five reviews in turn found that a file registered later could then get its first
+# owner's own file refused, the same file registered again (sixth to tenth reviews). Each time the two roles of a
+# pair read different numbers. A rule for earlier owners dated stamps, not files. A rule for excerpts and the rule
+# for one file inside another worked one way only. A pair's two shares were read one exactly and one estimated,
+# which a registrant could raise with features a higher rate keeps. And a feature counts for the first owners that
+# hold it, so the features a pair shared depended on other files, and on when the question was asked. Two files
+# are the same bytes or not whichever is new. A hash too counts only for its first owners, in the order the files
+# came, so an earlier owner's file keeps its place while its stamp is live (eleventh review). So only the same
+# bytes refuse, and near copies wait for a rule that reads both files alone, the same way whichever is new, planned
+# with the earlier owner's versions. Winnow would make no copy in any case: it reads only structure, which code a
+# tool writes from one template shares (third and fourth reviews).
+#
+# Measured in the lab's replays (20 Dec): of 151 unrelated public repositories, 10 are refused where 0.7.6 refused
+# 119, each over a file both hold byte for byte. Of 120 copies of 30 of them, 89 are refused, every one that holds an
+# unchanged file of 1 KiB or more. A registry sees only what a client sends, so no refusal stops a copier. A
+# refusal warns an honest registrant, and a listing does too: the client asks before it registers.
+
+
+_PHASE_EXACT, _PHASE_RECIPE, _PHASE_DHASH = 0, 1 + len(SIM_LAYERS), 2 + len(SIM_LAYERS)
+
+
+def _no_pairs(copies: bool) -> dict[str, Any]:
+    """No pair stands: a stamp can still match through a marker or a manifest."""
+    none = np.zeros(0, dtype=np.int64)
+    return {"q": none, "file": none, "stamp": none, "band": none.astype(np.int8), "c": none.astype(np.float64),
+            "support": none.astype(bool), "exact": none.astype(bool), "confirmed": none.astype(bool), "layers": {},
+            "recipe": none.astype(np.float64), "recipe_name": [], "dhash": none,
+            **({"copy": none.astype(bool)} if copies else {})}
+
+
+def _graded(pairs: dict[str, Any], qfiles: list[QFile], stamps: dict[str, dict[str, Any]],
+            stamp_name: dict[int, str], disputes: dict[tuple[str, int], set[tuple[str, str]]]) -> list[dict[str, Any]]:
+    """Each stamp's band and evidence, from the pairs that stand, as match() always aggregated them."""
+    per_stamp: dict[str, dict[str, Any]] = {}
+
+    def stamp_slot(sid: str) -> dict[str, Any]:
+        if sid not in per_stamp:
+            per_stamp[sid] = {"rows": np.zeros(0, dtype=np.int64), "marker": False, "manifest": False}
+        return per_stamp[sid]
+
+    if len(pairs["q"]):
+        order = np.argsort(pairs["stamp"], kind="stable")   # keeps each stamp's pairs in their order
+        st = pairs["stamp"][order]
+        cut = np.flatnonzero(np.r_[True, st[1:] != st[:-1]])
+        for a, b in zip(cut.tolist(), np.r_[cut[1:], len(st)].tolist()):
+            stamp_slot(stamp_name[int(st[a])])["rows"] = order[a:b]
     for q in qfiles:
         for m in q.markers:
             if m in stamps:
@@ -563,21 +916,24 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     sha_of = {q.idx: q.sha256 for q in qfiles}
     results = []
     for sid, slot in per_stamp.items():
-        pairs = slot["pairs"]
-        band = "none"
-        best = None
-        for p in pairs:
-            if RANK[p["band"]] > RANK[band] or (best and p["band"] == band and p["c"] > best["c"]):
-                band, best = p["band"], p
-        strong_q = {p["q"] for p in pairs if RANK[p["band"]] >= RANK["medium"]}
+        rows = slot["rows"]
+        if len(rows):
+            pb = pairs["band"][rows]
+            top = int(pb.max())
+            band = BANDS[top]
+            c = float(pairs["c"][rows][pb == top].max())
+            qs = pairs["q"][rows]
+            strong_q = set(qs[pb >= 2].tolist())
+            support = set(qs[pairs["support"][rows]].tolist())
+        else:
+            band, c, qs, strong_q, support = "none", 0.5, np.zeros(0, dtype=np.int64), set(), set()
         # Several independent files at medium corroborate. Copies of one file are one piece of evidence, and a file
         # at medium through prose alone corroborates nothing: stock text that a project's files all carry, or data
         # written as words, gave unrelated projects many such files (fourteenth review).
-        support = {p["q"] for p in pairs if p["support"]}
         if band == "medium" and len({sha_of.get(i, i) for i in support}) >= 3:
             band = "high"
         if slot["marker"] or slot["manifest"]:
-            # a marker or signed manifest alone is a claim (medium); with any other evidence it is high
+            # a marker or signed manifest alone is a claim (medium). With any other evidence it is high
             if band == "none":
                 band = "medium"
             elif band != "exact":
@@ -585,15 +941,21 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if band == "none":
             continue
         layers: dict[str, Any] = {}
-        for p in pairs:
+        recipes: set[str] = set()
+        for j in rows.tolist():
             for name in (*SIM_LAYERS, "recipe"):
-                if name in p["ev"]:
-                    layers[name] = max(layers.get(name, 0.0), p["ev"][name]["c"])
-            if "recipe" in p["ev"]:
-                slot.setdefault("recipes", set()).add(p["ev"]["recipe"]["recipe"])
-            if "dhash" in p["ev"]:
-                layers["dhash_bits"] = min(layers.get("dhash_bits", 64), p["ev"]["dhash"])
-        c = best["c"] if best else 0.5
+                v = pairs["recipe"][j] if name == "recipe" else \
+                    (pairs["layers"][name][j] if name in pairs["layers"] else np.nan)
+                if not np.isnan(v):
+                    layers[name] = max(layers.get(name, 0.0), float(v))
+            if pairs["recipe_name"][j]:
+                recipes.add(pairs["recipe_name"][j])
+            d = int(pairs["dhash"][j])
+            if d >= 0:
+                layers["dhash_bits"] = min(layers.get("dhash_bits", 64), d)
+        q_all = sorted(set(qs.tolist()))
+        exact_q = sorted(set(qs[pairs["exact"][rows]].tolist())) if len(rows) else []
+        confirmed_q = sorted(set(qs[pairs["confirmed"][rows]].tolist())) if len(rows) else []
         results.append({
             "stamp_id": sid,
             "owner_id": stamps[sid]["owner_id"],
@@ -604,25 +966,30 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             "score": _score(band, c),
             "evidence": {
                 "query_files": len(qfiles),
-                "query_idx": sorted({p["q"] for p in pairs})[:MAX_QUERY_FILES],
+                "query_idx": q_all[:MAX_QUERY_FILES],
                 # the files that match at medium or above: the ones whose signatures speak for origin (0.7.2)
                 "strong_idx": sorted(strong_q)[:MAX_QUERY_FILES],
                 # the files that corroborate: at medium or above without prose
                 "support_idx": sorted(support)[:MAX_QUERY_FILES],
-                "files_matched": len({p["q"] for p in pairs}),
-                "exact_files": len({p["q"] for p in pairs if p["ev"].get("exact")}),
-                "exact_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:MAX_QUERY_FILES],
+                "files_matched": len(q_all),
+                "exact_files": len(exact_q),
+                "exact_idx": exact_q[:MAX_QUERY_FILES],
                 # exact copies of files whose origin an arbiter confirmed for this stamp (0.7.2)
-                "confirmed_idx": sorted({p["q"] for p in pairs if p["ev"].get("confirmed")})[:MAX_QUERY_FILES],
-                "stamp_files_matched": len({p["file"] for p in pairs}),
+                "confirmed_idx": confirmed_q[:MAX_QUERY_FILES],
+                "stamp_files_matched": len(set(pairs["file"][rows].tolist())) if len(rows) else 0,
                 "layers": layers,
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
-                **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
+                **({"recipes": sorted(recipes)} if recipes else {}),
+                **({"copy_idx": sorted(set(qs[pairs["copy"][rows]].tolist()))[:MAX_QUERY_FILES],
+                    # the files that are high on their own, so that a registration can grade a part of them (0.7.7)
+                    "high_idx": sorted(set(qs[pairs["band"][rows] >= 3].tolist()))[:MAX_QUERY_FILES]}
+                   if "copy" in pairs else {}),
             },
             # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The
             # caller counts a dispute only while that owner holds the key alone. Never shown to callers.
-            "disputes": {q: sorted(disputes[(sid, q)]) for q in sorted(strong_q) if disputes.get((sid, q))},
+            "disputes": {q: sorted(disputes[(sid, q)], key=_by_owner_and_key) for q in sorted(strong_q)
+                         if disputes.get((sid, q))},
         })
     results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results

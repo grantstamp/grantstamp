@@ -648,16 +648,19 @@ class Database:
             cur = self.conn.cursor()
             cur.executemany(self._sql(sql), rows)
 
-    def query(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    def query(self, sql: str, params: Sequence[Any] = (), *, raw: bool = False) -> list[Any]:
+        """Rows as dicts. raw: rows as the driver gives them, which can be read by column name on both drivers,
+        for a caller that reads many rows and keeps none (0.7.7)."""
         with self.lock:
             if self._in_tx:
-                return [dict(r) for r in self._raw_execute(sql, params).fetchall()]
+                rows = self._raw_execute(sql, params).fetchall()
+                return list(rows) if raw else [dict(r) for r in rows]
             self._ensure_connection()
             try:
                 for attempt in (1, 2):
                     try:
                         rows = self._raw_execute(sql, params).fetchall()   # on Postgres, autocommitted
-                        return [dict(r) for r in rows]
+                        return list(rows) if raw else [dict(r) for r in rows]
                     except Exception as exc:  # noqa: BLE001
                         self._recover()
                         lost = self.dialect == "postgres" and self._is_connection_error(exc)
@@ -677,13 +680,14 @@ class Database:
             row = cur.fetchone()
             return int(row["id"] if isinstance(row, dict) else row[0])
 
-    def in_batches(self, sql_template: str, values: list[Any], prefix: Sequence[Any] = (), size: int = 900):
+    def in_batches(self, sql_template: str, values: list[Any], prefix: Sequence[Any] = (), size: int = 900, *,
+                   raw: bool = False):
         """Run ``sql_template`` (with ``{IN}`` placeholder) over ``values`` in batches."""
-        out: list[dict[str, Any]] = []
+        out: list[Any] = []
         for i in range(0, len(values), size):
             batch = values[i:i + size]
             marks = ",".join("?" for _ in batch)
-            out.extend(self.query(sql_template.replace("{IN}", marks), list(prefix) + list(batch)))
+            out.extend(self.query(sql_template.replace("{IN}", marks), list(prefix) + list(batch), raw=raw))
         return out
 
     def close(self) -> None:

@@ -251,11 +251,39 @@ def test_only_the_very_bytes_a_key_holder_registered_are_in_dispute(reg, tmp_pat
     b = fingerprint(near, Options(cap=REF_CAP))
     for e in b["files"]:
         e["signed_by"] = {"key": k}
-    assert sq.register(b, title="Mine", policy=POLICY)["signed_only"] == 2
+    r = sq.register(b, title="Mine", policy=POLICY)
+    # Only the same bytes are copies (0.7.7), so near copies are no longer made signed-only. They are listed, and
+    # the owner is told. Nothing is in dispute: checks of either file find the owner's stamp, which allows, and the
+    # other, which can only ask, since nothing ties the files to its key. The verdict asks, as for any near copy.
+    assert r["signed_only"] == 0 and r["in_dispute"] == 0
+    assert [(x["stamp"], x["via"]) for x in r["overlaps"]] == [(first, "similar")]
+    told = [a["detail"]["new_stamp"] for a in owner.alerts()["alerts"] if a["kind"] == "overlap"]
+    assert told == [r["stamp"]["id"]]
     c = make_client(reg)
     for q in (fingerprint(d / "tool.exe"), fingerprint(near / "tool.exe")):   # neither the bytes it registered
         res = c.check(q, use="decompile")                                     # nor the owner's: nothing in dispute
-        assert res["verdict"]["stamp"] == first and res["verdict"]["decision"] == "allow"
+        by = {m["stamp"]["id"]: m["decision"] for m in res["matches"]}
+        assert by.pop(first)["action"] == "allow"
+        assert [(v["action"], v["via"]) for v in by.values()] == [("ask", "origin")]
+        assert res["verdict"]["decision"] == "ask"
+
+
+def test_a_later_signed_copy_never_refuses_its_first_owner_again(reg, tmp_path, ca, studio):
+    """The very bytes, registered later as signed with another account's key, are signed-only files. The first
+    owner's own files, registered again, are not refused over them, and are in dispute as checks of them are
+    (eleventh review of 0.7.7)."""
+    owner, _ = new_owner(reg, "Indie Dev")
+    d = programs(tmp_path, "indie")
+    owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", policy=OPEN)
+    key, cert = studio
+    other, oid = new_owner(reg, "Starfall Studio", identity="Jo Other")
+    k = prove(other, oid, key, cert, ca)["key"]
+    b = fingerprint(d, Options(cap=REF_CAP))
+    for e in b["files"]:                                    # the very bytes, sent as signed with that key
+        e["signed_by"] = {"key": k}
+    assert other.register(b, title="Mine", policy=POLICY)["signed_only"] == 2
+    again = owner.register(fingerprint(d, Options(cap=REF_CAP)), title="Indie", version="2", policy=OPEN)
+    assert again["stamp"]["id"] and (again["in_dispute"], again["co_owners"], again["overlaps"]) == (2, [], [])
 
 
 def test_a_dispute_ends_when_the_disputing_account_no_longer_holds_the_key(reg, tmp_path, ca, studio):

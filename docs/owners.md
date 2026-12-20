@@ -87,7 +87,11 @@ Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
 ### First come, first served
 
-The registry never holds two stamps that disagree. If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched.
+If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched. Through release 0.7.6, the registry never held two stamps that disagree over similar content.
+
+From release 0.7.7, only a copy refuses: a file that is one of their files byte for byte, of 1 KiB or more. Unrelated projects share generated files, notebook structure and stock text, so files that are only similar do not refuse. Nor does a near copy: a file with a line added or its names changed, an excerpt, a copy padded with new text, a program built again, or an image encoded again or resized. Rules that refused near copies let a file registered later get its first owner's own file refused. So they wait for a rule that reads both files the same way whichever is new. Stamps found high with no copy are listed under `overlaps`, and their owners are told. Checks find both stamps, and a case decides which one stands. A file of any size that carries their stamp's marker still refuses when anything else matches. The refusal names it apart, as a file that carries its marker.
+
+So someone can stamp a version of your files that you have not stamped yet, such as a build of your next version. It is listed against your earlier stamp, and you are told. When you register that version, you are refused over their copies. Open a case about their stamp, since yours came first. A rule that spares an earlier owner's versions is planned. The refusal names your copies first. They are often files neither of you wrote, such as a vendored library or a public data set. Leave them out with `--exclude` and register again.
 
 From release 0.7.5, one layer does not refuse on its own: prose, which finds a text whatever its line breaks and case. Texts that many files carry match through it too. So a registration whose text matches another owner's stamp only through prose is stored. The answer lists those stamps under `overlaps`. The client shows them and asks before it registers, at a terminal. Without one, as in a script, it registers and says so. Each of their owners is told once for each such stamp of theirs. If such a stamp copies your text, open a case.
 
@@ -186,6 +190,7 @@ You are alerted when:
 - one caller keeps probing near-misses
 - another owner registers as a co-owner of your shared content, or proposes a new shared policy
 - another owner registers text that matches your stamp at high through the prose layer alone (0.7.5)
+- another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
 If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.
@@ -233,7 +238,7 @@ grantstamp owner move --to https://other.example                # move your acti
 - **A move ticket.** `owner move` asks this registry for a ticket that names your current key, the other registry and the stamps. It lasts an hour. This registry issues it only for stamps that are active and not in a case an arbiter is acting on. It issues none while a proven recovery of your key waits to take effect, or for 7 days after your current key cancels one, since a thief who holds your key could cancel it. So once your recovery is proven, someone who stole your key cannot move your stamps before the operator can look. A case nobody has looked at yet does not stop a move, since anyone can open one. The ticket names it, and the other registry keeps that note with the stamp.
 - **Your keys.** The other registry checks your signed claims with your keys there. A stamp signed with a key you have since replaced moves only to a registry that knew that key as yours.
 - **Once.** A stamp moves to a given registry once. A stamp that was moved in cannot move again with its first place in line.
-- **A conflict goes to a person.** If the other registry already holds a conflicting stamp, your stamp is not moved. You get a signed refusal, and a case is opened there with your proof. An arbiter decides which stamp stands. A stamp there that only the prose layer finds is no conflict: your stamp moves, no case is opened, and that stamp's owner is told.
+- **A conflict goes to a person.** If the other registry already holds a conflicting stamp, your stamp is not moved. You get a signed refusal, and a case is opened there with your proof. An arbiter decides which stamp stands. A stamp there that the other layers find high with no copy is no conflict, nor is one that only the prose layer finds. Your stamp moves, no case is opened, and that stamp's owner is told.
 - **Your identity.** The attestation lasts 90 days. The other registry shows it as attested by this one. It does not count there as proof that you are a software publisher: prove that there again.
 
 ## Fair-use limits

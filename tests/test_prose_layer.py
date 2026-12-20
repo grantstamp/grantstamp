@@ -1762,7 +1762,6 @@ def test_files_corroborate_only_once_each_and_not_through_prose_alone(registry, 
 def test_the_search_for_conflicts_in_parts_counts_files_as_one_check_does(registry, owner, monkeypatch):
     """A registration of more files than one check holds is searched in parts (match_all). Files at medium in
     different parts add up as in one check, and copies of one file still count once (fourteenth review)."""
-    from grantstamp.client import RegistryError
     from grantstamp_server import app as app_mod
 
     ref = _text(73, 4000)
@@ -1781,13 +1780,15 @@ def test_the_search_for_conflicts_in_parts_counts_files_as_one_check_does(regist
     copier.create_owner("Copier", "me@copier.example", None)
     policy = {"preset": "standard", "contact": "me@copier.example"}
     three = [kept(0)] + [filler(k) for k in range(4)] + [kept(1)] + [filler(k) for k in range(4, 8)] + [kept(2)]
-    with pytest.raises(RegistryError) as err:
-        copier.register({"kind": "file", "files": three}, title="Parts", version="1", policy=policy)
-    assert err.value.status == 409
+    # three files at medium in three parts make the stamp high, as in one check. From 0.7.7 only a copy refuses,
+    # so the stamp is listed, at high
+    seen = copier.register({"kind": "file", "files": three}, title="Parts", version="1", policy=policy, dry_run=True)
+    assert [(x["band"], x["via"]) for x in seen["overlaps"]] == [("high", "similar")]
     one = kept(0)
     copies = [one] + [filler(k) for k in range(4)] + [dict(one, path="q.txt")] + [filler(k) for k in range(4, 8)] + \
         [dict(one, path="r.txt")]
-    copier.register({"kind": "file", "files": copies}, title="Copies", version="1", policy=policy)
+    res = copier.register({"kind": "file", "files": copies}, title="Copies", version="1", policy=policy)
+    assert res["overlaps"] == []   # copies of one file are one file at medium
 
 
 @needs_server

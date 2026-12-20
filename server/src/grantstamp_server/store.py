@@ -74,7 +74,12 @@ def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
         hashes = [hex_to_u64(hx) for hx in lay["h"]]   # each layer's background removed at once (twelfth review)
         rows.extend((LAYER_IDS[name], u64_to_i64(h)) for h in filter_layer(name, hashes))
     if e.get("dhash"):
-        rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
+        from .matching import informative  # here: matching imports this module
+
+        # A flat image's hash counts for nothing, and its bands would find only such hashes (0.7.7 review). Bands
+        # an older release stored stay: their uploads' commitments hold them, and matching passes over them.
+        if informative(e["dhash"]):
+            rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
     return list(dict.fromkeys(rows))
 
 

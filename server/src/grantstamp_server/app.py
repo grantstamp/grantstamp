@@ -113,6 +113,15 @@ def alert_text(a: dict[str, Any]) -> str:
         return (f"another owner registered files whose text matches this stamp {d.get('band')} through the prose "
                 f"layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the text is a copy of "
                 "yours, open a case.")
+    if k == "overlap":
+        if d.get("signed_copies"):   # beside copies signed with that owner's own key, which another alert names
+            return (f"another owner registered files that match this stamp {d.get('band')} ({d.get('new_stamp')}). "
+                    f"Besides {d.get('signed_copies')} file(s) signed with a key that owner proved, none of them is "
+                    "a copy of its files. Only a copy refuses a registration. If the files come from yours, open a "
+                    "case.")
+        return (f"another owner registered files that match this stamp {d.get('band')}, none of them a copy of its "
+                f"files ({d.get('new_stamp')}). Only a copy refuses a registration. If the files come from yours, "
+                "open a case.")
     if k == "outranked":
         return f"an owner who proved they are its signing publisher registered these files ({d.get('new_stamp')})."
     if k == "signed-only":
@@ -835,10 +844,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 overlaps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Other owners' live stamps on the same content. Refuses the request if any of them conflicts.
 
-        The registry never holds two claims that disagree, as far as the layers before 0.7.5 tell. Order of entry
-        decides: whoever stamped first stays, and a later claim is accepted only if every earlier owner shares the
-        content, the newcomer shares it too, and the policies say the same thing for every use. Third-party files
-        (``ignore``: signed by a key the newcomer has not proven) never block, and earlier ones hold nothing.
+        The registry never holds two claims that disagree over a copy. Order of entry decides: whoever stamped first
+        stays, and a later claim is accepted only if every earlier owner shares the content, the newcomer shares it
+        too, and the policies say the same thing for every use. Third-party files (``ignore``: signed by a key the
+        newcomer has not proven) never block, and earlier ones hold nothing.
+
+        A copy is a file of the newcomer's that is one of the earlier stamp's files byte for byte, from 1 KiB
+        (matching, COPIES), or a file that carries the stamp's marker (0.7.7). Another owner's stamp that the
+        older layers find high with no such file is listed under ``overlaps``, as prose overlaps are, and its owner
+        is told. It refuses nothing and makes no co-owner.
 
         The prose layer finds copies in checks, but does not by itself refuse a registration (0.7.5). Other owners'
         stamps are searched as a check searches them, but without the evidence of the newcomer's prose. Its files
@@ -856,7 +870,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
         One exception (0.7.2): an earlier stamp does not block files that the newcomer's own client reports as
         signed with a key the newcomer proved, that no other owner proved, and that the earlier stamp's owner
-        did not prove, when those are all of the newcomer's files that match it strongly. They are registered
+        did not prove, when those are all of the newcomer's files that refuse: its copies of the stamp's files, the
+        same bytes, and files that carry its marker (0.7.7). They are registered
         as claims that count only for a checked copy signed with that key (``conditional_on``). Nothing ties
         a reported signature to its file, so such a claim takes nothing from the earlier stamp: copies that
         the key did not sign still follow the earlier stamp, and only the key's holder can sign one. Each earlier
@@ -897,7 +912,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 or f.get("markers") or f.get("manifest_hint")]
         try:
             found = match_all([{k: v for k, v in f.items() if k != "manifest_hint"} for f in checked],
-                              statuses=("active", "suspended"), without=("prose",))
+                              statuses=("active", "suspended"), without=("prose",), copies=True)
             wide = match_all([f for _, f in lean], statuses=("active", "suspended")) if lean else []
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
@@ -920,8 +935,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 got |= {i for i, f in enumerate(hinted_files) if manifest_stamp_of(f) == sid}
             return sorted(got)
 
-        def paths(r: dict[str, Any]) -> list[str]:
-            return [str(checked[i].get("path") or f"file {i + 1}")[:300] for i in places(r)][:20]
+        def decisive(r: dict[str, Any]) -> list[int]:
+            """The newcomer's files that can refuse it over this stamp: copies of its files, and files that carry its
+            marker (0.7.7)."""
+            ev, sid = r["evidence"], r["stamp_id"]
+            got = {i for i in ev.get("copy_idx", []) if i < len(checked)}
+            if ev.get("marker"):
+                got |= {i for i, f in enumerate(checked) if sid in markers_of(f)}
+            return sorted(got)
+
+        def ordered(r: dict[str, Any]) -> list[int]:
+            """The files that match a stamp, those that can refuse first, so that the cap on the list keeps them."""
+            first = decisive(r)
+            seen = set(first)
+            return first + [i for i in places(r) if i not in seen]
+
+        def paths(r: dict[str, Any], which: list[int] | None = None) -> list[str]:
+            return [str(checked[i].get("path") or f"file {i + 1}")[:300]
+                    for i in (ordered(r) if which is None else which)][:20]
 
         for r in mine:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
@@ -931,6 +962,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                   "matched_files": paths(r)}],
                     "next": "write to the registry operator"})
         others = []
+        similar = []   # stamps found high, of which no file of the newcomer's is a copy (0.7.7)
         for r in found:
             # a stamp a case suspended still blocks while the case can be appealed: a won appeal must not
             # meet a newcomer who registered the same content in the meantime
@@ -938,16 +970,36 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.holding_case(r["stamp_id"], s.appeal_days) is not None
             if r["owner_id"] == oid or (r["status"] != "active" and not held) or RANK[r["band"]] < RANK["high"]:
                 continue
+            if not r["evidence"].get("copy_idx") and not r["evidence"].get("marker"):
+                # Only a copy refuses a registration, or makes the newcomer a co-owner (0.7.7). Unrelated projects
+                # share generated files, notebooks' structure, flat images and boilerplate, and the older layers
+                # found those high: in the lab, 119 of 151 unrelated repositories could not register as exclusive
+                # stamps. A copier can leave any layer out anyway. Such a stamp is listed, and its owner told.
+                similar.append(r)
+                continue
             d = store.stamp(r["stamp_id"])
             if not d:
                 continue
-            strong = [i for i in r["evidence"].get("strong_idx", []) if i < len(checked)]
-            signed = {own_key(i) for i in strong}
-            if strong and None not in signed and not signed & {k["key"] for k in store.codesign_keys(d["owner_id"])}:
-                for i in strong:          # the newcomer's own signed files: they count only for copies it signed
+            # Signed by the newcomer's own key, which the earlier owner has not proven: the newcomer's copies count only
+            # for copies it signed (0.7.2). Decided on the files that refuse, the copies and those with its marker:
+            # a file that is only similar refuses nothing, so it must not stop this either (0.7.7 review).
+            key_files = decisive(r)
+            signed = {own_key(i) for i in key_files}
+            if key_files and None not in signed and not signed & {k["key"] for k in store.codesign_keys(d["owner_id"])}:
+                for i in key_files:
                     conditional[position[i]] = own_key(i)   # type: ignore[assignment]
                 if passed is not None:
-                    passed.append({"stamp": d["id"], "owner": d["owner_id"], "files": len(strong)})
+                    passed.append({"stamp": d["id"], "owner": d["owner_id"], "files": len(key_files)})
+                # Its other files are graded on their own, as match() grades a stamp: a file high on its own, or three
+                # different ones at medium. If they are high, the stamp is listed and told for them alone, as for
+                # any stamp found similar. A file at medium beside a signed copy is not (second review of 0.7.7)
+                ev, keyed = r["evidence"], set(key_files)
+                rest = [i for i in ev.get("query_idx", []) if i < len(checked) and i not in keyed]
+                support = {str(checked[i].get("sha256") or "").lower() or i
+                           for i in ev.get("support_idx", []) if i < len(checked) and i not in keyed}
+                if any(i not in keyed for i in ev.get("high_idx", [])) or len(support) >= 3:
+                    similar.append({**r, "band": "high", "signed_copies": len(key_files), "evidence": {
+                        **ev, "query_idx": rest, "copy_idx": [], "marker": False, "manifest": False}})
                 continue
             o = store.owner_public(d["owner_id"]) or {}
             why = []
@@ -959,16 +1011,44 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 why.append("you asked for an exclusive stamp")
             if uses_of(d["policy"]) != uses_of(policy):
                 why.append("the policies differ")
+            refusing = decisive(r)
+            # of those, the files that refuse by its marker alone, and are no copy: named apart (fifth review)
+            copied = set(r["evidence"].get("copy_idx", []))
+            marked = [i for i in refusing if r["evidence"].get("marker") and r["stamp_id"] in markers_of(checked[i])
+                      and i not in copied]
             others.append({
                 "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"],
                 "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
                 "page": page_url(d["id"]), "matched_files": paths(r),
-                "matched_idx": [position[i] for i in places(r) if i < len(position)],
+                "matched_idx": [position[i] for i in ordered(r) if i < len(position)],
+                # the files that refuse, which the list above starts with (0.7.7 review)
+                "copy_files": paths(r, refusing),
+                "copy_idx": [position[i] for i in refusing if i < len(position)],
+                **({"marker_files": paths(r, marked), "marker_idx": [position[i] for i in marked if i < len(position)]}
+                   if marked else {}),
                 "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
                           "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 "conflict": why,
             })
         if overlaps is not None:
+            for r in similar:   # high, with no copy among the files: reported and told, never refused (0.7.7)
+                d = store.stamp(r["stamp_id"])
+                if not d:
+                    continue
+                o = store.owner_public(d["owner_id"]) or {}
+                overlaps.append({
+                    "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"], "via": "similar",
+                    "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
+                    "page": page_url(d["id"]), "matched_files": paths(r),
+                    "matched_idx": [position[i] for i in places(r) if i < len(position)],
+                    "owner": {"id": o.get("id"), "name": o.get("name"), "identity": o.get("identity"),
+                              "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
+                    # beside the newcomer's own signed copies, which count only for copies signed alike (0.7.7)
+                    **({"signed_copies": r["signed_copies"]} if r.get("signed_copies") else {}),
+                })
+            # Stamps the older layers find high are named above. One that a newcomer's signed copies passed (0.7.2) is
+            # left out here too, as through 0.7.6: its signed copies can carry its marker, which would lift any text
+            # to high in this search. A text copy beside such copies is found by checks (third review of 0.7.7).
             high = {r["stamp_id"] for r in found if RANK[r["band"]] >= RANK["high"]}
             for r in wide:   # stamps only prose finds high: reported and told, never refused (fifteenth review)
                 held = r["status"] == "suspended" and store.holding_case(r["stamp_id"], s.appeal_days) is not None
@@ -1008,17 +1088,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return others
 
     def match_all(files: list[dict[str, Any]], statuses: tuple[str, ...],
-                  without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+                  without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
         """match(), for any number of files. A check holds at most MAX_QUERY_FILES, and a moved stamp can hold
         more, so they are matched in parts. Each file is graded on its own, so the parts add up: a stamp's band is
         that of its best file, several strong files corroborate as in one check, and so does a marker."""
         if len(files) <= MAX_QUERY_FILES:
-            return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses, without=without)
+            return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses, without=without,
+                         copies=copies)
         merged: dict[str, dict[str, Any]] = {}
-        lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx")
+        lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx",
+                 *(("copy_idx", "high_idx") if copies else ()))
         for start in range(0, len(files), MAX_QUERY_FILES):
             part = match(store, {"files": files[start:start + MAX_QUERY_FILES]}, common_owners=s.common_owners,
-                         statuses=statuses, without=without)
+                         statuses=statuses, without=without, copies=copies)
             for r in part:
                 ev = {**r["evidence"], **{k: [i + start for i in r["evidence"].get(k, [])] for k in lists}}
                 disputes = {q + start: pairs for q, pairs in r.get("disputes", {}).items()}
@@ -1085,13 +1167,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                             (owner_id, stamp_id, kind, f'%"new_stamp": "{sid}"%')) is not None
 
     def tell_overlaps(overlaps: list[dict[str, Any]], sid: str, oid: str) -> None:
-        """Tell each owner whose earlier stamp only prose finds high in a new stamp (0.7.5): prose refuses no
-        registration, so the owner hears of it and can open a case (fifteenth review). Once for each pair of stamps,
-        however many uploads of the new stamp find it (sixteenth review)."""
+        """Tell each owner whose earlier stamp a new stamp overlaps without a copy: only prose finds it high (0.7.5,
+        "prose-overlap"), or the other layers find it high but none of the new files is a copy of its files (0.7.7,
+        "overlap"). Neither refuses a registration, so the owner hears of it and can open a case (fifteenth review).
+        Once for each pair of stamps, however many uploads of the new stamp find it (sixteenth review)."""
         for x in overlaps:
-            if not told(x["owner"]["id"], x["stamp"], "prose-overlap", sid):
-                store.create_alert(x["owner"]["id"], x["stamp"], "prose-overlap", {"new_stamp": sid, "new_owner": oid,
-                                                                                  "band": x["band"]})
+            kind = "prose-overlap" if x.get("via") == "prose" else "overlap"
+            if not told(x["owner"]["id"], x["stamp"], kind, sid):
+                store.create_alert(x["owner"]["id"], x["stamp"], kind, {
+                    "new_stamp": sid, "new_owner": oid, "band": x["band"],
+                    **({"signed_copies": x["signed_copies"]} if x.get("signed_copies") else {})})
 
     def tell_co_owners(co_owners: list[dict[str, Any]], sid: str, oid: str) -> None:
         """Tell each owner who shares content with a new stamp, once for each pair of stamps."""
@@ -2098,8 +2183,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if open_case:
                     cases.append(open_case["id"])
                     continue
+                # the uploads that hold the copies that conflict, not every file that matches (fourth review of 0.7.7)
                 held = [got["uploads"][k] for k in
-                        sorted({upload_of[i] for i in x.get("matched_idx", []) if 0 <= i < len(upload_of)}) or [0]]
+                        sorted({upload_of[i] for i in (x.get("copy_idx") or x.get("matched_idx") or [])
+                                if 0 <= i < len(upload_of)}) or [0]]
                 seqs, times = [u["entry"]["seq"] for u in held], [u["witnessed"] for u in held]
                 one = len(held) == 1
                 if None in times:
