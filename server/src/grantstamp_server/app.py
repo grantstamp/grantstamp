@@ -19,6 +19,7 @@ import re
 import tempfile
 import threading
 import time
+from collections import deque
 from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass
 from importlib import resources
@@ -196,6 +197,47 @@ def _site_dir() -> Path:
     return Path(str(resources.files("grantstamp").joinpath("site")))
 
 
+BUSY = "the registry is busy with another request's matching: try again shortly"
+
+
+class Gate:
+    """One holder at a time, in the order they came (MATCHING). A request that finds the gate held waits at most
+    ``wait`` seconds for its turn, then is told to come back, with 503 and Retry-After. Each waiter is a plain future
+    that the gate is handed to in turn, so one that leaves at its time limit never takes the gate with it, as a lock
+    acquired under a time limit can on older Pythons."""
+
+    def __init__(self, wait: float) -> None:
+        self.wait = wait
+        self.held = False
+        self.waiters: deque[asyncio.Future[None]] = deque()
+
+    async def enter(self) -> None:
+        if not self.held:
+            self.held = True
+            return
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self.waiters.append(turn)
+        try:
+            await asyncio.wait({turn}, timeout=self.wait)
+        except BaseException:   # the request was cancelled while it waited
+            if turn.done() and not turn.cancelled():
+                self.leave()     # it had been handed the gate: hand it on
+            else:
+                turn.cancel()
+            raise
+        if not turn.done():
+            turn.cancel()        # the next leave() passes it over
+            raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
+
+    def leave(self) -> None:
+        while self.waiters:
+            turn = self.waiters.popleft()
+            if not turn.done():
+                turn.set_result(None)   # handed on: the gate stays held
+                return
+        self.held = False
+
+
 def create_app(settings: Settings | None = None, verifier: Verifier | None = None,
                linkedin: LinkedIn | None = None, clock: Callable[[], float] | None = None) -> FastAPI:
     s = settings or Settings.from_env()
@@ -315,6 +357,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                 headers={"cache-control": "no-store"})
         return await call_next(request)
 
+    # BODIES. The bodies of the requests at work at once hold at most this many bytes, so that many large bodies are
+    # never read at once while one request is matched (0.7.8). One body of the largest size always fits.
+    body_budget = max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024)
+    bodies = {"held": 0}
+
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
         # the token service answers while the registry rests, so its bodies are held to what a call can need:
@@ -324,6 +371,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if cl and cl.isdigit() and int(cl) > max_body:
             return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
         scope = db_scope.set({})
+        taken = [0]
+
+        def take(n: int) -> bool:
+            """Room for n more bytes of this request's body, within the budget of the bodies at work (BODIES)."""
+            if bodies["held"] + n > body_budget:
+                return False
+            bodies["held"] += n
+            taken[0] += n
+            return True
+
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
             # the database anyway count as work and run the sweep, at most once a minute, in a worker thread so
@@ -331,8 +388,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if uses_database(request.url.path):
                 until = resting_until()            # a registry that rests reads nothing it would turn away
                 if until is None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                    if not await read_body(request, s.max_body):
-                        return JSONResponse({"detail": f"request body larger than {s.max_body} bytes"}, status_code=413)
+                    refused = await read_body(request, s.max_body, take)
+                    if refused is not None:
+                        return refused
                     until = resting_until()        # asked again once all of it is in: a slow body cannot carry it past a window
                 if until is not None:
                     return resting_response(request, until)
@@ -340,30 +398,41 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 await run_in_threadpool(sweep_if_due)
             else:
                 # outside the gate only the token service takes a body: anything else answers without reading one
-                if request.method == "POST" and request.url.path == "/v1/tokens" and not await read_body(request, max_body):
-                    return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
+                if request.method == "POST" and request.url.path == "/v1/tokens":
+                    refused = await read_body(request, max_body, take)
+                    if refused is not None:
+                        return refused
                 if not app.state.database_sleeps and request.url.path != "/healthz":
                     await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
         finally:
+            bodies["held"] -= taken[0]
             db_scope.reset(scope)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
             response.headers["ratelimit-remaining"] = str(remaining)
         return response
 
-    async def read_body(request: Request, limit: int) -> bool:
-        """Read a request's whole body, counting as it arrives, whether or not it said its length. False once it
-        is over the limit, without reading the rest. The handler then gets the body from memory: Starlette replays a
-        body that middleware has read (request._body, as Request.body() itself sets it)."""
+    async def read_body(request: Request, limit: int, take: Callable[[int], bool]) -> Response | None:
+        """Read a request's whole body, counting as it arrives, whether or not it said its length. None once all of
+        it is in. The handler then gets the body from memory: Starlette replays a body that middleware has read
+        (request._body, as Request.body() itself sets it). A 413 once it is over the limit, and a 503 once the bodies
+        at work would hold more than their budget (BODIES), without reading the rest. A body that says its length
+        takes its room at once."""
+        cl = request.headers.get("content-length")
+        said = int(cl) if cl and cl.isdigit() else None
+        if said is not None and not take(said):
+            return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
         chunks, size = [], 0
         async for chunk in request.stream():
             size += len(chunk)
             if size > limit:
-                return False
+                return JSONResponse({"detail": f"request body larger than {limit} bytes"}, status_code=413)
+            if said is None and not take(len(chunk)):   # a body that did not say its length takes room as it comes
+                return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
             chunks.append(chunk)
         request._body = b"".join(chunks)
-        return True
+        return None
 
     # Added after the middleware above, so it is outside it: what that middleware answers itself, such as a
     # request turned away while the registry rests, carries the CORS headers too, and a browser can read it.
@@ -837,6 +906,32 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """What a policy decides: the action for each use, and the purposes that let a caller through."""
         return {**{u: policy.get("uses", {}).get(u, policy.get("default")) for u in USES},
                 "accept_purposes": ",".join(sorted(policy.get("accept_purposes") or []))}
+
+    # MATCHING. A check or an upload matches in a worker thread, so the registry answers other requests meanwhile,
+    # its health check, pages and small calls among them. Before 0.7.8 it matched inside the event loop, which then
+    # answered nothing else until it was done. One request matches at a time (Gate), since the memory of a match is
+    # bounded for one, not for several, and the hosted instance has 512 MB. A registration holds ``registering``
+    # from its search for other owners' stamps until its files are stored, so that no other registration is stored
+    # in between unseen.
+    match_gate = Gate(s.match_wait)
+    registering = asyncio.Lock()
+
+    def _done(work: asyncio.Future[Any]) -> None:
+        match_gate.leave()
+        if not work.cancelled():
+            work.exception()   # read, so that an error of a request that has gone is not reported as unread
+
+    async def matched(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
+        """fn, which matches, in a worker thread once the gate is this request's. The gate is held until fn ends, even
+        if the request has gone, so two never match at once."""
+        await match_gate.enter()
+        try:
+            work = asyncio.ensure_future(run_in_threadpool(fn, *args, **kw))
+        except BaseException:
+            match_gate.leave()
+            raise
+        work.add_done_callback(_done)
+        return await asyncio.shield(work)
 
     def coexist(oid: str, files: list[dict[str, Any]], policy: dict[str, Any], exclusive: bool, *,
                 ignore: set[int] | None = None, refuse: bool = True,
@@ -2161,7 +2256,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         third = await run_in_threadpool(third_party, files, oid)   # it may read many signatures
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        found = coexist(oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed, overlaps=overlaps)
+        found = await matched(coexist, oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed,
+                              overlaps=overlaps)
         disputed = disputed_files(files, oid, third)
         first = got["uploads"][0]
         anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
@@ -2565,32 +2661,35 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        co_owners = coexist(oid, files, policy, exclusive, ignore=third, passed=passed, overlaps=overlaps)
-        others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
-        signed_only = sum(1 for e in files if e.get("conditional_on"))
-        disputed = disputed_files(files, oid, third)
-        if data.get("dry_run") is True:
-            return JSONResponse({"dry_run": True, "co_owners": co_owners, "outranked": [], "third_party": len(third),
-                                 "signed_by_others": others, "signed_only": signed_only,
-                                 "in_dispute": sum(disputed.values()), "overlaps": overlaps}, status_code=200)
-        fair_use(oid, stamps=1, files=files)
-        seed, (root, nparts) = await commitment(files)
-        with store.db.transaction():
-            for rid, doc in new_recipes.items():
-                store.publish_recipe(oid, rid, doc)
-            sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
-                                     policy, listed, exclusive)
-            ids: list[int] = []
-            counts = store.add_files(sid, oid, files, ids)
-            digest = digest_json(bundle)
-            store.set_stamp_digest(sid, digest, sent)
-            logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
-                      "commit": {"root": root.hex(), "parts": nparts}}
-            if claim:
-                logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
-                store.add_claim(sid, "register", *claim)
-            entry = store.log_append("stamp.registered", sid, logged)
-            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
+        async with registering:
+            co_owners = await matched(coexist, oid, files, policy, exclusive, ignore=third, passed=passed,
+                                      overlaps=overlaps)
+            others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
+            signed_only = sum(1 for e in files if e.get("conditional_on"))
+            disputed = disputed_files(files, oid, third)
+            if data.get("dry_run") is True:
+                return JSONResponse({"dry_run": True, "co_owners": co_owners, "outranked": [],
+                                     "third_party": len(third),
+                                     "signed_by_others": others, "signed_only": signed_only,
+                                     "in_dispute": sum(disputed.values()), "overlaps": overlaps}, status_code=200)
+            fair_use(oid, stamps=1, files=files)
+            seed, (root, nparts) = await commitment(files)
+            with store.db.transaction():
+                for rid, doc in new_recipes.items():
+                    store.publish_recipe(oid, rid, doc)
+                sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
+                                         policy, listed, exclusive)
+                ids: list[int] = []
+                counts = store.add_files(sid, oid, files, ids)
+                digest = digest_json(bundle)
+                store.set_stamp_digest(sid, digest, sent)
+                logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
+                          "commit": {"root": root.hex(), "parts": nparts}}
+                if claim:
+                    logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
+                    store.add_claim(sid, "register", *claim)
+                entry = store.log_append("stamp.registered", sid, logged)
+                store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         tell_co_owners(co_owners, sid, oid)
         tell_passed(passed, sid, oid)
         tell_disputed(disputed, sid, oid)
@@ -2632,30 +2731,32 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        co_owners = coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third, passed=passed,
-                            overlaps=overlaps)
-        # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
-        # files had come in that one (seventeenth review). Its owner was told of it then. The registry knows that
-        # from its alerts, which it keeps for RETENTION_DAYS
-        shared = [x for x in overlaps if told(x["owner"]["id"], x["stamp"], "co-owner", sid)]
-        if shared:
-            overlaps[:] = [x for x in overlaps if x not in shared]
-            co_owners = [*co_owners, *({**{k: v for k, v in x.items() if k != "via"}, "conflict": []} for x in shared)]
-        others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
-        disputed = disputed_files(files, d["owner_id"], third)
-        fair_use(d["owner_id"], files=files)
-        seed, (root, nparts) = await commitment(files)
-        with store.db.transaction():
-            for rid, doc in new_recipes.items():
-                store.publish_recipe(d["owner_id"], rid, doc)
-            ids: list[int] = []
-            counts = store.add_files(sid, d["owner_id"], files, ids)
-            logged = {"files": digest_json(files), "sent": sent, "commit": {"root": root.hex(), "parts": nparts}}
-            if claim:
-                logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
-                store.add_claim(sid, "files", *claim)
-            entry = store.log_append("stamp.files", sid, logged)
-            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
+        async with registering:
+            co_owners = await matched(coexist, d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third,
+                                      passed=passed, overlaps=overlaps)
+            # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
+            # files had come in that one (seventeenth review). Its owner was told of it then. The registry knows that
+            # from its alerts, which it keeps for RETENTION_DAYS
+            shared = [x for x in overlaps if told(x["owner"]["id"], x["stamp"], "co-owner", sid)]
+            if shared:
+                overlaps[:] = [x for x in overlaps if x not in shared]
+                co_owners = [*co_owners,
+                             *({**{k: v for k, v in x.items() if k != "via"}, "conflict": []} for x in shared)]
+            others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
+            disputed = disputed_files(files, d["owner_id"], third)
+            fair_use(d["owner_id"], files=files)
+            seed, (root, nparts) = await commitment(files)
+            with store.db.transaction():
+                for rid, doc in new_recipes.items():
+                    store.publish_recipe(d["owner_id"], rid, doc)
+                ids: list[int] = []
+                counts = store.add_files(sid, d["owner_id"], files, ids)
+                logged = {"files": digest_json(files), "sent": sent, "commit": {"root": root.hex(), "parts": nparts}}
+                if claim:
+                    logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
+                    store.add_claim(sid, "files", *claim)
+                entry = store.log_append("stamp.files", sid, logged)
+                store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
         tell_co_owners(co_owners, sid, d["owner_id"])   # as on registration (sixteenth review)
         tell_passed(passed, sid, d["owner_id"])
         tell_disputed(disputed, sid, d["owner_id"])
@@ -2684,9 +2785,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                           if f["cond_key"] else {})}
                       for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
                                               "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]   # all, in parts
-            co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
+            co_owners = await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):
-                coexist(d["owner_id"], shared, policy, bool(d["exclusive"]))  # refuses, with the reasons
+                await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]))  # refuses, with the reasons
         if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
             # Shared content: the change waits until every co-owner has asked for the same policy, then all
             # stamps change at once, so the registry never holds two policies for the same content.
@@ -3090,7 +3191,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "license_tokens must be a list")
         qd = digest_sent(bundle)   # before matching: what cannot be digested is not matched or counted
         try:
-            found = match(store, bundle, common_owners=s.common_owners, max_cost=s.max_cost, max_answer=s.max_answer)
+            found = await matched(match, store, bundle, common_owners=s.common_owners, max_cost=s.max_cost,
+                                  max_answer=s.max_answer)
         except QueryError as exc:
             raise HTTPException(400, str(exc)) from exc
         store.bump("checks")

@@ -97,6 +97,8 @@ One request may cost at most 100 million, and its answer may name at most one mi
 
 The registry reads the rows of the feature table a batch of features at a time, each batch of at most 250,000 rows. Every row of a feature comes in one batch, so the registry counts each feature's first holders as the batch comes. For that it reads only who holds each file: its stamp's status, its owner and its key. It keeps the rows that count, and reads full rows only for their files. A feature can be held by tens of thousands of files, of which at most 1,024 count. A feature held by more than 250,000 files is refused. In the lab, the most-held feature is held by 46,134 files.
 
+A check or an upload matches in a worker thread, so the registry answers other requests meanwhile, its health check and pages among them. Before release 0.7.8 it matched in the request's event loop, which then answered nothing else until it was done. One request matches at a time, since a match's memory is bounded for one request, not for several. Another one waits up to 20 seconds for its turn, then gets 503 with Retry-After, as the token service answers. A request that goes away keeps its turn until its match ends, so two never match at once. A registration keeps a turn of its own from its search for other owners' stamps until its files are stored, so that no other registration is stored unseen in between. The bodies of the requests at work at once hold at most the largest body and 8 MiB more, so many large bodies are never read at once. The client sends a call again when the registry answers 503 with a Retry-After of at most a minute, up to three times. An operator sets the wait and the budget as `GRANTSTAMP_MATCH_WAIT` and `GRANTSTAMP_BODY_BUDGET`.
+
 Per stamp:
 
 - the band is the best pair
@@ -127,7 +129,7 @@ Policy is applied at medium and above. **Medium turns deny into ask**, so only h
 | --- | --- | --- |
 | `GET /.well-known/grantstamp` | none | descriptor: version, signing keys, vocabularies, limits, endpoints |
 | `GET /.well-known/http-message-signatures-directory` | none | registry JWKS (to verify receipts and webhooks) |
-| `POST /v1/check` | optional | `{bundle, use, purpose?, license_tokens?}` -> verdict, matches, receipt |
+| `POST /v1/check` | optional | `{bundle, use, purpose?, license_tokens?}` -> verdict, matches, receipt<br>One request matches at a time: 503 with Retry-After when another is matching (0.7.8) |
 | `GET /v1/range/{prefix5}` | optional | exact-hash suffixes for a 5-hex-character prefix |
 | `POST /v1/owners` | signed by the new key | `{name, contact?, url?, jwk}` |
 | `GET /v1/owners/{id}` | none | public profile, verified domains, stamps |

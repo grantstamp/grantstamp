@@ -92,6 +92,18 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
         res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
 
 
+BUSY_TRIES = 3   # times a call is sent again when the registry says it is busy, and when to come back (0.7.8)
+
+
+def busy_for(r: httpx.Response) -> int | None:
+    """The seconds to wait before sending a call again, when the registry answered that it is busy (503 with a
+    Retry-After of at most a minute). None for any other answer, a resting registry's included."""
+    if r.status_code != 503 or resting_until(r) is not None:
+        return None
+    after = r.headers.get("retry-after", "")
+    return int(after) if after.isdigit() and int(after) <= 60 else None
+
+
 def resting_until(r: httpx.Response) -> int | None:
     """When a registry that answered "resting" (503, since 0.6.3) opens again, or None for any other answer."""
     if r.status_code != 503:
@@ -167,6 +179,7 @@ class Client:
         self.signature_agent = signature_agent
         self.solve_pow = solve_pow
         self.http = http or httpx.Client(timeout=timeout, headers={"user-agent": f"grantstamp-py/{__version__}"})
+        self.sleep: Callable[[float], None] = time.sleep   # tests set it
 
     # ------------------------------------------------------------ transport
     def _request(self, method: str, path: str, body: Any = None, *, sign: bool | None = None,
@@ -177,15 +190,22 @@ class Client:
         raw = json.dumps(body, separators=(",", ":")).encode("utf-8") if body is not None else b""
         use_key = key or self.key
         do_sign = (sign if sign is not None else use_key is not None) and use_key is not None
-        for attempt in range(2):
+        pow_needed, busy = False, 0
+        while True:
             headers = {"content-type": "application/json"} if body is not None else {}
             if do_sign:
                 headers.update(sign_request(method, url, raw if body is not None else None, use_key,
                                             signature_agent=self.signature_agent))
-            if attempt == 1:
+            if pow_needed:
                 headers[brand.HEADER_POW] = self._pow_header()
             r = self.http.request(method, url, content=raw if body is not None else None, headers=headers)
-            if r.status_code == 429 and attempt == 0 and not do_sign and self.solve_pow:
+            if r.status_code == 429 and not pow_needed and not do_sign and self.solve_pow:
+                pow_needed = True
+                continue
+            wait = busy_for(r)
+            if wait is not None and busy < BUSY_TRIES:   # busy with another request: come back when it says
+                busy += 1
+                self.sleep(wait)
                 continue
             break
         if r.status_code >= 400:
