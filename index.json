@@ -3745,7 +3745,7 @@
    "witnessed": 1797773437
   },
   {
-   "bitcoin": null,
+   "bitcoin": 980940,
    "file": "549.checkpoint",
    "root": "SQec2QjJ9NpdDdtRcg4hrP9sTrJ6OaJwSxGKff9wLs8=",
    "saved": 1797777063,
@@ -3761,6 +3761,6 @@
    "witnessed": 1797780665
   }
  ],
- "checked": 1797780765,
+ "checked": 1797784293,
  "log": "registry.grantstamp.io/log"
 }
