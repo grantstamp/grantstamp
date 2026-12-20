@@ -587,11 +587,13 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         ucount = np.diff(np.r_[ustart, len(kh)])
         q_parts, h_parts = [], []
         sq_of = np.zeros(nq, dtype=np.int64)
+        kq_of = np.zeros(nq, dtype=np.int64)   # each checked file's own features in the layer, at its own rate
         for q in qfiles:
             lay = q.layers.get(name)
             if not lay:
                 continue
             sq_of[q.idx] = lay[0]
+            kq_of[q.idx] = len(lay[1])
             q_parts.append(np.full(len(lay[1]), q.idx, dtype=np.int64))
             h_parts.append(np.array(lay[1], dtype=np.uint64))
         if not q_parts:
@@ -669,8 +671,14 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             c = np.where(short, np.maximum(c_q, np.minimum(c_r, PROSE_SHORT_C)), np.maximum(c_q, c_r))
         else:
             c = np.maximum(c_q, c_r)
+        # For copies, each side's share as the other side's would be read, from its own features scaled to the pair's
+        # rate, so a pair is a copy or not whichever file is new. The checked side's share counted exactly, and the
+        # registered side's estimated, could differ, and a registrant who sends only features a rate keeps could
+        # raise its file's estimated share later, to refuse an earlier owner (ninth review)
+        kq = kq_of[pq].astype(np.float64) / np.power(2.0, (ps - sq_of[pq]).astype(np.float64))
+        c_q_copy = np.where(kq > 0, np.minimum(1.0, hf / np.where(kq > 0, kq, 1.0)), 0.0)
         lay_ev[name] = (pq, pp, hits, _round4(c), first_row, np.full(len(pq), 1 + li, dtype=np.int64),
-                        _round4(c_q), _round4(c_r))
+                        _round4(c_q_copy), _round4(c_r))
 
     # exact copies, owners' procedures and image hashes, as match() always found them: few
     exact_ev: dict[tuple[int, int], tuple[bool, int]] = {}   # (checked file, place) -> (confirmed, order)
@@ -871,10 +879,10 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
 # A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
 # or more. Or the two hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
-# layer. A registered file found COPY_SHARE inside the checked one, by COPY_INSIDE chunks or more, is a copy too, so
-# a copy padded with new text stays one. By chunks only: lines that many files share can be put together into a
-# file that lies inside theirs, so strings make no such copy (seventh review). Nor is the checked file inside a
-# registered one a copy, an excerpt, for the reasons in copy_pairs (eighth review). Winnow makes no copy. It reads every name and string as one
+# layer. One file found COPY_SHARE inside the other, whichever is new, by COPY_INSIDE chunks or more, is a copy too:
+# a copy padded with new text, and an excerpt. By chunks only: lines that many files share can be put together into
+# a file that lies inside theirs, so strings make no such copy (seventh review). Each side's share is read the same
+# way whichever file is new, so no later file can refuse an earlier one's owner (ninth review). Winnow makes no copy. It reads every name and string as one
 # token, so it sees only structure. In JSON and other data that made 17,925 pairs of unrelated notebooks high in the
 # lab's 151 repositories. Code a tool writes from one template shares all of it: small Django migrations, settings
 # and manage.py, and protobuf's modules, hold 16 to 55 features each (third review). And the features of such code
@@ -904,12 +912,14 @@ def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any
         h, (cq, cr) = hits[name], sides[name]
         out |= (h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)
     if "chunks" in sides:
-        # A registered file inside the checked one, by chunks only: runs of the same bytes, which no one can put
-        # together from lines that many files share, as strings can be (seventh review). The checked file inside a
-        # registered one is no copy: an excerpt cut anywhere but at a chunk's edge loses its first and last chunks,
-        # and such a rule let a later file that holds an owner's files refuse that owner (eighth review).
+        # One file inside the other, whichever is new, from COPY_INSIDE chunks: runs of the same bytes, which no one
+        # can put together from lines that many files share, as strings can be (seventh review). The same floor both
+        # ways, so a pair is a copy or not whichever came first. With a rule one way only, an excerpt registered
+        # later refused its original's owner (ninth review), and with a lower floor for the excerpt, a later file
+        # that held an owner's files did (eighth review). A cut that loses its first and last chunks still holds
+        # 98% of 100.
         h, (cq, cr) = hits["chunks"], sides["chunks"]
-        out |= (h >= COPY_INSIDE) & (cr >= COPY_SHARE)
+        out |= (h >= COPY_INSIDE) & ((cq >= COPY_SHARE) | (cr >= COPY_SHARE))
     return out
 
 

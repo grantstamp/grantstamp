@@ -73,15 +73,43 @@ def test_a_padded_copy_is_still_a_copy(registry, owner):
     assert exc.value.status == 409
 
 
-def test_an_excerpt_is_listed(registry, owner):
-    """A file whose chunks lie inside a registered file is an excerpt of it, and is no copy (eighth review of 0.7.7).
-    An excerpt cut anywhere but at a chunk's edge loses its first and last chunks, so a rule for excerpts found few
-    real ones. And it let a later file that holds an owner's files refuse that owner's own next registration. An
-    excerpt is listed, its original's owner is told, and checks find both, as for any near copy."""
-    sid = _first(owner, [_file("11" * 32, chunks=POOL[:150], strings=POOL[200:300])])
-    excerpt = _file("44" * 32, chunks=POOL[:127], strings=POOL[200:285])     # 85% of the original, all of it inside
-    res = _newcomer(registry).register({"files": [excerpt]}, title="excerpt", version="1")
-    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
+def test_an_excerpt_is_a_copy_from_100_chunks_and_never_refuses_its_original(registry, owner):
+    """One file inside the other is a copy from 100 chunks, whichever is new (ninth review of 0.7.7). An excerpt that
+    large is refused at its own registration. A smaller one is listed, and must not then refuse the original's
+    owner, who registers the same file again, or a later version of it. With the rule one way only, it did."""
+    original = {**_file("11" * 32, kind="binary", chunks=POOL[:150]), "size": 900_000}
+    _first(owner, [original])
+    big = {**_file("44" * 32, kind="binary", chunks=POOL[:120]), "size": 720_000}     # 120 chunks, all inside
+    with pytest.raises(RegistryError) as exc:
+        _newcomer(registry).register({"files": [big]}, title="cut", version="1")
+    assert exc.value.status == 409 and exc.value.detail["existing"][0]["copy_idx"] == [0]
+    small = {**_file("55" * 32, kind="binary", chunks=POOL[:90]), "size": 540_000}    # 90 chunks, all inside
+    cut = _newcomer(registry, "Third owner").register({"files": [small]}, title="cut", version="1")["stamp"]["id"]
+    res = owner["client"].register({"files": [dict(original)]}, title="first", version="2")
+    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(cut, "similar")]
+    later = {**_file("66" * 32, kind="binary", chunks=POOL[:140] + POOL[300:310]), "size": 900_000}
+    res = owner["client"].register({"files": [later]}, title="first", version="3")
+    assert [x["stamp"] for x in res["overlaps"]] == [cut]
+
+
+def test_a_share_is_read_the_same_way_whichever_file_is_new(registry, owner):
+    """A file sent with only features that a higher rate keeps had its share read twice too high when a sampled file
+    of another owner was checked against it later. So it refused that owner's own file, registered again, though it
+    had registered beside it as only similar (ninth review of 0.7.7). Each side's share is now read the same way
+    whichever file is new: such a file is refused at its own registration, and refuses no one later."""
+    rng = random.Random(9)
+
+    def kept(n: int) -> list[int]:   # features that a rate of 1 keeps: their first bit clear
+        return [rng.getrandbits(63) for _ in range(n)]
+
+    a = kept(32_100)
+    first = {**_file("11" * 32, kind="binary"), "size": 2_000_000_000, "chunks": {"s": 1, "h": _hexes(a)}}
+    _first(owner, [first])
+    trap = {**_file("22" * 32, kind="binary", chunks=a[:111] + kept(111)), "size": 2_000_000}
+    with pytest.raises(RegistryError) as exc:
+        _newcomer(registry).register({"files": [trap]}, title="trap", version="1")
+    assert exc.value.status == 409
+    owner["client"].register({"files": [dict(first)]}, title="again", version="2")
 
 
 def test_lines_that_many_files_share_make_no_copy_inside_another(registry, owner):
