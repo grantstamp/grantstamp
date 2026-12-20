@@ -386,8 +386,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review).
 
-    ``copies`` adds to each stamp's evidence ``copy_idx``: the checked files that are copies of one of its files
-    (copy_pairs). Only a copy refuses a registration (0.7.7). The search for conflicts asks for it.
+    ``copies`` adds to each stamp's evidence ``copy_idx``: the checked files that are copies of one of its files, the
+    same bytes (COPIES below). Only a copy refuses a registration (0.7.7). The search for conflicts asks for it.
 
     Every pair of a checked file and a registered file that share a feature is graded at once, with arrays (0.7.7).
     Through 0.7.6 match() graded one pair at a time in Python, so a check of 2,000 files that share a little
@@ -471,7 +471,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     meta: dict[int, dict[str, Any]] = {}
     if len(cands):
         for r in db.in_batches(
-                f"SELECT id, stamp_id, owner_id, size, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
+                f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
                 "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", cands.tolist()):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
@@ -506,7 +506,6 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     f_cond = np.zeros(nf, dtype=bool)
     f_live = np.zeros(nf, dtype=bool)      # its stamp is one this search reports
     f_prose_k = np.zeros(nf, dtype=np.int64)
-    f_size = np.zeros(nf, dtype=np.int64)   # by the registrant's word, as for exact copies
     f_s = {name: np.zeros(nf, dtype=np.int64) for name in SIM_LAYERS}
     f_k = {name: np.zeros(nf, dtype=np.int64) for name in SIM_LAYERS}
     for i, f in enumerate(fids.tolist()):
@@ -519,7 +518,6 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         f_cond[i] = bool(fm["cond_key"])
         f_live[i] = sid in stamps
         f_prose_k[i] = int(fm["prose_k"] or 0)
-        f_size[i] = int(fm["size"] or 0)
         for name in SIM_LAYERS:
             f_s[name][i] = int(fm[f"{name}_s"] or 0)
             f_k[name][i] = int(fm[f"{name}_k"] or 0)
@@ -587,13 +585,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         ucount = np.diff(np.r_[ustart, len(kh)])
         q_parts, h_parts = [], []
         sq_of = np.zeros(nq, dtype=np.int64)
-        kq_of = np.zeros(nq, dtype=np.int64)   # each checked file's own features in the layer, at its own rate
         for q in qfiles:
             lay = q.layers.get(name)
             if not lay:
                 continue
             sq_of[q.idx] = lay[0]
-            kq_of[q.idx] = len(lay[1])
             q_parts.append(np.full(len(lay[1]), q.idx, dtype=np.int64))
             h_parts.append(np.array(lay[1], dtype=np.uint64))
         if not q_parts:
@@ -671,14 +667,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
             c = np.where(short, np.maximum(c_q, np.minimum(c_r, PROSE_SHORT_C)), np.maximum(c_q, c_r))
         else:
             c = np.maximum(c_q, c_r)
-        # For copies, each side's share as the other side's would be read, from its own features scaled to the pair's
-        # rate, so a pair is a copy or not whichever file is new. The checked side's share counted exactly, and the
-        # registered side's estimated, could differ, and a registrant who sends only features a rate keeps could
-        # raise its file's estimated share later, to refuse an earlier owner (ninth review)
-        kq = kq_of[pq].astype(np.float64) / np.power(2.0, (ps - sq_of[pq]).astype(np.float64))
-        c_q_copy = np.where(kq > 0, np.minimum(1.0, hf / np.where(kq > 0, kq, 1.0)), 0.0)
-        lay_ev[name] = (pq, pp, hits, _round4(c), first_row, np.full(len(pq), 1 + li, dtype=np.int64),
-                        _round4(c_q_copy), _round4(c_r))
+        lay_ev[name] = (pq, pp, hits, _round4(c), first_row, np.full(len(pq), 1 + li, dtype=np.int64))
 
     # exact copies, owners' procedures and image hashes, as match() always found them: few
     exact_ev: dict[tuple[int, int], tuple[bool, int]] = {}   # (checked file, place) -> (confirmed, order)
@@ -749,18 +738,13 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
     lay_hits: dict[str, Any] = {}
     lay_c: dict[str, Any] = {}
-    lay_sides: dict[str, tuple[Any, Any]] = {}   # each layer's shares, of the checked file and the registered one
-    for name, (pq, pp, hh, cc, fr, ph, cq, cr) in lay_ev.items():
+    for name, (pq, pp, hh, cc, fr, ph) in lay_ev.items():
         idx = np.searchsorted(allk, pq * nf + pp)
         hv = np.zeros(n, dtype=np.int64)
         cv = np.full(n, np.nan)
         hv[idx] = hh
         cv[idx] = cc
         lay_hits[name], lay_c[name] = hv, cv
-        if copies:
-            qv, rv = np.zeros(n), np.zeros(n)
-            qv[idx], rv[idx] = cq, cr
-            lay_sides[name] = (qv, rv)
         first_place(idx, ph, fr)
     exact = np.zeros(n, dtype=bool)
     confirmed = np.zeros(n, dtype=bool)
@@ -867,60 +851,29 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         "recipe": rec_c[sel], "recipe_name": [rec_name.get(i) for i in sel.tolist()], "dhash": dh[sel],
     }
     if copies:
-        # a file under MIN_EXACT_BYTES, on either side, is no copy, as it is no exact one: so small a file says
-        # nothing of who owns it (fifth review of 0.7.7)
-        q_size = np.zeros(nq, dtype=np.int64)
-        for q in qfiles:
-            q_size[q.idx] = q.size
-        big = (q_size[P_q] >= MIN_EXACT_BYTES) & (f_size[P_p] >= MIN_EXACT_BYTES)
-        pairs["copy"] = (copy_pairs(exact, lay_hits, lay_sides) & big)[sel]
+        pairs["copy"] = exact[sel]   # COPIES below
     return _graded(pairs, qfiles, stamps, {v: k for k, v in stamp_code.items()}, disputes)
 
 
-# A copy, for a registration (0.7.7): a pair of a checked file and a registered file that are the same bytes, of 1 KiB
-# or more. Or the two hold COPY_SHARE of each other's chunks or strings, with as many found as high asks for in that
-# layer. One file found COPY_SHARE inside the other, whichever is new, by COPY_INSIDE chunks or more, is a copy too:
-# a copy padded with new text, and an excerpt. By chunks only: lines that many files share can be put together into
-# a file that lies inside theirs, so strings make no such copy (seventh review). Each side's share is read the same
-# way whichever file is new, so no later file can refuse an earlier one's owner (ninth review). Winnow makes no copy. It reads every name and string as one
-# token, so it sees only structure. In JSON and other data that made 17,925 pairs of unrelated notebooks high in the
-# lab's 151 repositories. Code a tool writes from one template shares all of it: small Django migrations, settings
-# and manage.py, and protobuf's modules, hold 16 to 55 features each (third review). And the features of such code
-# stop growing with its size. Two large migrations of unrelated apps hold 90% of each other's, and a file made of
-# common structure would refuse others (fourth review). Tools that find plagiarism by such structure, as MOSS and
-# JPlag, show what they find to a person, and code from one template is a known kind of clone (Kapser and Godfrey,
-# 2008). So a near copy of code is a copy only when 90% of its chunks, of some 6 KiB each, or of its strings, at
-# least 20 in double quotes, are unchanged. Others, as a smaller file with a line added, are listed, the client asks
-# before it registers, their owner is told, and checks still find them high through winnow. A registry sees only
-# what a client sends, so no refusal stops a copier. In the lab, replayed through the registry, this refused every
-# byte-for-byte copy and every copy with a line added to each text file. Those were refused over 3,334 of their
-# files, where winnow had made 4,704 copies. It refused 24 of 30 copies with a seventh of their lines removed and a
-# tenth changed. Of the 151 unrelated repositories, 15 were refused where 119 were, each over files both hold. With
-# winnow there was one more, over a Sphinx make.bat of 760 bytes, and with strings inside two more, over a list of
-# GitHub's API routes in two Go routers. A file under MIN_EXACT_BYTES, on either side, is no copy, as it is no exact
-# one (fifth review).
-COPY_SHARE = 0.9
-COPY_INSIDE = 100
-
-
-def copy_pairs(exact: Any, hits: dict[str, Any], sides: dict[str, tuple[Any, Any]]) -> Any:
-    """Which pairs are copies (COPY_SHARE), from each layer's hits and both shares, rounded as the bands read them."""
-    out = exact.copy()
-    for name in ("chunks", "strings"):
-        if name not in sides:
-            continue
-        h, (cq, cr) = hits[name], sides[name]
-        out |= (h >= THRESHOLDS[name]["high"][0]) & (cq >= COPY_SHARE) & (cr >= COPY_SHARE)
-    if "chunks" in sides:
-        # One file inside the other, whichever is new, from COPY_INSIDE chunks: runs of the same bytes, which no one
-        # can put together from lines that many files share, as strings can be (seventh review). The same floor both
-        # ways, so a pair is a copy or not whichever came first. With a rule one way only, an excerpt registered
-        # later refused its original's owner (ninth review), and with a lower floor for the excerpt, a later file
-        # that held an owner's files did (eighth review). A cut that loses its first and last chunks still holds
-        # 98% of 100.
-        h, (cq, cr) = hits["chunks"], sides["chunks"]
-        out |= (h >= COPY_INSIDE) & ((cq >= COPY_SHARE) | (cr >= COPY_SHARE))
-    return out
+# COPIES. A copy, for a registration (0.7.7), is a pair of a checked file and a registered file that are the same
+# bytes, of 1 KiB or more on both sides. Only a copy refuses a registration or makes a co-owner, with a file that
+# carries the stamp's marker. Every other stamp found high is listed, and its owner told.
+#
+# Near copies were copies too in the first builds of 0.7.7: files that hold 90% of each other's chunks or strings,
+# or one 90% inside the other. Five reviews in turn found that a file registered later could then get its first
+# owner's own file refused, the same file registered again (sixth to tenth reviews). Each time the two roles of a
+# pair read different numbers. A rule for earlier owners dated stamps, not files. A rule for excerpts and the rule
+# for one file inside another worked one way only. A pair's two shares were read one exactly and one estimated,
+# which a registrant could raise with features a higher rate keeps. And a feature counts for the first owners that
+# hold it, so the features a pair shared depended on other files, and on when the question was asked. The same
+# bytes depend on neither. So only they refuse, and near copies wait for a rule that reads both files alone, the
+# same way whichever is new, planned with the earlier owner's versions. Winnow would make no copy in any case: it
+# reads only structure, which code a tool writes from one template shares (third and fourth reviews).
+#
+# Measured in the lab's replays (20 Dec): of 151 unrelated public repositories, 10 are refused where 0.7.6 refused
+# 119, each over a file both hold byte for byte. Of 120 copies of 30 of them, 89 are refused, every one that holds an
+# unchanged file of 1 KiB or more. A registry sees only what a client sends, so no refusal stops a copier. A
+# refusal warns an honest registrant, and a listing does too: the client asks before it registers.
 
 
 _PHASE_EXACT, _PHASE_RECIPE, _PHASE_DHASH = 0, 1 + len(SIM_LAYERS), 2 + len(SIM_LAYERS)

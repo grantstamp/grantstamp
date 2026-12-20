@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
 """Only a copy refuses a registration (0.7.7). A copy is a file that is one of the earlier stamp's files byte for
-byte, or that holds 90% of its chunks or strings and they of it, or that holds 90% of the earlier file inside it,
-by chunks. Winnow makes no copy. Another owner's stamp that the older layers find high without a copy is listed under
-overlaps, and its owner is told. Checks grade as before."""
+byte, from 1 KiB on both sides. Another owner's stamp that the older layers find high without a copy is listed
+under overlaps, and its owner is told. Checks grade as before."""
 
 import random
 
@@ -47,79 +46,45 @@ def test_a_byte_for_byte_copy_is_refused(registry, owner):
     assert exc.value.status == 409
 
 
-def test_a_near_copy_is_refused_and_a_similar_file_is_listed(registry, owner):
+def test_a_near_copy_is_listed(registry, owner):
+    """Only the same bytes are a copy (0.7.7). A near copy is listed with any other stamp found high, and its owner
+    is told. Checks grade as before."""
     sid = _first(owner, [_file("11" * 32, strings=POOL[:40])])
     near = _file("22" * 32, strings=POOL[:38] + POOL[300:302])            # 38 of 40 in common: 95% both ways
-    with pytest.raises(RegistryError) as exc:
-        _newcomer(registry).register({"files": [near]}, title="near", version="1")
-    assert exc.value.status == 409
-    similar = _file("33" * 32, strings=POOL[:28] + POOL[300:312])          # 28 of 40: high, and no copy
-    other = _newcomer(registry, "Third owner")
-    res = other.register({"files": [similar]}, title="similar", version="1")
+    res = _newcomer(registry).register({"files": [near]}, title="near", version="1")
     assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
     told = [a for a in owner["client"].alerts()["alerts"] if a["kind"] == "overlap"]
     assert [a["detail"]["new_stamp"] for a in told] == [res["stamp"]["id"]]
-    # checks grade as before: the earlier stamp is still found high in the similar file
     anon = make_client(registry, generate_key())
-    found = {m["stamp"]["id"]: m["band"] for m in anon.check({"files": [similar]}, sign=False)["matches"]}
+    found = {m["stamp"]["id"]: m["band"] for m in anon.check({"files": [near]}, sign=False)["matches"]}
     assert found[sid] == "high"
 
 
-def test_a_padded_copy_is_still_a_copy(registry, owner):
-    _first(owner, [_file("11" * 32, chunks=POOL[:120])])
-    padded = _file("44" * 32, chunks=POOL[:120] + POOL[200:380])           # all 120 inside, 40% of the new file
-    with pytest.raises(RegistryError) as exc:
-        _newcomer(registry).register({"files": [padded]}, title="padded", version="1")
-    assert exc.value.status == 409
-
-
-def test_an_excerpt_is_a_copy_from_100_chunks_and_never_refuses_its_original(registry, owner):
-    """One file inside the other is a copy from 100 chunks, whichever is new (ninth review of 0.7.7). An excerpt that
-    large is refused at its own registration. A smaller one is listed, and must not then refuse the original's
-    owner, who registers the same file again, or a later version of it. With the rule one way only, it did."""
-    original = {**_file("11" * 32, kind="binary", chunks=POOL[:150]), "size": 900_000}
-    _first(owner, [original])
-    big = {**_file("44" * 32, kind="binary", chunks=POOL[:120]), "size": 720_000}     # 120 chunks, all inside
-    with pytest.raises(RegistryError) as exc:
-        _newcomer(registry).register({"files": [big]}, title="cut", version="1")
-    assert exc.value.status == 409 and exc.value.detail["existing"][0]["copy_idx"] == [0]
-    small = {**_file("55" * 32, kind="binary", chunks=POOL[:90]), "size": 540_000}    # 90 chunks, all inside
-    cut = _newcomer(registry, "Third owner").register({"files": [small]}, title="cut", version="1")["stamp"]["id"]
-    res = owner["client"].register({"files": [dict(original)]}, title="first", version="2")
-    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(cut, "similar")]
-    later = {**_file("66" * 32, kind="binary", chunks=POOL[:140] + POOL[300:310]), "size": 900_000}
-    res = owner["client"].register({"files": [later]}, title="first", version="3")
-    assert [x["stamp"] for x in res["overlaps"]] == [cut]
-
-
-def test_a_share_is_read_the_same_way_whichever_file_is_new(registry, owner):
-    """A file sent with only features that a higher rate keeps had its share read twice too high when a sampled file
-    of another owner was checked against it later. So it refused that owner's own file, registered again, though it
-    had registered beside it as only similar (ninth review of 0.7.7). Each side's share is now read the same way
-    whichever file is new: such a file is refused at its own registration, and refuses no one later."""
+def test_no_later_file_refuses_its_first_owner_again(registry, owner):
+    """A file registered later must never get its first owner's own file refused, the same file registered again
+    (sixth to tenth reviews of 0.7.7). The near copies those reviews used, each listed, now refuse nothing: one
+    that holds the owner's file and more, an excerpt of it, and a file of crafted features that a higher rate keeps,
+    beside a component that others held first."""
     rng = random.Random(9)
 
     def kept(n: int) -> list[int]:   # features that a rate of 1 keeps: their first bit clear
         return [rng.getrandbits(63) for _ in range(n)]
 
+    part = POOL[:60]                       # a component that the later owner and another held first (tenth review)
+    later = _newcomer(registry, "Later owner")
+    later.register({"files": [_file("31" * 32, kind="binary", chunks=part + kept(12))]}, title="part", version="1")
+    _newcomer(registry, "Third owner").register({"files": [_file("41" * 32, kind="binary", chunks=part + kept(12))]},
+                                                title="part", version="1")
+    mine = {**_file("11" * 32, kind="binary", chunks=part + POOL[100:240]), "size": 900_000}
     a = kept(32_100)
-    first = {**_file("11" * 32, kind="binary"), "size": 2_000_000_000, "chunks": {"s": 1, "h": _hexes(a)}}
-    _first(owner, [first])
-    trap = {**_file("22" * 32, kind="binary", chunks=a[:111] + kept(111)), "size": 2_000_000}
-    with pytest.raises(RegistryError) as exc:
-        _newcomer(registry).register({"files": [trap]}, title="trap", version="1")
-    assert exc.value.status == 409
-    owner["client"].register({"files": [dict(first)]}, title="again", version="2")
-
-
-def test_lines_that_many_files_share_make_no_copy_inside_another(registry, owner):
-    """Strings of plain text are whole lines, and lines that many files share, such as a lock file's entries, can be
-    put together into a file that lies inside theirs. So strings make no copy of one file inside another, and such
-    a file refuses no one (seventh review of 0.7.7). Both ways, at 90%, they still do."""
-    sid = _first(owner, [_file("11" * 32, strings=POOL[:100])])               # 100 common lines, and nothing else
-    lock = _file("44" * 32, strings=POOL[:100] + POOL[200:500])              # a lock file that holds them all
-    res = _newcomer(registry).register({"files": [lock]}, title="app", version="1")
-    assert [(x["stamp"], x["via"]) for x in res["overlaps"]] == [(sid, "similar")]
+    big = {**_file("12" * 32, kind="binary"), "size": 2_000_000_000, "chunks": {"s": 1, "h": _hexes(a)}}
+    _first(owner, [mine, big], exclusive=True)
+    for f in ({**_file("21" * 32, kind="binary", chunks=part + POOL[100:240] + POOL[300:325]), "size": 950_000},
+              {**_file("22" * 32, kind="binary", chunks=POOL[100:220]), "size": 720_000},
+              {**_file("23" * 32, kind="binary", chunks=a[:111] + kept(129)), "size": 2_000_000}):
+        later.register({"files": [f]}, title="later", version="1")
+    res = owner["client"].register({"files": [dict(mine), dict(big)]}, title="again", version="2", exclusive=True)
+    assert res["stamp"]["id"]
 
 
 def test_winnow_alone_makes_no_copy(registry, owner):

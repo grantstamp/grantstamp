@@ -58,8 +58,8 @@ def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhas
 
 
 def _world(seed: int, tmp_path, large: bool = False):
-    """A random registry and a check. Large ones hold files of up to some 260 features a layer, so that copies inside
-    a file (COPY_INSIDE) are found, and files of 1,023 and 1,024 bytes, on both sides of the floor for copies."""
+    """A random registry and a check. Large ones hold files of up to some 260 features a layer, near copies of the
+    registered files, and files of 1,023 and 1,024 bytes, on both sides of the floor for exact copies."""
     rng = random.Random(seed)
     store = Store(Database(f"sqlite:///{tmp_path}/r{seed}.db"))
     pools = {name: [rng.getrandbits(64) for _ in range(rng.choice((300, 600) if large else (30, 80, 200)))]
@@ -140,8 +140,8 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
 
 
 def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path):
-    """Files of up to some 260 features a layer reach the copy found inside a file, and sizes either side of 1 KiB
-    reach the floor for copies (fifth review of 0.7.7). Both matchers must agree on them too."""
+    """Files of up to some 260 features a layer, near copies of registered files, and sizes either side of 1 KiB, at
+    the floor for exact copies. Both matchers must agree on them too."""
     copies = 0
     for seed in range(60):
         store, bundle, kw = _world(seed + 9000, tmp_path, large=True)

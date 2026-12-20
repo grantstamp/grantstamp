@@ -103,7 +103,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
     meta: dict[int, dict[str, Any]] = {}
     if candidate_fids:
         for r in db.in_batches(
-                f"SELECT id, stamp_id, owner_id, size, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
+                f"SELECT id, stamp_id, owner_id, {LAYER_COLUMNS}, dhash, recipes, origin, cond_key, sha256, "
                 "dispute_key FROM files WHERE COALESCE(third_party, 0) = 0 AND id IN ({IN})", sorted(candidate_fids)):
             meta[int(r["id"])] = r
     stamp_ids = {m["stamp_id"] for m in meta.values()} | marker_stamps
@@ -175,10 +175,8 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                     low = _lower(hits, 2.0 ** (sq - s))
                     c_q = low / (low + qn - hits) if low > 0 else 0.0
                 c = max(c_q, min(c_r, M.PROSE_SHORT_C) if short else c_r)
-                kq = len(hs) / (2 ** (s - sq))   # the checked side's share as the registered side's is read (copies)
                 ev = evidence[(q.idx, f)]
-                ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4),
-                            "c_query_copy": round(min(1.0, hits / kq) if kq else 0.0, 4)}
+                ev[name] = {"hits": hits, "c": round(c, 4), "c_query": round(c_q, 4), "c_ref": round(c_r, 4)}
         for rid, (sq, hs) in q.recipes.items():  # the same procedure on both sides, or nothing
             m = hits_by_layer.get("recipe") or {}
             per_file = defaultdict(list)
@@ -219,7 +217,6 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
         return per_stamp[sid]
 
     signer_of = {q.idx: q.signer for q in qfiles}
-    size_of = {q.idx: q.size for q in qfiles}
     plain = {q.idx for q in qfiles if q.kind in PROSE_KINDS}
     signer_read = {q.idx for q in qfiles if q.signer_read}
     # Files in dispute (0.7.2): the very bytes of a stamp's file that another owner registered as signed-only, with
@@ -275,10 +272,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                     continue   # the very bytes, and the caller's client read them: they carry no such signature
                 disputes[(fm["stamp_id"], qi)].add((o, k))
         stamp_slot(fm["stamp_id"])["pairs"].append({"q": qi, "file": f, "band": band, "c": best_c, "ev": ev,
-                                                    "support": RANK[other] >= RANK["medium"],
-                                                    # a file under 1 KiB on either side is no copy (0.7.7)
-                                                    "big": size_of[qi] >= M.MIN_EXACT_BYTES and
-                                                    int(fm["size"] or 0) >= M.MIN_EXACT_BYTES})
+                                                    "support": RANK[other] >= RANK["medium"]})
 
     for q in qfiles:
         for m in q.markers:
@@ -346,7 +340,7 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                 "marker": slot["marker"],
                 "manifest": slot["manifest"],
                 **({"recipes": sorted(slot["recipes"])} if slot.get("recipes") else {}),
-                **({"copy_idx": sorted({p["q"] for p in pairs if p["big"] and _copy(p["ev"])})[:M.MAX_QUERY_FILES],
+                **({"copy_idx": sorted({p["q"] for p in pairs if p["ev"].get("exact")})[:M.MAX_QUERY_FILES],
                     "high_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["high"]})[:M.MAX_QUERY_FILES]}
                    if copies else {}),
             },
@@ -357,16 +351,3 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
         })
     results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results
-
-
-def _copy(ev: dict[str, Any]) -> bool:
-    """Whether a pair is a copy, as matching.copy_pairs() decides it (0.7.7), one pair at a time."""
-    if ev.get("exact"):
-        return True
-    for name in ("chunks", "strings"):   # winnow makes no copy (0.7.7)
-        e = ev.get(name)
-        if e and e["hits"] >= M.THRESHOLDS[name]["high"][0] and e["c_query_copy"] >= M.COPY_SHARE and \
-                e["c_ref"] >= M.COPY_SHARE:
-            return True
-    e = ev.get("chunks")   # one file inside the other, whichever is new, by chunks only (ninth review of 0.7.7)
-    return bool(e) and e["hits"] >= M.COPY_INSIDE and (e["c_query_copy"] >= M.COPY_SHARE or e["c_ref"] >= M.COPY_SHARE)

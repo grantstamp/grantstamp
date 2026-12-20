@@ -849,8 +849,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         too, and the policies say the same thing for every use. Third-party files (``ignore``: signed by a key the
         newcomer has not proven) never block, and earlier ones hold nothing.
 
-        A copy is a file of the newcomer's that is one of the earlier stamp's files, byte for byte or nearly
-        (matching.copy_pairs), or a file that carries the stamp's marker (0.7.7). Another owner's stamp that the
+        A copy is a file of the newcomer's that is one of the earlier stamp's files byte for byte, from 1 KiB
+        (matching, COPIES), or a file that carries the stamp's marker (0.7.7). Another owner's stamp that the
         older layers find high with no such file is listed under ``overlaps``, as prose overlaps are, and its owner
         is told. It refuses nothing and makes no co-owner.
 
