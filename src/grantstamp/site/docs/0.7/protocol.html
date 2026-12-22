@@ -363,6 +363,7 @@
 <li><code>Signature-Agent: "&lt;https origin&gt;"</code> MAY be sent, and registries MAY fetch <code>&lt;origin&gt;/.well-known/http-message-signatures-directory</code> (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts</li>
 <li>new owners and agents prove possession by signing their registration request with the key they register.</li>
 </ul>
+<p>The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. From release 0.7.8 a registry refuses any other.</p>
 <h2 id="8-licence-tokens">8. Licence tokens<a class="anchor" href="#8-licence-tokens" title="Link to this section">#</a></h2>
 <p>Compact JWS with header <code>{"alg":"EdDSA","typ":"grantstamp-license+jws","kid":&lt;owner key thumbprint&gt;}</code> and payload <code>{"v":1,"iss":owner_id,"sub":licensee,"stamps":[stamp ids or "*"],"uses":[uses or "*"],"iat","nbf","exp","jti","aud":"grantstamp","note"?}</code>.</p>
 <p>Verifiers MUST check:</p>
@@ -373,6 +374,7 @@
 <li>that the stamp is in scope</li>
 <li>that <code>jti</code> has not been revoked (<code>POST /v1/tokens/revoke</code>).</li>
 </ul>
+<p>From release 0.7.8 a token has at most 65,536 characters, enough to name some 1,700 stamps. <code>*</code> stands for all of an owner's stamps.</p>
 <h2 id="9-receipts">9. Receipts<a class="anchor" href="#9-receipts" title="Link to this section">#</a></h2>
 <p>Every check response includes a compact JWS (<code>typ: grantstamp-receipt+jws</code>) signed by the registry key, published at <code>/.well-known/grantstamp</code> and <code>/.well-known/http-message-signatures-directory</code>.</p>
 <p>The payload is <code>{"iss","iat","qd","use","purpose","band","stamp","decision","via","sub"}</code>, where <code>qd</code> is the SHA-256 of the canonical JSON of the bundle.</p>

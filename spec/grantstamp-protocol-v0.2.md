@@ -267,6 +267,8 @@ Signed requests use RFC 9421 HTTP Message Signatures with Ed25519:
 - `Signature-Agent: "<https origin>"` MAY be sent, and registries MAY fetch `<origin>/.well-known/http-message-signatures-directory` (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts
 - new owners and agents prove possession by signing their registration request with the key they register.
 
+The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. From release 0.7.8 a registry refuses any other.
+
 ## 8. Licence tokens
 
 Compact JWS with header `{"alg":"EdDSA","typ":"grantstamp-license+jws","kid":<owner key thumbprint>}` and payload `{"v":1,"iss":owner_id,"sub":licensee,"stamps":[stamp ids or "*"],"uses":[uses or "*"],"iat","nbf","exp","jti","aud":"grantstamp","note"?}`.
@@ -278,6 +280,8 @@ Verifiers MUST check:
 - `aud`
 - that the stamp is in scope
 - that `jti` has not been revoked (`POST /v1/tokens/revoke`).
+
+From release 0.7.8 a token has at most 65,536 characters, enough to name some 1,700 stamps. `*` stands for all of an owner's stamps.
 
 ## 9. Receipts
 
