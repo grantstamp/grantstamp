@@ -17,7 +17,8 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     services:
       postgres:
-        image: postgres:16
+        # the version the hosted registry runs, and an older one beside the oldest Python
+        image: postgres:${{ matrix.python == '3.10' && '16' || '18' }}
         env:
           POSTGRES_USER: dm
           POSTGRES_PASSWORD: dm

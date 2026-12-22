@@ -341,7 +341,6 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
     web server, run this where the files can then be uploaded). rotate-map-key: a new token key, so
     every copy of an older map stops matching new checks; a new generation is built and logged."""
     import tempfile
-    import time
     from pathlib import Path
 
     from .nodemap import MapService
