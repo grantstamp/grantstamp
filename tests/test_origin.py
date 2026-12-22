@@ -471,6 +471,7 @@ def test_an_upgrade_keeps_the_claims_of_files_registered_before_0_7_2(reg, tmp_p
     # the database as 0.7.1 left it: its signed files carry the name 0.7.1 checked, and none of the new columns
     store.db.execute("UPDATE files SET publisher = ? WHERE stamp_id = ?",
                      (json.dumps({"publisher": "Starfall Studio, Inc.", "verified": True}), sid))
+    store.db.execute("DROP INDEX files_signed")   # an index of a column that such a registry did not have
     for table, column in (("files", "third_party"), ("files", "origin"), ("files", "cond_key"), ("stamps", "seq")):
         store.db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
     settings = reg["app"].state.settings

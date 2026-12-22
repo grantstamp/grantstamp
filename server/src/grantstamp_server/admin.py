@@ -55,6 +55,8 @@ def approve_recovery(store: Store, recovery_id: str, note: str, *, days: int | N
         raise SystemExit("say what you checked: --note \"...\"")
     wait = days if days is not None else int(os.environ.get("GRANTSTAMP_RECOVERY_DAYS") or 7)
     out = store.approve_recovery(recovery_id, "operator", max(0, wait), note.strip())
+    if out is None:
+        raise SystemExit(f"recovery {recovery_id} was cancelled, or its new key was registered for another account")
     return {k: v for k, v in out.items() if k != "jwk"}
 
 

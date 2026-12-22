@@ -432,7 +432,7 @@ def test_a_stamp_logged_before_payloads_were_kept_is_still_tied(registry, owner,
     dest = tmp_path / "m"
     assert _pull(registry, dest)["problems"] == [] and _audit(dest, policy, sid)["problems"] == []
     # the policy changed back then, and the registration's payload is lost
-    store.update_policy(sid, {"preset": "open"})
+    store.update_policies({sid: {"preset": "open"}})
     store.db.execute("DELETE FROM log_openings")
     rep = _pull(registry, dest)
     assert any("cannot be tied" in p for p in rep["problems"]) and not (dest / "records" / f"{sid}.json").exists()

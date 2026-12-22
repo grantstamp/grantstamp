@@ -91,7 +91,6 @@ def test_a_body_reads_and_digests_as_plain_json_does():
             continue
         assert json.dumps(_plain(got)) == json.dumps(want), body
         assert _said(digest, got) == _said(digest_json, want), body
-        assert repr(got) == repr(want)   # where an endpoint takes the text of whatever it was sent
         lifted += _holds(got)
     assert lifted > 3000
 
@@ -139,6 +138,9 @@ E = "\U0001f600"
     ("one of escapes alone", [E * 100_000], False),
     ("one with quotes and an emoji", ['a"' * 300_000 + E], True),
     ("Latin letters", ["\u00e9" * 500_000], True),
+    ("a document that turns wider twice", ["\u0100", "a" * 1_000_000, E], True),
+    ("a text that turns wider twice", ["a" * 500_000 + "\u0100" + "a" * 500_000 + E], False),
+    ("backslashes that only look like escapes", ["\\u" * 300_000 + E], False),
     ("small texts with an escape each", [E + str(i) for i in range(20_000)], False)])
 def test_a_document_takes_no_more_memory_than_was_worked_out(name, doc, raw):
     """What JSON takes as Python objects depends on its shape and on its widest characters. The registry works out the
@@ -180,9 +182,10 @@ def test_a_document_that_could_take_too_much_is_not_parsed(monkeypatch):
 
 def test_the_registry_says_what_is_too_much(registry, monkeypatch):
     http = registry["http"]
-    r = http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 1_300_000})
+    most = (128 << 20) // (bundles.VALUE + 4)   # numbers of one digit. Python 3.10's values count for more
+    r = http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * (most * 21 // 20)})
     assert r.status_code == 413 and "more than 128 MB of memory besides its features" in r.json()["detail"]
-    assert http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 1_000_000}).status_code == 200
+    assert http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * (most * 19 // 20)}).status_code == 200
     r = http.post("/v1/agents", content=b'{"x":[' + b"0," * 400_000 + b"0]}")
     assert r.status_code == 413 and "more than 40 MB" in r.json()["detail"]
     # the largest calls that a token service takes: 200,000 features as they are, and 65,536 blinded elements

@@ -249,6 +249,30 @@ def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monke
     assert later["feats"] > 100 and (later["files"] or rows > 2), later   # features and hashes did take many pages
 
 
+@pytest.mark.parametrize("wide,many,kept,graded", [(1, 900, 1_000_000, 1), (2, 1, 6, 5), (3, 3, 1, 2)])
+def test_bulk_grading_gives_the_pairwise_answer_in_the_smallest_steps(tmp_path, monkeypatch, wide, many, kept, graded):
+    """Statements that ask for one to three values, so that disputes, stamps and files' rows take many of them. A
+    request that forgets who holds a file, and asks again. And a group whose pairs are graded a stamp or two at a
+    time (0.7.8). In worlds this small, none of them happens by itself."""
+    monkeypatch.setattr(Database, "wide", wide)
+    monkeypatch.setattr(Database, "many", many)
+    monkeypatch.setattr(matching, "HOLDERS_KEPT", kept)
+    monkeypatch.setattr(matching, "GRADE_PAIRS", graded)
+    parts, forgot, disputed = [], [], 0
+    real_parts, real_start = matching._by_stamp, matching._Holders._start
+    monkeypatch.setattr(matching, "_by_stamp", lambda *a: parts.append(list(real_parts(*a))) or iter(parts[-1]))
+    monkeypatch.setattr(matching._Holders, "_start", lambda self: forgot.append(1) or real_start(self))
+    n = 24 if FEWER > 1 else 60
+    for seed in range(n):
+        store, bundle, kw = _world(seed * 17 + 90_000 + wide, tmp_path, large=seed % 5 == 1)
+        want = match_pairwise(store, bundle, **kw)
+        assert json.dumps(_answer(store, bundle, **kw)) == json.dumps(want), (seed, kw)
+        store.db.close()
+        disputed += sum(len(r["disputes"]) > 1 for r in want)
+    assert sum(len(p) > 1 for p in parts) > 20 // FEWER and disputed > 4 // FEWER
+    assert len(forgot) > n + 60 // FEWER or kept == 1_000_000
+
+
 def test_a_registrants_live_stamps_are_left_out_and_still_hold_what_they_hold(tmp_path):
     """The search for conflicts names the registrant, whose live stamps it would not report. The rest of the answer is
     as if they were asked for: they keep their places among the first holders, and the suspended ones are reported."""

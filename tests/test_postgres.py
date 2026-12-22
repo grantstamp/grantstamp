@@ -339,3 +339,52 @@ def test_postgres_a_read_or_a_single_write_is_one_statement_and_a_transaction_be
             db.close()   # so nothing it holds keeps the schema from being dropped
         with psycopg.connect(PG, autocommit=True) as conn:
             conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+def test_postgres_what_changes_a_stamps_status_comes_one_after_the_other():
+    """The server and the operator's commands are two processes. A decision about a case can change its stamp's status,
+    and so can a withdrawal, or a decision about another case of the same stamp. So each holds the stamp first. The
+    second waits until the first is done, and then reads what that one left (0.7.8). SQLite has one writer anyway."""
+    import threading
+
+    import psycopg
+
+    from grantstamp.crypto import generate_key, public_jwk
+    from grantstamp_server.db import Database
+    from grantstamp_server.store import Store
+
+    schema = "t_" + uuid.uuid4().hex[:8]
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    stores = []
+    try:
+        for _ in range(2):
+            stores.append(Store(Database(PG + ("&" if "?" in PG else "?") + f"options=-csearch_path%3D{schema}")))
+        one, two = stores
+        oid = one.create_owner("o", None, None, public_jwk(generate_key()))["id"]
+        sid = one.create_stamp(oid, "t", "1", None, None, {"default": "ask"})
+        cases = [one.create_dispute(sid, "Pat", "pat@claims.example", f"mine {i}", [])["id"] for i in range(2)]
+        for first, then in ((lambda: one.dispute(cases[0], hold=True), lambda: two.dispute(cases[1], hold=True)),
+                            (lambda: one.dispute(cases[0], hold=True), lambda: two.hold_stamp(sid)),
+                            (lambda: one.hold_stamp(sid), lambda: two.dispute(cases[0], hold=True))):
+            one.set_stamp_status(sid, "active")
+            seen = []
+
+            def other():
+                with two.db.transaction():
+                    then()
+                    seen.append(two.stamp(sid)["status"])
+            t = threading.Thread(target=other)
+            with one.db.transaction():
+                first()
+                t.start()
+                time.sleep(0.4)
+                assert not seen
+                one.set_stamp_status(sid, "suspended")
+            t.join(30)
+            assert seen == ["suspended"]
+    finally:
+        for store in stores:
+            store.db.close()
+        with psycopg.connect(PG, autocommit=True) as conn:
+            conn.execute(f"DROP SCHEMA {schema} CASCADE")

@@ -134,8 +134,7 @@ class Features:
         return list(self) == other if isinstance(other, list) else NotImplemented
 
     def __repr__(self) -> str:
-        """As the list prints: where an endpoint takes the text of whatever it was sent, it is the text it was."""
-        return repr(list(self))
+        return f"Features({len(self)})"
 
     def _digits(self, lo: int) -> bytes:
         if self.text is not None:
@@ -183,29 +182,36 @@ def weigh(text: bytes | bytearray) -> tuple[int, int]:
         # it ends, and a pattern that allows for quotes takes 120 bytes for each, so then all of it counts as wide
         for one in [text] if b'\\"' in text else (m.group() for m in _TEXT.finditer(text)):
             if b"\\u" in one or not one.isascii():
-                values += 3 * len(one)
-                longest = max(longest, len(one))
-    # a text with escapes is put together in a buffer that grows, and is made anew when it turns wide
-    return values + len(text) * width + 5 * longest // 2, values
+                # An escape writes one character as six. One behind another backslash may be none
+                chars = len(one) - 5 * (one.count(b"\\u") - one.count(b"\\\\u"))
+                values += max(0, 4 * chars - len(one))
+                longest = max(longest, chars)
+    # A text with escapes is put together in a buffer that grows, and is made anew each time it turns wider, from 2
+    # bytes a character to 4 too. The document is decoded into such a buffer first, before any value is made
+    decoding = 6 * len(text) if width == 4 else 0
+    return max(decoding, values + len(text) * width + 7 * longest // 2), values
 
 
-def _parsed(text: bytes | bytearray, most: int, hook: Callable[[dict[str, Any]], Any] | None = None) -> tuple[Any, int]:
-    """The document, if it may be parsed, and the most memory that it takes (VALUES)."""
+def _parsed(text: bytes | bytearray, most: int, hook: Callable[[dict[str, Any]], Any] | None = None,
+            remedy: str = "") -> tuple[Any, int]:
+    """The document, if it may be parsed, and the most memory that it takes (VALUES). ``remedy``: what its sender can do
+    if it may not."""
     parsing, held = weigh(text)
     if parsing > most:
         raise TooMuch(f"the request's JSON could take more than {most / 2**20:,.0f} MB of memory besides its features, "
-                      "the most it may here. Write a list of features with no spaces in it, or one after each comma, "
-                      "and in lower case")
+                      "the most it may here" + (f". {remedy}. Features count too in a list written with upper-case "
+                                                "letters, or with other spaces than one after each comma" if remedy
+                                                else ""))
     doc = json.loads(text.decode("utf-8") or "{}", object_hook=hook)
     if ODD_ESCAPE.search(text) and holds_odd_text(doc):   # UTF-8 itself holds neither, but an escape can
         raise OddText("the request holds a text that is not Unicode, or a NUL")
     return doc, held
 
 
-def loads(body: bytes | bytearray, most: int = MAX_MEMORY) -> tuple[Any, int]:
+def loads(body: bytes | bytearray, most: int = MAX_MEMORY, remedy: str = "") -> tuple[Any, int]:
     """The document that json.loads(body.decode()) gives, but with a Features for each list of features under "h", and
     the most memory that it takes besides those. The same errors come from it, and a TooMuch for one that could take
-    more than ``most`` bytes."""
+    more than ``most`` bytes, which says what its sender can do (``remedy``)."""
     token = secrets.token_hex(16)   # names a list lifted out. Made for this call, so no body can hold it
     lifted: list[Features] = []
     parts: list[bytes] = []
@@ -222,7 +228,8 @@ def loads(body: bytes | bytearray, most: int = MAX_MEMORY) -> tuple[Any, int]:
         got = Features.lifted(body, start + 1, end)
         if got is not None:
             if 4 * VALUE * len(lifted) > most:   # each stand-in, in its layer, counts as four values
-                raise TooMuch(f"the request holds more than {most // (4 * VALUE):,} lists of features")
+                raise TooMuch(f"the request holds more than {most // (4 * VALUE):,} lists of features"
+                              + (f". {remedy}" if remedy else ""))
             parts += [body[at:start], f'{{"{token}":{len(lifted)}}}'.encode("ascii")]
             lifted.append(got)
             at = end + 1
@@ -240,7 +247,7 @@ def loads(body: bytes | bytearray, most: int = MAX_MEMORY) -> tuple[Any, int]:
             if got is not None:
                 d["h"] = got
         return d
-    return _parsed(body, most, seen)
+    return _parsed(body, most, seen, remedy)
 
 
 def plain(body: bytes | bytearray, most: int = PLAIN_MEMORY) -> Any:

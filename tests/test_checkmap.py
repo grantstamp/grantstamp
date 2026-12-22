@@ -454,6 +454,15 @@ def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_kee
     assert len(kept) == 2 and kept[1] == kept[0] + 1
 
 
+def test_a_registrys_operator_sets_how_large_a_map_its_server_builds(tmp_path):
+    from grantstamp_server.nodemap import BUILD_LIMIT
+
+    for limit, most in ((0, BUILD_LIMIT), (7, 7)):
+        s = Settings(db_url=f"sqlite:///{tmp_path}/{limit}.db", public_url="http://testserver", dev=True,
+                     map_enabled=True, map_dir=str(tmp_path / f"maps{limit}"), map_limit=limit)
+        assert create_app(s).state.maps.limit == most
+
+
 # ---------------------------------------------------------------- blinded tokens (0.7)
 def _key(r):
     return r["maps"].key.public

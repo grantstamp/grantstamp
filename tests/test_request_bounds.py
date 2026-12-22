@@ -49,14 +49,16 @@ def _checked(n: int) -> dict:
 
 def test_the_cost_follows_the_work_and_past_it_nothing_is_graded(tmp_path, monkeypatch):
     """The check's file has 15 chunks, 10 of them held by one registered file. It asks for 15 features, reads 10 rows
-    of the feature table and one registered file, and makes 10 rows of a feature and a file it counts for. Then one
-    pair is graded, and one stamp found, in one file. One less than what comes before the groups is refused before any
-    of them, whether the bound is the module's or the caller's. Below what the reads cost, those alone pass it."""
+    of the feature table, who holds the file, and its row, and makes 10 rows of a feature and a file it counts for.
+    Then one pair is graded, who else registered the file's bytes is asked, and one stamp is found, in one file. One
+    less than what comes before the groups is refused before any of them, whether the bound is the module's or the
+    caller's. Below what the reads cost, those alone pass it."""
     store = _store(tmp_path)
     budget = Budget()
     assert matching.match(store, _checked(1), budget=budget)
-    before = 15 * matching.ASK_COST + 10 * matching.READ_COST + matching.FILE_COST + 15 + 10
-    after = matching.LAYER_COST + matching.GRADE_COST + matching.NAME_COST + matching.STAMP_COST
+    before = (15 * matching.ASK_COST + 10 * matching.READ_COST + matching.HOLDER_COST + matching.HOLDERS_COST +
+              matching.FILE_COST + 15 + 10)
+    after = (matching.LAYER_COST + matching.GRADE_COST + matching.ASK_COST + matching.NAME_COST + matching.STAMP_COST)
     assert budget.cost == before + after
     assert matching.match(store, _checked(1), budget=Budget(cost=budget.cost))
     calls = []
@@ -117,22 +119,25 @@ def test_a_read_from_sqlite_is_one_row_for_the_driver(tmp_path):
 
 
 def test_a_very_common_feature_takes_few_reads_and_each_row_counts_once(tmp_path, monkeypatch):
-    """Sixty files hold one feature, and each one of its own. A check lists them all among 500 that no file holds, so
-    120 rows exist. Reads of ten rows take a few statements for each ten rows, and cost what one large read does.
+    """Sixty files hold one feature, and each four of its own. A check lists them all among 500 that no file holds, so
+    300 rows exist. Reads of ten rows take a few statements for each ten rows, and cost what one large read does.
     Halving a read until it fitted, then growing again, read a common feature's rows up to forty times, so a dozen
     such features refused every check that held them."""
-    common, own, unknown = f"{5:016x}", [f"{(i + 1) << 56 | 9:016x}" for i in range(60)], [
+    common, own, unknown = f"{5:016x}", [[f"{(i + 1) << 56 | 9 + j:016x}" for j in range(4)] for i in range(60)], [
         f"{(i + 1) << 50 | 3:016x}" for i in range(500)]
+    monkeypatch.setattr(matching, "HOLDERS_COST", 0)   # more statements give more groups of files with one holder
     store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
     oid = store.create_owner("o", None, None, public_jwk(generate_key()))["id"]
     sid = store.create_stamp(oid, "s", "1", None, None, {"default": "ask"})
     store.add_files(sid, oid, [{"sha256": f"{k + 1:064x}", "size": 500, "kind": "code",
-                                "chunks": {"s": 0, "h": sorted([common, own[k]])}} for k in range(60)])
+                                "chunks": {"s": 0, "h": sorted([common, *own[k]])}} for k in range(60)])
     bundle = {"files": [{"sha256": "f" * 64, "size": 500, "kind": "code",
-                         "chunks": {"s": 0, "h": sorted([common, *own, *unknown])}}]}
+                         "chunks": {"s": 0, "h": sorted([common, *sum(own, []), *unknown])}}]}
     whole = Budget()
     want = matching.match(store, bundle, budget=whole)
-    assert whole.cost == 561 * matching.ASK_COST + 120 * matching.READ_COST + 60 * matching.FILE_COST + 561 + 120
+    found = whole.cost - 60 * (matching.LAYER_COST + matching.GRADE_COST + matching.ASK_COST)
+    assert found == (741 * matching.ASK_COST + 300 * matching.READ_COST + 741 + 300 + matching.NAME_COST +
+                     60 * (matching.HOLDER_COST + matching.FILE_COST) + matching.STAMP_COST)
     monkeypatch.setattr(matching, "READ_ROWS", 10)
     reads = []
     for name in ("found", "counts", "page"):
@@ -140,24 +145,36 @@ def test_a_very_common_feature_takes_few_reads_and_each_row_counts_once(tmp_path
         monkeypatch.setattr(store.db, name, lambda *a, _r=real, _n=name, **k: reads.append(_n) or _r(*a, **k))
     small = Budget()
     assert matching.match(store, bundle, budget=small) == want
-    assert small.cost == whole.cost and len(reads) < 40, reads
+    assert small.cost == whole.cost and len(reads) < 90, reads
     assert reads.count("page") == 7   # six pages of ten rows, and one that finds no more
 
 
-def _peak(monkeypatch, run):
-    """What run() gives, and the most memory its budget held."""
-    most = []
-    real = Budget.hold
-    monkeypatch.setattr(Budget, "hold", lambda self, size: real(self, size) or most.append(self.held))
-    out = run()
-    monkeypatch.setattr(Budget, "hold", real)
-    return out, max(most)
+STAMP, DISPUTE = 2200, 220   # bytes, as measured in the lab (matching.HELD_STAMP and HELD_DISPUTE)
 
 
-def _stamp_size(store):
-    """What each stamp found counts: all of _store()'s have one policy."""
-    n = store.db.one("SELECT MAX(LENGTH(policy)) AS n FROM stamps")["n"]
-    return matching.HELD_STAMP + n
+def _files_read(n: int, stamps: int, own: int = 0) -> list[int]:
+    """What counts for n files that a request finds and reads, of so many stamps, with so many procedures of owners.
+    Each takes 30 bytes while they are found, 5 of them until the rows that name them are done, and 90 from then on."""
+    return [n * 30, -n * 25, n * 90, stamps * 1000 + own * 24, -n * 5]
+
+
+def _held(monkeypatch, run):
+    """What run() gives, the most memory its budget had to hold, what its steps took for a while included, and each
+    amount that it counted, in order, but those of nothing."""
+    most, each = [0], []
+    hold, room = Budget.hold, Budget.room
+
+    def held(self, size):
+        each.extend([size] if size else [])
+        hold(self, size)
+
+    def fits(self, size):
+        most[0] = max(most[0], self.held + size)
+        room(self, size)
+    with monkeypatch.context() as m:
+        m.setattr(Budget, "hold", held)
+        m.setattr(Budget, "room", fits)
+        return run(), most[0], each
 
 
 @pytest.mark.parametrize("group", [500_000, 1])
@@ -167,11 +184,17 @@ def test_what_a_request_finds_takes_at_most_max_held(tmp_path, monkeypatch, grou
     monkeypatch.setattr(matching, "GROUP_COST", group)
     store = _store(tmp_path, stamps=3)
     budget = Budget()
-    got, most = _peak(monkeypatch, lambda: matching.match(store, _checked(2), budget=budget))
+    got, most, each = _held(monkeypatch, lambda: matching.match(store, _checked(2), budget=budget))
     assert sum(r["evidence"]["files_matched"] for r in got) == 6
-    # three registered files, three stamps with their rows, and three stamps found; of six pairs, 3 bytes each stay
-    runs = 3 if group == 500_000 else 6
-    assert budget.held == 3 * _stamp_size(store) + 6 * 3 + 8 * runs
+    # Ten features found in thirty rows, and the three files that hold them
+    assert each[:6] == [10 * 18 + 30 * 5, *_files_read(3, stamps=3)]
+    # Then the group's six pairs in one layer, and those that are graded, and what each stamp keeps of them. The pairs
+    # go with the group
+    groups = [[6 * 25, 6 * 16, 6 * 6 + 3 * 8, -6 * 41]] if group > 1 else [[3 * 25, 3 * 16, 3 * 6 + 3 * 8, -3 * 41]] * 2
+    assert each[6:-2] == sum(groups, [])
+    # of six pairs, 3 bytes each stay, and a stamp found takes 2,200
+    assert each[-2:] == [-6 * 3, 3 * 2200]
+    assert budget.held == 3 * 2200 + 6 * 3 + 8 * (3 if group > 1 else 6)
     assert matching.match(store, _checked(2), budget=Budget(held=most)) == got
     with pytest.raises(matching.QueryError, match="matches too much to answer at once"):
         matching.match(store, _checked(2), budget=Budget(held=most - 1))
@@ -180,14 +203,160 @@ def test_what_a_request_finds_takes_at_most_max_held(tmp_path, monkeypatch, grou
         matching.match(store, _checked(2))
 
 
+def _world(tmp_path, files: list[list[dict]]) -> Store:
+    """One owner's stamps, each with some of these files. A file that names a key is another owner's, signed-only."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    oid, other = (store.create_owner(n, None, None, public_jwk(generate_key()))["id"] for n in "op")
+    for some in files:
+        who = other if "conditional_on" in some[0] else oid
+        store.add_files(store.create_stamp(who, "s", "1", None, None, {"default": "ask"}), who, some)
+    return store
+
+
+def test_copies_count_in_the_memory_of_a_request(tmp_path, monkeypatch):
+    """Three stamps hold two files. A check of both finds six copies, by their bytes alone."""
+    files = [{"sha256": f"{i:064x}", "size": 5000, "kind": "code"} for i in (1, 2)]
+    store = _world(tmp_path, [files] * 3)
+    got, _most, each = _held(monkeypatch, lambda: matching.match(store, {"files": files}))
+    assert [r["evidence"]["exact_files"] for r in got] == [2, 2, 2]
+    assert each == [6 * 16, *_files_read(6, stamps=3), 6 * 16, 6 * 16, 6 * 6 + 3 * 8, -6 * 32, -6 * 3, 3 * STAMP]
+
+
+def test_procedures_count_in_the_memory_of_a_request(tmp_path, monkeypatch):
+    """Two files hold ten features of one procedure, and another file as many of another. The checked file lists the
+    same numbers under both, and under ten more. A pair is made only where a registered file holds the procedure: each
+    procedure of a checked file was paired with every file that held its numbers under any other (0.7.8)."""
+    rids = ["sha256:" + c * 64 for c in "123456789abc"]
+    files = [{"sha256": f"{i + 1:064x}", "size": 500, "kind": "code", "recipes": {rid: {"s": 0, "h": FEATS}}}
+             for i, rid in enumerate((rids[0], rids[0], rids[1]))]
+    store = _world(tmp_path, [files])
+    made = []
+    real = matching._row_pairs
+    monkeypatch.setattr(matching, "_row_pairs", lambda *a: made.append(real(*a)) or made[-1])
+    got, _most, each = _held(monkeypatch, lambda: matching.match(store, {"files": [
+        {"sha256": "f" * 64, "size": 500, "kind": "code", "recipes": {rid: {"s": 0, "h": FEATS} for rid in rids}}]}))
+    assert got[0]["evidence"]["stamp_files_matched"] == 3 and got[0]["evidence"]["recipes"] == rids[:2]
+    assert [len(x[0]) for x in made] == [3]
+    assert each == [10 * 18 + 30 * 5, *_files_read(3, stamps=1, own=3), 3 * 40, 3 * 16, 6 + 8, -3 * 56, -3, STAMP]
+
+
+def test_images_count_in_the_memory_of_a_request(tmp_path, monkeypatch):
+    """Of four registered images, two are within ten bits of the checked one, and one shares only a band with it."""
+    base = 0x0123456789ABCDEF
+    hashes = [base, base ^ 0b111, base ^ 0xFFFF_FFFF, ~base & (2**64 - 1)]
+    store = _world(tmp_path, [[{"sha256": f"{i + 1:064x}", "size": 500, "kind": "image", "dhash": f"{h:016x}"}
+                               for i, h in enumerate(hashes)]])
+    got, _most, each = _held(monkeypatch, lambda: matching.match(store, {"files": [
+        {"sha256": "f" * 64, "size": 500, "kind": "image", "dhash": f"{base:016x}"}]}))
+    assert got[0]["evidence"]["stamp_files_matched"] == 2
+    assert each == [2 * 100, *_files_read(2, stamps=1), 2 * 16, 6 + 8, -2 * 16, -3, STAMP]
+
+
+def test_a_table_counts_in_the_memory_of_a_request(tmp_path, monkeypatch):
+    """Ten features held by five files, as bits: one word for each registered and each checked file, on both sides."""
+    monkeypatch.setattr(matching, "TABLE_ROWS", 1)
+    monkeypatch.setattr(matching, "_worth", lambda table: True)
+    store = _world(tmp_path, [[{"sha256": f"{i + 1:064x}", "size": 500, "kind": "code", "chunks": {"s": 0, "h": FEATS}}
+                               for i in range(5)]])
+    got, _most, each = _held(monkeypatch, lambda: matching.match(store, _checked(4)))
+    assert got[0]["evidence"]["files_matched"] == 4
+    assert each == [10 * 18 + 50 * 5, *_files_read(5, stamps=1), (5 + 4) * 8, 20 * 16, 4 * 6 + 8, -20 * 16, -4 * 3,
+                    STAMP]
+
+
+def test_disputes_count_in_the_memory_of_a_request(tmp_path, monkeypatch):
+    """Three stamps hold two files, which another owner registered as signed-only with one key, and one of them with a
+    second key too. Each hash is asked for once, however many files have it, some hashes at a time: asked for again
+    for each stamp, a check against 200 releases took over a minute (matcher review of 0.7.8)."""
+    files = [{"sha256": f"{i:064x}", "size": 5000, "kind": "code"} for i in (1, 2)]
+    signed = [{**files[0], "conditional_on": "a" * 64}, {**files[1], "conditional_on": "a" * 64},
+              {**files[1], "conditional_on": "b" * 64}]
+    store = _world(tmp_path, [files] * 3 + [signed])
+    monkeypatch.setattr(Database, "wide", 1)
+    asked = []
+    real = store.db.in_batches
+    monkeypatch.setattr(store.db, "in_batches", lambda sql, values, *a, **k: (
+        asked.extend(values) if sql == matching.TWINS else None) or real(sql, values, *a, **k))
+    got, _most, each = _held(monkeypatch, lambda: matching.match(store, {"files": files}))
+    assert asked == [f["sha256"] for f in files]
+    assert [{q: [k[0] for _o, k in who] for q, who in r["disputes"].items()} for r in got] == [
+        {0: ["a"], 1: ["a", "b"]}] * 3
+    # three rows of an owner and a key, and a claim for each stamp and set of them. Then what the answer keeps: each
+    # stamp's two files, and each of the two sets once
+    learned = [2 * DISPUTE] * 3 + [6 * DISPUTE]
+    kept = [DISPUTE, 2 * DISPUTE, DISPUTE, 3 * DISPUTE, *[DISPUTE] * 4]
+    at = each.index(2 * DISPUTE)
+    assert each[at:at + 4] == learned and sorted(each[at + 4:at + 12]) == sorted(kept)
+
+
+def test_a_file_that_shares_too_little_to_match_is_not_read(tmp_path, monkeypatch):
+    """A pair needs four chunks in common to reach any band, or six strings. A file that shares fewer with all the
+    checked files together is left out before its row is read (0.7.8)."""
+    several = [FEATS[:3], FEATS[2:6], FEATS[:2] + OTHER[:1], FEATS]
+    store = _world(tmp_path, [[{"sha256": f"{10 * k + i:064x}", "size": 500, "kind": "code",
+                                name: {"s": 0, "h": sorted(h)}} for i, h in enumerate(several)]
+                              for k, name in enumerate(("chunks", "strings"), 1)])
+    read = []
+    real = matching._Files.__init__
+    monkeypatch.setattr(matching._Files, "__init__",
+                        lambda self, db, fid, *a: read.append(fid.tolist()) or real(self, db, fid, *a))
+    # two checked files, each with half of the features: together they share four chunks with the second file
+    checked = {"files": [{"sha256": f"{i:064x}", "size": 500, "kind": "code", "chunks": {"s": 0, "h": sorted(h)},
+                          "strings": {"s": 0, "h": sorted(h)}} for i, h in enumerate((FEATS[:5], FEATS[5:]), 7)]}
+    got = matching.match(store, checked)
+    assert read == [[2, 4, 8]]
+    monkeypatch.setattr(matching, "LEAST", dict.fromkeys(matching.LEAST, 1))
+    assert matching.match(store, checked) == got and len(read[1]) > 3
+
+
+@pytest.mark.parametrize("sliced", [1, 60])
+def test_what_a_step_takes_for_a_while_must_fit_too(tmp_path, monkeypatch, sliced):
+    """One checked file can share features with very many registered ones, and its pairs are one group. What adding
+    them up takes beyond what any group may cost must fit in what the request still may hold, though it is freed."""
+    store = _store(tmp_path, stamps=30)
+    monkeypatch.setattr(matching, "ROW_BUDGET", sliced)
+    monkeypatch.setattr(matching, "GROUP_COST", 10)
+    monkeypatch.setattr(matching, "HELD_STAMP", 1)   # else what the answer keeps of thirty stamps is more
+    stays, steps = [], []
+    real = Budget.room
+
+    def room(self, size):
+        (steps if size >= 72 * (30 - 10) else stays).append(self.held + size)
+        real(self, size)
+    monkeypatch.setattr(Budget, "room", room)
+    got = matching.match(store, _checked(1))
+    most = max(steps)
+    assert len(got) == 30 and most > max(stays)
+    assert matching.match(store, _checked(1), budget=Budget(held=most)) == got
+    with pytest.raises(matching.QueryError, match="matches too much to answer at once"):
+        matching.match(store, _checked(1), budget=Budget(held=most - 1))
+
+
+def test_a_check_of_one_file_fits_whatever_the_default_quotas_let_others_register():
+    """A check of one file stays below both bounds when it shares just enough features with as many files as all
+    unverified owners together may register, and matches all the stamps that one verified owner may have. In the lab,
+    such a check took 9 to 13 seconds and 222 MB. A larger quota, or a size that grows, must not end that unnoticed
+    (matcher review of 0.7.8)."""
+    s = Settings()
+    least = min(matching.LEAST.values())
+    files, stamps = s.quota_features_unverified_total // least, s.quota_stamps_verified
+    assert (files, stamps) == (250_000, 5000)
+    # each file: its rows, its place and itself, its pair in one layer and as graded, and adding its pairs up
+    held = files * (least * 5 + matching.HELD_PLACED + matching.HELD_FILE + 25 + 16 + 72)
+    held += stamps * (1000 + 9 + matching.HELD_STAMP + app_module.HELD_JUDGED)
+    cost = files * (least * (matching.READ_COST + 1) + matching.HOLDER_COST + matching.FILE_COST + matching.LAYER_COST +
+                    matching.GRADE_COST) + stamps * (matching.STAMP_COST + matching.NAME_COST)
+    assert held < 0.75 * matching.MAX_HELD and cost < 0.5 * matching.MAX_COST, (held, cost)
+
+
 def test_a_stamp_found_only_by_its_marker_counts_in_the_answer(tmp_path):
     """Files can name many stamps by their markers alone, and each is a match in the answer."""
     store = _store(tmp_path, stamps=3)
     named = [r["id"] for r in store.db.query("SELECT id FROM stamps")]
     bundle = {"files": [{"sha256": "f" * 64, "size": 10, "kind": "code", "markers": named}]}
-    assert len(matching.match(store, bundle, budget=Budget(held=3 * _stamp_size(store)))) == 3
+    assert len(matching.match(store, bundle, budget=Budget(held=3 * matching.HELD_STAMP))) == 3
     with pytest.raises(matching.QueryError, match="matches too much"):
-        matching.match(store, bundle, budget=Budget(held=3 * _stamp_size(store) - 1))
+        matching.match(store, bundle, budget=Budget(held=3 * matching.HELD_STAMP - 1))
 
 
 def test_files_in_dispute_count_in_the_memory_of_a_request(tmp_path):
@@ -267,7 +436,7 @@ def test_the_first_holders_of_many_features_are_those_of_each(tmp_path, monkeypa
                                                "FROM files f JOIN stamps s ON s.id = f.stamp_id")}
     some = 0
     for statuses in (("active", "conflict"), ("active", "suspended")):
-        holders = matching._Holders(store.db, statuses, common_owners)
+        holders = matching._Holders(store.db, Budget(), statuses, common_owners)
         for _ in range(40):
             held = {f: rng.choice(ids, rng.integers(1, 60)) for f in range(12)}
             want = []
@@ -286,28 +455,18 @@ def test_the_first_holders_of_many_features_are_those_of_each(tmp_path, monkeypa
     assert some > 300
 
 
-def test_a_stamps_policy_counts_by_its_length(tmp_path):
-    """The caller reads the policy of each stamp found, and it holds an owner's own texts."""
-    store = _store(tmp_path)
-    sid = store.db.one("SELECT id FROM stamps")["id"]
-    bundle = {"files": [{"sha256": "f" * 64, "size": 10, "kind": "code", "markers": [sid]}]}
-    old = store.db.one("SELECT policy FROM stamps")["policy"]
-    for text, each in (("x" * 500, 1), ("x" * 499 + "\U0001f600", 4)):   # one wide character makes all of a text wide
-        new = json.dumps({"default": "ask", "message": text})
-        few, many = Budget(), Budget()
-        for policy, budget in ((old, few), (new, many)):
-            store.db.execute("UPDATE stamps SET policy = ?", (policy,))
-            matching.match(store, bundle, budget=budget)
-        assert many.held - few.held == each * len(new) - len(old)
-
-
-def test_stamps_with_one_policy_share_it(tmp_path):
+def test_stamps_with_one_policy_share_it_and_its_texts_come_only_when_asked_for(tmp_path):
+    """An owner's texts are most of a policy's 25 KB. Of many stamps, only what their policies decide is kept."""
     store = _store(tmp_path, stamps=3)
     sids = [r["id"] for r in store.db.query("SELECT id FROM stamps ORDER BY id")]
-    store.db.execute("UPDATE stamps SET policy = ? WHERE id = ?", ('{"default": "deny"}', sids[2]))
-    got = store.stamps_of([*sids, "stamp_none", sids[0]])
-    assert list(got) == sids and [d["policy"]["default"] for d in got.values()] == ["ask", "ask", "deny"]
-    assert got[sids[0]]["policy"] is got[sids[1]]["policy"]
+    whole = {"default": "deny", "uses": {"train": "deny"}, "accept_purposes": ["education"], "message": "m", "rsl": "r"}
+    for sid, message in zip(sids, ("m", "another", "m")):
+        store.db.execute("UPDATE stamps SET policy = ? WHERE id = ?", (json.dumps({**whole, "message": message}), sid))
+    for texts, alike in ((False, [0, 1, 2]), (True, [0, 2])):
+        got = store.stamps_of([*sids, "stamp_none", sids[0]], whole=texts)
+        assert list(got) == sids and len({id(got[sids[i]]["policy"]) for i in alike}) == 1
+        decides = {k: whole[k] for k in ("default", "uses", "accept_purposes")}
+        assert got[sids[0]]["policy"] == (whole if texts else decides)
     assert {k: v for k, v in store.stamp(sids[0]).items() if k in got[sids[0]]} == got[sids[0]]
 
 
@@ -384,7 +543,7 @@ def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path, monk
             with pytest.raises(RegistryError) as e:
                 first.check(twice)
             assert e.value.status == status and says in str(e.value.detail), e.value.detail
-            assert ("Check fewer files at a time" in str(e.value.detail)) == (status == 400)
+            assert "Check fewer files at a time" in str(e.value.detail)
     monkeypatch.setattr(http.app.state.settings, "max_cost", one.cost)
     assert first.check({"files": twice["files"][:1]})["verdict"]["stamp"]
     with pytest.raises(RegistryError) as e:
@@ -478,14 +637,15 @@ def test_a_licence_token_is_read_once_however_many_stamps_a_check_finds(tmp_path
     for module, name, calls in ((tokens, "jws_open", opened), (crypto, "verify_bytes", checked)):
         real = getattr(module, name)
         monkeypatch.setattr(module, name, lambda *a, _r=real, _c=calls, **k: _c.append(1) or _r(*a, **k))
-    seen = {}
+    seen = []
     real = app_module.rules.decide
-    monkeypatch.setattr(app_module.rules, "decide", lambda band, policy, use, **k: seen.setdefault(
-        len(seen), k["licensed_uses"]) is None or real(band, policy, use, **k))
+    monkeypatch.setattr(app_module.rules, "decide",
+                        lambda band, policy, use, **k: seen.append(k["licensed_uses"]) or real(band, policy, use, **k))
     anyone = Client("http://testserver", None, http=http, solve_pow=False)
     res = anyone.check({"files": _same(1)}, use="port", license_tokens=[*given, forged, "x" * 70_000, 7])
     assert res["matches_total"] == 8 and len(opened) == 4 and len(checked) == 3
-    assert sorted(map(sorted, seen.values())) == [[]] + [["port"]] * 7
+    assert sorted(map(sorted, seen[:8])) == [[]] + [["port"]] * 7   # and once more for each match that is shown
+    assert len(seen) == 8 + len(res["matches"])
     for m in res["matches"]:
         mine = m["owner"]["id"] == ids["first"]
         said = [x.get("reason") or "valid" for x in m["licenses"]]
@@ -554,6 +714,27 @@ def test_lists_of_files_are_cut_when_an_answer_names_many_stamps(tmp_path, monke
         with pytest.raises(RegistryError) as e:
             second.register(mine, title="u", version="1")
         assert [len(x["copy_files"]) for x in e.value.detail["existing"]] == [names] * 2
+
+
+def test_what_an_uploads_answer_lists_counts_in_the_memory_of_a_request(tmp_path, monkeypatch):
+    """An upload's answer describes every stamp found high, with places and names of the files that match it. So it
+    can be far larger than what matching keeps, whose files for a stamp take three bytes each."""
+    http, first, second = _registry(tmp_path)
+    for k in range(3):
+        first.register({"files": _same(30, 5000)}, title="t", version=str(k))
+    refuse = lambda: pytest.raises(RegistryError, second.register, {"files": _same(30, 5000)}, title="u",  # noqa: E731
+                                   dry_run=True)
+    e, most, each = _held(monkeypatch, refuse)
+    assert e.value.status == 409 and len(e.value.detail["existing"]) == 3
+    assert 3 * (9000 + 80 * 30) in each
+    letters = 8 * sum(len(f"f{i}") for i in range(20))   # the names of the first twenty files, in each list of names
+    assert each.count(letters) == 3 * 2
+    settings = http.app.state.settings
+    monkeypatch.setattr(settings, "max_memory", most)
+    assert refuse().value.status == 409
+    monkeypatch.setattr(settings, "max_memory", most - 1)
+    e = refuse()
+    assert e.value.status == 400 and "Send fewer files in one upload" in str(e.value.detail)
 
 
 def test_a_policy_change_counts_the_stamps_own_files(tmp_path, monkeypatch):

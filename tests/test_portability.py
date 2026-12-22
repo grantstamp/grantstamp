@@ -8,6 +8,7 @@ Each registry here has an address of its own, so every check that compares addre
 import base64
 import json
 import shutil
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -511,6 +512,43 @@ def test_a_case_cites_every_upload_of_a_conflict_however_short_its_list_is(pair,
     assert e.value.detail["existing"][0]["copy_idx"] == list(range(20))   # the list is cut before the third upload
     first, _second, third = (u["entry"]["seq"] for u in item["uploads"])
     assert f"in entries {first}, {third} of" in b["store"].dispute(e.value.detail["cases"][0])["reason"]
+
+
+def test_a_refused_move_opens_a_few_cases_and_their_owners_are_told_later(pair, monkeypatch):
+    """A move that meets very many stamps would open a case about each, some statements for every one. It opens them
+    on the first few it names. A refusal runs no tasks after it, so the sweep sends the owners' alerts (0.7.8)."""
+    import grantstamp_server.app as app_module
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    monkeypatch.setattr(app_module, "MAX_CASES", 3)
+    sent = []
+    monkeypatch.setattr(app_module, "post_webhook",
+                        lambda url, payload, headers, dev=False: sent.append(payload["alert"]) or True)
+    files = [{"path": "f", "sha256": "%064x" % 7, "size": 4096}]
+
+    def keep(sid_, i, upload):
+        (bundles / sid_).mkdir(parents=True, exist_ok=True)
+        (bundles / sid_ / f"{i}.json").write_text(json.dumps(upload))
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = at_a.register({"files": files}, title="Big", policy={"preset": "standard"}, keep=keep)["stamp"]["id"]
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    early, early_id = owner_at(b, generate_key(), "Early Bird")
+    early.set_webhook(early_id, "http://127.0.0.1/hook", "json")
+    here = [early.register({"files": files}, title=f"v{i}")["stamp"]["id"] for i in range(5)]
+    at_b, _ = owner_at(b, key)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    detail = e.value.detail
+    assert [x["stamp"] for x in detail["existing"]] == here and len(detail["cases"]) == 3
+    assert [b["store"].dispute(c)["stamp_id"] for c in detail["cases"]] == here[:3]
+    assert not sent and len(b["store"].undelivered_alerts(0)) == 3
+    b["app"].state.sweep()
+    deadline = now() + 20
+    while len(sent) < 3 and now() < deadline:
+        time.sleep(0.02)
+    assert sorted(x["stamp_id"] for x in sent) == sorted(here[:3]) and b["store"].undelivered_alerts(0) == []
 
 
 def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):

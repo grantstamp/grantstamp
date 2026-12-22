@@ -356,6 +356,12 @@ class Store:
             (kid, ptype, pid, json.dumps(jwk), now()),
         )
 
+    def key_free(self, kid: str) -> bool:
+        """Whether a key can still be registered: none was, not even one replaced since, and no proven recovery waits to
+        give it an account (0.7.8)."""
+        return not self.db.one("SELECT 1 AS x FROM keys WHERE kid = ?", (kid,)) and not self.db.one(
+            "SELECT 1 AS x FROM recoveries WHERE kid = ? AND status = 'approved'", (kid,))
+
     def key_info(self, kid: str) -> dict[str, Any] | None:
         row = self.db.one("SELECT * FROM keys WHERE kid = ? AND revoked IS NULL", (kid,))
         if not row:
@@ -380,34 +386,40 @@ class Store:
 
     # ------------------------------------------------------------ transparency log
     def log_append(self, kind: str, subject: str, payload: Any) -> dict[str, Any]:
-        if kind in UPLOAD_KINDS and self.before_upload is not None:
+        return self.log_append_all([(kind, subject, payload)])[0]
+
+    def log_append_all(self, new: Sequence[tuple[str, str, Any]]) -> list[dict[str, Any]]:
+        """An entry for each kind, subject and payload, in this order, with as many statements for many as for one."""
+        if self.before_upload is not None and any(kind in UPLOAD_KINDS for kind, _s, _p in new):
             self.before_upload()
-        if subject.startswith(brand.ID_STAMP + "_"):  # an unlisted stamp is not named in the public log
-            row = self.db.one("SELECT listed FROM stamps WHERE id = ?", (subject,))
-            if row and not row["listed"]:
-                subject = private_subject(subject)
-        salted = SALTED_KINDS.get(kind)
-        salt = secrets.token_hex(16) if salted is not None else None
+        named = [subject for _k, subject, _p in new if subject.startswith(brand.ID_STAMP + "_")]
+        unlisted = {r["id"] for r in self.db.in_batches(   # an unlisted stamp is not named in the public log
+            "SELECT id FROM stamps WHERE listed = 0 AND id IN ({IN})", list(dict.fromkeys(named)))}
+        entries: list[dict[str, Any]] = []
+        salts, openings = [], []
         with self.db.transaction():
-            last = self.db.one("SELECT seq, hash FROM log ORDER BY seq DESC LIMIT 1")
-            seq = (last["seq"] + 1) if last else 1
-            prev = last["hash"] if last else LOG_GENESIS
-            entry = {"seq": seq, "ts": now(), "kind": kind, "subject": subject,
-                     "digest": salted_digest(payload, salt), "prev": prev}
-            if salt:  # kept beside the log, so the digest can be checked while the data is public, then forgotten
-                self.db.execute("INSERT INTO log_salts (seq, salt, public) VALUES (?, ?, ?)",
-                                (seq, salt, 1 if salted == "public" else 0))
-            if kind in OPENED_KINDS:
-                self.db.execute("INSERT INTO log_openings (seq, payload) VALUES (?, ?)",
-                                (seq, canonical_json(payload).decode()))
-            entry["hash"] = sha256_hex(canonical_json(entry))
-            self.db.execute(
-                "INSERT INTO log (seq, ts, kind, subject, digest, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (entry["seq"], entry["ts"], kind, subject, entry["digest"], prev, entry["hash"]),
-            )
+            last = self.db.one("SELECT seq, hash FROM log ORDER BY seq DESC LIMIT 1") or {"seq": 0, "hash": LOG_GENESIS}
+            t = now()
+            for kind, subject, payload in new:
+                salted = SALTED_KINDS.get(kind)
+                salt = secrets.token_hex(16) if salted is not None else None
+                entry = {"seq": last["seq"] + 1, "ts": t, "kind": kind,
+                         "subject": private_subject(subject) if subject in unlisted else subject,
+                         "digest": salted_digest(payload, salt), "prev": last["hash"]}
+                entry["hash"] = sha256_hex(canonical_json(entry))
+                if salt:  # kept beside the log, so the digest can be checked while the data is public, then forgotten
+                    salts.append((entry["seq"], salt, 1 if salted == "public" else 0))
+                if kind in OPENED_KINDS:
+                    openings.append((entry["seq"], canonical_json(payload).decode()))
+                entries.append(entry)
+                last = entry
+            self.db.insert("log_salts", ("seq", "salt", "public"), salts)
+            self.db.insert("log_openings", ("seq", "payload"), openings)
+            columns = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
+            self.db.insert("log", columns, [[e[c] for c in columns] for e in entries])
             if self.after_append is not None:
                 self.db.after_commit(self.after_append)
-        return entry
+        return entries
 
     def registries_logged(self, kind: str) -> list[dict[str, Any]]:
         """Every root, or every list of registries, that this log holds, oldest first."""
@@ -701,8 +713,10 @@ class Store:
         self.create_alert(oid, None, "recovery-requested", {"recovery": rid, "kid": kid})
         return self.recovery(rid)  # type: ignore[return-value]
 
-    def recovery(self, rid: str) -> dict[str, Any] | None:
-        row = self.db.one("SELECT * FROM recoveries WHERE id = ?", (rid,))
+    def recovery(self, rid: str, *, hold: bool = False) -> dict[str, Any] | None:
+        """A recovery. ``hold``, in a transaction: no one else changes it until that ends, as for dispute()."""
+        lock = " FOR UPDATE" if hold and self.db.dialect == "postgres" else ""
+        row = self.db.one(f"SELECT * FROM recoveries WHERE id = ?{lock}", (rid,))
         if row:
             row["jwk"] = json.loads(row["jwk"])
         return row
@@ -725,30 +739,47 @@ class Store:
         sql = "SELECT id, owner_id, kid, status, method, created, effective FROM recoveries WHERE status IN ('pending', 'approved')"
         return self.db.query(sql + (" AND owner_id = ?" if oid else "") + " ORDER BY created", (oid,) if oid else ())
 
-    def approve_recovery(self, rid: str, method: str, days: int, note: str | None = None) -> dict[str, Any]:
+    def approve_recovery(self, rid: str, method: str, days: int, note: str | None = None) -> dict[str, Any] | None:
+        """Let a recovery take effect in ``days`` days. None, and nothing changes, if it no longer waits for that: the
+        proof took a while, and it was cancelled meanwhile, or its key was registered for another account (0.7.8)."""
         t = now()
-        rec = self.recovery(rid) or {}
-        self.db.execute("UPDATE recoveries SET status = 'approved', method = ?, note = ?, approved = ?, effective = ? "
-                        "WHERE id = ?", (method, note, t, t + days * 86400, rid))
-        self.log_append("owner.recovery_approved", rec["owner_id"], {"recovery": rid, "method": method})
-        self.create_alert(rec["owner_id"], None, "recovery-approved",
-                          {"recovery": rid, "method": method, "effective": t + days * 86400,
-                           "cancel": f"grantstamp owner recover --cancel {rid}"})
-        return self.recovery(rid)  # type: ignore[return-value]
+        with self.db.transaction():
+            rec = self.recovery(rid, hold=True)
+            if not rec or rec["status"] != "pending" or not self.key_free(rec["kid"]):
+                return None
+            self.db.execute("UPDATE recoveries SET status = 'approved', method = ?, note = ?, approved = ?, "
+                            "effective = ? WHERE id = ?", (method, note, t, t + days * 86400, rid))
+            self.log_append("owner.recovery_approved", rec["owner_id"], {"recovery": rid, "method": method})
+            self.create_alert(rec["owner_id"], None, "recovery-approved",
+                              {"recovery": rid, "method": method, "effective": t + days * 86400,
+                               "cancel": f"grantstamp owner recover --cancel {rid}"})
+            return self.recovery(rid)
 
-    def cancel_recovery(self, rid: str, by: str) -> None:
-        rec = self.recovery(rid) or {}
-        self.db.execute("UPDATE recoveries SET status = 'cancelled', note = ?, cancelled = ? WHERE id = ?",
-                        (by, now(), rid))
-        self.log_append("owner.recovery_cancelled", rec["owner_id"], {"recovery": rid, "by": by})
+    def cancel_recovery(self, rid: str, by: str) -> bool:
+        """False, and nothing changes, if it is neither pending nor approved any more."""
+        with self.db.transaction():
+            rec = self.recovery(rid, hold=True)
+            if not rec or rec["status"] not in ("pending", "approved"):
+                return False
+            self.db.execute("UPDATE recoveries SET status = 'cancelled', note = ?, cancelled = ? WHERE id = ?",
+                            (by, now(), rid))
+            self.log_append("owner.recovery_cancelled", rec["owner_id"], {"recovery": rid, "by": by})
+            return True
 
     def apply_due_recoveries(self) -> list[str]:
-        """Replace the owner's keys with the recovered key once the waiting period has passed."""
+        """Replace the owner's keys with the recovered key once the waiting period has passed. One that cannot be
+        applied is cancelled, so that it holds up neither the others nor the sweep (0.7.8)."""
         done = []
-        for r in self.db.query("SELECT id FROM recoveries WHERE status = 'approved' AND effective <= ?", (now(),)):
-            rec = self.recovery(r["id"]) or {}
-            oid = rec["owner_id"]
+        for r in self.db.query("SELECT id FROM recoveries WHERE status = 'approved' AND effective <= ? "
+                               "ORDER BY effective", (now(),)):
             with self.db.transaction():
+                rec = self.recovery(r["id"], hold=True)
+                if not rec or rec["status"] != "approved":   # cancelled, or superseded by one of the same owner
+                    continue
+                oid = rec["owner_id"]
+                if self.db.one("SELECT 1 AS x FROM keys WHERE kid = ?", (rec["kid"],)):   # it has its own account
+                    self.cancel_recovery(rec["id"], "registry: the new key was registered for an account of its own")
+                    continue
                 old = [k["kid"] for k in self.keys_for(oid)]
                 self.db.execute("UPDATE keys SET revoked = ? WHERE pid = ? AND revoked IS NULL", (now(), oid))
                 self.add_key(rec["kid"], "owner", oid, rec["jwk"])
@@ -788,26 +819,39 @@ class Store:
             row["policy"] = json.loads(row["policy"])
         return row
 
-    def stamps_of(self, sids: Iterable[str]) -> dict[str, dict[str, Any]]:
-        """What an answer says of each of many stamps, in one read for every 900. One that does not exist is left out. A
-        policy can take 25 KB, so stamps with the same one share it, and its text is not kept (0.7.8)."""
+    def hold_stamp(self, sid: str) -> None:
+        """In a transaction: no one else changes this stamp until that ends, as for dispute() (0.7.8)."""
+        if self.db.dialect == "postgres":
+            self.db.query("SELECT id FROM stamps WHERE id = ? FOR UPDATE", (sid,))
+
+    def stamps_of(self, sids: Iterable[str], whole: bool = False) -> dict[str, dict[str, Any]]:
+        """What an answer says of each of many stamps, in one read for every 300. One that does not exist is left out.
+        A policy can take 25 KB, most of it an owner's own texts. So a policy here has only what it decides, and the
+        texts come too when ``whole``, for the few stamps that an answer describes. Policies alike are one (0.7.8)."""
         out: dict[str, dict[str, Any]] = {}
-        policies: dict[bytes, dict[str, Any]] = {}   # by the hash of their text
+        policies: dict[str, dict[str, Any]] = {}   # by their text
         for rows in self.db.in_batches_iter("SELECT id, owner_id, status, created, exclusive, title, version, policy "
-                                            "FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids))):
+                                            "FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids)), size=300):
             for r in rows:
-                text = r["policy"]
-                key = hashlib.sha256(text.encode()).digest()
-                if key not in policies:
-                    policies[key] = json.loads(text)
-                out[r["id"]] = {**r, "policy": policies[key]}
+                policy = json.loads(r["policy"])
+                if not whole:
+                    policy = {k: policy[k] for k in ("default", "uses", "accept_purposes") if k in policy}
+                text = r["policy"] if whole else json.dumps(policy)
+                out[r["id"]] = {**r, "policy": policies.setdefault(text, policy)}
         return out
 
-    def pending_policies(self, sids: Iterable[str]) -> dict[str, dict[str, Any]]:
-        """The policy that each of these stamps' owners has asked for and waits for others to ask for too, if any."""
-        rows = self.db.in_batches("SELECT id, pending_policy FROM stamps WHERE pending_policy IS NOT NULL AND id IN "
-                                  "({IN})", list(dict.fromkeys(sids)))
-        return {r["id"]: json.loads(r["pending_policy"]) for r in rows}
+    def stamp_owners(self, sids: Iterable[str]) -> dict[str, str]:
+        """The owner of each of these stamps, of those that are here."""
+        return {r["id"]: r["owner_id"] for r in self.db.in_batches(
+            "SELECT id, owner_id FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids)))}
+
+    def pending_policies(self, sids: Iterable[str]) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Each of these stamps whose owner has asked for a policy that waits for others to ask for it too, and what
+        the owner asked for. It can take 70 KB, so some are read at a time (0.7.8)."""
+        for rows in self.db.in_batches_iter("SELECT id, pending_policy FROM stamps WHERE pending_policy IS NOT NULL "
+                                            "AND id IN ({IN})", list(dict.fromkeys(sids)), size=100):
+            for r in rows:
+                yield r["id"], json.loads(r["pending_policy"])
 
     def stamps_for_owner(self, oid: str) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM stamps WHERE owner_id = ? ORDER BY created", (oid,))
@@ -837,11 +881,22 @@ class Store:
                         (origin["log"], origin["stamp"], sid, now()))   # keyed by the log, whatever its address
         self.db.execute("UPDATE stamps SET origin = ? WHERE id = ?", (json.dumps(origin, sort_keys=True), sid))
 
-    def cases_under_way(self, sid: str) -> list[dict[str, Any]]:
-        """Cases about this stamp that an arbiter is acting on: noticed, answered, or under appeal. A case
-        nobody has reviewed yet is not counted, since anyone can open one."""
-        return self._without_claimant(self.db.query(
-            "SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('noticed', 'answered', 'appealed')", (sid,)))
+    def stamps_to_move(self, sids: list[str]) -> dict[str, dict[str, Any]]:
+        """What a move ticket needs to know of each of these stamps, in one read of each table: also the signed claims
+        that registered it, whether an arbiter is acting on a case about it, and the cases nobody reviewed yet."""
+        out = {r["id"]: {**r, "policy": json.loads(r["policy"]), "registered": [], "under_way": False, "open": []}
+               for r in self.db.in_batches("SELECT id, owner_id, status, origin, policy, listed, exclusive FROM stamps "
+                                           "WHERE id IN ({IN})", sids)}
+        for r in self.db.in_batches("SELECT stamp_id, jws FROM claims WHERE act = 'register' AND stamp_id IN ({IN}) "
+                                    "ORDER BY id", list(out)):
+            out[r["stamp_id"]]["registered"].append(r["jws"])
+        for r in self.db.in_batches("SELECT id, stamp_id, status FROM disputes WHERE status IN ('noticed', 'answered', "
+                                    "'appealed', 'open') AND stamp_id IN ({IN}) ORDER BY created", list(out)):
+            if r["status"] == "open":
+                out[r["stamp_id"]]["open"].append(r["id"])
+            else:
+                out[r["stamp_id"]]["under_way"] = True
+        return out
 
     def moved_here(self, log: str, origin_stamp: str) -> str | None:
         row = self.db.one("SELECT stamp_id FROM moves WHERE origin_registry = ? AND origin_stamp = ?",
@@ -962,14 +1017,29 @@ class Store:
     def set_origin(self, sid: str, shas: list[str], statement: str | None) -> int:
         """Mark (or, with statement None, unmark) a stamp's claimed files with these exact hashes as confirmed by
         an arbiter's statement, given by its digest. Returns how many files changed."""
-        n = 0
-        for sha in shas:
-            rows = self.db.query("SELECT id FROM files WHERE stamp_id = ? AND sha256 = ? AND COALESCE(third_party, 0) = 0",
-                                 (sid, sha))
+        ids = [r["id"] for r in self.db.in_batches(
+            "SELECT id FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})",
+            sorted(set(shas)), prefix=[sid])]
+        self.db.execute_in("UPDATE files SET origin = ? WHERE id IN ({IN})", ids, [statement])
+        return len(ids)
+
+    def claimed_files(self, sid: str) -> Iterator[dict[str, Any]]:
+        """The stamp's files that are not third-party files, as an upload would hold them: a hash, a size, and for a
+        signed-only file its key. Read some thousands at a time, since a stamp can hold very many (0.7.8)."""
+        signed: dict[str, dict[str, Any]] = {}   # one object for each key, however many files it signed
+        at = 0
+        while True:
+            rows = self.db.query("SELECT id, sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
+                                 "COALESCE(third_party, 0) = 0 AND id > ? ORDER BY id LIMIT 5000", (sid, at))
             for r in rows:
-                self.db.execute("UPDATE files SET origin = ? WHERE id = ?", (statement, r["id"]))
-                n += 1
-        return n
+                key = r["cond_key"]
+                f = {"sha256": r["sha256"], "size": r["size"]}
+                if key:
+                    f["signed_by"] = f["signed_reported"] = signed.setdefault(key, {"key": key})
+                yield f
+            if len(rows) < 5000:
+                return
+            at = rows[-1]["id"]
 
     def claimed_shas(self, sid: str, shas: list[str]) -> set[str]:
         """Which of these exact hashes the stamp claims: its files that are not third-party files."""
@@ -1036,6 +1106,11 @@ class Store:
                         (json.dumps(pending) if pending is not None else None, sid))
 
     # ------------------------------------------------------------ owner-defined fingerprint procedures
+    def known_recipes(self, rids: Iterable[str]) -> set[str]:
+        """Which of these procedures are published here."""
+        return {r["digest"] for r in self.db.in_batches("SELECT digest FROM recipes WHERE digest IN ({IN})",
+                                                        sorted(rids))}
+
     def recipe(self, rid: str) -> dict[str, Any] | None:
         row = self.db.one("SELECT * FROM recipes WHERE digest = ?", (rid,))
         return {"digest": rid, **json.loads(row["doc"]), "published_by": row["owner_id"], "published": row["created"]} \
@@ -1113,8 +1188,12 @@ class Store:
 
     # ------------------------------------------------------------ owner claims and proofs
     def add_claim(self, sid: str, act: str, kid: str, jws: str) -> None:
-        self.db.execute("INSERT INTO claims (stamp_id, act, kid, jws, ts) VALUES (?, ?, ?, ?, ?)",
-                        (sid, act, kid, jws, now()))
+        self.add_claims([(sid, act, kid, jws)])
+
+    def add_claims(self, new: Iterable[tuple[str, str, str, str]]) -> None:
+        """What owners signed, each for a stamp, an act and a key, in the order they are kept."""
+        t = now()
+        self.db.insert("claims", ("stamp_id", "act", "kid", "jws", "ts"), [(*c, t) for c in new])
 
     def claims_for(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
@@ -1130,16 +1209,26 @@ class Store:
             out[str(r["seq"])] = json.loads(r["payload"])
         return out
 
-    def keep_opening(self, entry: dict[str, Any], candidates: list[Any]) -> None:
-        """Before a value changes, keep the payload behind the entry that set it, if it was logged before
-        payloads were kept. Only a candidate whose digest is the logged one is kept."""
-        if self.db.one("SELECT 1 AS x FROM log_openings WHERE seq = ?", (entry["seq"],)):
-            return
-        for c in candidates:
-            if digest_json(c) == entry["digest"]:
-                self.db.execute("INSERT INTO log_openings (seq, payload) VALUES (?, ?) ON CONFLICT (seq) DO NOTHING",
-                                (entry["seq"], canonical_json(c).decode()))
-                return
+    def _keep_openings(self, stamps: dict[str, dict[str, Any]], set_by: dict[str, dict[str, Any]]) -> None:
+        """Before the policies of these stamps change, keep the payload behind the entry that set each, if it was logged
+        before payloads were kept. Only what has the logged digest is kept."""
+        have = {r["seq"] for r in self.db.in_batches("SELECT seq FROM log_openings WHERE seq IN ({IN})",
+                                                     sorted(e["seq"] for e in set_by.values()))}
+        old = {sid: e for sid, e in set_by.items() if e["seq"] not in have}
+        signed: dict[str, list[str]] = {sid: [] for sid in old}
+        for r in self.db.in_batches("SELECT stamp_id, jws FROM claims WHERE act = 'register' AND stamp_id IN ({IN}) "
+                                    "ORDER BY id", list(old)):
+            signed[r["stamp_id"]].append("sha256:" + sha256_hex(r["jws"].encode()))
+        rows = []
+        for sid, e in old.items():
+            d = stamps[sid]
+            may: list[Any] = [json.loads(d["policy"])]
+            if e["kind"] == "stamp.registered":
+                base = {"owner": d["owner_id"], "title": d["title"], "bundle": d["digest"],
+                        **({"sent": d["sent"]} if d.get("sent") else {}), "policy": may[0]}
+                may = [base, *({**base, "claim": c} for c in signed[sid])]
+            rows += [(e["seq"], canonical_json(c).decode()) for c in may if digest_json(c) == e["digest"]][:1]
+        self.db.insert("log_openings", ("seq", "payload"), rows, "ON CONFLICT (seq) DO NOTHING")
 
     def log_for(self, subject: str) -> list[dict[str, Any]]:
         """Log entries about a subject; for a stamp, also the entries of cases about it."""
@@ -1199,20 +1288,32 @@ class Store:
                            "AND (registered_at IS NULL OR registered_at <= ?) LIMIT 1",
                            (oid, now() - self.domain_min_age)) is not None
 
-    def update_policy(self, sid: str, policy: dict[str, Any]) -> None:
-        d = self.stamp(sid)
-        setters = [e for e in self.log_for(sid) if e["kind"] in ("stamp.registered", "stamp.policy")]
-        if d and setters:   # the entry that set the policy being replaced: keep what it committed to
-            e = setters[-1]
-            if e["kind"] == "stamp.policy":
-                self.keep_opening(e, [d["policy"]])
-            else:
-                base = {"owner": d["owner_id"], "title": d["title"], "bundle": d["digest"],
-                        **({"sent": d["sent"]} if d.get("sent") else {}), "policy": d["policy"]}
-                self.keep_opening(e, [base] + [{**base, "claim": "sha256:" + sha256_hex(c["jws"].encode())}
-                                               for c in self.claims_for(sid) if c["act"] == "register"])
-        self.db.execute("UPDATE stamps SET policy = ?, updated = ? WHERE id = ?", (json.dumps(policy), now(), sid))
-        self.log_append("stamp.policy", sid, policy)
+    def take_pending(self, sids: list[str]) -> None:
+        """Give each of these stamps the policy its owner asked for, with what the owner signed, in this order. In a
+        transaction. Some at a time, since each can take 70 KB (0.7.8)."""
+        for i in range(0, len(sids), 100):
+            asked = dict(self.pending_policies(sids[i:i + 100]))
+            self.update_policies({sid: asked[sid]["policy"] for sid in sids[i:i + 100]})
+            self.add_claims([(sid, "policy", asked[sid]["kid"], asked[sid]["token"]) for sid in sids[i:i + 100]
+                             if asked[sid].get("token")])
+
+    def update_policies(self, policies: dict[str, dict[str, Any]]) -> None:
+        """A new policy for each of these stamps, which no longer waits for one. In one transaction, and with as many
+        round trips to the database for many stamps as for one (0.7.8)."""
+        with self.db.transaction():
+            rows = {r["id"]: r for r in self.db.in_batches(
+                "SELECT id, owner_id, title, digest, sent, policy FROM stamps WHERE id IN ({IN})", list(policies))}
+            whose = {subject: sid for sid in rows for subject in (sid, private_subject(sid))}
+            set_by: dict[str, dict[str, Any]] = {}   # the entry that set the policy being replaced
+            for e in self.db.in_batches("SELECT seq, kind, subject, digest FROM log WHERE kind IN ('stamp.registered', "
+                                        "'stamp.policy') AND subject IN ({IN})", list(whose)):
+                sid = whose[e["subject"]]
+                if sid not in set_by or e["seq"] > set_by[sid]["seq"]:
+                    set_by[sid] = e
+            self._keep_openings(rows, set_by)
+            self.db.executemany("UPDATE stamps SET policy = ?, updated = ?, pending_policy = NULL WHERE id = ?",
+                                [(json.dumps(policy), now(), sid) for sid, policy in policies.items()])
+            self.log_append_all([("stamp.policy", sid, policy) for sid, policy in policies.items()])
 
     def set_stamp_status(self, sid: str, status: str, conflict_with: str | None = None,
                          cause: dict[str, Any] | None = None) -> None:
@@ -1647,9 +1748,15 @@ class Store:
 
     def dispute(self, did: str, *, hold: bool = False) -> dict[str, Any] | None:
         """A case, with the claimant's name and contact opened: for the operator, and for the stamp's owner once
-        a notice was issued. ``hold``, in a transaction: no one else changes it until that ends (0.7.8). An owner's
-        answer, an arbiter's statement, the sweep and the operator's commands can come at the same moment."""
-        lock = " FOR UPDATE" if hold and self.db.dialect == "postgres" else ""   # SQLite has one writer at a time
+        a notice was issued. ``hold``, in a transaction: no one else changes it or its stamp until that ends (0.7.8). An
+        owner's answer, an arbiter's statement, the sweep and the operator's commands can come at the same moment, and
+        two cases can be about one stamp. Whatever changes a stamp's status holds the stamp first, so that no two of
+        them wait for each other."""
+        lock = ""   # SQLite has one writer at a time
+        if hold and self.db.dialect == "postgres":
+            self.db.query("SELECT s.id FROM stamps s JOIN disputes d ON d.stamp_id = s.id WHERE d.id = ? "
+                          "FOR UPDATE OF s", (did,))
+            lock = " FOR UPDATE"
         row = self.db.one(f"SELECT * FROM disputes WHERE id = ?{lock}", (did,))
         if row:
             row["evidence"] = json.loads(row["evidence"] or "[]")

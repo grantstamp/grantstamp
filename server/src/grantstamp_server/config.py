@@ -151,6 +151,7 @@ class Settings:
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
+    map_limit: int = 0   # the most features of a map that the server builds itself. 0 = nodemap.BUILD_LIMIT (0.7.8)
     # Beacons (0.7): where the registry reads Bitcoin's blocks, comma-separated Esplora servers. It checks every
     # header itself. Empty or "off" = no beacons. From the environment, the default is two public servers.
     bitcoin_sources: str = ""
@@ -221,6 +222,7 @@ class Settings:
             appeal_days=max(1, _int("APPEAL_DAYS", 30)),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
+            map_limit=max(0, _int("MAP_LIMIT", 0)),
             bitcoin_sources=_sources(env("BITCOIN_SOURCES")),
             token_key_generation=_int("TOKEN_KEY_GENERATION", 1),
             db_budget_cu_hours=_number("DB_BUDGET_CU_HOURS", 75.0, 0.0),

@@ -583,6 +583,9 @@ class Database:
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
+            # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
+            self._raw_execute("CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) "
+                              "WHERE cond_key IS NOT NULL", ())
 
     def _columns(self, table: str) -> set[str]:
         if self.dialect == "postgres":

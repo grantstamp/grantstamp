@@ -49,11 +49,12 @@ import re
 import shutil
 import threading
 import time
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Any
 
 from grantstamp import commit, maptokens, oprf, sealmap, tlog
-from grantstamp.util import canonical_json, digest_json, i64_to_u64
+from grantstamp.util import canonical_json, digest_json, i64_to_u64, shown
 
 from .beacons import KIND as BEACON
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, first_holders
@@ -74,7 +75,9 @@ PRICE_EARLIER = 4                  # each costs four times as much: an order pro
 PRICE_EXACT, PRICE_OTHER = 1 / 50, 1 / 250   # rate-limit units for each feature: each now costs about 0.1 ms
 TOKEN_SLOTS = 1                    # calls to the token service at work at once: the work is all CPU
 TOKEN_WAIT = 20                    # seconds a call waits for its turn before it is told to come back
-BUILD_LIMIT = 400_000              # features: about what a 512 MB server can build; larger maps: admin build-map
+# The most features of a map that the server builds itself. Each takes some 900 bytes, so these take 130 MB beside the
+# requests at work, which can take 330 with the default bounds (0.7.8). Larger maps: admin build-map
+BUILD_LIMIT = 150_000
 DOC_NAMES = ("notice.json", "index.json", sealmap.FILE_DOC, sealmap.STAMP_DOC, sealmap.OPEN_DOC)
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
 
@@ -166,10 +169,10 @@ def tokens_for(key: TokenKey, epoch: int, request: dict[str, Any]) -> dict[str, 
     total = 0
     for layer in MAP_LAYERS:
         values = request.get(layer) or []
-        if not isinstance(values, list):
-            raise ValueError(f"{layer} must be a list")
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise ValueError(f"{layer} must be a list of features in hex")
         total = _counted(total, len(values), MAX_PLAIN)
-        out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, str(v)) for v in values])]
+        out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, v) for v in values])]
     return out
 
 
@@ -183,7 +186,7 @@ def blinded_for(key: TokenKey, epoch: int, blinded: Any) -> dict[str, Any]:
     total = 0
     for layer, values in sorted(blinded.items()):
         if layer not in MAP_LAYERS:
-            raise ValueError(f"the map has no layer {layer!r}")
+            raise ValueError(f"the map has no layer {shown(layer)}")
         if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{layer} must be a list of elements in hex")
         total = _counted(total, len(values), MAX_FEATURES)
@@ -277,11 +280,23 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     key_id = key.key_id()
     shares = sealmap.thresholds(THRESHOLDS, sealmap.FORMAT)
 
-    # The files that hold each feature, layer by layer, by their ids.
-    holders: dict[str, dict[bytes, set[int]]] = {layer: {} for layer in MAP_LAYERS}
+    # The files that hold each feature, layer by layer, by their ids. Most features have one file, and those of a file
+    # share one set, since a set of their own took a third of the build's memory (0.7.8).
+    holders: dict[str, dict[bytes, AbstractSet[int]]] = {layer: {} for layer in MAP_LAYERS}
+    alone: dict[int, frozenset[int]] = {}
+
+    def hold(layer: str, value: bytes, f: int) -> None:
+        held = holders[layer].get(value)
+        if held is None:
+            holders[layer][value] = alone.get(f) or alone.setdefault(f, frozenset((f,)))
+        elif isinstance(held, set):
+            held.add(f)
+        elif f not in held:
+            holders[layer][value] = {*held, f}
+
     for r in file_rows:   # a file under MIN_EXACT_BYTES is never an exact copy (matching): its hash stays out
         if int(r["size"] or 0) >= MIN_EXACT_BYTES:
-            holders["exact"].setdefault(bytes.fromhex(r["sha256"]), set()).add(int(r["id"]))
+            hold("exact", bytes.fromhex(r["sha256"]), int(r["id"]))
     layer_ids = [LAYER_IDS[n] for n in SIM_LAYER_NAMES]
     by_id = {v: k for k, v in LAYER_IDS.items()}
     in_layers = ", ".join(str(i) for i in sorted(layer_ids))   # numbers from the code, never from a request
@@ -290,23 +305,23 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
             f"SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})", sorted(owner_of)))
         if count > limit:
             raise RuntimeError(f"the map has {count} features, more than {limit} to build here. "
-                               "Run `grantstamp admin build-map` on a machine with more memory.")
+                               "Run `grantstamp admin build-map` on a machine with more memory, or raise "
+                               "GRANTSTAMP_MAP_LIMIT.")
         for f in db.in_batches(f"SELECT layer, h, file_id FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})",
                                sorted(owner_of)):
             if int(f["layer"]) not in layer_ids:
                 continue
-            value = i64_to_u64(int(f["h"])).to_bytes(8, "big")
-            holders[by_id[int(f["layer"])]].setdefault(value, set()).add(int(f["file_id"]))
+            hold(by_id[int(f["layer"])], i64_to_u64(int(f["h"])).to_bytes(8, "big"), int(f["file_id"]))
     # Each entry names the files its feature counts for, as matching counts them: the files of the first owners to
     # hold it here, at most MAX_HOLDERS of them, in the order they came (0.7.2). Later holders get nothing from it.
     oids = sorted({r["owner_id"] for r in stamp_rows})
     idents = store.identities_of(oids, at=now)   # as of the notice
     row_of = {int(r["id"]): r for r in file_rows}
     cond_of = {f: r["cond_key"] for f, r in row_of.items() if r["cond_key"]}
-    holders = {layer: {v: set(first_holders(fids, owner_of, common_owners, cond_of)) for v, fids in held.items()}
-               for layer, held in holders.items()}
     for layer, held_ in holders.items():   # first_holders keeps to what an entry names. Should it not, the map is
         for v, fids in held_.items():      # still made, rather than no map at all
+            if len(fids) > 1 or common_owners < 2:   # one file alone is the first holder, if any file counts
+                held_[v] = fids = set(first_holders(fids, owner_of, common_owners, cond_of))
             if len(fids) > sealmap.MAX_ITEMS:
                 logger.warning("a %s entry held %d files: the first %d are kept", layer, len(fids), sealmap.MAX_ITEMS)
                 held_[v] = set(sorted(fids)[:sealmap.MAX_ITEMS])
@@ -325,6 +340,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     for o in outputs.values():
         seen[o[:TOKEN_BYTES]] = seen.get(o[:TOKEN_BYTES], 0) + 1
     unusable = {t for t, n in seen.items() if n > 1 or not any(t)}   # a token of zeros would hand out the key itself
+    del seen
 
     # Where each file's leaves open (0.7): its upload's commitment entry, its place in that upload, and the key of
     # its opening data for this week. Items carry the salt of the file's leaf for their feature, masked.
@@ -515,8 +531,9 @@ EVIDENCE_GIVE_UP = 7 * 86400  # an upload none of whose hashes could have eviden
 
 
 def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows: list[dict[str, Any]],
-                        row_of: dict[int, dict[str, Any]], ups: dict[int, Any], holders: dict[str, dict[bytes, set[int]]],
-                        ignored: dict[str, set[bytes]], outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes],
+                        row_of: dict[int, dict[str, Any]], ups: dict[int, Any],
+                        holders: dict[str, dict[bytes, AbstractSet[int]]], ignored: dict[str, set[bytes]],
+                        outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes],
                         leaves: list[bytes], view: Any, index: list[str], sealed_files: list[bytes],
                         sealed_stamps: list[bytes], handle: dict[int, int], stamp_handle: dict[str, int],
                         generation: int) -> dict[str, Any]:
