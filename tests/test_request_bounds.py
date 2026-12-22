@@ -5,6 +5,9 @@ is refused before any group is graded. So is the number of pairs of a stamp and 
 the groups come. The registry's operator sets both. No feature is refused for being common: its files are read in
 pages."""
 
+import sqlite3
+
+import numpy as np
 import pytest
 
 try:
@@ -84,6 +87,27 @@ def test_a_feature_held_by_more_files_than_one_read_holds_is_read_in_pages(tmp_p
     assert len(want) == 3
     monkeypatch.setattr(matching, "READ_ROWS", rows)
     assert matching.match(store, _checked(2)) == want
+
+
+def test_a_read_from_sqlite_is_one_row_for_the_driver(tmp_path):
+    """Python's SQLite driver gives the interpreter up at every row, and beside a busy thread waits to get it back
+    each time. So a read of many rows comes as one text, and as rows only when the text would grow too long."""
+    store = _store(tmp_path, stamps=3)
+    if store.db.dialect != "sqlite":
+        pytest.skip("Postgres answers in one packed value")
+    keys = np.array([int(h, 16) for h in FEATS + OTHER], dtype=np.uint64).view(np.int64)
+    fetched = []
+
+    class Watched(sqlite3.Row):
+        def __new__(cls, cursor, row):
+            fetched.append(row)
+            return super().__new__(cls, cursor, row)
+    store.db.conn.row_factory = Watched
+    at, fs = store.db.found(matching._BY_FEATURE, keys[::-1], [1])   # in any order
+    assert len(fetched) == 1 and len(at) == 30
+    assert sorted(zip(at.tolist(), fs.tolist())) == [(14 - i, f) for i in range(9, -1, -1) for f in (1, 2, 3)]
+    assert store.db.found(matching._BY_FEATURE, keys, [1], 29) is None
+    assert len(store.db.found(matching._BY_FEATURE, keys, [1], 30)[0]) == 30
 
 
 def test_a_very_common_feature_takes_few_reads_and_each_row_counts_once(tmp_path, monkeypatch):

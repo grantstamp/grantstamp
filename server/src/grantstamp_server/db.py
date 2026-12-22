@@ -778,8 +778,8 @@ class Database:
         array or a list of texts, each value once. ``params``: those of what.where.
 
         They never become Python rows. Postgres sends them packed, 12 bytes a row where a row of a plain query took some
-        40, and SQLite's are read a chunk at a time (0.7.8). On Postgres each value's rows are found by themselves,
-        through the index. For a long list the planner would otherwise read the whole table."""
+        40, and SQLite gives them as one text (0.7.8). On Postgres each value's rows are found by themselves, through
+        the index. For a long list the planner would otherwise read the whole table."""
         return self._reading(lambda: self._found(what, what.number, "", values, params, most))
 
     def counts(self, what: Lookup, values: Any, params: Sequence[Any] = ()) -> Any:
@@ -814,22 +814,33 @@ class Database:
             got = np.frombuffer(rows or b"", dtype=[("place", ">i4"), ("number", ">i8")])
             return got["place"].astype(np.int64), got["number"].astype(np.int64)
         asked = values if isinstance(values, list) else values.tolist()
-        place = {v: i for i, v in enumerate(asked)}
         group = f" GROUP BY {what.value}" if number != what.number else ""
+        rows = (f"SELECT {what.value} AS v, {number} AS x FROM {what.table} WHERE {what.value} IN "
+                f"({','.join('?' * len(asked))}) AND {what.where}{group}{then}")
+        params = (*asked, *params)
+        none = np.zeros(0, dtype=np.int64)
+        if not isinstance(values, list):
+            # All rows as one text. Python's driver gives the interpreter up at every row, and beside a busy thread a
+            # read of 1,463 rows took 8 seconds so, and 31 ms as one text (0.7.8, app.SWITCH_SECONDS).
+            cap = 5_000_000 if most is None else most   # a text of SQLite's holds a billion characters
+            n, text = self.conn.execute(f"SELECT COUNT(*), group_concat(v || ',' || x) FROM "
+                                        f"(SELECT * FROM ({rows}) LIMIT {cap + 1})", params).fetchone()
+            if n <= cap:
+                got = np.fromstring(text, dtype=np.int64, sep=",").reshape(-1, 2) if n else none.reshape(-1, 2)
+                o = np.argsort(values, kind="stable")
+                return o[np.searchsorted(values, got[:, 0], sorter=o)], got[:, 1]
+            if most is not None:
+                return None
+        place = {v: i for i, v in enumerate(asked)}
         lite = self.conn.cursor()
         lite.row_factory = None   # tuples, not rows by column name
-        lite.execute(f"SELECT {what.value}, {number} FROM {what.table} WHERE {what.value} IN "
-                     f"({','.join('?' * len(asked))}) AND {what.where}{group}{then}"
-                     f"{limit}", (*asked, *params))
-        n, first, second = 0, [], []
-        while rows := lite.fetchmany(20_000):
-            n += len(rows)
-            first.append(np.array([place[r[0]] for r in rows], dtype=np.int64))
-            second.append(np.array([r[1] for r in rows], dtype=np.int64))
-        if most is not None and n > most:
-            return None
-        none = np.zeros(0, dtype=np.int64)
-        return np.concatenate(first or [none]), np.concatenate(second or [none])
+        lite.execute(rows + limit, params)
+        n, first, second = 0, [none], [none]
+        while some := lite.fetchmany(20_000):
+            n += len(some)
+            first.append(np.array([place[r[0]] for r in some], dtype=np.int64))
+            second.append(np.array([r[1] for r in some], dtype=np.int64))
+        return None if most is not None and n > most else (np.concatenate(first), np.concatenate(second))
 
     def grouped(self, sql: str, column: str, ids: Any) -> Iterator[tuple[dict[str, Any], Any]]:
         """The rows of a statement that groups the rows of these ids, each with the ids of its group as an int64 array.

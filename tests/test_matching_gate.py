@@ -7,6 +7,7 @@ busy."""
 
 import asyncio
 import json
+import sys
 import threading
 import time
 
@@ -256,6 +257,25 @@ def test_a_change_of_policy_holds_off_registrations_from_its_search_to_its_chang
         second.join(20)
     assert out["policy"]["stamp"]["policy"] == store.stamp(sid)["policy"]
     assert isinstance(out["stamp"], RegistryError) and out["stamp"].status == 409   # it met the new policy
+
+
+def test_the_server_process_switches_threads_often(tmp_path, monkeypatch):
+    """A thread that gives its turn up waits for it for up to the switch interval while another computes. At Python's
+    5 ms, a check that takes 1.2 seconds took 46 beside one busy thread. An app made for tests or inside another
+    program leaves the setting as it is."""
+    was = sys.getswitchinterval()
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True)
+    try:
+        sys.setswitchinterval(0.005)
+        create_app(settings)
+        assert sys.getswitchinterval() == pytest.approx(0.005, abs=2e-6)   # kept in whole microseconds
+        app_module.server_app(settings)
+        assert sys.getswitchinterval() == pytest.approx(app_module.SWITCH_SECONDS, abs=2e-6)
+        sys.setswitchinterval(0.00005)
+        app_module.server_app(settings)   # a shorter one, set by whoever runs it, stays
+        assert sys.getswitchinterval() == pytest.approx(0.00005, abs=2e-6)
+    finally:
+        sys.setswitchinterval(was)
 
 
 def test_a_client_comes_back_when_the_registry_is_busy():

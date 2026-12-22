@@ -16,6 +16,7 @@ import ipaddress
 import json
 import logging
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -3780,5 +3781,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     return app
 
 
+# Python runs one thread at a time. A thread that gives its turn up, as a match does at each read and each large step
+# over an array, waits to get it back while another thread computes: up to the switch interval, 5 ms by default. So a
+# check that takes 1.2 seconds took 46 beside one busy thread, such as one that builds the check map or hashes an
+# upload's leaves. At 0.1 ms it took 2, and the busy thread lost some 5% (0.7.8, Python's issue 7946).
+SWITCH_SECONDS = 0.0001
+
+
+def server_app(settings: Settings | None = None) -> FastAPI:
+    """The app, in a process that is the registry's own."""
+    sys.setswitchinterval(min(sys.getswitchinterval(), SWITCH_SECONDS))
+    return create_app(settings)
+
+
 def app_factory() -> FastAPI:  # for `uvicorn --factory grantstamp_server.app:app_factory`
-    return create_app()
+    return server_app()

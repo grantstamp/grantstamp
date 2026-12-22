@@ -15,7 +15,7 @@ from typing import Any
 def serve(args) -> None:
     import uvicorn
 
-    from .app import create_app
+    from .app import server_app
     from .config import Settings
 
     s = Settings.from_env()
@@ -28,7 +28,7 @@ def serve(args) -> None:
     if args.dev:
         s.dev = True
     # no access log: it would write every caller's address and path to the host's logs
-    uvicorn.run(create_app(s), host=args.host, port=args.port, log_level="info", proxy_headers=True,
+    uvicorn.run(server_app(s), host=args.host, port=args.port, log_level="info", proxy_headers=True,
                 forwarded_allow_ips="*", access_log=False)
 
 
