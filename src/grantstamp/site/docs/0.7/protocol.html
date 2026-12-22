@@ -363,7 +363,7 @@
 <li><code>Signature-Agent: "&lt;https origin&gt;"</code> MAY be sent, and registries MAY fetch <code>&lt;origin&gt;/.well-known/http-message-signatures-directory</code> (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts</li>
 <li>new owners and agents prove possession by signing their registration request with the key they register.</li>
 </ul>
-<p>The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. From release 0.7.8 a registry refuses any other.</p>
+<p>The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. The header and the payload of a signed statement are objects whose numbers are whole. From release 0.7.8 a registry refuses any other.</p>
 <h2 id="8-licence-tokens">8. Licence tokens<a class="anchor" href="#8-licence-tokens" title="Link to this section">#</a></h2>
 <p>Compact JWS with header <code>{"alg":"EdDSA","typ":"grantstamp-license+jws","kid":&lt;owner key thumbprint&gt;}</code> and payload <code>{"v":1,"iss":owner_id,"sub":licensee,"stamps":[stamp ids or "*"],"uses":[uses or "*"],"iat","nbf","exp","jti","aud":"grantstamp","note"?}</code>.</p>
 <p>Verifiers MUST check:</p>

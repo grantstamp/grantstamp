@@ -74,7 +74,7 @@ Storage is what fills first. It was measured at about 76 KB of database per regi
     - `GRANTSTAMP_REGISTRY_KEY`: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with `python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"`.
     - Optional: `GRANTSTAMP_MAX_COST` and `GRANTSTAMP_MAX_MEMORY`, the most one check or upload may cost, and the most memory, in bytes, that its JSON and what it finds may take. The defaults, 300 million and 128 MB, are about twice what the largest real checks in the lab need (the implementation notes, under Matching and bands).
     - Optional: `GRANTSTAMP_MATCH_WAIT`, the seconds a check or an upload waits for its turn to match, 20 by default, and `GRANTSTAMP_BODY_BUDGET`, the bytes the bodies of requests at work may hold at once. Its default is the largest body and 8 MiB more.
-    - Optional: `GRANTSTAMP_MAX_BODY`, the largest request the registry takes, in bytes, 64 MiB by default. With the default limits, the largest real requests in the lab brought the registry to about 260 MB of memory, and the most we could make it use was about 370 MB. So it runs on a free instance of 512 MB.
+    - Optional: `GRANTSTAMP_MAX_BODY`, the largest request the registry takes, in bytes, 64 MiB by default. With the default limits, the largest real requests in the lab brought the registry to about 270 MB of memory, and the most we could make it use was about 330 MB. So it runs on a free instance of 512 MB.
     - `GRANTSTAMP_LINKEDIN_CLIENT_ID` and `GRANTSTAMP_LINKEDIN_CLIENT_SECRET`: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and `https://registry.grantstamp.io/v1/identity/linkedin/callback` listed under Auth > Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.
 
     Paste secrets only into Render's environment settings, never into a chat, an issue or the repository.
@@ -177,7 +177,7 @@ To validate locally, [install `mcp-publisher`](https://modelcontextprotocol.io/r
     - The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).
     - `GRANTSTAMP_MAP_DIR` says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).
     - The token key comes from the registry key and `GRANTSTAMP_TOKEN_KEY_GENERATION` (1 by default). To stop new checks from using older copies, raise that number and restart. A new generation is then built and logged under the new key.
-    - The web server builds maps of up to 400,000 features. For a bigger one, run `grantstamp admin build-map` on a machine with more memory.
+    - The web server builds maps of up to 150,000 features, which takes some 130 MB of memory beside its other work. Up to 0.7.7 it was 400,000, more than a server of 512 MB can build. `GRANTSTAMP_MAP_LIMIT` sets another limit, for a machine with more memory. For a bigger map still, run `grantstamp admin build-map` on such a machine.
     - A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (`--max-age`).
 
     See [Mirrors and witnesses](design/0.4-untrusted-nodes.md).

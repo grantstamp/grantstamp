@@ -267,7 +267,7 @@ Signed requests use RFC 9421 HTTP Message Signatures with Ed25519:
 - `Signature-Agent: "<https origin>"` MAY be sent, and registries MAY fetch `<origin>/.well-known/http-message-signatures-directory` (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts
 - new owners and agents prove possession by signing their registration request with the key they register.
 
-The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. From release 0.7.8 a registry refuses any other.
+The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. The header and the payload of a signed statement are objects whose numbers are whole. From release 0.7.8 a registry refuses any other.
 
 ## 8. Licence tokens
 
