@@ -253,6 +253,103 @@ def test_a_suspended_stamp_no_longer_blocks_or_weakens_others(strict, builds):
 
 
 # ---------------------------------------------------------------- cases and notices
+def test_a_case_that_fails_keeps_no_other_from_lapsing(strict, caplog, monkeypatch):
+    """Three notices are overdue. What the oldest case holds was sealed for another row, so it does not open, and the
+    second one's stamp cannot be suspended just now. Each lapse stands alone: the sweep needs nothing sealed, and logs
+    the one that fails, which it tries again. Before, each sweep stopped at the first case that did not open, and no
+    notice ever lapsed again (0.7.8 review)."""
+    store = strict["store"]
+    _c, oid = new_owner(strict, "Three Stamps")
+    sids = [store.create_stamp(oid, f"s{i}", "1", None, None, {"default": "ask"}) for i in range(3)]
+    cases = [store.create_dispute(sid, "claimant", "c@claimant.example", "reason", [])["id"] for sid in sids]
+    for case in cases:
+        store.issue_notice(case, 14, "owner@example.com")
+    store.db.execute("UPDATE disputes SET respond_by = 1")
+    store.db.execute("UPDATE disputes SET claimant = ? WHERE id = ?",
+                     (store.at_rest().seal("claimant", field="claimant", row="another row"), cases[0]))
+    real = store.set_stamp_status
+
+    def fails(sid, *a, **kw):
+        if sid == sids[1]:
+            raise RuntimeError("no")
+        return real(sid, *a, **kw)
+    with monkeypatch.context() as m, caplog.at_level("ERROR", logger="grantstamp"):
+        m.setattr(store, "set_stamp_status", fails)
+        assert sorted(d["id"] for d in store.lapse_overdue_notices()) == sorted((cases[0], cases[2]))
+    assert f"the lapse of case {cases[1]} failed" in caplog.text
+    assert [store.stamp(sid)["status"] for sid in sids] == ["suspended", "active", "suspended"]
+    assert store.dispute(cases[1])["status"] == "noticed"      # nothing of it was written
+    assert [d["id"] for d in store.lapse_overdue_notices()] == [cases[1]] and store.lapse_overdue_notices() == []
+
+
+def test_a_decision_that_fails_midway_changes_nothing(strict, monkeypatch):
+    """The operator decides a case from another process. The case, the stamp, the log and the owner's alert change
+    together or not at all: a decision that stopped midway left a case upheld and its stamp active (0.7.8)."""
+    store = strict["store"]
+    _c, oid = new_owner(strict, "Midway")
+    sid = store.create_stamp(oid, "s", "1", None, None, {"default": "ask"})
+    case = store.create_dispute(sid, "claimant", "c@claimant.example", "reason", [])["id"]
+    admin.issue_notice(store, case, days=14, sent_to="owner@example.com")
+    store.db.execute("UPDATE disputes SET status = 'answered' WHERE id = ?", (case,))
+    before = store.db.query("SELECT COUNT(*) AS n FROM log")
+    with monkeypatch.context() as m:
+        m.setattr(store, "create_alert", lambda *a, **k: 1 / 0)   # the last thing it does
+        with pytest.raises(ZeroDivisionError):
+            admin.resolve_dispute(store, case, "upheld", "the claimant showed proof")
+    assert store.dispute(case)["status"] == "answered" and store.stamp(sid)["status"] == "active"
+    assert store.db.query("SELECT COUNT(*) AS n FROM log") == before
+    admin.resolve_dispute(store, case, "upheld", "the claimant showed proof")
+    assert store.dispute(case)["status"] == "upheld" and store.stamp(sid)["status"] == "suspended"
+
+
+def test_the_operator_holds_a_case_from_reading_it_to_changing_it(strict, monkeypatch):
+    """The owner can answer while the operator decides. On Postgres the case's row is held once it is read, which lasts
+    only inside a transaction (0.7.8)."""
+    store, seen, real = strict["store"], [], strict["store"].dispute
+    _c, oid = new_owner(strict, "Held")
+    sid = store.create_stamp(oid, "s", "1", None, None, {"default": "ask"})
+    case = store.create_dispute(sid, "claimant", "c@claimant.example", "reason", [])["id"]
+    monkeypatch.setattr(store, "dispute", lambda did, *, hold=False: seen.append((hold, store.db._in_tx)) or real(
+        did, hold=hold))
+    held = []
+    for change in (lambda: admin.issue_notice(store, case, days=14, sent_to="owner@example.com"),
+                   lambda: admin.resolve_dispute(store, case, "upheld", "agreed", without_notice=True),
+                   lambda: admin.record_appeal(store, case, "owner", "It is mine.", []),
+                   lambda: admin.decide_appeal(store, case, "rejected", "it is theirs")):
+        change()
+        held.append([in_step for hold, in_step in seen if hold])
+        seen.clear()
+    assert all(x and all(x) for x in held), held
+
+
+def test_a_withdrawal_holds_the_stamp_while_it_changes_it(strict, monkeypatch):
+    """A case about the stamp can be decided in another process meanwhile. On Postgres the stamp's row is held first,
+    so one comes after the other (0.7.8)."""
+    store, seen = strict["store"], []
+    c, oid = new_owner(strict, "Leaving")
+    sid = store.create_stamp(oid, "s", "1", None, None, {"default": "ask"})
+    for name in ("hold_stamp", "set_stamp_status", "purge_files"):
+        real = getattr(store, name)
+        monkeypatch.setattr(store, name, lambda *a, _r=real, _n=name, **k: seen.append(
+            (_n, store.db._in_tx)) or _r(*a, **k))
+    c.withdraw(sid)
+    assert seen == [("hold_stamp", True), ("set_stamp_status", True), ("purge_files", True)]
+
+
+def test_a_policy_that_changes_with_others_names_no_unlisted_stamp_in_the_log(strict):
+    """Two co-owners' stamps change in one step. The one that is not listed is in the public log under a name that
+    only who knows the stamp can make, as if it had changed alone (0.7.8)."""
+    from grantstamp.mirror import private_subject
+
+    store = strict["store"]
+    _c, oid = new_owner(strict, "Two Stamps")
+    seen, hidden = (store.create_stamp(oid, f"s{i}", "1", None, None, {"default": "ask"}, listed) for i, listed in
+                    enumerate((True, False)))
+    store.update_policies({seen: {"default": "deny"}, hidden: {"default": "deny"}})
+    subjects = [e["subject"] for e in store.log_entries(0, 5000) if e["kind"] == "stamp.policy"]
+    assert subjects == [seen, private_subject(hidden)]
+
+
 def test_only_an_operator_notice_starts_the_clock(strict, builds, monkeypatch):
     import grantstamp_server.store as store_mod
 

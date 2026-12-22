@@ -1232,6 +1232,12 @@ def test_prose_and_a_marker_together_are_high_in_the_second_search_too(registry,
     assert bundle["files"][0].get("markers")
     dry = copier.register(bundle, title="F", version="1", policy=policy, dry_run=True)
     assert [x["stamp"] for x in dry["overlaps"]] == [sid]
+    # beside a file that shares some of the text and has no marker, the one that has it is named first
+    plain = _entry((bare(" ".join(words[:n])) + "\n\n" + bare(_text(83, n * 2))).encode(), "a.txt", register=True)
+    both = copier.register({"kind": "folder", "files": [plain, *bundle["files"]]}, title="F", version="1",
+                           policy=policy, dry_run=True)
+    (overlap,) = both["overlaps"]
+    assert overlap["matched_idx"] == [0, 1] and [int(x[1:]) for x in overlap["matched_files"]] == [1, 0]
     res = copier.register(bundle, title="F", version="1", policy=policy)
     assert [x["stamp"] for x in res["overlaps"]] == [sid]
     told = [(al["stamp_id"], al["detail"]["new_stamp"]) for al in owner["client"].alerts()["alerts"]

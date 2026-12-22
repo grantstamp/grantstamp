@@ -249,18 +249,27 @@ def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monke
     assert later["feats"] > 100 and (later["files"] or rows > 2), later   # features and hashes did take many pages
 
 
-@pytest.mark.parametrize("wide,many,kept,graded", [(1, 900, 1_000_000, 1), (2, 1, 6, 5), (3, 3, 1, 2)])
-def test_bulk_grading_gives_the_pairwise_answer_in_the_smallest_steps(tmp_path, monkeypatch, wide, many, kept, graded):
+@pytest.mark.parametrize("wide,many,kept,graded,rows", [(1, 900, 1_000_000, 1, 250_000), (2, 1, 6, 5, 3),
+                                                        (3, 3, 1, 2, 1), (900, 900, 1_000_000, 3, 20)])
+def test_bulk_grading_gives_the_pairwise_answer_in_the_smallest_steps(tmp_path, monkeypatch, wide, many, kept, graded,
+                                                                      rows):
     """Statements that ask for one to three values, so that disputes, stamps and files' rows take many of them. A
-    request that forgets who holds a file, and asks again. And a group whose pairs are graded a stamp or two at a
-    time (0.7.8). In worlds this small, none of them happens by itself."""
+    request that forgets who holds a file, and asks again. And a group whose pairs are graded one to five at a time,
+    so that a checked file's pairs with one stamp fall in several parts (0.7.8). In worlds this small, none of them
+    happens by itself."""
     monkeypatch.setattr(Database, "wide", wide)
     monkeypatch.setattr(Database, "many", many)
     monkeypatch.setattr(matching, "HOLDERS_KEPT", kept)
     monkeypatch.setattr(matching, "GRADE_PAIRS", graded)
-    parts, forgot, disputed = [], [], 0
-    real_parts, real_start = matching._by_stamp, matching._Holders._start
-    monkeypatch.setattr(matching, "_by_stamp", lambda *a: parts.append(list(real_parts(*a))) or iter(parts[-1]))
+    monkeypatch.setattr(matching, "ROW_BUDGET", rows)
+    again, forgot, disputed = [], [], 0
+    real_add, real_start = matching._Stamps._add_files, matching._Holders._start
+
+    def add_files(self, st, q, flags, last):
+        """How many of these a stamp has already, from the part before."""
+        again.append(len(self.spot) and int(((q == self.last) & (self.spot[st] >= 0)).sum()))
+        real_add(self, st, q, flags, last)
+    monkeypatch.setattr(matching._Stamps, "_add_files", add_files)
     monkeypatch.setattr(matching._Holders, "_start", lambda self: forgot.append(1) or real_start(self))
     n = 24 if FEWER > 1 else 60
     for seed in range(n):
@@ -269,8 +278,24 @@ def test_bulk_grading_gives_the_pairwise_answer_in_the_smallest_steps(tmp_path, 
         assert json.dumps(_answer(store, bundle, **kw)) == json.dumps(want), (seed, kw)
         store.db.close()
         disputed += sum(len(r["disputes"]) > 1 for r in want)
-    assert sum(len(p) > 1 for p in parts) > 20 // FEWER and disputed > 4 // FEWER
+    assert sum(again) > 100 // FEWER and disputed > 4 // FEWER
     assert len(forgot) > n + 60 // FEWER or kept == 1_000_000
+
+
+def test_a_search_of_some_files_names_their_places_in_the_request(tmp_path):
+    """A search that is given the places of its files names those, in its evidence and its disputes (0.7.8)."""
+    moved = 0
+    for seed in range(60 // FEWER):
+        store, bundle, kw = _world(seed * 13 + 33_000, tmp_path, large=seed % 2 == 1)
+        plain = _answer(store, bundle, **kw)
+        at = sorted(random.Random(seed).sample(range(100_000), len(bundle["files"])))
+        want = [{**r, "disputes": {at[q]: who for q, who in r["disputes"].items()},
+                 "evidence": {k: [at[q] for q in v] if k.endswith("_idx") else v for k, v in r["evidence"].items()}}
+                for r in plain]
+        assert json.dumps(_answer(store, bundle, places=at, **kw)) == json.dumps(want), seed
+        store.db.close()
+        moved += sum(bool(r["disputes"]) for r in want)
+    assert moved > 5 // FEWER
 
 
 def test_a_registrants_live_stamps_are_left_out_and_still_hold_what_they_hold(tmp_path):

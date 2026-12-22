@@ -24,7 +24,7 @@ from grantstamp.util import canonical_json, digest_json, i64_to_u64, iso, new_id
 from grantstamp.fingerprint.background import filter_layer
 from .atrest import INDEXED, SEALED, AtRest, SealError
 from .bundles import numbers
-from .db import Database, Lookup
+from .db import Database, Lookup, Resting
 
 logger = logging.getLogger("grantstamp")
 
@@ -145,6 +145,18 @@ SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols", "prose")   # prose 
 # each similarity layer's sampling rate and feature count, as a file's row holds them
 LAYER_COLUMNS = ", ".join(f"{n}_s, {n}_k" for n in SIM_LAYER_NAMES)
 FEATURE_SUM = "COALESCE(SUM(" + " + ".join(f"COALESCE({n}_k, 0)" for n in SIM_LAYER_NAMES) + "), 0) AS n"
+# What a file, an image's hash and a stamp count as in the quotas, besides their features. Through 0.7.7 only features
+# counted, so a registry took any number of files without one. In the database a feature takes some 87 bytes with its
+# index, a file some 400, the four bands of an image's hash as much as four features, and a stamp with its entries,
+# claims and commitment some 5,000 (0.7.8)
+FILE_FEATURES, IMAGE_FEATURES, STAMP_FEATURES = 5, 4, 50
+
+
+def counted(files: list[dict[str, Any]]) -> int:
+    """What the files of an upload count as in the quotas, in features (Store._held)."""
+    return sum(FILE_FEATURES + (IMAGE_FEATURES if e.get("dhash") else 0) +
+               sum(len(e[k]["h"]) for k in SIM_LAYER_NAMES if e.get(k)) +
+               sum(len(lay["h"]) for lay in (e.get("recipes") or {}).values()) for e in files)
 LOG_GENESIS = "0" * 64
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
@@ -767,29 +779,29 @@ class Store:
             return True
 
     def apply_due_recoveries(self) -> list[str]:
-        """Replace the owner's keys with the recovered key once the waiting period has passed. One that cannot be
-        applied is cancelled, so that it holds up neither the others nor the sweep (0.7.8)."""
-        done = []
-        for r in self.db.query("SELECT id FROM recoveries WHERE status = 'approved' AND effective <= ? "
-                               "ORDER BY effective", (now(),)):
-            with self.db.transaction():
-                rec = self.recovery(r["id"], hold=True)
-                if not rec or rec["status"] != "approved":   # cancelled, or superseded by one of the same owner
-                    continue
-                oid = rec["owner_id"]
-                if self.db.one("SELECT 1 AS x FROM keys WHERE kid = ?", (rec["kid"],)):   # it has its own account
-                    self.cancel_recovery(rec["id"], "registry: the new key was registered for an account of its own")
-                    continue
-                old = [k["kid"] for k in self.keys_for(oid)]
-                self.db.execute("UPDATE keys SET revoked = ? WHERE pid = ? AND revoked IS NULL", (now(), oid))
-                self.add_key(rec["kid"], "owner", oid, rec["jwk"])
-                self.db.execute("UPDATE recoveries SET status = 'done' WHERE id = ?", (rec["id"],))
-                self.db.execute("UPDATE recoveries SET status = 'cancelled', note = 'superseded' WHERE owner_id = ? "
-                                "AND status IN ('pending', 'approved') AND id <> ?", (oid, rec["id"]))
-                self.log_append("owner.key_replaced", oid, {"jwk": rec["jwk"]})
-                self.create_alert(oid, None, "key-replaced", {"recovery": rec["id"], "new_kid": rec["kid"], "old": old})
-            done.append(rec["id"])
-        return done
+        """Replace the owner's keys with the recovered key once the waiting period has passed, the earliest first. One
+        that cannot be applied is cancelled, and one that fails is logged, so neither holds up the others (0.7.8)."""
+        due = self.db.query("SELECT id FROM recoveries WHERE status = 'approved' AND effective <= ? ORDER BY effective",
+                            (now(),))
+        return [r["id"] for r in due if self._alone(f"recovery {r['id']}", lambda: self._recover(r["id"]))]
+
+    def _recover(self, rid: str) -> bool:
+        rec = self.recovery(rid, hold=True)
+        if not rec or rec["status"] != "approved":   # cancelled, or superseded by one of the same owner
+            return False
+        oid = rec["owner_id"]
+        if self.db.one("SELECT 1 AS x FROM keys WHERE kid = ?", (rec["kid"],)):   # it has its own account
+            self.cancel_recovery(rid, "registry: the new key was registered for an account of its own")
+            return False
+        old = [k["kid"] for k in self.keys_for(oid)]
+        self.db.execute("UPDATE keys SET revoked = ? WHERE pid = ? AND revoked IS NULL", (now(), oid))
+        self.add_key(rec["kid"], "owner", oid, rec["jwk"])
+        self.db.execute("UPDATE recoveries SET status = 'done' WHERE id = ?", (rid,))
+        self.db.execute("UPDATE recoveries SET status = 'cancelled', note = 'superseded' WHERE owner_id = ? "
+                        "AND status IN ('pending', 'approved') AND id <> ?", (oid, rid))
+        self.log_append("owner.key_replaced", oid, {"jwk": rec["jwk"]})
+        self.create_alert(oid, None, "key-replaced", {"recovery": rid, "new_kid": rec["kid"], "old": old})
+        return True
 
     def set_agent_limit(self, aid: str, per_minute: int | None) -> None:
         self.db.execute("UPDATE agents SET rate_limit = ? WHERE id = ?", (per_minute or None, aid))
@@ -827,15 +839,21 @@ class Store:
     def stamps_of(self, sids: Iterable[str], whole: bool = False) -> dict[str, dict[str, Any]]:
         """What an answer says of each of many stamps, in one read for every 300. One that does not exist is left out.
         A policy can take 25 KB, most of it an owner's own texts. So a policy here has only what it decides, and the
-        texts come too when ``whole``, for the few stamps that an answer describes. Policies alike are one (0.7.8)."""
+        texts come too when ``whole``, for the few stamps that an answer describes. Policies alike are one. A hosted
+        Postgres, whose plan counts what it sends, leaves the texts out of a long policy itself (0.7.8)."""
         out: dict[str, dict[str, Any]] = {}
         policies: dict[str, dict[str, Any]] = {}   # by their text
-        for rows in self.db.in_batches_iter("SELECT id, owner_id, status, created, exclusive, title, version, policy "
-                                            "FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids)), size=300):
+        decides = ("default", "uses", "accept_purposes")
+        policy_of = "policy" if whole or self.db.dialect != "postgres" else (
+            "CASE WHEN octet_length(policy) <= 1000 THEN policy ELSE (SELECT json_strip_nulls(json_build_object(" +
+            ", ".join(f"'{k}', p -> '{k}'" for k in decides) +
+            "))::text FROM (SELECT policy::json AS p OFFSET 0) AS x) END AS policy")
+        ask = f"SELECT id, owner_id, status, created, exclusive, title, version, {policy_of} FROM stamps WHERE id IN "
+        for rows in self.db.in_batches_iter(ask + "({IN})", list(dict.fromkeys(sids)), size=300):
             for r in rows:
                 policy = json.loads(r["policy"])
                 if not whole:
-                    policy = {k: policy[k] for k in ("default", "uses", "accept_purposes") if k in policy}
+                    policy = {k: policy[k] for k in decides if k in policy}
                 text = r["policy"] if whole else json.dumps(policy)
                 out[r["id"]] = {**r, "policy": policies.setdefault(text, policy)}
         return out
@@ -854,10 +872,10 @@ class Store:
                 yield r["id"], json.loads(r["pending_policy"])
 
     def stamps_for_owner(self, oid: str) -> list[dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM stamps WHERE owner_id = ? ORDER BY created", (oid,))
-        for r in rows:
-            r["policy"] = json.loads(r["policy"])
-        return rows
+        """The owner's stamps, oldest first, as a list of them says each. An owner can have thousands, and a policy can
+        take 25 KB, so those are not read (0.7.8)."""
+        return self.db.query("SELECT id, title, version, status, listed, created, origin IS NOT NULL AS moved_in "
+                             "FROM stamps WHERE owner_id = ? ORDER BY created", (oid,))
 
     def stamp_public(self, sid: str) -> dict[str, Any] | None:
         d = self.stamp(sid)
@@ -1198,16 +1216,40 @@ class Store:
     def claims_for(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
 
+    def newest_claims(self, sid: str, most: int) -> tuple[list[dict[str, Any]], int]:
+        """What the owner signed about a stamp, oldest first, and how many claims there are: the ones that tie the stamp
+        to its owner in the log, a registration's and attestations', then the newest, as many as ``most`` characters
+        hold."""
+        rows = self.db.query(
+            "SELECT act, kid, jws, ts, n FROM (SELECT id, act, kid, jws, ts, COUNT(*) OVER () AS n, SUM(LENGTH(jws)) "
+            "OVER (ORDER BY CASE act WHEN 'register' THEN 0 WHEN 'attest' THEN 1 ELSE 2 END, id DESC "
+            "ROWS UNBOUNDED PRECEDING) AS size FROM claims WHERE stamp_id = ?) x WHERE size <= ? ORDER BY id",
+            (sid, most))
+        total = int(rows[0]["n"]) if rows else 0
+        return [{k: r[k] for k in ("act", "kid", "jws", "ts")} for r in rows], total
+
+    def newest_openings(self, sid: str, most: int) -> tuple[dict[str, Any], int]:
+        """The payloads behind the log entries about a stamp and its cases, by entry, and how many there are: those of
+        its registration and of attestations, then the newest, as many as ``most`` characters hold."""
+        rows = self.db.query(
+            "WITH mine AS (SELECT seq, kind FROM log WHERE subject IN (?, ?) UNION ALL "
+            "SELECT l.seq, l.kind FROM disputes d JOIN log l ON l.subject = d.id WHERE d.stamp_id = ?) "
+            "SELECT seq, payload, n FROM (SELECT o.seq, o.payload, COUNT(*) OVER () AS n, SUM(LENGTH(o.payload)) OVER "
+            "(ORDER BY CASE m.kind WHEN 'stamp.registered' THEN 0 WHEN 'stamp.attested' THEN 1 ELSE 2 END, o.seq DESC "
+            "ROWS UNBOUNDED PRECEDING) AS size FROM mine m JOIN log_openings o ON o.seq = m.seq) x "
+            "WHERE size <= ? ORDER BY seq", (sid, private_subject(sid), sid, most))
+        return {str(r["seq"]): json.loads(r["payload"]) for r in rows}, int(rows[0]["n"]) if rows else 0
+
+    def logged_since(self, subject: str, kinds: Sequence[str], since: int) -> int:
+        """How many entries of these kinds the log has about a stamp or an owner since a time."""
+        row = self.db.one(f"SELECT COUNT(*) AS n FROM log WHERE subject IN (?, ?) AND kind IN "
+                          f"({', '.join('?' for _ in kinds)}) AND ts >= ?",
+                          (subject, private_subject(subject), *kinds, since))
+        return int(row["n"])  # type: ignore[index]
+
     def owner_signed(self, sid: str) -> bool:
         return self.db.one("SELECT 1 AS x FROM claims WHERE stamp_id = ? AND act IN ('register', 'attest') LIMIT 1",
                            (sid,)) is not None
-
-    def openings_for(self, seqs: list[int]) -> dict[str, Any]:
-        """seq -> the payload behind that entry, for the entries that keep one."""
-        out: dict[str, Any] = {}
-        for r in self.db.in_batches("SELECT seq, payload FROM log_openings WHERE seq IN ({IN})", sorted(seqs)):
-            out[str(r["seq"])] = json.loads(r["payload"])
-        return out
 
     def _keep_openings(self, stamps: dict[str, dict[str, Any]], set_by: dict[str, dict[str, Any]]) -> None:
         """Before the policies of these stamps change, keep the payload behind the entry that set each, if it was logged
@@ -1242,22 +1284,42 @@ class Store:
         return self.db.query("SELECT domain, method, challenge, verified_at FROM domains "
                              "WHERE owner_id = ? AND verified_at IS NOT NULL ORDER BY domain", (oid,))
 
+    def _held(self, owners: str = "TRUE", params: Sequence[Any] = ()) -> dict[bool, int]:
+        """What the live stamps of some owners hold, in features, by whether the owner proved a domain: the features of
+        the layers and of owners' procedures, and what their files, their images' hashes and the stamps themselves
+        count as. ``owners``: a condition on owner_id."""
+        proved = "owner_id IN (SELECT owner_id FROM domains WHERE verified_at IS NOT NULL) AS proved"
+        out = {True: 0, False: 0}
+        own = 0
+        for r in self.db.query(f"SELECT {proved}, COUNT(*) AS files, COUNT(dhash) AS images, COUNT(recipes) AS own, "
+                               f"{FEATURE_SUM} FROM files WHERE {owners} GROUP BY 1", params):
+            out[bool(r["proved"])] += int(r["n"]) + FILE_FEATURES * int(r["files"]) + IMAGE_FEATURES * int(r["images"])
+            own += int(r["own"])
+        for r in self.db.query(f"SELECT {proved}, COUNT(*) AS n FROM stamps WHERE status != 'withdrawn' AND {owners} "
+                               "GROUP BY 1", params):
+            out[bool(r["proved"])] += STAMP_FEATURES * int(r["n"])
+        if own and self.db.dialect == "postgres":   # each of a file's procedures: its rate, and how many features
+            for r in self.db.query(f"SELECT {proved}, SUM((r.value ->> 1)::bigint) AS n FROM files, "
+                                   f"json_each(recipes::json) AS r WHERE recipes IS NOT NULL AND {owners} GROUP BY 1",
+                                   params):
+                out[bool(r["proved"])] += int(r["n"] or 0)
+        elif own:
+            for r in self.db.query(f"SELECT {proved}, recipes FROM files WHERE recipes IS NOT NULL AND {owners}",
+                                   params, raw=True):
+                out[bool(r["proved"])] += sum(int(x[1]) for x in json.loads(r["recipes"]).values() if x)
+        return out
+
     def owner_usage(self, oid: str) -> dict[str, int]:
-        """What an owner's live stamps hold. Features are what takes room in the database."""
+        """What an owner's live stamps hold. ``features`` is what the quotas count (_held)."""
         row = self.db.one("SELECT COUNT(*) AS stamps, COALESCE(SUM(files), 0) AS files FROM stamps "
                           "WHERE owner_id = ? AND status != 'withdrawn'", (oid,))
-        feats = self.db.one(f"SELECT {FEATURE_SUM} FROM files WHERE owner_id = ?", (oid,))
         return {"stamps": int(row["stamps"]), "files": int(row["files"]),  # type: ignore[index]
-                "features": int(feats["n"])}  # type: ignore[index]
+                "features": sum(self._held("owner_id = ?", (oid,)).values())}
 
     def features_stored(self) -> dict[str, int]:
-        """Fingerprint features held by the whole registry, and by owners with no verified domain."""
-        total = FEATURE_SUM
-        every = self.db.one(f"SELECT {total} FROM files")
-        unverified = self.db.one(
-            f"SELECT {total} FROM files WHERE owner_id NOT IN "
-            "(SELECT owner_id FROM domains WHERE verified_at IS NOT NULL)")
-        return {"total": int(every["n"]), "unverified": int(unverified["n"])}  # type: ignore[index]
+        """What the whole registry holds, and what owners with no verified domain hold of it, in features (_held)."""
+        held = self._held()
+        return {"total": sum(held.values()), "unverified": held[False]}
 
     def purge_files(self, sid: str) -> None:
         """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
@@ -1695,17 +1757,46 @@ class Store:
         return made
 
     def undelivered_alerts(self, since: int, limit: int = 200) -> list[dict[str, Any]]:
-        """Alerts not yet offered to a webhook, such as those the operator's commands or the sweep created."""
+        """Alerts that no server took to send yet: the first of every owner, then the second of each, and so on, so that
+        no owner's alerts keep another's waiting. An owner's alerts about checks, of which one check can make thousands,
+        come after its others (0.7.8)."""
         if not self.meta_get("alerts_sent_v1"):  # alerts from before 0.3 were delivered when they were made
             self.db.execute("UPDATE alerts SET sent = ts WHERE sent IS NULL")
             self.meta_set("alerts_sent_v1", "1")
-        rows = self.db.query("SELECT * FROM alerts WHERE sent IS NULL AND ts >= ? ORDER BY ts LIMIT ?", (since, limit))
+        rows = self.db.query("SELECT * FROM (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY CASE WHEN "
+                             "kind IN ('match', 'probing') THEN 1 ELSE 0 END, ts, id) AS turn FROM alerts a "
+                             "WHERE sent IS NULL AND ts >= ?) x ORDER BY turn, ts, id LIMIT ?", (since, limit))
         for r in rows:
             r["detail"] = json.loads(r["detail"])
+            del r["turn"]
         return rows
+
+    def pass_over_alerts(self) -> None:
+        """Alerts of owners with no webhook wait for nothing: they count as sent."""
+        self.db.execute("UPDATE alerts SET sent = ? WHERE sent IS NULL AND owner_id IN "
+                        "(SELECT id FROM owners WHERE webhook_url IS NULL)", (now(),))
 
     def mark_alerts_sent(self, ids: list[str]) -> None:
         self.db.execute_in("UPDATE alerts SET sent = ? WHERE id IN ({IN})", ids, [now()])
+
+    def take_alerts(self, ids: list[str]) -> list[str]:
+        """Take these alerts to send, and return those that no other server took first, in this order (0.7.8)."""
+        if not ids:
+            return []
+        marks = ", ".join("?" for _ in ids)
+        if self.db.dialect == "postgres":
+            rows = self.db.query(f"UPDATE alerts SET sent = ? WHERE sent IS NULL AND id IN ({marks}) RETURNING id",
+                                 (now(), *ids))
+        else:   # SQLite has one writer at a time, and RETURNING only from 3.35
+            with self.db.transaction():
+                rows = self.db.query(f"SELECT id FROM alerts WHERE sent IS NULL AND id IN ({marks})", tuple(ids))
+                self.mark_alerts_sent([r["id"] for r in rows])
+        mine = {r["id"] for r in rows}
+        return [x for x in ids if x in mine]
+
+    def give_back_alerts(self, ids: list[str]) -> None:
+        """Alerts taken and not sent after all: they wait again."""
+        self.db.execute_in("UPDATE alerts SET sent = NULL WHERE id IN ({IN})", ids)
 
     def alerts_for(self, owner_id: str, since: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM alerts WHERE owner_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
@@ -1748,21 +1839,28 @@ class Store:
 
     def dispute(self, did: str, *, hold: bool = False) -> dict[str, Any] | None:
         """A case, with the claimant's name and contact opened: for the operator, and for the stamp's owner once
-        a notice was issued. ``hold``, in a transaction: no one else changes it or its stamp until that ends (0.7.8). An
-        owner's answer, an arbiter's statement, the sweep and the operator's commands can come at the same moment, and
-        two cases can be about one stamp. Whatever changes a stamp's status holds the stamp first, so that no two of
-        them wait for each other."""
-        lock = ""   # SQLite has one writer at a time
-        if hold and self.db.dialect == "postgres":
-            self.db.query("SELECT s.id FROM stamps s JOIN disputes d ON d.stamp_id = s.id WHERE d.id = ? "
-                          "FOR UPDATE OF s", (did,))
-            lock = " FOR UPDATE"
-        row = self.db.one(f"SELECT * FROM disputes WHERE id = ?{lock}", (did,))
+        a notice was issued. ``hold``: as hold_case()."""
+        if hold:
+            self.hold_case(did)
+        row = self.db.one("SELECT * FROM disputes WHERE id = ?", (did,))
         if row:
             row["evidence"] = json.loads(row["evidence"] or "[]")
             for f in ("claimant", "contact"):
                 row[f] = self.at_rest().open(row.get(f), field=f, row=did)
         return row
+
+    def hold_case(self, did: str) -> str | None:
+        """In a transaction: no one else changes this case or its stamp until that ends (0.7.8). Returns the case's
+        status. An owner's answer, an arbiter's statement, the sweep and the operator's commands can come at the same
+        moment, and two cases can be about one stamp. Whatever changes a stamp's status holds the stamp first, so that
+        no two of them wait for each other."""
+        lock = ""   # SQLite has one writer at a time
+        if self.db.dialect == "postgres":
+            self.db.query("SELECT s.id FROM stamps s JOIN disputes d ON d.stamp_id = s.id WHERE d.id = ? "
+                          "FOR UPDATE OF s", (did,))
+            lock = " FOR UPDATE"
+        row = self.db.one(f"SELECT status FROM disputes WHERE id = ?{lock}", (did,))
+        return row["status"] if row else None
 
     def open_case(self, row: dict[str, Any]) -> dict[str, Any]:
         """A case row with the claimant's name and contact opened, for the operator."""
@@ -1797,26 +1895,37 @@ class Store:
         self.log_append("dispute.answered", did, {"statement": digest_json(statement)})
 
     def lapse_overdue_notices(self) -> list[dict[str, Any]]:
-        """Suspend stamps whose owners let an operator notice pass unanswered. Returns the lapsed cases."""
+        """Suspend stamps whose owners let an operator notice pass unanswered. Returns the lapsed cases. One that fails
+        is logged, and holds up no other (0.7.8)."""
         rows = self._without_claimant(self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
                                                     "AND notice_sent_to IS NOT NULL", (now(),)))
-        lapsed = []
-        for d in rows:
+        return [d for d in rows if self._alone(f"the lapse of case {d['id']}", lambda: self._lapse(d))]
+
+    def _alone(self, what: str, work: Callable[[], Any]) -> Any:
+        """One of several pieces of the sweep's work, in a transaction of its own. One that fails is logged."""
+        try:
             with self.db.transaction():
-                if (self.dispute(d["id"], hold=True) or {}).get("status") != "noticed":   # answered a moment before
-                    continue
-                lapsed.append(d)
-                self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",
-                                ("no answer to the notice by the date given", now(), d["id"]))
-                if (self.stamp(d["stamp_id"]) or {}).get("status") in ("active", "conflict"):
-                    self.set_stamp_status(d["stamp_id"], "suspended", cause={"case": d["id"], "lapsed": True})
-                self.log_append("dispute.lapsed", d["id"], {"stamp": d["stamp_id"]})
-                stamp = self.stamp(d["stamp_id"])
-                if stamp:
-                    self.create_alert(stamp["owner_id"], d["stamp_id"], "lapsed",
-                                      {"case": d["id"], "detail": "no answer to the notice by the date given; "
-                                                                  "the stamp is suspended"})
-        return lapsed
+                return work()
+        except Resting:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("%s failed", what)
+            return None
+
+    def _lapse(self, d: dict[str, Any]) -> bool:
+        if self.hold_case(d["id"]) != "noticed":   # answered a moment before
+            return False
+        self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",
+                        ("no answer to the notice by the date given", now(), d["id"]))
+        if (self.stamp(d["stamp_id"]) or {}).get("status") in ("active", "conflict"):
+            self.set_stamp_status(d["stamp_id"], "suspended", cause={"case": d["id"], "lapsed": True})
+        self.log_append("dispute.lapsed", d["id"], {"stamp": d["stamp_id"]})
+        stamp = self.stamp(d["stamp_id"])
+        if stamp:
+            self.create_alert(stamp["owner_id"], d["stamp_id"], "lapsed",
+                              {"case": d["id"], "detail": "no answer to the notice by the date given; "
+                                                          "the stamp is suspended"})
+        return True
 
     def resolve_dispute(self, did: str, status: str, resolution: str, *, reopened: bool = False,
                         without_notice: bool = False, signed: tuple[str, str] | None = None) -> None:

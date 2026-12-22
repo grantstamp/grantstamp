@@ -52,8 +52,8 @@ def two_files(tmp_path, tag, image=False):
 
 def entries(store, kind):
     log = [e for e in store.log_entries(0, 5000) if e["kind"] == kind]
-    openings = store.openings_for([e["seq"] for e in log])
-    return [(e, openings[str(e["seq"])]) for e in log]
+    kept = {r["seq"]: json.loads(r["payload"]) for r in store.db.query("SELECT seq, payload FROM log_openings")}
+    return [(e, kept[e["seq"]]) for e in log]
 
 
 def opens_everything(store, seq, sid, logged):

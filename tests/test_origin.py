@@ -545,6 +545,33 @@ def test_a_receipt_names_every_reported_signer_that_could_change_the_answer(reg,
     assert res["verdict"]["decision"] == "ask" and "reported" not in receipt(res) and "outranked" not in receipt(res)
 
 
+def test_a_receipt_names_first_the_keys_that_the_verdict_rested_on(reg, tmp_path, ca, studio):
+    """A receipt names at most 64 of the keys a caller reported. Those on the verdict's own files, and those that set a
+    stamp aside, come before the others, so that a folder padded with files cannot push them out."""
+    build = game(tmp_path, ca, studio, "build", "courier-engine")
+    (build / "tool.bin").write_bytes(b"".join(f"tool blob {i} {i * 31}\x00".encode() for i in range(3000)))
+    squatter, _ = new_owner(reg, "Squat", identity="Jo Squat")
+    b = fingerprint(build / "game.exe", Options(cap=REF_CAP))
+    for e in b["files"]:
+        e.pop("signed_by", None)
+    squatter.register(b, title="Mine", policy=POLICY)
+    notes, _ = new_owner(reg, "Notes Author", identity="Jo Notes")   # the verdict: it asks, and stands first
+    nid = notes.register(fingerprint(build / "notes.txt", Options(cap=REF_CAP)), title="Notes",
+                         policy=POLICY)["stamp"]["id"]
+    tools, _ = new_owner(reg, "Tool Author", identity="Jo Tool")
+    tools.register(fingerprint(build / "tool.bin", Options(cap=REF_CAP)), title="Tool", policy=OPEN)
+    key, cert = studio
+    real, rid = new_owner(reg, "Starfall Studio")
+    prove(real, rid, key, cert, ca)
+    real.register(fingerprint(build / "game.exe", Options(cap=REF_CAP, signatures=True)), title="Courier", policy=OPEN)
+    checked = fingerprint(build)
+    next(e for e in checked["files"] if e["path"] == "tool.bin")["signed_by"] = {"key": "0" * 64}   # proven by no one
+    res = make_client(reg).check(checked, use="decompile")
+    assert res["verdict"]["stamp"] == nid and res["verdict"]["decision"] == "ask" and res["matches_total"] == 4
+    assert len(receipt(res)["outranked"]) == 1
+    assert receipt(res)["reported"] == {"signers": [key_of(build / "game.exe"), "0" * 64]}
+
+
 def test_a_claim_with_no_origin_asks_where_its_owner_denies_and_still_allows(reg, tmp_path):
     owner, _ = new_owner(reg, "Indie Dev")
     d = plain(tmp_path, "indie")

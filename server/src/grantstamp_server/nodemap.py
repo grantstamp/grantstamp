@@ -51,14 +51,14 @@ import threading
 import time
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from grantstamp import commit, maptokens, oprf, sealmap, tlog
 from grantstamp.util import canonical_json, digest_json, i64_to_u64, shown
 
 from .beacons import KIND as BEACON
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, first_holders
-from .store import LAYER_COLUMNS, LAYER_IDS, SIM_LAYER_NAMES, Store
+from .store import FEATURE_SUM, LAYER_COLUMNS, LAYER_IDS, SIM_LAYER_NAMES, Store
 
 logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -75,9 +75,12 @@ PRICE_EARLIER = 4                  # each costs four times as much: an order pro
 PRICE_EXACT, PRICE_OTHER = 1 / 50, 1 / 250   # rate-limit units for each feature: each now costs about 0.1 ms
 TOKEN_SLOTS = 1                    # calls to the token service at work at once: the work is all CPU
 TOKEN_WAIT = 20                    # seconds a call waits for its turn before it is told to come back
-# The most features of a map that the server builds itself. Each takes some 900 bytes, so these take 130 MB beside the
-# requests at work, which can take 330 with the default bounds (0.7.8). Larger maps: admin build-map
+# The most features of a map that the server builds itself. Each takes some 900 bytes while the map is made, so these
+# take 130 MB beside the requests at work, which can take 330 with the default bounds (0.7.8). A file takes as much as
+# FILE_WEIGHT features besides its own, a stamp as STAMP_WEIGHT, and its policy as one for every POLICY_CHARS
+# characters (measured in the lab, map_weight). Larger maps: admin build-map
 BUILD_LIMIT = 150_000
+FILE_WEIGHT, STAMP_WEIGHT, POLICY_CHARS = 3, 3, 150
 DOC_NAMES = ("notice.json", "index.json", sealmap.FILE_DOC, sealmap.STAMP_DOC, sealmap.OPEN_DOC)
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
 
@@ -244,11 +247,23 @@ def _rate_and_count(row: dict[str, Any], layer: str) -> tuple[int, int]:
     return min(max(s, 0), 63), min(max(k, 0), 2 ** 32 - 1)
 
 
+def map_weight(db: Any) -> int:
+    """How much a map of this registry holds, in features (BUILD_LIMIT). The database counts it, so that nothing is read
+    for a map that is too large to build (0.7.8)."""
+    live = "s.status IN ('active', 'conflict')"
+    stamps = db.one(f"SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(s.policy)), 0) AS chars FROM stamps s WHERE {live}")
+    files = db.one(f"SELECT COUNT(*) AS files, {FEATURE_SUM} FROM files f JOIN stamps s ON s.id = f.stamp_id "
+                   f"WHERE {live} AND COALESCE(f.third_party, 0) = 0")
+    return int(files["n"]) + FILE_WEIGHT * int(files["files"]) + STAMP_WEIGHT * int(stamps["n"]) \
+        + int(stamps["chars"]) // POLICY_CHARS
+
+
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None, log_origin: str | None = None,
           open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] | None = None,
-          open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None) -> dict[str, Any]:
+          open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None,
+          need: Callable[[int], None] = lambda size: None) -> dict[str, Any]:
     """Write one generation of the sealed map into out_dir/<generation>/ and return its notice
     (docs/design/0.7-sealed-map.md).
 
@@ -263,10 +278,18 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
 
     evidence_out: filled with this generation's first-map evidence for the uploads that have none yet, whose
     stamps are listed, active and exclusive, for their files' exact hashes (docs/design/0.7-order-proofs.md).
+
+    need: raises an error when the process cannot take so many bytes more (memory.Watch). Asked as the map grows.
     """
     now = int(time.time()) if now is None else now
     salt = os.urandom(16) if salt is None else salt
     db = store.db
+    weight = map_weight(db)
+    if weight > limit:
+        raise RuntimeError(f"a map of this registry takes as much as {weight:,} features do, more than {limit:,}, the "
+                           "most to build here. Run `grantstamp admin build-map` on a machine with more memory, or "
+                           "raise GRANTSTAMP_MAP_LIMIT.")
+    need(900 * weight)
     stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version, seq "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
@@ -300,17 +323,11 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     layer_ids = [LAYER_IDS[n] for n in SIM_LAYER_NAMES]
     by_id = {v: k for k, v in LAYER_IDS.items()}
     in_layers = ", ".join(str(i) for i in sorted(layer_ids))   # numbers from the code, never from a request
-    if owner_of:   # count before loading anything, so a large registry is refused, not run out of memory
-        count = sum(int(r["n"]) for r in db.in_batches(
-            f"SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})", sorted(owner_of)))
-        if count > limit:
-            raise RuntimeError(f"the map has {count} features, more than {limit} to build here. "
-                               "Run `grantstamp admin build-map` on a machine with more memory, or raise "
-                               "GRANTSTAMP_MAP_LIMIT.")
-        for f in db.in_batches(f"SELECT layer, h, file_id FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})",
-                               sorted(owner_of)):
-            if int(f["layer"]) not in layer_ids:
-                continue
+    for some in db.in_batches_iter(   # some files' features at a time, which are not kept as rows (0.7.8)
+            f"SELECT layer, h, file_id FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})",
+            sorted(owner_of), size=300, raw=True):
+        need(0)
+        for f in some:
             hold(by_id[int(f["layer"])], i64_to_u64(int(f["h"])).to_bytes(8, "big"), int(f["file_id"]))
     # Each entry names the files its feature counts for, as matching counts them: the files of the first owners to
     # hold it here, at most MAX_HOLDERS of them, in the order they came (0.7.2). Later holders get nothing from it.
@@ -374,6 +391,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
             batch.append(item)
             if k + 1 < len(todo) and sum(len(c["files"]) for c, _ in batch) + len(todo[k + 1][0]["files"]) <= 900:
                 continue
+            need(0)
             parts = store.parts_by_file(sorted({f for c, _ in batch for f in c["files"]}))
             for c, here in batch:
                 ids = c["files"]
@@ -623,8 +641,9 @@ class MapService:
     MIN_INTERVAL = 600   # seconds between generations at most
 
     def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT, key_generation: int = 1,
-                 common_owners: int = 3, origin: str | None = None):
-        self.store = store
+                 common_owners: int = 3, origin: str | None = None,
+                 need: Callable[[int], None] = lambda size: None):
+        self.store, self.need = store, need
         self._origin = origin
         self._open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] = {}   # each upload's opening files, by week
         self.common_owners = common_owners
@@ -744,7 +763,7 @@ class MapService:
         try:
             notice = build(self.store, self.key, trial, gen, int(was["epoch"]), now=int(was["made"]), limit=self.limit,
                            common_owners=self.common_owners, salt=salt, log_origin=self.origin(),
-                           open_cache=self._open_cache, open_dir=self.out_dir / sealmap.OPEN_DIR)
+                           open_cache=self._open_cache, open_dir=self.out_dir / sealmap.OPEN_DIR, need=self.need)
             if digest_json(notice) != row["digest"]:  # the data moved on without a log entry: a new generation is due
                 return None
             shutil.rmtree(self.out_dir / str(gen), ignore_errors=True)
@@ -811,7 +830,7 @@ class MapService:
                 evidence: dict[str, Any] = {}
                 notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
                                common_owners=self.common_owners, log_origin=self.origin(), open_cache=self._open_cache,
-                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_out=evidence)
+                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_out=evidence, need=self.need)
             except RuntimeError:
                 self._too_large = (epoch_of(), self._log_size_seen)   # until the epoch or the log moves on
                 raise

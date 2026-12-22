@@ -222,6 +222,7 @@ def test_webhook_delivery(registry, owner, builds, monkeypatch):
     owner["client"].set_webhook(owner["id"], "https://hooks.slack.example/T000", "slack")
     register_game(owner, builds)
     make_client(registry).check(fingerprint(builds["release"]), use="port")
+    assert registry["app"].state.alerts.idle()
     assert sent and "text" in sent[0][1] and "Grantstamp-Signature" in sent[0][2]
 
 
@@ -466,3 +467,18 @@ def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
     app.state.cache.pop("sweep", None)
     http.get("/v1/log/head")
     assert len(where) == 1 and where[0].startswith("AnyIO worker thread")
+
+
+def test_an_owners_page_reads_no_policy(registry, owner, monkeypatch):
+    """The list of an owner's stamps is public, and says of each only what it is called and its status. It read every
+    whole policy, of up to 25 KB each, for thousands of stamps (0.7.8)."""
+    store = registry["app"].state.store
+    c = owner["client"]
+    sids = [c.register({"files": []}, title=f"t{i}", version="1", listed=i != 1)["stamp"]["id"] for i in range(3)]
+    c.withdraw(sids[2])
+    asked, real = [], store.db.query
+    monkeypatch.setattr(store.db, "query", lambda sql, *a, **k: asked.append(sql) or real(sql, *a, **k))
+    got = registry["http"].get(f"/v1/owners/{owner['id']}").json()
+    assert got["stamps"] == [{"id": sids[0], "title": "t0", "version": "1", "status": "active"}]
+    assert asked and not any("policy" in sql or "*" in sql.split(" FROM ")[0].replace("COUNT(*)", "")
+                             for sql in asked), asked

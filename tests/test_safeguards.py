@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -535,6 +536,86 @@ def test_a_recovery_that_cannot_take_effect_holds_up_nothing_else(registry, owne
     store.create_alert(owner["id"], None, "key-contested", {})
     registry["app"].state.sweep()
     assert store.undelivered_alerts(0) == []
+
+
+def test_of_two_recoveries_due_at_once_the_first_takes_effect(registry, owner):
+    """Two people prove that an account is theirs, and both waits end before one sweep. The one whose wait ended first
+    gets the account, and the other recovery is superseded. Both took effect, one after the other (0.7.8)."""
+    store = registry["app"].state.store
+    registry["settings"].limits["anonymous"] = 10**6
+    late, early = make_client(registry, generate_key()), make_client(registry, generate_key())
+    rids = [c.recovery_request(owner["id"])["recovery"]["id"] for c in (late, early)]
+    for rid in rids:
+        admin.approve_recovery(store, rid, "checked", days=5)
+    store.db.execute("UPDATE recoveries SET effective = 20 WHERE id = ?", (rids[0],))
+    store.db.execute("UPDATE recoveries SET effective = 10 WHERE id = ?", (rids[1],))
+    assert store.apply_due_recoveries() == [rids[1]]
+    assert [store.recovery(r)["status"] for r in rids] == ["cancelled", "done"]
+    early.set_contact(owner["id"], "new@starfall.example")
+    with pytest.raises(RegistryError):
+        late.set_contact(owner["id"], "late@starfall.example")
+    assert [e["kind"] for e in make_client(registry).log()].count("owner.key_replaced") == 1
+
+
+def test_a_stamp_and_an_account_change_at_most_so_often_a_day(registry, owner, builds, monkeypatch):
+    """Each change of a policy, a listing or a contact stays in the public log for good, and every proof lists it. So
+    they are few in a day, whichever kind they are, and a change past that says when to come back (0.7.8)."""
+    from grantstamp_server import app as app_module
+
+    monkeypatch.setattr(app_module, "CHANGES_A_DAY", 3)
+    c, sid = owner["client"], stamp(owner, builds["release"])["id"]
+    other = c.register({"files": []}, title="Something else", policy=STANDARD)["stamp"]["id"]
+    c.set_policy(sid, {"preset": "open"})
+    c.set_listed(sid, False)
+    c.set_policy(sid, STANDARD)
+    entries = len(make_client(registry).log())
+    for call in (lambda: c.set_policy(sid, {"preset": "open"}), lambda: c.set_listed(sid, True), lambda: c.attest(sid)):
+        with pytest.raises(RegistryError) as e:
+            call()
+        assert e.value.status == 429 and "changed 3 times in the last 24 hours" in str(e.value.detail)
+    for i in range(3):
+        c.set_contact(owner["id"], f"legal{i}@starfall.example")
+    with pytest.raises(RegistryError) as e:
+        c.set_contact(owner["id"], "legal@starfall.example")
+    assert e.value.status == 429 and len(make_client(registry).log()) == entries + 3
+    c.set_policy(other, {"preset": "open"})           # another stamp has changes of its own
+    c.withdraw(sid)                                   # and whoever has none left can still withdraw
+    store = registry["app"].state.store
+    assert store.logged_since(other, app_module.STAMP_CHANGES, 0) == 1
+    assert store.logged_since(sid, app_module.STAMP_CHANGES, app_module.now() + 1) == 0   # so a day later it may again
+
+
+def test_what_an_owner_adds_for_good_is_little_in_a_day(registry, owner, monkeypatch):
+    """A claim and a policy stay in the database after a stamp is withdrawn, and the quotas count neither. So what an
+    account adds counts by its size, over a day (0.7.8)."""
+    from grantstamp_server import app as app_module
+    from grantstamp_server import ratelimit
+
+    monkeypatch.setattr(app_module, "KEPT_A_DAY", 60_000)
+    c = owner["client"]
+    long = {"preset": "standard", "rsl": "r" * 2000, "aipref": "a" * 2000, "message": "m" * 500}
+    sids = []
+    with pytest.raises(RegistryError) as e:
+        for i in range(20):
+            sids.append(c.register({"files": []}, title=f"t{i}", policy=long)["stamp"]["id"])
+            c.withdraw(sids[-1])
+    assert e.value.status == 429 and "the most it may. Try again tomorrow" in str(e.value.detail)
+    assert 4 <= len(sids) <= 6                          # some 11 KB each
+    assert c.stamp(sids[-1])["status"] == "withdrawn"   # a withdrawal is never refused for it
+    later = time.monotonic() + 86_400
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(monotonic=lambda: later))
+    assert c.register({"files": []}, title="a day later", policy=long)["stamp"]["id"]
+
+
+def test_changes_have_a_rate_of_their_own(registry, owner, builds):
+    """An owner's changes count toward a rate of their own, per hour, beside every caller's (0.7.8)."""
+    c, sid = owner["client"], stamp(owner, builds["release"])["id"]
+    registry["settings"].limits["change"] = 2
+    c.set_policy(sid, {"preset": "open"})
+    c.set_listed(sid, False)
+    with pytest.raises(RegistryError) as e:
+        c.set_policy(sid, STANDARD)
+    assert e.value.status == 429 and c.stamp(sid)["listed"] is False
 
 
 def test_an_agents_key_directory_must_come_quickly_and_small(monkeypatch):

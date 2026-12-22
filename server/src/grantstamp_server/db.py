@@ -586,6 +586,9 @@ class Database:
             # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) "
                               "WHERE cond_key IS NOT NULL", ())
+            # the alerts that wait to be sent, which every sweep asks for
+            self._raw_execute("CREATE INDEX IF NOT EXISTS alerts_unsent ON alerts (owner_id, ts) "
+                              "WHERE sent IS NULL", ())
 
     def _columns(self, table: str) -> set[str]:
         if self.dialect == "postgres":

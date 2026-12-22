@@ -80,6 +80,7 @@ class Settings:
     registry_key_pem: str | None = None
     limits: dict[str, int] = field(default_factory=lambda: {
         "anonymous": 30, "registered": 600, "trusted": 6000, "owner": 120, "dispute": 5,
+        "change": 600,   # an owner's changes of its stamps, tokens and account: more than one client sends (0.7.8)
     })
     pow_bits: int = 20
     pow_credit: int = 60
@@ -88,6 +89,9 @@ class Settings:
     # (0.7.8, matching.MAX_COST and MAX_HELD). Past either, it is refused with a clear error.
     max_cost: int = 300_000_000
     max_memory: int = 128 << 20
+    # The most memory, in bytes, that the server's whole process may have. 0: what its container allows, where it says.
+    # Near it, checks and uploads get 503, rather than the system stop the process (0.7.8, memory.py).
+    process_memory: int = 0
     # One request matches at a time, in a worker thread. Another waits at most match_wait seconds for its turn, then is
     # told to come back with 503 (0.7.8). The bodies of requests at work at once hold at most body_budget bytes, or
     # max_body and 8 MiB more when it is 0, so many large bodies are never read at once.
@@ -184,6 +188,7 @@ class Settings:
             max_body=_int("MAX_BODY", 64 * 1024 * 1024),
             max_cost=max(1, _int("MAX_COST", 300_000_000)),
             max_memory=max(1, _int("MAX_MEMORY", 128 << 20)),
+            process_memory=max(0, _int("PROCESS_MEMORY", 0)),
             match_wait=max(0, _int("MATCH_WAIT", 20)),
             body_budget=max(0, _int("BODY_BUDGET", 0)),
             common_owners=_int("COMMON_OWNERS", 3),

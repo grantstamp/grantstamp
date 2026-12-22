@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026 The Grantstamp Authors
+"""The memory of the server's process (0.7.8): what is freed goes back to the system, and work that would take more than
+the process may have is refused, rather than the whole registry stopped.
+
+What a request may take is counted, by sizes measured in the lab (matching, BOUNDS). A count misses what nobody thought
+of, and says nothing of what else goes on: bodies that wait, a check map being made, an answer being sent. So this is a
+second line. It reads what the process really has. Elasticsearch works the same way. Its circuit breakers add up
+estimates, and since 7.0 the breaker above them reads the real use of the heap (indices.breaker.total.use_real_memory).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+from typing import Callable
+
+M_TRIM_THRESHOLD, M_MMAP_THRESHOLD, BLOCK = -1, -3, 1 << 20
+
+# What stays free of what the process may have. A step of matching can take some 50 MB between two looks
+RESERVE = 64 << 20
+
+STATM = Path("/proc/self/statm")
+# Where a container's limit stands: control groups version 2, and version 1. Neither says one where there is none
+LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
+
+
+class Short(Exception):
+    """The process has too little memory left for what was asked of it."""
+
+
+def _memory_goes_back() -> Callable[[], None]:
+    """Ask glibc to give memory back to the system sooner. What it returns gives back the free pages between blocks in
+    use. Neither does anything where the C library has no such call (musl, macOS, Windows).
+
+    BLOCKS. A block of BLOCK bytes or more is mapped by itself, so it goes back as soon as it is freed, and a body that
+    grows is moved by the system without a copy. glibc starts out so, from 128 KiB. But when it frees such a block, it
+    serves the next ones of that size from its heap, up to 32 MiB. Several large bodies that grow at once then leave
+    holes there that nothing else fits. Setting the size stops that (mallopt(3), M_MMAP_THRESHOLD). In the lab it
+    saved 140 MB of 500.
+
+    ENDS. What is free at the end of a thread's arena goes back only once it is longer than a limit, and malloc_trim(3)
+    leaves it there. glibc raises that limit too, to twice the largest block that it has unmapped. So 27 MB stayed
+    after an upload. The limit is BLOCK now (M_TRIM_THRESHOLD)."""
+    try:
+        libc = ctypes.CDLL(None)
+        trim, mallopt = libc.malloc_trim, libc.mallopt
+    except (AttributeError, OSError, TypeError):
+        return lambda: None
+    mallopt(M_MMAP_THRESHOLD, BLOCK)
+    mallopt(M_TRIM_THRESHOLD, BLOCK)
+    return lambda: trim(ctypes.c_size_t(0)) and None
+
+
+# Give the memory that is free back to the system. The C library keeps the smaller blocks, in the arena they came
+# from, for threads that use the same arena. So it was a matter of luck whether a match could use what its request's
+# document had taken. Called in each turn, once the body is parsed and at the end, it takes some milliseconds for a
+# large request and far under one for a small one.
+hand_back = _memory_goes_back()
+
+
+def used() -> int:
+    """The bytes of memory that the process has now, or 0 where the system does not say (Linux does)."""
+    try:
+        return int(STATM.read_bytes().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, IndexError, ValueError, AttributeError):
+        return 0
+
+
+def allowed() -> int:
+    """The bytes that the container may have, or 0 if it has no limit, or none that it says."""
+    for path in LIMITS:
+        try:
+            most = int(path.read_text())   # "max" is no number
+        except (OSError, ValueError):
+            continue
+        if 0 < most < 1 << 50:   # version 1 says a number near 2**63 for none
+            return most
+    return 0
+
+
+class Watch:
+    """The process's memory against the most it may have: ``most`` bytes, or what the container allows. 0: no limit."""
+
+    def __init__(self, most: int = 0) -> None:
+        self.most = most or allowed()
+
+    def need(self, size: int = 0) -> None:
+        """Raise Short unless the process can take so many bytes more, and keep RESERVE free."""
+        if not self.most or used() + size + RESERVE <= self.most:
+            return
+        hand_back()   # what is free, but still counts as the process's
+        if used() + size + RESERVE > self.most:
+            raise Short(f"this server has too little memory left for this now: its process may have "
+                        f"{self.most / 2**20:,.0f} MB. Try again in a minute, or with fewer files at a time")

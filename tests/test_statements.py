@@ -48,9 +48,10 @@ class World:
         return c
 
     def statements(self, what) -> int:
-        """How many statements ``what`` makes. On SQLite the rows of features count for nothing: Postgres takes them in
-        one statement, and SQLite one by one."""
-        db, seen = self.app.state.store.db, []
+        """How many statements ``what`` makes, those that send its alerts included, which threads of their own make. On
+        SQLite the rows of features count for nothing: Postgres takes them in one statement, and SQLite one by one."""
+        db, seen, sender = self.app.state.store.db, [], self.app.state.alerts
+        assert sender.idle()
         if db.dialect == "postgres":
             import psycopg
             real = psycopg.Cursor.execute
@@ -61,12 +62,14 @@ class World:
             psycopg.Cursor.execute = execute
             try:
                 what()
+                assert sender.idle()
             finally:
                 psycopg.Cursor.execute = real
             return len(seen)
         db.conn.set_trace_callback(seen.append)
         try:
             what()
+            assert sender.idle()
         finally:
             db.conn.set_trace_callback(None)
         return sum(not s.startswith("INSERT INTO feats") for s in seen)

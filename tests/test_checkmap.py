@@ -445,9 +445,14 @@ def test_the_web_server_refuses_a_map_too_big_to_build_before_loading_it_and_kee
     from grantstamp_server.nodemap import MapService
 
     register(reg, builds)
-    small = MapService(reg["app"].state.store, reg["tmp"] / "small", limit=10)
-    with pytest.raises(RuntimeError, match="more than 10"):
+    store = reg["app"].state.store
+    small = MapService(store, reg["tmp"] / "small", limit=10)
+    asked, real = [], store.db._raw_execute
+    store.db._raw_execute = lambda sql, params: asked.append(sql) or real(sql, params)
+    with pytest.raises(RuntimeError, match="more than 10, the most to build here"):
         small.refresh(force=True)
+    store.db._raw_execute = real
+    assert not any("sha256" in x or "FROM feats" in x for x in asked)   # it was weighed by the database alone
     for _ in range(3):
         reg["maps"].refresh(force=True)
     kept = sorted(int(p.name) for p in (reg["tmp"] / "maps").iterdir() if p.name.isdigit())
@@ -461,6 +466,30 @@ def test_a_registrys_operator_sets_how_large_a_map_its_server_builds(tmp_path):
         s = Settings(db_url=f"sqlite:///{tmp_path}/{limit}.db", public_url="http://testserver", dev=True,
                      map_enabled=True, map_dir=str(tmp_path / f"maps{limit}"), map_limit=limit)
         assert create_app(s).state.maps.limit == most
+
+
+def test_a_maps_weight_counts_files_stamps_and_policies_besides_features(reg):
+    """Files of a kilobyte or more get an entry each, and no quota counts them. A map of 150,000 files without a feature
+    took 414 MB, where the limit saw none (0.7.8)."""
+    from grantstamp_server.nodemap import FILE_WEIGHT, POLICY_CHARS, STAMP_WEIGHT, MapService, map_weight
+
+    c = make_client(reg, generate_key())
+    oid = c.create_owner("Weigh")["owner"]["id"]
+    store = reg["app"].state.store
+    assert map_weight(store.db) == 0
+    files = [{"path": f"f{i}", "sha256": "%064x" % (i + 1), "size": 4096} for i in range(40)]
+    files[0]["chunks"] = {"s": 0, "h": ["%016x" % (j + 99) for j in range(12)]}
+    sid = c.register({"files": files}, title="t", policy={"preset": "standard", "aipref": "a" * 1500})["stamp"]["id"]
+    chars = len(store.db.one("SELECT policy FROM stamps")["policy"])
+    weight = 12 + FILE_WEIGHT * 40 + STAMP_WEIGHT + chars // POLICY_CHARS
+    assert map_weight(store.db) == weight and chars // POLICY_CHARS >= 10
+    asked = []
+    MapService(store, reg["tmp"] / "fits", limit=weight, need=asked.append).refresh(force=True)
+    assert max(asked) == 900 * weight
+    with pytest.raises(RuntimeError, match=f"as much as {weight} features do, more than {weight - 1}, "):
+        MapService(store, reg["tmp"] / "not", limit=weight - 1).refresh(force=True)
+    c.withdraw(sid)
+    assert map_weight(store.db) == 0 and oid
 
 
 # ---------------------------------------------------------------- blinded tokens (0.7)

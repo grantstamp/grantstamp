@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 try:
+    from grantstamp_server import alerts as alerts_module
     from grantstamp_server import app as app_module
     from grantstamp_server import db as db_module
     from grantstamp_server.app import create_app
@@ -31,7 +32,7 @@ from fastapi.testclient import TestClient
 from conftest import FakeVerifier
 from grantstamp import claims, commit
 from grantstamp.client import BUSY_TRIES, RATE_TRIES, Client, RegistryError
-from grantstamp.crypto import generate_key, public_jwk
+from grantstamp.crypto import generate_key, public_jwk, thumbprint
 from grantstamp.httpsig import sign_request
 
 FILES = [{"path": "a", "kind": "code", "size": 500, "sha256": "1" * 64, "chunks": {"s": 0, "h": ["0000000000001111"]}}]
@@ -465,19 +466,19 @@ def test_a_withdrawal_waits_for_the_search_that_is_under_way(tmp_path, monkeypat
         sid = c.register({"files": [{**FILES[0], "size": 5000}]}, title="t", version="1")["stamp"]["id"]
         held = Held()
         monkeypatch.setattr(app_module, "match", held)
-        done: list = []
+        done: dict = {}   # each answer, whichever comes first
         body = _check().replace(b'"size": 500', b'"size": 5000')
-        check = threading.Thread(target=lambda: done.append(http.post("/v1/check", content=body).json()))
+        check = threading.Thread(target=lambda: done.update(check=http.post("/v1/check", content=body).json()))
         check.start()
         assert held.started.wait(20)
-        gone = threading.Thread(target=lambda: done.append(c.withdraw(sid)))
+        gone = threading.Thread(target=lambda: done.update(gone=c.withdraw(sid)))
         gone.start()
         time.sleep(0.5)
         assert not done and app.state.store.stamp(sid)["status"] == "active"
         held.go.set()
         check.join(20)
         gone.join(20)
-    assert done[0]["matches_total"] == 1 and app.state.store.stamp(sid)["status"] == "withdrawn"
+    assert done["check"]["matches_total"] == 1 and app.state.store.stamp(sid)["status"] == "withdrawn"
 
 
 def test_first_requests_of_an_agent_at_one_moment_add_it_once(tmp_path, monkeypatch):
@@ -507,6 +508,21 @@ def test_first_requests_of_an_agent_at_one_moment_add_it_once(tmp_path, monkeypa
             t.join(20)
     assert kinds == ["agent"] * 6
     assert [store.db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("agents", "keys")] == [1, 2]
+
+
+@pytest.mark.parametrize("place", [0, 19, 20, 24])
+def test_an_agents_key_counts_wherever_its_directory_lists_it(tmp_path, monkeypatch, place):
+    """An agent's directory lists 25 keys, more than the registry takes at once. The one that signs is among those it
+    takes, wherever it stands, and so is another one that signs later. It took the first twenty (0.7.8)."""
+    keys = [generate_key() for _ in range(25)]
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [public_jwk(k) for k in keys])
+    app = _app(tmp_path)
+    with TestClient(app) as http:
+        for n, k in enumerate((keys[place], keys[23])):
+            c = Client("http://testserver", k, http=http, signature_agent="https://agent.example")
+            assert c.whoami()["kind"] == "agent"
+            taken = {r["kid"] for r in app.state.store.db.query("SELECT kid FROM keys WHERE ptype = 'agent'")}
+            assert thumbprint(k) in taken and len(taken) == app_module.MAX_AGENT_KEYS + n
 
 
 def _requests(c, other, sid):
@@ -656,110 +672,151 @@ def test_plain_routes_become_json_off_the_loop_that_answers_the_network(tmp_path
     assert seen["route"] not in ("grantstamp-answers", "grantstamp-routes")   # in a worker thread, as before
 
 
-def test_alerts_go_out_by_a_few_threads(tmp_path, monkeypatch):
-    """The sweep gave each alert a thread of its own. Now a few threads send them all, one after the other."""
-    app = _app(tmp_path)
-    store = app.state.store
-    busy, most, sent, lock = [0], [0], [], threading.Lock()
+class Hooks:
+    """Webhooks of some owners, whose addresses answer as a test says."""
 
-    def post(url, payload, headers, dev=False):
-        with lock:
+    def __init__(self, tmp_path, monkeypatch, *names):
+        self.app = _app(tmp_path)
+        self.store, self.sender = self.app.state.store, self.app.state.alerts
+        self.sent, self.lock = [], threading.Lock()   # (address, the alert's id or number), in the order they went out
+        self.answer = {}   # address -> what to call when an alert comes
+        monkeypatch.setattr(app_module, "post_webhook", self.post)
+        self.store.undelivered_alerts(0)   # the first read takes earlier alerts for sent, as releases before 0.3 did
+        self.of = {}
+        for name in names:
+            self.of[name] = oid = self.store.create_owner(name, None, None, public_jwk(generate_key()))["id"]
+            self.store.set_webhook(oid, f"https://{name}.example/x", "json")
+
+    def post(self, url, payload, headers, dev=False):
+        name = url.split("//")[1].split(".")[0]
+        n = payload["alert"]["detail"].get("n")
+        got = self.answer.get(name, lambda n: True)(n)
+        with self.lock:
+            self.sent.append((name, n))
+        return got
+
+    def make(self, name, count, kind="match", start=0):
+        """Alerts with the numbers from start on, each made a second after the one before."""
+        made = self.store.create_alerts((self.of[name], None, kind, {"n": start + i}) for i in range(count))
+        self.store.db.executemany("UPDATE alerts SET ts = ? WHERE id = ?",
+                                  [(a["ts"] - count + i, a["id"]) for i, a in enumerate(made)])
+
+    def waiting(self):
+        return len(self.store.undelivered_alerts(0, 10_000))
+
+
+def test_the_sweeps_alerts_go_out_by_a_few_threads(tmp_path, monkeypatch):
+    """The sweep gave each alert a thread of its own. Now a few threads send them, one address each, so that an owner's
+    come in order. One that fails stops no other."""
+    w = Hooks(tmp_path, monkeypatch, *(f"o{i}" for i in range(25)))
+    busy, most = [0], [0]
+
+    def slowly(n):
+        with w.lock:
             busy[0] += 1
             most[0] = max(most[0], busy[0])
         time.sleep(0.01)
-        with lock:
+        with w.lock:
             busy[0] -= 1
-            sent.append(payload["alert"]["id"])
-        if len(sent) % 3 == 0:
-            raise RuntimeError("one that fails stops no other")
+        if n == 3:
+            raise RuntimeError("this one failed")
+        return True
+    w.answer = {name: slowly for name in w.of}
+    for name in w.of:
+        w.make(name, 6)
+    w.sender.sweep()
+    assert w.sender.idle() and 1 < most[0] <= alerts_module.THREADS and w.waiting() == 0
+    for name in w.of:
+        assert [i for of, i in w.sent if of == name] == [0, 1, 2, 4, 5]   # the third raised, and was tried once
 
-    monkeypatch.setattr(app_module, "post_webhook", post)
-    with TestClient(app) as http:
-        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
-        oid = c.create_owner("First", "x@first.example", "https://first.example")["owner"]["id"]
-        c.set_webhook(oid, "https://hooks.example/x", "json")
-        store.create_alerts((oid, None, "key-contested", {"n": i}) for i in range(150))
-        app.state.sweep()
-        deadline = time.monotonic() + 20
-        while len(sent) < 150 and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert len(sent) == len(set(sent)) == 150 and 1 < most[0] <= app_module.ALERT_THREADS
-        assert store.undelivered_alerts(0) == [] and not app.state.outbox
+
+def test_an_alert_is_sent_once_whoever_takes_it(tmp_path, monkeypatch):
+    """Two servers on one database, as during a deploy, both find what waits. Only one of them takes each."""
+    w = Hooks(tmp_path, monkeypatch, "one", "two")
+    other = alerts_module.Sender(w.store, w.sender.send)
+    for name in ("one", "two"):
+        w.make(name, 60)
+    for sender in (w.sender, other):
+        sender.sweep()
+    assert w.sender.idle() and other.idle()
+    assert sorted(w.sent) == [(name, i) for name in ("one", "two") for i in range(60)] and w.waiting() == 0
 
 
 def test_alerts_that_a_stop_leaves_waiting_go_out_after_the_start(tmp_path, monkeypatch):
     """An alert counts as sent from when a thread takes it, a few at a time, not from when the sweep finds it. So a
     server that stops with alerts waiting loses none of them, and no alert goes out twice."""
-    sent, first, go = [], threading.Event(), threading.Event()
+    w = Hooks(tmp_path, monkeypatch, "slow")
+    first, go = threading.Event(), threading.Event()
+    w.answer["slow"] = lambda n: first.set() or go.wait(20)
+    none = w.store.create_owner("None", None, None, public_jwk(generate_key()))["id"]   # with no webhook
+    w.make("slow", 20)
+    w.store.create_alerts([(none, None, "key-contested", {})])
+    w.sender.sweep()
+    assert first.wait(20) and w.waiting() == 19   # one is taken, and the one with nowhere to go waits for nothing
+    w.sender.sweep()   # finds the others waiting here, and brings none a second time
+    while w.sender.threads > 1:   # the one that waits for the slow address
+        time.sleep(0.01)
+    assert len(w.sender.here) == 20 and [len(line) for line in w.sender.lines.values()] == [19]
+    w.sender.stopped = True   # the server stops
+    go.set()
+    assert w.sender.idle() and [i for _of, i in w.sent] == [0] and w.waiting() == 19
+    again = alerts_module.Sender(w.store, w.sender.send)
+    again.sweep()
+    assert again.idle() and [i for _of, i in w.sent] == list(range(20)) and w.waiting() == 0
 
-    def post(url, payload, headers, dev=False):
-        first.set()
-        assert go.wait(20)
-        sent.append(payload["alert"]["id"])
-    monkeypatch.setattr(app_module, "post_webhook", post)
-    monkeypatch.setattr(app_module, "ALERT_THREADS", 1)
-    monkeypatch.setattr(app_module, "ALERTS_TAKEN", 2)
+
+def test_a_stop_gives_back_what_a_thread_had_taken(tmp_path, monkeypatch):
+    w = Hooks(tmp_path, monkeypatch, "quick")
+    w.answer["quick"] = lambda n: w.sender.__setattr__("stopped", n >= 4) or True   # the fifth is the last
+    w.make("quick", 20)
+    w.sender.sweep()   # it takes one, then two, then four
+    assert w.sender.idle() and len(w.sent) == 5 and w.waiting() == 15
+
+
+def test_a_slow_or_dead_address_keeps_no_other_owner_waiting(tmp_path, monkeypatch):
+    """One address that takes its time, with very many alerts, held up every other owner's for as long. Now each owner
+    has its turn, and an address that fails twice in a row rests, with its alerts kept for later."""
+    monkeypatch.setattr(alerts_module, "THREADS", 2)
+    monkeypatch.setattr(alerts_module, "TURN", 0.05)
+    w = Hooks(tmp_path, monkeypatch, "slow", "dead", "quick", "other")
+    w.answer["slow"] = lambda n: time.sleep(0.02) or True
+    w.answer["dead"] = lambda n: False
+    for name, n in (("slow", 100), ("dead", 50), ("quick", 3), ("other", 1)):
+        w.make(name, n)
+    w.sender.sweep()
+    assert w.sender.idle()
+    done = [of for of, _i in w.sent]
+    assert max(done.index("other"), len(done) - 1 - done[::-1].index("quick")) < 20   # while the slow one had 80 left
+    assert done.count("slow") == 100 and done.count("dead") == alerts_module.FAILURES and w.waiting() == 48
+    w.sender.sweep()   # the dead one rests
+    assert w.sender.idle() and w.waiting() == 48 and len(w.sent) == 106
+    w.answer["dead"] = lambda n: True
+    w.sender.rest.clear()   # ten minutes later
+    w.sender.sweep()
+    assert w.sender.idle() and w.waiting() == 0 and [i for of, i in w.sent if of == "dead"] == list(range(50))
+
+
+def test_an_alert_about_a_case_goes_before_thousands_about_checks(tmp_path, monkeypatch):
+    """The sweep took the oldest 200 alerts a minute, whoever they were for. One check can make a thousand."""
+    monkeypatch.setattr(alerts_module, "WAITING", 5)
+    w = Hooks(tmp_path, monkeypatch, "popular", "other")
+    w.make("popular", 1500)
+    w.make("popular", 1, "notice", 5000)
+    w.make("other", 1, "recovery-approved", 6000)
+    w.make("other", 1, "match", 7000)
+    none = w.store.create_owner("None", None, None, public_jwk(generate_key()))["id"]
+    w.store.create_alerts((none, None, "match", {}) for _ in range(300))   # with no webhook: they hold up no one
+    w.sender.sweep()
+    assert w.sender.idle()
+    assert set(w.sent) == {("popular", 5000), ("other", 6000), ("popular", 0), ("other", 7000), ("popular", 1)}
+
+
+def test_a_request_hands_its_alerts_over_and_the_sweep_brings_the_rest(tmp_path, monkeypatch):
     app = _app(tmp_path)
-    store = app.state.store
-    with TestClient(app) as http:
-        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
-        oid = c.create_owner("First", "x@first.example", "https://first.example")["owner"]["id"]
-        c.set_webhook(oid, "https://hooks.example/x", "json")
-        other = store.create_owner("Second", None, None, public_jwk(generate_key()))["id"]   # with no webhook
-        ids = [a["id"] for a in store.create_alerts((oid, None, "key-contested", {"n": i}) for i in range(5))]
-        store.create_alerts([(other, None, "key-contested", {})])
-        app.state.sweep()
-        assert first.wait(20)
-        assert {a["id"] for a in store.undelivered_alerts(0)} < set(ids)   # two are taken, three wait
-        assert len(store.undelivered_alerts(0)) == 3
-        app.state.sweep()   # finds them waiting, and brings none a second time
-        waiting = len(app.state.outbox)
-        app.state.outbox.clear()   # the server stops here
-        app.state.sweep()   # and starts again
-        assert waiting == 3 == len(app.state.outbox)
-        go.set()
-        deadline = time.monotonic() + 20
-        while len(sent) < 5 and time.monotonic() < deadline:
-            time.sleep(0.02)
-    assert sorted(sent) == sorted(ids) and store.undelivered_alerts(0) == []
-
-
-def test_a_few_alerts_go_out_side_by_side_and_many_in_a_few_statements(tmp_path, monkeypatch):
-    """Each of a few alerts has a thread of its own, so a slow address holds up no other. Of many, a thread takes
-    some at a time, and marks them in one statement."""
-    app = _app(tmp_path)
-    store = app.state.store
-    together, sent, marked = threading.Barrier(3, timeout=20), [], []
-
-    def post(url, payload, headers, dev=False):
-        if len(ids) == 3:
-            together.wait()   # raises, unless the three are here at once
-        sent.append(payload["alert"]["id"])
-    monkeypatch.setattr(app_module, "post_webhook", post)
-    real = store.mark_alerts_sent
-    monkeypatch.setattr(store, "mark_alerts_sent", lambda some: marked.append(len(some)) or real(some))
-    with TestClient(app) as http:
-        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
-        oid = c.create_owner("First", "x@first.example", "https://first.example")["owner"]["id"]
-        c.set_webhook(oid, "https://hooks.example/x", "json")
-        for n, statements in ((3, 3), (200, 60)):
-            sent.clear()
-            marked.clear()
-            ids = [a["id"] for a in store.create_alerts((oid, None, "key-contested", {"n": i}) for i in range(n))]
-            app.state.sweep()
-            deadline = time.monotonic() + 20
-            while len(sent) < n and time.monotonic() < deadline:
-                time.sleep(0.02)
-            assert sorted(sent) == sorted(ids) and store.undelivered_alerts(0) == []
-            assert sum(marked) == n and len([x for x in marked if x]) <= statements
-
-
-def test_a_request_sends_its_first_alerts_and_leaves_the_rest_to_the_sweep(tmp_path, monkeypatch):
-    app = _app(tmp_path)
-    store = app.state.store
+    store, sender = app.state.store, app.state.alerts
     sent: list = []
     monkeypatch.setattr(app_module, "post_webhook", lambda url, payload, headers, dev=False: sent.append(payload))
-    monkeypatch.setattr(app_module, "ALERTS_SENT", 2)
+    monkeypatch.setattr(alerts_module, "WAITING", 2)
     with TestClient(app) as http:
         c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
         oid = c.create_owner("First", "x@first.example", "https://first.example")["owner"]["id"]
@@ -769,12 +826,10 @@ def test_a_request_sends_its_first_alerts_and_leaves_the_rest_to_the_sweep(tmp_p
         app.state.cache["sweep"] = (time.monotonic(), [])   # no sweep for a minute
         body = _check().replace(b'"size": 500', b'"size": 5000')
         assert http.post("/v1/check", content=body).json()["matches_total"] == 5
-        assert len(sent) == 2 and len(store.undelivered_alerts(0)) == 3
+        assert sender.idle() and len(sent) == 2 and len(store.undelivered_alerts(0)) == 3
+        monkeypatch.setattr(alerts_module, "WAITING", 100)
         app.state.sweep()
-        deadline = time.monotonic() + 20
-        while len(sent) < 5 and time.monotonic() < deadline:
-            time.sleep(0.02)
-    assert len(sent) == 5 and store.undelivered_alerts(0) == []
+        assert sender.idle() and len(sent) == 5 and store.undelivered_alerts(0) == []
 
 
 def test_requests_that_wait_their_turn_hold_only_what_they_sent(tmp_path, monkeypatch):
