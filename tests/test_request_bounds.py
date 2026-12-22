@@ -196,6 +196,12 @@ def _registry(tmp_path, **limits):
     return http, *clients
 
 
+def test_the_registry_states_its_limits_on_one_request(tmp_path):
+    http, *_ = _registry(tmp_path, max_cost=59, max_answer=7, max_body=2**20)
+    assert http.get("/.well-known/grantstamp").json()["limits_per_request"] == {
+        "bytes": 2**20, "files": matching.MAX_QUERY_FILES, "cost": 59, "pairs": 7}
+
+
 def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path):
     """Through the registry, with its operator's settings: the check and the upload get a 400 that says what to do,
     and the upload stores nothing."""

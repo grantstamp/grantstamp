@@ -6,6 +6,7 @@ its search for other owners' stamps until its files are stored. A client comes b
 busy."""
 
 import asyncio
+import contextvars
 import json
 import sys
 import threading
@@ -16,6 +17,7 @@ import pytest
 
 try:
     from grantstamp_server import app as app_module
+    from grantstamp_server import db as db_module
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -24,7 +26,7 @@ except ImportError:  # pragma: no cover
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier
-from grantstamp import commit
+from grantstamp import claims, commit
 from grantstamp.client import BUSY_TRIES, Client, RegistryError
 from grantstamp.crypto import generate_key
 
@@ -136,6 +138,123 @@ def test_the_bodies_at_work_hold_at_most_their_budget(tmp_path, monkeypatch):
             assert (await c.post("/v1/check", content=_check(12_000))).status_code == 200
 
     asyncio.run(run())
+
+
+def _slowly(body: bytes, sent: int, go: asyncio.Event):
+    """The body in two pieces, the second one once ``go`` is set."""
+    async def pieces():
+        if sent:
+            yield body[:sent]
+        await go.wait()
+        yield body[sent:]
+    return {"content": pieces(), "headers": {"content-length": str(len(body))}}
+
+
+def test_a_request_that_only_says_it_is_large_keeps_no_one_out(tmp_path):
+    """A body takes room as its bytes come. It took what it said it would hold, so a few silent requests could keep
+    every large one out."""
+    app = _app(tmp_path, max_body=20_000, body_budget=25_000)
+
+    async def run():
+        go = asyncio.Event()
+        async with _client(app) as c:
+            silent = asyncio.ensure_future(c.post("/v1/check", **_slowly(_check(18_000), 0, go)))
+            await asyncio.sleep(0.1)
+            assert (await c.post("/v1/check", content=_check(12_000))).status_code == 200
+            go.set()
+            assert (await silent).status_code == 200   # and it has its room when it comes
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("seconds", [20.0, 0.05])
+def test_a_body_that_comes_too_slowly_gives_way_when_another_needs_its_room(tmp_path, monkeypatch, seconds):
+    """One that has come for less than BODY_SECONDS keeps its room, and the other is told to come back. After that it
+    is the other way round. Nothing is cut off while there is room for all."""
+    monkeypatch.setattr(app_module, "BODY_SECONDS", seconds)
+    app = _app(tmp_path, max_body=20_000, body_budget=25_000)
+
+    async def run():
+        go = asyncio.Event()
+        async with _client(app) as c:
+            slow = asyncio.ensure_future(c.post("/v1/check", **_slowly(_check(18_000), 15_000, go)))
+            await asyncio.sleep(0.2)
+            assert (await c.post("/v1/check", content=_check(5_000))).status_code == 200   # there is room for both
+            other = await c.post("/v1/check", content=_check(12_000))
+            go.set()
+            late = await slow
+        first, second = (late, other) if seconds > 1 else (other, late)
+        assert first.status_code == 200
+        assert second.status_code == 503 and second.json()["busy"] is True and second.headers["retry-after"] == "15"
+
+    asyncio.run(run())
+
+
+def test_the_room_of_bodies_adds_up():
+    bodies = app_module.Bodies(100)
+    a, b = bodies.begin(60), bodies.begin(40)
+    assert bodies.add(a, b"x" * 60) and bodies.add(b, b"x" * 40) and not bodies.add(b, b"x") and bodies.held == 100
+    assert bodies.begin(1) is None and bodies.begin(0) is not None
+    bodies.whole(a)
+    a.since = b.since = -1000.0          # both late, but a is all in
+    c = bodies.begin(40)
+    assert bodies.begin(41) is None and not bodies.add(c, b"x" * 41) and not b.gone   # taking b's room would not do
+    assert bodies.add(c, b"x" * 40) and b.gone and not b.data and bodies.held == 100 and not a.gone
+    assert not bodies.add(b, b"x")
+    for body in (a, b, c, a):            # each once, whatever happened to it
+        bodies.end(body)
+    assert bodies.held == 0
+
+
+def test_a_route_that_waits_for_the_database_holds_up_nothing_else(tmp_path):
+    """An upload's transaction holds the one connection for seconds. A lookup that needs it meanwhile waited on the
+    event loop, so nothing was answered, not even the health check."""
+    app = _app(tmp_path)
+    lock = app.state.store.db.lock
+    holding, go = threading.Event(), threading.Event()
+
+    def hold():
+        with lock:
+            holding.set()
+            go.wait(20)
+
+    async def run():
+        async with _client(app) as c:
+            await c.get("/v1/range/abcde")
+            holder = threading.Thread(target=hold)
+            holder.start()
+            await _until(holding)
+            lookups = [asyncio.ensure_future(c.get(u)) for u in ("/v1/range/abcde", "/v1/stamps?q=hello")]
+            await asyncio.sleep(0.3)
+            t = time.monotonic()
+            assert (await c.get("/healthz")).status_code == 200
+            assert time.monotonic() - t < 1 and not any(x.done() for x in lookups)
+            go.set()
+            assert [(await x).status_code for x in lookups] == [200, 200]
+            holder.join(20)
+
+    try:
+        asyncio.run(run())
+    finally:
+        go.set()
+
+
+def test_the_database_is_not_used_on_the_loop_that_answers_the_network(tmp_path, caplog):
+    """In development it is an error, so a new route that would wait there fails its tests. In production it is
+    served, and said once."""
+    db = _app(tmp_path).state.store.db
+    here = db_module.NETWORK.set(threading.get_ident())
+    try:
+        with pytest.raises(RuntimeError, match="event loop that answers the network"):
+            db.one("SELECT 1 AS x")
+        elsewhere = threading.Thread(target=contextvars.copy_context().run, args=(db.one, "SELECT 1 AS x"))
+        elsewhere.start()   # as a worker thread, which sees the same setting
+        elsewhere.join()
+        db.lock.strict = False
+        assert [db.one("SELECT 1 AS x")["x"] for _ in range(2)] == [1, 1]
+        assert len([r for r in caplog.records if "event loop" in r.getMessage()]) == 1
+    finally:
+        db_module.NETWORK.reset(here)
 
 
 def test_one_registration_at_a_time_from_its_search_to_its_files(tmp_path, monkeypatch):
@@ -257,6 +376,55 @@ def test_a_change_of_policy_holds_off_registrations_from_its_search_to_its_chang
         second.join(20)
     assert out["policy"]["stamp"]["policy"] == store.stamp(sid)["policy"]
     assert isinstance(out["stamp"], RegistryError) and out["stamp"].status == 409   # it met the new policy
+
+
+def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path, monkeypatch):
+    """An owner adds a file that another owner's stamp holds, which its stamp's policy allows, and changes that policy
+    while the upload is read. The search must see the new policy, or two stamps would hold one file and disagree."""
+    app = _app(tmp_path)
+    store = app.state.store
+    reading, go = threading.Event(), threading.Event()
+    real = app_module.bundles.digest
+
+    def slow(obj):   # what the registry signs back, worked out while it reads an upload
+        if any(f["path"] == "late" for f in (obj["files"] if isinstance(obj, dict) else obj)):
+            reading.set()
+            assert go.wait(20)
+        return real(obj)
+
+    monkeypatch.setattr(app_module.bundles, "digest", slow)
+
+    def file(path, sha):
+        return {"path": path, "kind": "code", "size": 5000, "sha256": sha * 32,
+                "chunks": {"s": 0, "h": [f"{int(sha, 16) * 0x5151 * (i + 1):016x}" for i in range(20)]}}
+    with TestClient(app) as http:
+        owners = []
+        for name in ("First", "Second"):
+            c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+            c.create_owner(name, f"x@{name.lower()}.example", f"https://{name.lower()}.example")
+            owners.append(c)
+        kw = {"version": "1", "exclusive": False, "policy": {"preset": "open"}}
+        owners[0].register({"files": [file("shared", "cd")]}, title="t", **kw)
+        sid = owners[1].register({"files": [file("own", "ab")]}, title="u", **kw)["stamp"]["id"]
+        out: dict = {}
+
+        def run():
+            files = [file("late", "cd")]
+            claim = owners[1]._claim("files", stamp=sid, files=claims.files_digest(files), n=1)
+            try:
+                out["files"] = owners[1]._request("POST", f"/v1/stamps/{sid}/files", {"files": files, "claim": claim},
+                                                  sign=True)
+            except RegistryError as exc:
+                out["files"] = exc
+
+        late = threading.Thread(target=run)
+        late.start()
+        assert reading.wait(20)
+        owners[1].set_policy(sid, {"preset": "standard"})   # no one shares the stamp's one file, so it holds at once
+        go.set()
+        late.join(20)
+    assert isinstance(out["files"], RegistryError) and out["files"].status == 409
+    assert store.db.query("SELECT COUNT(*) AS n FROM files WHERE stamp_id = ?", (sid,))[0]["n"] == 1
 
 
 def test_the_server_process_switches_threads_often(tmp_path, monkeypatch):

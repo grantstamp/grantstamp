@@ -51,13 +51,14 @@ from . import bundles
 from .beacons import KIND as BEACON, Beacons
 from .bundles import Features
 from .config import Settings
-from .db import Database, Resting
+from .db import NETWORK, Database, Resting
 from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
 from .matching import BANDS, MAX_QUERY_FILES, RANK, Budget, QueryError, manifest_stamp_of, markers_of, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
+from .offloop import BODY, keep_routes_off_the_network_loop
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
 from grantstamp import portable
@@ -241,6 +242,73 @@ class Gate:
         self.held = False
 
 
+# How long the body of a request may come before it can lose its room to another. Apache gives a body as long at first
+# (mod_reqtimeout, body=20) and then cuts it off. Here it goes on for as long as no other request needs the room.
+BODY_SECONDS = 20.0
+
+
+class Body:
+    """The bytes a request sends. They count in Bodies until the request is over, also when its route has let go of
+    them."""
+
+    def __init__(self) -> None:
+        self.data = bytearray()   # grown in place: a list of chunks and what joins them would hold the body twice
+        self.size = 0
+        self.since = time.monotonic()
+        self.gone = False         # it lost its room to another
+
+
+class Bodies:
+    """The bodies of the requests at work hold at most ``most`` bytes at once (BODIES). A body takes room as its bytes
+    come, never for what it says it will send: else a few requests that say much and send nothing would keep every
+    large one out. For the same reason one that is still coming after BODY_SECONDS gives way, the oldest first, when
+    another needs its room."""
+
+    def __init__(self, most: int) -> None:
+        self.most, self.held = most, 0
+        self.coming: list[Body] = []   # those not all in yet, in the order they began
+
+    def _late(self, but: Body | None = None) -> list[Body]:
+        before = time.monotonic() - BODY_SECONDS
+        return [b for b in self.coming if b.since < before and b is not but]
+
+    def begin(self, said: int) -> Body | None:
+        """A body that says it holds this many bytes, or None when they would not fit. Then none of it is read."""
+        if self.held - sum(b.size for b in self._late()) + said > self.most:
+            return None
+        body = Body()
+        self.coming.append(body)
+        return body
+
+    def add(self, body: Body, chunk: bytes) -> bool:
+        """More of a body, if there is room for it, or can be."""
+        if body.gone:
+            return False
+        short = self.held + len(chunk) - self.most
+        if short > 0:
+            late = self._late(but=body)
+            if sum(b.size for b in late) < short:
+                return False
+            for b in late:
+                if short > 0:
+                    short -= b.size
+                    self.end(b)
+                    b.gone, b.data = True, bytearray()
+        body.data += chunk
+        body.size += len(chunk)
+        self.held += len(chunk)
+        return True
+
+    def whole(self, body: Body) -> None:
+        """All of it is in, so it no longer gives way."""
+        self.coming.remove(body)
+
+    def end(self, body: Body) -> None:
+        if body in self.coming:
+            self.coming.remove(body)
+        self.held, body.size = self.held - body.size, 0
+
+
 def create_app(settings: Settings | None = None, verifier: Verifier | None = None,
                linkedin: LinkedIn | None = None, clock: Callable[[], float] | None = None) -> FastAPI:
     s = settings or Settings.from_env()
@@ -297,6 +365,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                   description="Ownership registry and check API for AI agents. Spec: /spec",
                   docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None,
                   swagger_ui_oauth2_redirect_url="/v1/docs/oauth2-redirect")   # /docs/ is the website's
+    # the routes use the database in a loop of their own, so that this one never waits for it (offloop.py)
+    keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}))
+    store.db.lock.strict = s.dev
     started = now()
     # Where people read: the website when there is one (GRANTSTAMP_SITE_URL), or the registry, which then serves it.
     if s.site_url and urlsplit(s.site_url).netloc.lower() == urlsplit(s.public_url).netloc.lower():
@@ -362,8 +433,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     # BODIES. The bodies of the requests at work at once hold at most this many bytes, so that many large bodies are
     # never read at once while one request is matched (0.7.8). One body of the largest size always fits.
-    body_budget = max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024)
-    bodies = {"held": 0}
+    bodies = Bodies(max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024))
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -373,17 +443,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > max_body:
             return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
-        scope = db_scope.set({})
-        taken = [0]
-
-        def take(n: int) -> bool:
-            """Room for n more bytes of this request's body, within the budget of the bodies at work (BODIES)."""
-            if bodies["held"] + n > body_budget:
-                return False
-            bodies["held"] += n
-            taken[0] += n
-            return True
-
+        scope, network = db_scope.set({}), NETWORK.set(threading.get_ident())
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
             # the database anyway count as work and run the sweep, at most once a minute, in a worker thread so
@@ -391,7 +451,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if uses_database(request.url.path):
                 until = resting_until()            # a registry that rests reads nothing it would turn away
                 if until is None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                    refused = await read_body(request, s.max_body, take)
+                    refused = await read_body(request, s.max_body)
                     if refused is not None:
                         return refused
                     until = resting_until()        # asked again once all of it is in: a slow body cannot carry it past a window
@@ -402,51 +462,52 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             else:
                 # outside the gate only the token service takes a body: anything else answers without reading one
                 if request.method == "POST" and request.url.path == "/v1/tokens":
-                    refused = await read_body(request, max_body, take)
+                    refused = await read_body(request, max_body)
                     if refused is not None:
                         return refused
                 if not app.state.database_sleeps and request.url.path != "/healthz":
                     await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
         finally:
-            request.scope.pop("grantstamp.body", None)   # else the request and its scope would keep each other
-            bodies["held"] -= taken[0]
+            if BODY in request.scope:
+                bodies.end(request.scope.pop(BODY))
             db_scope.reset(scope)
+            NETWORK.reset(network)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
             response.headers["ratelimit-remaining"] = str(remaining)
         return response
 
-    async def read_body(request: Request, limit: int, take: Callable[[int], bool]) -> Response | None:
+    async def read_body(request: Request, limit: int) -> Response | None:
         """Read a request's whole body, counting as it arrives, whether or not it said its length. None once all of
-        it is in. The handler then gets the body from memory: Starlette replays a body that middleware has read
-        (request._body, as Request.body() itself sets it). A 413 once it is over the limit, and a 503 once the bodies
-        at work would hold more than their budget (BODIES), without reading the rest. A body that says its length
-        takes its room at once."""
-        cl = request.headers.get("content-length")
-        said = int(cl) if cl and cl.isdigit() else None
-        if said is not None and not take(said):
+        it is in, for its route to use from memory (offloop.py). A 413 once it is over the limit, and a 503 when the
+        bodies at work hold as much as they may (BODIES), without reading the rest."""
+        def busy() -> Response:
             return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
-        body = bytearray()   # grown in place: a list of chunks and what joins them would hold the body twice
+
+        said = request.headers.get("content-length")
+        body = bodies.begin(int(said) if said and said.isdigit() else 0)
+        if body is None:
+            return busy()
+        request.scope[BODY] = body   # its room is given back when the request is over (limit_body)
         async for chunk in request.stream():
-            if len(body) + len(chunk) > limit:
+            if body.size + len(chunk) > limit:
                 return JSONResponse({"detail": f"request body larger than {limit} bytes"}, status_code=413)
-            if said is None and not take(len(chunk)):   # a body that did not say its length takes room as it comes
-                return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
-            body += chunk
-        request._body = body   # type: ignore[assignment]
-        request.scope["grantstamp.body"] = request   # who holds it: see taken_body()
+            if not bodies.add(body, chunk):
+                return busy()
+        if body.gone:   # it lost its room to another just before its end
+            return busy()
+        bodies.whole(body)
         return None
 
     async def taken_body(request: Request) -> bytes | bytearray:
-        """The whole body of a check or an upload, given up by the middleware that read it. So it is freed once the
-        endpoint has parsed it, before anything is matched. Request.body() would copy it, and both copies would stay
-        until the answer (0.7.8)."""
-        holder = request.scope.pop("grantstamp.body", None)
-        if holder is None:
+        """The whole body of a check or an upload, for its route alone. So it is freed once the route has parsed it,
+        before anything is matched, and is not kept until the answer (0.7.8)."""
+        held = request.scope.get(BODY)
+        if held is None:
             return await request.body()
-        body, holder._body = holder._body, b""   # type: ignore[assignment]
-        return body
+        data, held.data, request._body = held.data, bytearray(), b""
+        return data
 
     # Added after the middleware above, so it is outside it: what that middleware answers itself, such as a
     # request turned away while the registry rests, carries the CORS headers too, and a browser can read it.
@@ -1557,7 +1618,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     # ================================================================ public metadata
     @app.get("/healthz")
-    async def healthz():   # in the event loop: it needs no worker thread, which could all be waiting for the database
+    async def healthz():   # in the loop that answers the network: no thread that it needs can wait for the database
         return {"ok": True, "version": __version__, "commit": s.commit or None, "started": started}
 
     cache: dict[str, tuple[float, Any]] = {}
@@ -1603,6 +1664,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             "uses": list(USES), "actions": list(ACTIONS), "purposes": list(PURPOSES), "bands": list(BANDS),
             "purpose_uses": {k: list(v) for k, v in PURPOSE_USES.items()},
             "limits_per_minute": s.limits, "proof_of_work": {"bits": s.pow_bits, "credit": s.pow_credit},
+            "limits_per_request": {"bytes": s.max_body, "files": MAX_QUERY_FILES, "cost": s.max_cost,
+                                   "pairs": s.max_answer},
             "endpoints": {
                 "check": "/v1/check", "range": "/v1/range/{sha256-prefix-5}", "stamp": "/v1/stamps/{id}",
                 "owner": "/v1/owners/{id}", "log": "/v1/log", "log_head": "/v1/log/head", "pow": "/v1/pow",
@@ -2814,6 +2877,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
         async with registering:
+            # read again: its policy may have changed while the upload was read and waited for its turn (0.7.8)
+            d = await run_in_threadpool(own_stamp, p, sid)
             co_owners = await matched(coexist, d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third,
                                       passed=passed, overlaps=overlaps)
             # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
@@ -2911,6 +2976,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return {"stamp": store.stamp_public(sid)}
 
         async with registering:   # so that no registration of the same content comes between the search and the change
+            d = await run_in_threadpool(own_stamp, p, sid)   # as it is by now
             co_owners: list[dict[str, Any]] = []
             if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
                 shared = await run_in_threadpool(shared_files)

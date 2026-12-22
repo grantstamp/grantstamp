@@ -9,6 +9,7 @@ a pool (and Postgres) when traffic grows.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import sqlite3
 import struct
@@ -24,6 +25,34 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 import numpy as np
 
 logger = logging.getLogger("grantstamp")
+
+
+# The thread of the event loop that answers the network, set by the app for each request. The routes' loop and the
+# worker threads see it too, but run in other threads.
+NETWORK: contextvars.ContextVar[int | None] = contextvars.ContextVar("network", default=None)
+
+
+class ConnectionLock:
+    """The lock of the one connection. An upload's transaction can hold it for many seconds, so the event loop that
+    answers the network must never wait for it (offloop.py). ``strict``: in development and in the tests, a use there
+    is an error, so that no new route can bring the wait back. In production it is served, and said once in the log."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.strict = False
+        self._said = False
+
+    def __enter__(self) -> None:
+        if NETWORK.get() == threading.get_ident() and (self.strict or not self._said):
+            if self.strict:
+                raise RuntimeError("the database was used on the event loop that answers the network (offloop.py)")
+            self._said = True
+            logger.warning("the database is used on the event loop that answers the network", stack_info=True)
+        self._lock.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self._lock.release()
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -439,7 +468,7 @@ class Resting(Exception):
 class Database:
     def __init__(self, url: str):
         self.url = url
-        self.lock = threading.RLock()
+        self.lock = ConnectionLock()
         self.conn: Any   # a psycopg or a sqlite3 connection, by the dialect
         if url.startswith(("postgres://", "postgresql://")):
             self.dialect = "postgres"
