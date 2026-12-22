@@ -32,7 +32,7 @@ import string
 from typing import Any
 
 from .normalization import nfkc
-from .util import canonical_json
+from .util import canonical_json, shown
 
 FORMAT = "grantstamp.recipe/1"
 MAX_DOC_BYTES = 4096
@@ -71,7 +71,7 @@ def validate(doc: Any) -> dict[str, Any]:
     _need(isinstance(doc, dict), "a recipe is a JSON object")
     _need(doc.get("format") == FORMAT, f'format must be "{FORMAT}"')
     unknown = set(doc) - {"format", "name", "about", "applies", "steps"}
-    _need(not unknown, f"unknown fields: {', '.join(sorted(unknown))}")
+    _need(not unknown, f"unknown fields: {shown(*sorted(unknown))}")
     name, about = doc.get("name"), doc.get("about", "")
     _need(isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,39}", name) is not None,
           "name: 2 to 40 characters from a-z, 0-9 and hyphen")
@@ -98,7 +98,8 @@ def validate(doc: Any) -> dict[str, Any]:
         args = {k: v for k, v in st.items() if k != "op"}
 
         def only(*names: str) -> None:
-            _need(not set(args) - set(names), f"{where} ({op}): unknown setting {sorted(set(args) - set(names))}")
+            more = set(args) - set(names)
+            _need(not more, f"{where} ({op}): unknown setting {shown(*sorted(more))}")
 
         if op == "decode":
             only("encoding")
@@ -140,7 +141,7 @@ def validate(doc: Any) -> dict[str, Any]:
             _need(state == "items", f"{where}: shingle needs items; split first")
             _need(isinstance(args.get("size"), int) and 2 <= args["size"] <= 32, f"{where}: size is 2 to 32")
         else:
-            raise RecipeError(f"{where}: unknown op {op!r}")
+            raise RecipeError(f"{where}: unknown op {shown(op)}")
         clean.append({"op": op, **args})
     _need(state == "items", "the steps must end with items: add a split or json step")
     out: dict[str, Any] = {"format": FORMAT, "name": name, "about": about.strip(), "steps": clean,

@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import anchor, claims, note, tlog
 from .crypto import SignatureError
-from .util import canonical_json, digest_json, sha256_hex
+from .util import canonical_json, digest_json, sha256_hex, shown
 
 EXPORT_TYPE = "grantstamp-export"
 EXPORT_VERSION = 1
@@ -116,7 +116,7 @@ def check_upload(up: dict[str, Any], policy: note.Policy, origin_sid: str, kind:
     """One upload against the origin's pinned policy. Returns its opening, its entry and the checkpoint's
     witness times. Raises MoveError on anything that does not hold."""
     try:
-        verified = note.verify_checkpoint(str(up.get("checkpoint", "")), policy)
+        verified = note.verify_checkpoint(said if isinstance(said := up.get("checkpoint"), str) else "", policy)
     except ValueError as exc:
         raise MoveError(f"the checkpoint does not hold: {exc}") from exc
     cp = verified.checkpoint
@@ -124,7 +124,7 @@ def check_upload(up: dict[str, Any], policy: note.Policy, origin_sid: str, kind:
     if not isinstance(e, dict) or set(e) != set(LEAF_FIELDS):
         raise MoveError("the log entry is incomplete")
     if e["kind"] != kind:
-        raise MoveError(f"expected a {kind} entry, found {e['kind']}")
+        raise MoveError(f"expected a {kind} entry, found {shown(e['kind'])}")
     if e["subject"] not in (origin_sid, private_subject(origin_sid)):
         raise MoveError("the log entry is about another stamp")
     if e["hash"] != sha256_hex(canonical_json({k: e[k] for k in LEAF_FIELDS if k != "hash"})):
@@ -149,8 +149,9 @@ def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[
     """Every upload of one exported stamp, with the owner's claims checked against keys the destination
     knows for this owner. Returns what the destination needs to store the stamp. ``digest``: digest_json(), or the
     same for uploads whose features were read as arrays."""
-    sid = str(item.get("stamp", ""))
-    uploads = item.get("uploads")
+    sid, uploads = item.get("stamp"), item.get("uploads")
+    if not isinstance(sid, str):
+        raise MoveError("the export names no stamp")
     if not isinstance(uploads, list) or not uploads:
         raise MoveError("the export holds no upload for this stamp")
     out: dict[str, Any] = {"origin_stamp": sid, "uploads": [], "bundles": []}
@@ -197,7 +198,9 @@ def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[
     out["later"], policy_now, listed_now = [], digest_json(out["policy"]), out["listed"]
     for token in later:
         try:
-            kid, claimed = claims.verify(str(token), owner_key)
+            if not isinstance(token, str):
+                raise SignatureError("it is no text")
+            kid, claimed = claims.verify(token, owner_key)
         except SignatureError as exc:
             raise MoveError(f"a later claim of the owner does not verify: {exc}") from exc
         if claimed.get("act") not in LATER_ACTS or claimed.get("stamp") != sid:
@@ -206,7 +209,7 @@ def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[
             policy_now = claimed.get("policy")
         else:
             listed_now = claimed.get("listed")
-        out["later"].append({"kid": kid, "act": claimed["act"], "claim": str(token)})
+        out["later"].append({"kid": kid, "act": claimed["act"], "claim": token})
     out["policy_now"], out["listed_now"] = policy_now, listed_now
     times = [u["witnessed"] for u in out["uploads"]]
     out["witnessed"] = max(times) if all(t is not None for t in times) else None

@@ -71,7 +71,7 @@ class License:
         if len(token) > MAX_TOKEN:
             raise SignatureError(f"malformed token: longer than {MAX_TOKEN:,} characters")
         self.jws = jws_open(token, typ=TOKEN_TYP)
-        self.payload: dict[str, Any] = self.jws.payload if isinstance(self.jws.payload, dict) else {}
+        self.payload = self.jws.payload
         named, uses = self.payload.get("stamps"), self.payload.get("uses")
         self.stamps = frozenset(x for x in named if isinstance(x, str)) if isinstance(named, list) else frozenset()
         self.uses = frozenset(x for x in uses if x == "*" or x in USES) if isinstance(uses, list) else frozenset()

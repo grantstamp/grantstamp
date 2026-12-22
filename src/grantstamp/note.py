@@ -26,10 +26,13 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from .util import shown
+
 SIG_ED25519 = 0x01
 SIG_COSIGNATURE = 0x04
 DASH = "\u2014"
 MAX_SIGNATURES = 64
+MAX_NOTE = 1 << 20   # characters: far more than a checkpoint with as many signatures takes (0.7.8)
 _NAME_RE = re.compile(r"^[^\s+\x00-\x1f]{1,255}$")
 
 
@@ -59,7 +62,7 @@ def _unb64(text: str) -> bytes:
 def _decimal(text: str) -> int:
     """An ASCII decimal with no leading zeros (other digit characters are refused)."""
     if not text or not text.isascii() or not text.isdigit() or (len(text) > 1 and text[0] == "0"):
-        raise ValueError(f"not a decimal: {text!r}")
+        raise ValueError(f"not a decimal: {shown(text)}")
     return int(text)
 
 
@@ -113,6 +116,8 @@ class Signer:
 # ---------------------------------------------------------------- notes
 def split_note(note: str) -> tuple[str, list[tuple[str, bytes]]]:
     """Return the note text (ending in a newline) and its (key name, signature bytes) lines."""
+    if len(note) > MAX_NOTE:
+        raise ValueError(f"a signed note has at most {MAX_NOTE:,} characters")
     if any(ord(c) < 0x20 and c != "\n" for c in note):
         raise ValueError("notes must not contain control characters")
     if not note.endswith("\n"):

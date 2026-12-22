@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from .crypto import SignatureError, jws_sign, jws_verify
 from .policy import normalize_policy
-from .util import digest_json, now, sha256_hex
+from .util import digest_json, now, sha256_hex, shown
 
 CLAIM_TYP = "grantstamp-claim+jws"
 REGISTRATION_TYP = "grantstamp-registration+jws"
@@ -87,7 +87,7 @@ def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *,
         raise SignatureError("malformed token: too long for a claim")
     header, payload = jws_verify(token, resolve_key, typ=CLAIM_TYP)
     if payload.get("act") not in ACTS or (act is not None and payload.get("act") != act):
-        raise SignatureError(f"claim is for {payload.get('act')!r}, expected {act!r}")
+        raise SignatureError(f"claim is for {shown(payload.get('act'))}, expected {act!r}")
     for k, v in (expect or {}).items():
         if payload.get(k) != v:
             raise SignatureError(f"claim field {k!r} does not match the request")

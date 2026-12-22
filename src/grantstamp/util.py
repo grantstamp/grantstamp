@@ -85,6 +85,19 @@ def holds_odd_text(value: Any) -> bool:
     return False
 
 
+def shown(*values: Any) -> str:
+    """Values that someone sent, as an error says them back: the first three, a text's first 60 characters, and of a
+    list or an object only what it is. Any can hold megabytes, and Python writes some characters as four (0.7.8)."""
+    said = []
+    for v in values[:3]:
+        if isinstance(v, str):
+            said.append(repr(v[:60]) + ("..." if len(v) > 60 else ""))
+        else:
+            said.append("an object" if isinstance(v, dict) else "a list" if isinstance(v, (list, tuple))
+                        else repr(v)[:60])
+    return ", ".join(said) + (f" and {len(values) - 3} more" if len(values) > 3 else "")
+
+
 def _no_float(text: str) -> Any:
     raise ValueError(f"a number that is not whole: {text[:20]}")
 

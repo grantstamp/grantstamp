@@ -112,8 +112,10 @@ def test_an_odd_token_is_refused_and_never_an_error():
         with pytest.raises(SignatureError):
             verify_license(odd, find)
     for payload in ([], "text", 5, None):   # signed, and no licence
-        with pytest.raises(SignatureError, match="not a Grantstamp v1 licence token"):
+        with pytest.raises(SignatureError, match="a part of it is not an object"):
             verify_license(jws_sign(payload, key, typ=TOKEN_TYP), find)
+    with pytest.raises(SignatureError, match="not a Grantstamp v1 licence token"):
+        verify_license(jws_sign({"aud": "other", "v": 1}, key, typ=TOKEN_TYP), find)
     good = {"aud": "grantstamp", "v": 1, "iss": "own_1", "exp": 2_000_000_000}
     for stamps, uses in ((5, {"a": 1}), ("stamp_1", "port"), ([["stamp_1"], {}], [["port"], {}, "port", "fly"])):
         read = License(jws_sign({**good, "stamps": stamps, "uses": uses}, key, typ=TOKEN_TYP))
