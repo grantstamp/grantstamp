@@ -46,7 +46,9 @@ from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
+from . import bundles
 from .beacons import KIND as BEACON, Beacons
+from .bundles import Features
 from .config import Settings
 from .db import Database, Resting
 from .edge import CacheHeaders, EdgeCache
@@ -406,6 +408,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
         finally:
+            request.scope.pop("grantstamp.body", None)   # else the request and its scope would keep each other
             bodies["held"] -= taken[0]
             db_scope.reset(scope)
         remaining = getattr(request.state, "ratelimit_remaining", None)
@@ -423,16 +426,26 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         said = int(cl) if cl and cl.isdigit() else None
         if said is not None and not take(said):
             return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
-        chunks, size = [], 0
+        body = bytearray()   # grown in place: a list of chunks and what joins them would hold the body twice
         async for chunk in request.stream():
-            size += len(chunk)
-            if size > limit:
+            if len(body) + len(chunk) > limit:
                 return JSONResponse({"detail": f"request body larger than {limit} bytes"}, status_code=413)
             if said is None and not take(len(chunk)):   # a body that did not say its length takes room as it comes
                 return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
-            chunks.append(chunk)
-        request._body = b"".join(chunks)
+            body += chunk
+        request._body = body   # type: ignore[assignment]
+        request.scope["grantstamp.body"] = request   # who holds it: see taken_body()
         return None
+
+    async def taken_body(request: Request) -> bytes | bytearray:
+        """The whole body of a check or an upload, given up by the middleware that read it. So it is freed once the
+        endpoint has parsed it, before anything is matched. Request.body() would copy it, and both copies would stay
+        until the answer (0.7.8)."""
+        holder = request.scope.pop("grantstamp.body", None)
+        if holder is None:
+            return await request.body()
+        body, holder._body = holder._body, b""   # type: ignore[assignment]
+        return body
 
     # Added after the middleware above, so it is outside it: what that middleware answers itself, such as a
     # request turned away while the registry rests, carries the CORS headers too, and a browser can read it.
@@ -700,11 +713,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if len(kept) < most:
             return
         cutoff = time.monotonic() - ttl
-        for k in [k for k, v in kept.items() if v[0] < cutoff]:
+        have = sorted((v[0], k) for k, v in list(kept.items()))   # copied at once: worker threads add to it too
+        old = sum(at < cutoff for at, _k in have)
+        for _at, k in have[:old + (most // 10 if len(have) - old >= most else 0)]:
             kept.pop(k, None)
-        if len(kept) >= most:
-            for k in sorted(kept, key=lambda k: kept[k][0])[:most // 10]:
-                kept.pop(k, None)
 
     def anonymous(request: Request) -> Principal:
         return Principal("anonymous", None, "anonymous", None, store.principal_hash("ip:" + caller_key(request)))
@@ -831,9 +843,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         "challenge from GET /v1/pow and send it in the Grantstamp-PoW header",
             }, headers={"Retry-After": "30"})
 
-    def parse_json(body: bytes) -> dict[str, Any]:
+    def parse_json(body: bytes, *, bundle: bool = False) -> dict[str, Any]:
+        """A request's body. bundle: it may hold a million features, which come as arrays (bundles.py)."""
         try:
-            data = json.loads(body.decode("utf-8") or "{}")
+            data = bundles.loads(body) if bundle else json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:   # RecursionError: nested too deep
             raise HTTPException(400, "body must be JSON") from exc
         if not isinstance(data, dict):
@@ -1213,7 +1226,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """The refusal of a claim that conflicts with others' stamps, as coexist() found them."""
         refusal = jws_sign({  # signed, so the refused owner can show it to another registry or in a case
             "iss": s.public_url, "iat": now(), "owner": oid, "reason": "conflict",
-            "files_digest": "sha256:" + digest_json({"files": files}),
+            "files_digest": "sha256:" + bundles.digest({"files": files}),
             "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
                         for x in others if x["conflict"]],
         }, store.registry_key(), typ=claims.REFUSAL_TYP)
@@ -1392,12 +1405,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(own, dict) or len(own) > MAX_RECIPES_PER_STAMP:
                 raise HTTPException(400, "file.recipes: an object keyed by recipe digest")
             for rid, lay in own.items():
-                ok = (isinstance(lay, dict) and isinstance(lay.get("h"), list) and len(lay["h"]) <= 262_144
-                      and isinstance(lay.get("s"), int) and not isinstance(lay["s"], bool) and 0 <= lay["s"] <= 63
-                      and all(isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{16}", h) for h in lay["h"]))
+                if isinstance(lay, dict):
+                    lay["h"] = Features.of(lay.get("h"))   # from here on, whichever way it was read
+                ok = (isinstance(lay, dict) and lay["h"] is not None and len(lay["h"]) <= 262_144
+                      and isinstance(lay.get("s"), int) and not isinstance(lay["s"], bool) and 0 <= lay["s"] <= 63)
                 if not ok:
                     raise HTTPException(400, "file.recipes: each entry needs s (0 to 63) and h (16-hex features)")
-                if not sampled_like_a_client((int(h, 16) for h in lay["h"]), lay["s"], QUERY_CAP):
+                if lay["s"] and not sampled_like_a_client(lay["h"].u64().tolist(), lay["s"], QUERY_CAP):
                     raise HTTPException(400, f"file.recipes: a sampling rate above 0 needs at least "
                                              f"{sampled_floor(QUERY_CAP)} different features, each kept at that rate")
                 used.add(rid)
@@ -1415,12 +1429,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """What an upload commits to: a fresh seed, and the root and count of parts its log entry holds. Worked out
         in a thread, before the transaction, so a big upload does not hold the database or the other requests."""
         seed = commit.new_seed()
-        return seed, await run_in_threadpool(lambda: commit.root_and_parts(seed, [file_parts(e) for e in files]))
+        return seed, await run_in_threadpool(lambda: commit.root_and_parts(seed, (file_parts(e) for e in files)))
 
     def check_leaves(files: list[dict[str, Any]] | None) -> None:
         """What a file entry must be before anything is stored or built from it: a SHA-256 in hex, a size, and in
         each layer a sampling rate from 0 to 63 and features of 16 hex digits, at most commit.MAX_LEAVES of them,
-        as a registration keeps. And an image hash of 16 hex digits."""
+        as a registration keeps. And an image hash of 16 hex digits. Each layer's features become a Features, if they
+        were read as a list (0.7.8)."""
         for e in files or []:
             if not isinstance(e, dict) or not (isinstance(e.get("sha256"), str) and re.fullmatch(r"[0-9a-fA-F]{64}", e["sha256"])):
                 raise HTTPException(400, "each file needs sha256: 64 hex digits")
@@ -1431,13 +1446,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 lay = e.get(k)
                 if lay is None:
                     continue
+                if isinstance(lay, dict):
+                    lay["h"] = Features.of(lay.get("h"))
                 if not (isinstance(lay, dict) and isinstance(lay.get("s"), int) and not isinstance(lay["s"], bool)
-                        and 0 <= lay["s"] <= 63 and isinstance(lay.get("h"), list)
-                        and all(isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{16}", h) for h in lay["h"])):
+                        and 0 <= lay["s"] <= 63 and lay["h"] is not None):
                     raise HTTPException(400, f"{k}: s (0 to 63) and h (features of 16 hex digits)")
                 if len(lay["h"]) > commit.MAX_LEAVES:
                     raise HTTPException(400, f"{k}: at most {commit.MAX_LEAVES} features in one file")
-                if not sampled_like_a_client((int(h, 16) for h in lay["h"]), lay["s"], QUERY_CAP):
+                if lay["s"] and not sampled_like_a_client(lay["h"].u64().tolist(), lay["s"], QUERY_CAP):
                     # a rate only a client that samples reaches (0.7.5 reviews): stated for a short text, it lifted
                     # it past the short-text rule, and in any layer it made every comparison run at that rate. The
                     # check cap, the smaller, since bundles made with it were always taken, and stamps move
@@ -1457,7 +1473,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def digest_sent(obj: Any) -> str:
         """The digest of an upload as sent. Its numbers must be whole: a fraction has no single form in JSON."""
         try:
-            return digest_json(obj)
+            return bundles.digest(obj)
         except (ValueError, RecursionError) as exc:   # nesting too deep for canonical JSON too (twenty-second review)
             raise HTTPException(400, f"the upload cannot be digested: {str(exc) or 'nested too deeply'}") from exc
 
@@ -1472,10 +1488,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         verified = store.owner_verified(oid)
         max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
         max_feats = s.quota_features_verified if verified else s.quota_features_unverified
-        new = sum(len(lay["h"]) for e in files or [] for k in SIM_LAYER_NAMES
-                  if isinstance(lay := e.get(k), dict) and isinstance(lay.get("h"), list))
-        new += sum(len(lay["h"]) for e in files or [] if isinstance(e.get("recipes"), dict)
-                   for lay in e["recipes"].values() if isinstance(lay, dict) and isinstance(lay.get("h"), list))
+        new = sum(len(e[k]["h"]) for e in files or [] for k in SIM_LAYER_NAMES if e.get(k))
+        new += sum(len(lay["h"]) for e in files or [] for lay in (e.get("recipes") or {}).values())
         use = store.owner_usage(oid)
         hint = ("ask the registry operator to raise the limit" if verified
                 else "verify a domain to raise the limit: POST /v1/owners/{id}/domains")
@@ -2347,7 +2361,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                   "A case was opened. You need to do nothing unless you get a notice."}))
             deliver(alerts, tasks)
             refusal = jws_sign({"iss": s.public_url, "iat": now(), "owner": oid, "reason": "conflict",
-                                "files_digest": "sha256:" + digest_json({"files": files}), "origin": origin,
+                                "files_digest": "sha256:" + bundles.digest({"files": files}), "origin": origin,
                                 "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
                                             for x in conflicting], "cases": cases},
                                store.registry_key(), typ=claims.REFUSAL_TYP)
@@ -2374,7 +2388,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
                     ids: list[int] = []
                     counts = store.add_files(sid, oid, files, ids)
-                    digest = digest_json(got["bundles"][0])
+                    digest = bundles.digest(got["bundles"][0])
                     store.set_stamp_digest(sid, digest, first["opening"]["sent"])
                     store.record_move(sid, origin)
                     store.add_claim(sid, "register", first["kid"], first["claim"])
@@ -2386,7 +2400,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
                         store.add_claim(sid, "files", u["kid"], u["claim"])
                         store.log_append("stamp.files", sid, {
-                            "files": digest_json(b["files"]), "sent": u["opening"]["sent"],
+                            "files": bundles.digest(b["files"]), "sent": u["opening"]["sent"],
                             "claim": u["opening"]["claim"],
                             "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"],
                                        "witnessed": u["witnessed"]}})
@@ -2670,14 +2684,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # ================================================================ stamps
     @app.post("/v1/stamps", status_code=201)
     async def create_stamp(request: Request):
-        body = await request.body()
+        body = await taken_body(request)
         p = await principal(request, body)
         oid = require_owner(p)
         ratelimit(request, p, cost=10)
 
         # Reading and checking a large upload takes seconds of work, so it is done in a worker thread (0.7.8)
-        def read_upload() -> tuple[Any, ...]:
-            data = parse_json(body)
+        def read_upload(body: bytes) -> tuple[Any, ...]:
+            data = parse_json(body, bundle=True)
             title = one_line(data.get("title"), "title", 200) or ""
             for field, most in (("version", 60), ("kind", 40), ("description", 1000)):
                 one_line(data.get(field), field, most, required=False)
@@ -2715,7 +2729,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
             return data, title, policy, bundle, files, sent, listed, exclusive, claim, third, new_recipes
         (data, title, policy, bundle, files, sent, listed, exclusive, claim, third,
-         new_recipes) = await run_in_threadpool(read_upload)
+         new_recipes) = await run_in_threadpool(read_upload, body)
+        del body
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
         async with registering:
@@ -2740,7 +2755,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                              policy, listed, exclusive)
                     ids: list[int] = []
                     counts = store.add_files(sid, oid, files, ids)
-                    digest = digest_json(bundle)
+                    digest = bundles.digest(bundle)
                     store.set_stamp_digest(sid, digest, sent)
                     logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
                               "commit": {"root": root.hex(), "parts": nparts}}
@@ -2768,13 +2783,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.post("/v1/stamps/{sid}/files")
     async def add_files(sid: str, request: Request):
         check_id(sid)
-        body = await request.body()
+        body = await taken_body(request)
         p = await principal(request, body)
         d = own_stamp(p, sid)
         ratelimit(request, p, cost=10)
 
-        def read_upload() -> tuple[Any, ...]:   # as on registration
-            data = parse_json(body)
+        def read_upload(body: bytes) -> tuple[Any, ...]:   # as on registration
+            data = parse_json(body, bundle=True)
             files = data.get("files")
             if not isinstance(files, list) or not files or len(files) > MAX_FILES_PER_UPLOAD:
                 raise HTTPException(400, f"files must be a non-empty list of at most {MAX_FILES_PER_UPLOAD}")
@@ -2793,7 +2808,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             require_stamper(d["owner_id"])
             third = third_party(files, d["owner_id"])
             return files, sent, claim, third, take_recipes(d["owner_id"], data.get("recipes"), files)
-        files, sent, claim, third, new_recipes = await run_in_threadpool(read_upload)
+        files, sent, claim, third, new_recipes = await run_in_threadpool(read_upload, body)
+        del body
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
         async with registering:
@@ -2820,7 +2836,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         store.publish_recipe(d["owner_id"], rid, doc)
                     ids: list[int] = []
                     counts = store.add_files(sid, d["owner_id"], files, ids)
-                    logged = {"files": digest_json(files), "sent": sent,
+                    logged = {"files": bundles.digest(files), "sent": sent,
                               "commit": {"root": root.hex(), "parts": nparts}}
                     if claim:
                         logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
@@ -3259,9 +3275,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.post("/v1/check")
     async def check(request: Request, tasks: BackgroundTasks):
-        body = await request.body()
+        body = await taken_body(request)
         p = await principal(request, body)
-        data = parse_json(body)
+        data = await run_in_threadpool(parse_json, body, bundle=True)
+        del body
         bundle = data.get("bundle")
         listed = bundle.get("files") if isinstance(bundle, dict) else None
         n_files = len(listed) if isinstance(listed, list) else 0     # anything else is refused below, as a 400
@@ -3275,7 +3292,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         tokens = data.get("license_tokens") or []
         if not isinstance(tokens, list):
             raise HTTPException(400, "license_tokens must be a list")
-        qd = digest_sent(bundle)   # before matching: what cannot be digested is not matched or counted
+        # before matching: what cannot be digested is not matched or counted
+        qd = await run_in_threadpool(digest_sent, bundle)
         try:
             found = await matched(match, store, bundle, common_owners=s.common_owners,
                                   budget=budget_for(n_files, "Check fewer files at a time"))

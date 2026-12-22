@@ -7,6 +7,7 @@ registries made to reach every rule: owners past the first holders, statuses, th
 files in dispute, sampled layers, prose, winnow in plain text, owners' procedures, image hashes and markers."""
 
 import json
+import os
 import random
 
 import pytest
@@ -168,7 +169,8 @@ def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monke
     monkeypatch.setattr(matching, "COND_PER_KEY", signed[0])
     monkeypatch.setattr(matching, "COND_ALL", signed[1])
     later = {"feats": 0, "files": 0}
-    for seed in range(60):
+    # each read is a statement of its own, so on Postgres fewer worlds, or this test alone takes ten minutes there
+    for seed in range(12 if os.environ.get("GRANTSTAMP_TEST_ALL_PG") else 60):
         store, bundle, kw = _world(seed * 11 + 5000 + rows, tmp_path, large=seed % 6 == 1)
         want = match_pairwise(store, bundle, **kw)
         orig = store.db.page

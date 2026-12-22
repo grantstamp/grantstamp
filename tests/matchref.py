@@ -64,6 +64,9 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
     db = store.db
     qfiles = parse_query(bundle, presence=without)
+    for q in qfiles:   # features as Python's own numbers, as match() read them through 0.7.7
+        q.layers = {name: (s, hs.tolist()) for name, (s, hs) in q.layers.items()}
+        q.recipes = {rid: (s, hs.tolist()) for rid, (s, hs) in q.recipes.items()}
     if not qfiles:
         return []
 

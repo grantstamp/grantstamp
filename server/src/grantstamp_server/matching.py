@@ -39,7 +39,7 @@ from typing import Any, Iterable, Iterator
 import numpy as np
 
 from grantstamp.fingerprint.background import filter_layer
-from grantstamp.util import hex_to_u64
+from .bundles import Features, numbers
 from .db import Lookup
 from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
@@ -62,6 +62,7 @@ THRESHOLDS = {
     "recipe": {"high": (12, 0.6), "medium": (8, 0.35), "low": (8, 0.1)},
 }
 MAX_QUERY_RECIPES = 64
+MAX_FEATURES = 262_144   # of one file's layer or procedure count: the first ones, as a registration keeps
 # Winnow suits code: it turns every identifier into one token, so code survives renaming. In plain text most
 # words are identifiers, so winnow alone says little there. On a file the checker's client calls plain text, it
 # grades a pair low at most, unless strings or chunks agree on the same pair (fewest hits, least containment).
@@ -176,11 +177,11 @@ class QFile:
     path: str
     sha256: str
     size: int = 0
-    layers: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
+    layers: dict[str, tuple[int, Any]] = field(default_factory=dict)   # its rate, and its features sorted, each once
     dhash: str | None = None
     markers: list[str] = field(default_factory=list)
     manifest_stamp: str | None = None
-    recipes: dict[str, tuple[int, list[int]]] = field(default_factory=dict)
+    recipes: dict[str, tuple[int, Any]] = field(default_factory=dict)   # by procedure, as the layers
     signer: str | None = None   # the key that signs the file, as the caller's client read it (0.7.2)
     signer_read: bool = False   # the caller's client read this file's signature, so no signer means none (0.7.2)
     kind: str = ""              # the file's kind, as the caller's client detected it: "code", "text" and so on (0.7.4)
@@ -210,14 +211,16 @@ def manifest_stamp_of(e: dict[str, Any]) -> str | None:
     return hint["stamp"] if isinstance(hint, dict) and _named(hint.get("stamp")) else None
 
 
-def _first_kept(name: str, raw: list[Any]) -> list[int]:
+def _first_kept(name: str, raw: Any) -> Any:
     """The first feature of a layer that the background list keeps, read a slice at a time: enough to know that a
     file carries the layer, for a search that leaves its evidence out (nineteenth review)."""
+    raw = raw.u64()[:MAX_FEATURES] if isinstance(raw, Features) else list(raw)[:MAX_FEATURES]
     for start in range(0, len(raw), 512):
-        kept = filter_layer(name, [hex_to_u64(x) for x in raw[start:start + 512]])
-        if kept:
+        part = raw[start:start + 512]
+        kept = filter_layer(name, part if isinstance(part, np.ndarray) else numbers(part))
+        if len(kept):
             return kept[:1]
-    return []
+    return np.zeros(0, dtype=np.uint64)
 
 
 def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[QFile]:
@@ -245,22 +248,23 @@ def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[
             try:
                 s = int(lay.get("s", 0))
                 if name in presence:
-                    hs = _first_kept(name, list(lay.get("h", []))[:262_144])
+                    hs = _first_kept(name, lay.get("h", []))
                 else:
-                    hs = filter_layer(name, [hex_to_u64(x) for x in lay.get("h", [])][:262_144])
+                    hs = filter_layer(name, numbers(lay.get("h", []))[:MAX_FEATURES])
             except (ValueError, TypeError, AttributeError) as exc:
                 raise QueryError(f"file {i}: bad {name} layer") from exc
-            if hs:
-                q.layers[name] = (max(0, min(63, s)), sorted(set(hs)))
+            if len(hs):
+                q.layers[name] = (max(0, min(63, s)), np.unique(hs))
         own = e.get("recipes")
         if isinstance(own, dict):
             for rid, lay in list(own.items())[:MAX_QUERY_RECIPES]:
                 try:
                     s = int(lay.get("s", 0))
-                    hs = sorted({hex_to_u64(x) for x in lay.get("h", [])[:262_144]})
+                    h = lay.get("h", [])
+                    hs = np.unique(numbers(h if isinstance(h, Features) else h[:MAX_FEATURES])[:MAX_FEATURES])
                 except (ValueError, TypeError, AttributeError) as exc:
                     raise QueryError(f"file {i}: bad recipes layer") from exc
-                if hs and isinstance(rid, str):
+                if len(hs) and isinstance(rid, str):
                     q.recipes[rid] = (max(0, min(63, s)), hs)
         d = e.get("dhash")
         if isinstance(d, str) and re.fullmatch(r"[0-9a-fA-F]{16}", d) and informative(d):
@@ -518,6 +522,11 @@ class _Reads:
             yield np.full(len(kept), place, dtype=np.int64), kept
 
 
+def _heads(groups: Any) -> Any:
+    """Where each group's rows begin. Rows of a group stand together."""
+    return np.flatnonzero(np.r_[True, groups[1:] != groups[:-1]]) if len(groups) else np.zeros(0, dtype=np.int64)
+
+
 def _nth(groups: Any) -> Any:
     """The place of each row among its group's rows, from 0. Rows of a group stand together, groups in order."""
     return np.arange(len(groups)) - np.searchsorted(groups, groups, "left")
@@ -579,6 +588,13 @@ def _first_holders_in(ks: Any, fs: Any, holders: _Holders) -> tuple[Any, Any]:
     og, phase, of = (np.concatenate(x) for x in zip(*out))
     o = np.lexsort((of, phase, og))
     return ks[starts[og[o]]], of[o]
+
+
+def _whole(parts: list[Any]) -> Any:
+    """The arrays of a list as one, and the list emptied, so that both forms are never held of more than one."""
+    out = np.concatenate(parts)
+    parts.clear()
+    return out
 
 
 def _joined(parts: Iterable[tuple[Any, Any]]) -> tuple[Any, Any]:
@@ -775,21 +791,27 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     found: dict[str, tuple[Any, Any, Any, Any]] = {}   # layer -> (feature, its first row, its rows, their files)
     for name in (*SIM_LAYERS, "recipe"):
         if name == "recipe":
-            mine = [np.array(hs, dtype=np.uint64) for q in qfiles for _s, hs in q.recipes.values()]
+            mine = [hs for q in qfiles for _s, hs in q.recipes.values()]
         else:
-            mine = [np.array(q.layers[name][1], dtype=np.uint64) for q in qfiles if name in q.layers] \
-                if name not in without else []
+            mine = [q.layers[name][1] for q in qfiles if name in q.layers] if name not in without else []
         if not mine:
             continue
         keys = np.unique(np.concatenate(mine))   # each feature once, in order, as the database is asked for them
         del mine
-        at, fs = _joined(_first_holders_in(at, fs, holders)
-                         for at, fs in reads.features(LAYER_IDS[name], keys.view(np.int64)))
-        if len(at):
-            some, start, count = np.unique(at, return_index=True, return_counts=True)
-            found[name] = (keys[some], start, count, fs)   # their files by id, and below by their place in F
-            candidate.append(np.unique(fs))
-        del keys, at, fs
+        some, counts, files = [], [], []   # by batch: the features that files count for, how many, and which, by id
+        for at, fs in reads.features(LAYER_IDS[name], keys.view(np.int64)):
+            at, fs = _first_holders_in(at, fs, holders)
+            if len(at):
+                first = _heads(at)
+                some.append(keys[at[first]])
+                counts.append(np.diff(first, append=len(at)).astype(np.int32))
+                files.append(fs)
+                candidate.append(np.unique(fs))
+        del keys
+        if some:
+            uh, ucount = _whole(some), _whole(counts)
+            wide = np.int32 if sum(map(len, files)) < 1 << 31 else np.int64
+            found[name] = (uh, np.cumsum(ucount, dtype=wide) - ucount, ucount, _whole(files))   # below: places in F
     images = [q for q in qfiles if q.dhash]
     q_hash = np.array([int(q.dhash or "0", 16) for q in images], dtype=np.uint64)
     q_image = np.array([q.idx for q in images], dtype=np.int64)
@@ -814,9 +836,13 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         F.live = F.there & np.array([sid in stamps for sid in F.stamps] or [False], dtype=bool)[F.stamp]
 
     # ------------------------------------------------------------ what every group reads (GROUPS below)
-    for name, (uh, ustart, ucount, fs) in found.items():
-        found[name] = (uh, ustart, ucount, np.searchsorted(F.fid, fs))
-        del fs
+    for name in found:   # 16 bytes for each feature, and 4 for each row
+        uh, ustart, ucount, fs = found[name]
+        places = np.empty(len(fs), dtype=np.int32)
+        for lo in range(0, len(fs), ROW_BUDGET):
+            places[lo:lo + ROW_BUDGET] = np.searchsorted(F.fid, fs[lo:lo + ROW_BUDGET])
+        found[name] = (uh, ustart, ucount, places)
+        del uh, ustart, ucount, fs, places
     same_p = np.searchsorted(F.fid, same_f)
     same_n, same_p = same_n[F.live[same_p]], same_p[F.live[same_p]]
     same_count = np.bincount(same_n, minlength=len(shas) + 1)   # and one place more, for a file with no such hash
@@ -858,9 +884,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         for q in qfiles:
             for rid, (_s, hs) in q.recipes.items():
                 if rid in procedures:
-                    own = np.array(hs, dtype=np.uint64)
-                    at = np.minimum(np.searchsorted(uh, own), len(uh) - 1)
-                    cost[q.idx] += len(own) + int(ucount[at][uh[at] == own].sum())
+                    at = np.minimum(np.searchsorted(uh, hs), len(uh) - 1)
+                    cost[q.idx] += len(hs) + int(ucount[at][uh[at] == hs].sum())
     if near is not None:
         cost += np.bincount(q_image, weights=near.rows(q_hash), minlength=nq).astype(np.int64)
     budget.spend(int(cost.sum()))   # refused before any group is graded (BOUNDS)
@@ -890,7 +915,7 @@ def _features(qfiles: list[QFile], name: str, *, g0: int, g1: int, budget: int) 
         if not lay:
             continue
         q_parts.append(np.full(len(lay[1]), q.idx, dtype=np.int64))
-        h_parts.append(np.array(lay[1], dtype=np.uint64))
+        h_parts.append(lay[1])
         n += len(lay[1])
         if budget and n >= budget:
             yield np.concatenate(q_parts), np.concatenate(h_parts)
@@ -1110,7 +1135,7 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
         for rid, (sq_, own) in q.recipes.items():
             if rid not in R.procedures:
                 continue
-            for p, hits_, c_ in _procedure_pairs(R, rid, sq_, np.array(own, dtype=np.uint64)):
+            for p, hits_, c_ in _procedure_pairs(R, rid, sq_, own):
                 pair = (q.idx, p)
                 if pair not in recipe_order:
                     recipe_order[pair] = n_in

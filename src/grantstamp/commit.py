@@ -74,6 +74,15 @@ def leaf(file: int, layer: str, value: str, salt_: bytes) -> bytes:
     return tlog.leaf_hash(canonical_json({"file": file, "layer": layer, "salt": salt_.hex(), "value": value}))
 
 
+def leaves(seed: bytes, file: int, layer: str, values: Iterable[str]) -> list[tuple[bytes, str]]:
+    """The hash of each value's leaf(), with its own salt(), and the value, in the leaves' order. What those two do is
+    written out here, for values that _check() passes: a large upload has over a million leaves, and calls to the two
+    took nearly half of its time (0.7.8)."""
+    named, begins = f"{file}\0{layer}\0", f'\0{{"file":{file},"layer":"{layer}","salt":"'   # \0 begins a leaf (tlog)
+    return sorted((hashlib.sha256((begins + hmac.digest(seed, (named + v).encode(), "sha256")[:SALT_BYTES].hex()
+                                   + f'","value":"{v}"}}').encode()).digest(), v) for v in values)
+
+
 def part_leaf(file: int, layer: str, root: bytes, n: int, meta: Mapping[str, Any]) -> bytes:
     """One file and layer as a leaf of the upload's tree: its root, how many leaves it has, and what grading
     uses from it."""
@@ -133,7 +142,7 @@ def _root(leaves: list[bytes]) -> bytes:
     return node
 
 
-def _parts(seed: bytes, files: list[Mapping[str, Part]]):
+def _parts(seed: bytes, files: Iterable[Mapping[str, Part]]):
     """Each file and layer in order: (file, layer, its values with their leaf hashes in leaf order, meta)."""
     if len(seed) != SEED_BYTES:
         raise ValueError(f"a seed is {SEED_BYTES} bytes")
@@ -145,7 +154,7 @@ def _parts(seed: bytes, files: list[Mapping[str, Part]]):
                 continue
             for v in values:
                 _check(i, layer, v)
-            yield i, layer, sorted((leaf(i, layer, v, salt(seed, i, layer, v)), v) for v in values), dict(meta)
+            yield i, layer, leaves(seed, i, layer, values), dict(meta)
 
 
 def pads(seed: bytes, count: int, pad: bool = True) -> list[bytes]:
@@ -159,9 +168,10 @@ def pads(seed: bytes, count: int, pad: bool = True) -> list[bytes]:
             for j in range(count, size)]
 
 
-def root_and_parts(seed: bytes, files: list[Mapping[str, Part]], pad: bool = True) -> tuple[bytes, int]:
+def root_and_parts(seed: bytes, files: Iterable[Mapping[str, Part]], pad: bool = True) -> tuple[bytes, int]:
     """What an upload's log entry needs: its root and how many leaves its tree has, padding included. This keeps
-    only one file and layer in memory at a time."""
+    only one file and layer in memory at a time, and one file's values when ``files`` makes them as they are asked
+    for."""
     tops = [part_leaf(i, layer, _root([h for h, _ in hashed]), len(hashed), meta)
             for i, layer, hashed, meta in _parts(seed, files)]
     tops += pads(seed, len(tops), pad)

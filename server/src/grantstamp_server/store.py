@@ -20,10 +20,11 @@ from grantstamp import brand, commit
 from grantstamp.crypto import generate_key, jwk_to_public_key, jws_sign, private_key_from_pem, private_key_to_pem, public_jwk, thumbprint
 from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
-from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64, iso, new_id, now, sha256_hex, u64_to_i64
+from grantstamp.util import canonical_json, digest_json, i64_to_u64, iso, new_id, now, sha256_hex
 from grantstamp.fingerprint.background import filter_layer
 from .atrest import INDEXED, SEALED, AtRest, SealError
-from .db import Database
+from .bundles import numbers
+from .db import Database, Lookup
 
 logger = logging.getLogger("grantstamp")
 
@@ -64,38 +65,52 @@ COMMIT_KIND = "stamp.commit"   # an upload's commitment in an entry of its own, 
 COMMIT_KINDS = (COMMIT_KIND, "stamp.roots")   # "stamp.roots" is its own upload: files committed later
 
 
-def feature_rows(e: dict[str, Any]) -> list[tuple[int, int]]:
-    """The features stored for one uploaded file, as (layer id, signed 64-bit value): recipe features, the
-    similarity layers without background features, and the image hash's bands. Each once, however often the
-    upload listed it: a feature listed twenty times is still one feature."""
-    rows: list[tuple[int, int]] = []
-    for lay_ in (e.get("recipes") or {}).values():   # features are salted with the recipe's digest by whoever computed them
-        rows.extend((LAYER_IDS["recipe"], u64_to_i64(hex_to_u64(hx))) for hx in lay_["h"])
+def feature_rows(e: dict[str, Any]) -> dict[int, Any]:
+    """The features stored for one uploaded file: layer id -> its features as an int64 array, the bits of each as a
+    signed number. Recipe features, the similarity layers without background features, and the image hash's bands.
+    Each once, however often the upload listed it: a feature listed twenty times is still one feature."""
+    rows: dict[int, Any] = {}
+
+    def keep(layer: str, hashes: Any) -> None:
+        if len(hashes):
+            rows[LAYER_IDS[layer]] = np.unique(hashes).view(np.int64)
+    own = [numbers(lay["h"]) for lay in (e.get("recipes") or {}).values()]
+    if own:   # features are salted with the recipe's digest by whoever computed them
+        keep("recipe", np.concatenate(own))
     for name in SIM_LAYER_NAMES:
         lay = e.get(name)
-        if not lay:
-            continue
-        hashes = [hex_to_u64(hx) for hx in lay["h"]]   # each layer's background removed at once (twelfth review)
-        rows.extend((LAYER_IDS[name], u64_to_i64(h)) for h in filter_layer(name, hashes))
+        if lay:
+            keep(name, filter_layer(name, numbers(lay["h"])))   # its background removed at once (twelfth review)
     if e.get("dhash"):
         from .matching import informative  # here: matching imports this module
 
         # A flat image's hash counts for nothing, and its bands would find only such hashes (0.7.7 review). Bands
         # an older release stored stay: their uploads' commitments hold them, and matching passes over them.
         if informative(e["dhash"]):
-            rows.extend((LAYER_IDS["dhash"], b) for b in dhash_bands(e["dhash"]))
-    return list(dict.fromkeys(rows))
+            keep("dhash", np.array(dhash_bands(e["dhash"]), dtype=np.uint64))
+    return rows
 
 
-def parts_of(sha256: str, dhash: str | None, features: Iterable[tuple[int, int]],
+class _Values:
+    """Stored features as the texts that leaves hold (commit.feature_value), made as they are asked for, so that a
+    file's layers are not all held as texts at once (0.7.8)."""
+
+    def __init__(self, features: Any) -> None:
+        self.features = features   # int64, the bits of each feature as a signed number
+
+    def __iter__(self) -> Iterator[str]:
+        digits = self.features.astype(">i8").tobytes().hex()
+        return (digits[i:i + 16] for i in range(0, len(digits), 16))
+
+
+def parts_of(sha256: str, dhash: str | None, features: dict[int, Any],
              meta: dict[str, dict[str, Any]]) -> dict[str, "commit.Part"]:
-    """What one file's leaves hold: its SHA-256, its whole image hash, and each stored feature by layer, with what
-    grading uses from each layer."""
-    values: dict[str, list[str]] = {commit.FILE: [sha256.lower()]}
+    """What one file's leaves hold: its SHA-256, its whole image hash, and each stored feature by layer, as
+    feature_rows() gives them, with what grading uses from each layer."""
+    values: dict[str, Iterable[str]] = {commit.FILE: [sha256.lower()]}
     if dhash:
         values[commit.IMAGE] = [format(int(dhash, 16), "016x")]
-    for layer, h in features:
-        values.setdefault(LAYER_NAMES[layer], []).append(commit.feature_value(h))
+    values.update({LAYER_NAMES[layer]: _Values(h) for layer, h in features.items()})
     return {layer: (vs, meta.get(layer, {})) for layer, vs in values.items()}
 
 
@@ -123,6 +138,7 @@ def identity_level(provider: str, categories: list[str]) -> str:
 
 LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5, "recipe": 6, "prose": 7}
 LAYER_NAMES = {v: k for k, v in LAYER_IDS.items()}
+_BY_FILE = Lookup("feats", "h", "file_id", "layer = ?")   # the features of a layer that files hold
 SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols", "prose")   # prose since 0.7.5
 # each similarity layer's sampling rate and feature count, as a file's row holds them
 LAYER_COLUMNS = ", ".join(f"{n}_s, {n}_k" for n in SIM_LAYER_NAMES)
@@ -1306,13 +1322,12 @@ class Store:
             part: list[Any] = []   # rows of (layer, value, file id), some 100,000 to a statement
             for fid, e in [*zip(fids, files), (0, {})]:   # and once more, for the last ones
                 if part and (held >= 100_000 or not fid):
-                    self.db.insert_numbers("feats", ("layer", "h", "file_id"), list(np.concatenate(part).T))
+                    self.db.insert_numbers("feats", ("layer", "h", "file_id"), list(np.concatenate(part, axis=1)))
                     part, held = [], 0
-                got = [] if e.get("third_party") else feature_rows(e)
-                if got:
-                    part.append(np.column_stack([np.array(got, dtype=np.int64), np.full(len(got), fid)]))
-                    held += len(got)
-                    n_feats += len(got)
+                for layer, h in ({} if e.get("third_party") else feature_rows(e)).items():
+                    part.append(np.stack([np.full(len(h), layer), h, np.full(len(h), fid)]))
+                    held += len(h)
+                    n_feats += len(h)
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
         if ids is not None:
@@ -1413,9 +1428,17 @@ class Store:
         for any number of files."""
         rows = {r["id"]: r for r in self.db.in_batches(
             f"SELECT id, sha256, dhash, recipes, {LAYER_COLUMNS} FROM files WHERE id IN ({{IN}})", file_ids)}
-        feats: dict[int, list[tuple[int, int]]] = {f: [] for f in file_ids}
-        for r in self.db.in_batches("SELECT file_id, layer, h FROM feats WHERE file_id IN ({IN})", file_ids):
-            feats[r["file_id"]].append((r["layer"], r["h"]))
+        feats: dict[int, dict[int, Any]] = {f: {} for f in file_ids}
+        ids = np.array(sorted(rows), dtype=np.int64)
+        for start in range(0, len(ids), self.db.many):
+            some = ids[start:start + self.db.many]
+            for layer in LAYER_NAMES:   # as arrays: a stamp can hold a million features (0.7.8)
+                at, h = self.db.found(_BY_FILE, some, [layer])
+                o = np.argsort(at, kind="stable")
+                at, h = at[o], h[o]
+                cuts = np.flatnonzero(np.r_[True, at[1:] != at[:-1]]).tolist() if len(at) else []
+                for a, b in zip(cuts, [*cuts[1:], len(at)]):
+                    feats[int(some[at[a]])][layer] = h[a:b]
         out = {}
         for f in file_ids:
             if f not in rows:
