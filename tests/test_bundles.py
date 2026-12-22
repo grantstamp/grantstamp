@@ -69,7 +69,7 @@ def test_a_body_reads_and_digests_as_plain_json_does():
     lifted = 0
     for _ in range(6000):
         doc = {"bundle": _value(0), "h": _list(), "z": _value(1)}
-        body = json.dumps(doc, separators=rng.choice([(",", ":"), (",", ":"), (", ", ": ")]),
+        body = json.dumps(doc, separators=rng.choice([(",", ":"), (",", ":"), (", ", ": "), (", ", ":")]),
                           ensure_ascii=rng.random() < 0.5).encode()
         if rng.random() < 0.16:
             k = rng.randrange(len(body))
@@ -93,6 +93,51 @@ def test_a_long_list_is_read_in_steps(monkeypatch):
             assert isinstance(got["h"], Features) and list(got["h"]) == feats and len(got["h"]) == n
             assert digest(got) == digest_json({"s": 0, "h": feats})
             assert numbers(got["h"]).tolist() == numbers(feats).tolist() == [int(f, 16) for f in feats]
+
+
+def test_lists_never_become_texts_with_a_space_after_each_comma_or_without(monkeypatch):
+    """Both ways that JSON libraries write a list are lifted out of the body. Any other is read as JSON."""
+    asked = []
+    real = Features.of.__func__
+    monkeypatch.setattr(Features, "of", classmethod(lambda cls, texts: asked.append(len(texts)) or real(cls, texts)))
+    doc = {"files": [{"chunks": {"s": 0, "h": _feats(n)}} for n in (1, 2, 70)]}
+    for seps in ((",", ":"), (", ", ": "), (", ", ":"), (",", ": ")):
+        for steps in (65_536, 7):
+            monkeypatch.setattr(bundles, "_ROWS", steps)
+            assert _plain(loads(json.dumps(doc, separators=seps).encode())) == doc and not asked, seps
+    odd = json.dumps(doc, separators=(",", ":")).replace('","', '" ,"').encode()
+    assert _plain(loads(odd)) == doc and asked == [2, 70]
+
+
+def test_a_document_holds_a_bounded_number_of_values_besides_its_features(monkeypatch):
+    """JSON takes far more memory as Python objects than as text, and each object costs the text a comma, a colon or
+    an opening bracket. These are counted before anything is parsed."""
+    monkeypatch.setattr(bundles, "MAX_VALUES", 100)
+    monkeypatch.setattr(bundles, "MAX_TEXT", 2000)
+    many = {"files": [{"h": _feats(5000)}, {"h": _feats(5000)}]}
+    assert _plain(loads(json.dumps(many).encode())) == many
+    assert loads(b"[" + b",".join([b"1"] * 99) + b"]") == [1] * 99 == bundles.plain(json.dumps([1] * 99).encode())
+    for too_many in ([1] * 101, [[]] * 51, [{"a": 1}] * 34, {str(i): i for i in range(51)}, "x" * 2000,
+                     [{"h": _feats(1)} for _ in range(26)]):
+        body = json.dumps(too_many, separators=(",", ":")).encode()
+        with pytest.raises(bundles.TooMuch):
+            loads(body)
+        with pytest.raises(bundles.TooMuch):
+            bundles.plain(body)
+    monkeypatch.setattr(bundles, "MAX_TEXT", 10**9)
+    with pytest.raises(bundles.TooMuch, match="25 lists"):   # and it stops there, not at the end of the body
+        loads(b'{"h":["0123456789abcdef"]},' * 1000)
+
+
+def test_the_registry_says_what_is_too_much(registry, monkeypatch):
+    http = registry["http"]
+    monkeypatch.setattr(bundles, "MAX_VALUES", 100)
+    r = http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 200})
+    assert r.status_code == 413 and "more than 100 values besides its features" in r.json()["detail"]
+    assert http.post("/v1/agents", json={"x": [0] * 200}).status_code == 413
+    # json.loads refuses a number of more than 4,300 digits with an error that is no JSONDecodeError
+    for path in ("/v1/check", "/v1/agents"):
+        assert http.post(path, content=b'{"x":' + b"9" * 5000 + b"}").status_code == 400
 
 
 def test_reading_and_digesting_a_body_takes_less_than_its_own_size():

@@ -378,21 +378,19 @@ def test_a_change_of_policy_holds_off_registrations_from_its_search_to_its_chang
     assert isinstance(out["stamp"], RegistryError) and out["stamp"].status == 409   # it met the new policy
 
 
-def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path, monkeypatch):
-    """An owner adds a file that another owner's stamp holds, which its stamp's policy allows, and changes that policy
-    while the upload is read. The search must see the new policy, or two stamps would hold one file and disagree."""
+def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path):
+    """An owner adds a file that another owner's stamp holds, which its stamp's policy allows, while a change of that
+    policy is at work. The upload waits its turn, and must then see the new policy, or two stamps would hold one file
+    and disagree."""
     app = _app(tmp_path)
     store = app.state.store
-    reading, go = threading.Event(), threading.Event()
-    real = app_module.bundles.digest
+    changing, go = threading.Event(), threading.Event()
+    real = store.update_policy
 
-    def slow(obj):   # what the registry signs back, worked out while it reads an upload
-        if any(f["path"] == "late" for f in (obj["files"] if isinstance(obj, dict) else obj)):
-            reading.set()
-            assert go.wait(20)
-        return real(obj)
-
-    monkeypatch.setattr(app_module.bundles, "digest", slow)
+    def slow(*a, **k):
+        changing.set()
+        assert go.wait(20)
+        return real(*a, **k)
 
     def file(path, sha):
         return {"path": path, "kind": "code", "size": 5000, "sha256": sha * 32,
@@ -406,25 +404,57 @@ def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path, 
         kw = {"version": "1", "exclusive": False, "policy": {"preset": "open"}}
         owners[0].register({"files": [file("shared", "cd")]}, title="t", **kw)
         sid = owners[1].register({"files": [file("own", "ab")]}, title="u", **kw)["stamp"]["id"]
+        store.update_policy = slow
         out: dict = {}
 
-        def run():
+        def upload():
             files = [file("late", "cd")]
             claim = owners[1]._claim("files", stamp=sid, files=claims.files_digest(files), n=1)
-            try:
-                out["files"] = owners[1]._request("POST", f"/v1/stamps/{sid}/files", {"files": files, "claim": claim},
-                                                  sign=True)
-            except RegistryError as exc:
-                out["files"] = exc
+            return owners[1]._request("POST", f"/v1/stamps/{sid}/files", {"files": files, "claim": claim}, sign=True)
 
-        late = threading.Thread(target=run)
+        def run(name, what):
+            try:
+                out[name] = what()
+            except RegistryError as exc:
+                out[name] = exc
+
+        change = threading.Thread(target=run, args=("policy", lambda: owners[1].set_policy(sid, {"preset": "standard"})))
+        change.start()
+        assert changing.wait(20)
+        late = threading.Thread(target=run, args=("files", upload))
         late.start()
-        assert reading.wait(20)
-        owners[1].set_policy(sid, {"preset": "standard"})   # no one shares the stamp's one file, so it holds at once
+        time.sleep(0.5)
+        assert not out
         go.set()
+        change.join(20)
         late.join(20)
+    assert out["policy"]["stamp"]["policy"] == store.stamp(sid)["policy"]
     assert isinstance(out["files"], RegistryError) and out["files"].status == 409
     assert store.db.query("SELECT COUNT(*) AS n FROM files WHERE stamp_id = ?", (sid,))[0]["n"] == 1
+
+
+def test_requests_that_wait_their_turn_hold_only_what_they_sent(tmp_path, monkeypatch):
+    """What JSON makes of a request takes far more memory than its text, so a request is read in its turn, not
+    before. Else many of them would hold it at once while they wait."""
+    app = _app(tmp_path)
+    held = Held()
+    monkeypatch.setattr(app_module, "match", held)
+    read = []
+    real = app_module.bundles.loads
+    monkeypatch.setattr(app_module.bundles, "loads", lambda body: read.append(len(body)) or real(body))
+
+    async def run():
+        async with _client(app) as c:
+            first = asyncio.ensure_future(c.post("/v1/check", content=_check()))
+            await _until(held.started)
+            others = [asyncio.ensure_future(c.post("/v1/check", content=_check(n))) for n in (100, 200)]
+            await asyncio.sleep(0.3)
+            assert len(read) == 1 and not any(x.done() for x in others)
+            held.go.set()
+            assert [(await x).status_code for x in (first, *others)] == [200] * 3
+        assert len(read) == 3
+
+    asyncio.run(run())
 
 
 def test_the_server_process_switches_threads_often(tmp_path, monkeypatch):

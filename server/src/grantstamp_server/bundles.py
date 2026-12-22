@@ -6,11 +6,17 @@ Almost all of a large request is features: 16 hex digits each, in a list for eac
 19 bytes. As text in a Python list it takes some 80, and as a number some 40 more. So a check of 40 MiB from the lab,
 one repository of notebooks, took 780 MB, and the hosted instance has 512 MB.
 
-Here each list of features becomes one Features, 8 bytes a feature. The lists that clients send, with no spaces and in
-lower case, are lifted out of the body before the JSON is parsed, so their text never becomes Python objects. A list
-written another way is turned into a Features as soon as its layer is parsed. A list that holds anything but 16 hex
-digits stays as it is, for the endpoint to refuse. digest() gives such a document the digest that the document as
-sent has, whichever way its lists were written.
+Here each list of features becomes one Features, 8 bytes a feature. The lists that clients send, in lower case and with
+one space or none between two features, are lifted out of the body before the JSON is parsed, so their text never
+becomes Python objects. A list written another way is turned into a Features as soon as its layer is parsed. A list
+that holds anything but 16 hex digits stays as it is, for the endpoint to refuse. digest() gives such a document the
+digest that the document as sent has, whichever way its lists were written.
+
+VALUES. What is left of the document becomes Python objects, which take far more memory than their text. Each object
+costs the text a comma, a colon or an opening bracket. So these are counted before the text is parsed, and a document
+may hold MAX_VALUES of them, and MAX_TEXT bytes. The largest of the lab's 159 real checks holds 204,000 of them besides
+its features, in 1.4 MB. A part of an upload holds at most 16 MiB of entries, and one from a client before 0.7.2 may
+hold signatures.
 """
 
 from __future__ import annotations
@@ -24,11 +30,17 @@ import numpy as np
 
 from grantstamp.util import canonical_json, hex_to_u64
 
+MAX_VALUES = 500_000
+MAX_TEXT = 17 * 1024 * 1024
 _ROWS = 65_536   # how many features one step handles, so that a step's copies stay small
-_OPEN = b'"h":['
+_LAYER = b'"h":'
 _NIBBLE = np.full(256, 255, dtype=np.uint8)   # what each byte is worth as a hex digit in lower case, or 255
 _NIBBLE[np.frombuffer(b"0123456789abcdef", dtype=np.uint8)] = np.arange(16, dtype=np.uint8)
 _QUOTE, _COMMA = ord('"'), ord(",")
+
+
+class TooMuch(ValueError):
+    """A document that holds more than VALUES allows."""
 
 
 class Features:
@@ -62,15 +74,24 @@ class Features:
         return cls(raw, None if raw.hex() == joined else joined.encode("ascii"))
 
     @classmethod
-    def lifted(cls, body: bytes, start: int, n: int) -> Features | None:
-        """The n features whose JSON begins at ``start``, 19 bytes each: a quote, the digits, a quote and a comma, or
-        the bracket that ends the list. None if they are written another way."""
+    def lifted(cls, body: bytes, start: int, end: int) -> Features | None:
+        """The features whose JSON lies between these places, the text of a list without its brackets. Each is a quote,
+        16 digits and a quote, with a comma between two, or a comma and a space. None if they are written another
+        way."""
+        between = b", " if body[start + 18:start + 20] == b", " else b","
+        step = 18 + len(between)
+        n, rest = divmod(end - start + len(between), step)
+        if n < 1 or rest:
+            return None
+        ends = np.frombuffer(between, dtype=np.uint8)
         out = []
         for lo in range(0, n, _ROWS):
-            rows = np.frombuffer(body, dtype=np.uint8, count=19 * min(_ROWS, n - lo),
-                                 offset=start + 19 * lo).reshape(-1, 19)
-            commas = rows[:, 18] if lo + _ROWS < n else rows[:-1, 18]
-            if not ((rows[:, 0] == _QUOTE).all() and (rows[:, 17] == _QUOTE).all() and (commas == _COMMA).all()):
+            k = min(_ROWS, n - lo)
+            last = lo + k == n
+            text = np.frombuffer(body, dtype=np.uint8, count=step * k - (len(between) if last else 0),
+                                 offset=start + step * lo)
+            rows = (np.concatenate([text, ends]) if last else text).reshape(-1, step)
+            if not ((rows[:, 0] == _QUOTE).all() and (rows[:, 17] == _QUOTE).all() and (rows[:, 18:] == ends).all()):
                 return None
             digits = _NIBBLE[rows[:, 1:17]]
             if (digits == 255).any():
@@ -128,25 +149,40 @@ def numbers(features: Any) -> Any:
     return np.array([hex_to_u64(x) for x in features], dtype=np.uint64)
 
 
+def fits(text: bytes) -> bytes:
+    """The text of a document, if it may be parsed (VALUES)."""
+    if len(text) > MAX_TEXT:
+        raise TooMuch(f"the request holds more than {MAX_TEXT:,} bytes besides its features")
+    if sum(text.count(c) for c in (b",", b":", b"[", b"{")) > MAX_VALUES:
+        raise TooMuch(f"the request's JSON holds more than {MAX_VALUES:,} values besides its features. Write a list of "
+                      "features with no spaces in it, or one after each comma, and in lower case")
+    return text
+
+
 def loads(body: bytes) -> Any:
     """The document that json.loads(body.decode()) gives, but with a Features for each list of features under "h". The
-    same errors come from it."""
+    same errors come from it, and a TooMuch for one that holds too much."""
     token = secrets.token_hex(16)   # names a list lifted out. Made for this call, so no body can hold it
     lifted: list[Features] = []
     parts: list[bytes] = []
-    at, i = 0, body.find(_OPEN)
+    at, i = 0, body.find(_LAYER)
     while i >= 0:
-        start = i + len(_OPEN)
+        start = i + len(_LAYER)
+        start += 1 if body[start:start + 1] == b" " else 0
+        if body[start:start + 1] != b"[":
+            i = body.find(_LAYER, start)
+            continue
         end = body.find(b"]", start)   # digits, quotes and commas hold none, so a list of features ends here
         if end < 0:
             break
-        n, rest = divmod(end + 1 - start, 19)
-        got = Features.lifted(body, start, n) if n and not rest else None
+        got = Features.lifted(body, start + 1, end)
         if got is not None:
-            parts += [body[at:start - 1], f'{{"{token}":{len(lifted)}}}'.encode("ascii")]
+            if 4 * len(lifted) > MAX_VALUES:   # each stand-in, in its layer, counts as four
+                raise TooMuch(f"the request holds more than {MAX_VALUES // 4:,} lists of features")
+            parts += [body[at:start], f'{{"{token}":{len(lifted)}}}'.encode("ascii")]
             lifted.append(got)
             at = end + 1
-        i = body.find(_OPEN, end)
+        i = body.find(_LAYER, end)
     if lifted:
         body = b"".join([*parts, body[at:]])
     del parts
@@ -160,7 +196,12 @@ def loads(body: bytes) -> Any:
             if got is not None:
                 d["h"] = got
         return d
-    return json.loads(body.decode("utf-8") or "{}", object_hook=seen)
+    return json.loads(fits(body).decode("utf-8") or "{}", object_hook=seen)
+
+
+def plain(body: bytes) -> Any:
+    """The document of a request that holds no bundle."""
+    return json.loads(fits(body).decode("utf-8") or "{}")
 
 
 def digest(obj: Any) -> str:

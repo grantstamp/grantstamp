@@ -144,10 +144,11 @@ def check_upload(up: dict[str, Any], policy: note.Policy, origin_sid: str, kind:
             "witnessed": anchor.quorum_time(verified.cosigned, policy), "anchor": up.get("anchor")}
 
 
-def check_stamp(item: dict[str, Any], policy: note.Policy,
-                owner_key: Callable[[str], Ed25519PublicKey | None]) -> dict[str, Any]:
+def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[str], Ed25519PublicKey | None],
+                digest: Callable[[Any], str] = digest_json) -> dict[str, Any]:
     """Every upload of one exported stamp, with the owner's claims checked against keys the destination
-    knows for this owner. Returns what the destination needs to store the stamp."""
+    knows for this owner. Returns what the destination needs to store the stamp. ``digest``: digest_json(), or the
+    same for uploads whose features were read as arrays."""
     sid = str(item.get("stamp", ""))
     uploads = item.get("uploads")
     if not isinstance(uploads, list) or not uploads:
@@ -172,7 +173,7 @@ def check_stamp(item: dict[str, Any], policy: note.Policy,
                             "with a key you have since replaced moves only to a registry that knew that key as "
                             "yours") from exc
         try:
-            sent = digest_json(bundle)
+            sent = digest(bundle)
         except (ValueError, RecursionError) as exc:   # what no registry stores (twenty-second review)
             raise MoveError("an upload holds a value that cannot be digested") from exc
         if opening.get("sent") != sent or claimed.get("sent") != sent:

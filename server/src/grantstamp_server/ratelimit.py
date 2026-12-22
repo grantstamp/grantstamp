@@ -38,14 +38,16 @@ class RateLimiter:
             b.tokens = min(b.tokens, cap)
         return b
 
-    def allow(self, key: str, cls: str, cost: float = 1.0, cap: float | None = None) -> tuple[bool, int]:
-        """``cap`` replaces the class's limit for this caller, for an agent the operator gave its own limit."""
+    def allow(self, key: str, cls: str, cost: float = 1.0, cap: float | None = None,
+              charge: bool = True) -> tuple[bool, int]:
+        """``cap`` replaces the class's limit for this caller, for an agent the operator gave its own limit.
+        ``charge=False`` only asks whether the caller could pay."""
         with self._lock:
             if len(self._buckets) > 100_000:
                 self._buckets.clear()
             b = self._bucket(key, cls, cap)
             if b.tokens >= cost:
-                b.tokens -= cost
+                b.tokens -= cost if charge else 0
                 return True, int(b.tokens)
             return False, int(b.tokens)
 
