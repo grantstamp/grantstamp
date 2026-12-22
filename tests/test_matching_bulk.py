@@ -25,6 +25,10 @@ from grantstamp.crypto import generate_key, public_jwk
 from grantstamp.fingerprint.sampling import keep
 
 LAYERS = ("chunks", "strings", "winnow", "symbols", "prose")
+# On Postgres each random registry has a schema of its own, some 200 tables and indexes, and the server keeps numbers
+# about each of them in shared memory, which some 2,000 registries in one run filled. The two databases differ in how
+# rows are read, not in how pairs are graded, so there a quarter of the registries is enough
+FEWER = 4 if os.environ.get("GRANTSTAMP_TEST_ALL_PG") else 1
 STATUSES = ("active", "active", "active", "conflict", "suspended", "withdrawn")
 
 
@@ -140,14 +144,14 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
     monkeypatch.setattr(matching, "ROW_BUDGET", budget)
     monkeypatch.setattr(matching, "GROUP_COST", group)
     seen = 0
-    for seed in range(120):
+    for seed in range(120 // FEWER):
         store, bundle, kw = _world(seed * 7 + cap + budget % 5, tmp_path)
         want = match_pairwise(store, bundle, **kw)
         got = _answer(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
         store.db.close()
         seen += len(want)
-    assert seen > 100   # the worlds do match
+    assert seen > 100 // FEWER   # the worlds do match
 
 
 @pytest.mark.parametrize("features,block,group,cap,rows", [(8192, 64, 500_000, 1024, 250_000), (65, 3, 40, 1024, 7),
@@ -167,13 +171,13 @@ def test_bulk_grading_gives_the_pairwise_answer_with_tables(tmp_path, monkeypatc
     real = matching._table
     monkeypatch.setattr(matching, "_table", lambda *a: made.append(real(*a)) or made[-1])
     monkeypatch.setattr(matching, "_worth", lambda table: True)
-    for seed in range(90):
+    for seed in range(90 // FEWER):
         store, bundle, kw = _world(seed * 3 + features + 40_000, tmp_path, large=seed % 3 == 0)
         want = match_pairwise(store, bundle, **kw)
         got = _answer(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
         store.db.close()
-    assert sum(t is not None for t in made) > 100
+    assert sum(t is not None for t in made) > 100 // FEWER
 
 
 def _alike(n: int, shared: int, seed: int) -> list[dict]:
@@ -208,14 +212,14 @@ def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path, monke
     the floor for exact copies, in one group or in groups of a file or two. Both matchers must agree on them too."""
     monkeypatch.setattr(matching, "GROUP_COST", group)
     copies = 0
-    for seed in range(60):
+    for seed in range(60 // FEWER):
         store, bundle, kw = _world(seed + 9000, tmp_path, large=True)
         want = match_pairwise(store, bundle, **kw)
         got = _answer(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
         store.db.close()
         copies += sum(len(r["evidence"].get("copy_idx", [])) for r in want)
-    assert copies > 20   # the worlds do hold copies
+    assert copies > 20 // FEWER   # the worlds do hold copies
 
 
 @pytest.mark.parametrize("rows,cap,signed", [(1, 1024, (64, 256)), (2, 2, (1, 2)), (3, 1024, (1, 1)), (7, 1, (2, 3))])
@@ -229,7 +233,7 @@ def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monke
     monkeypatch.setattr(matching, "COND_ALL", signed[1])
     later = {"feats": 0, "files": 0}
     # each read is a statement of its own, so on Postgres fewer worlds, or this test alone takes ten minutes there
-    for seed in range(12 if os.environ.get("GRANTSTAMP_TEST_ALL_PG") else 60):
+    for seed in range(12 if FEWER > 1 else 60):
         store, bundle, kw = _world(seed * 11 + 5000 + rows, tmp_path, large=seed % 6 == 1)
         want = match_pairwise(store, bundle, **kw)
         orig = store.db.page
@@ -249,7 +253,7 @@ def test_a_registrants_live_stamps_are_left_out_and_still_hold_what_they_hold(tm
     """The search for conflicts names the registrant, whose live stamps it would not report. The rest of the answer is
     as if they were asked for: they keep their places among the first holders, and the suspended ones are reported."""
     left_out = 0
-    for seed in range(80):
+    for seed in range(80 // FEWER):
         store, bundle, kw = _world(seed * 5 + 70_000, tmp_path)
         kw = {**kw, "statuses": ("active", "suspended"), "exclude_owner": None}
         owner = store.db.query("SELECT owner_id FROM stamps ORDER BY id")[0]["owner_id"]
@@ -258,7 +262,7 @@ def test_a_registrants_live_stamps_are_left_out_and_still_hold_what_they_hold(tm
         assert _answer(store, bundle, registrant=owner, **kw) == want, seed
         store.db.close()
         left_out += len(every) - len(want)
-    assert left_out > 20
+    assert left_out > 20 // FEWER
 
 
 def test_growing_arrays_hold_ids_past_four_bytes():
