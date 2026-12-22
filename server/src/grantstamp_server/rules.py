@@ -33,7 +33,7 @@ def origin_of(evidence: dict[str, Any], signers: dict[int, str], keys: Iterable[
     that no other owner proved. Returns ("key" | "arbiter" | None, foreign keys). Only files that match at medium or
     above count, so a third-party file elsewhere in a folder speaks for nothing."""
     owned = set(keys)
-    strong = [i for i in evidence.get("strong_idx", []) if i in signers]
+    strong = [i for i in evidence.get("strong_idx", []) if i in signers] if signers else []
     foreign = sorted({signers[i] for i in strong if signers[i] not in owned})
     if any(signers[i] in owned for i in strong):
         return "key", foreign

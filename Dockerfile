@@ -1,10 +1,7 @@
 # Grantstamp registry server
 FROM python:3.13-slim
 
-# MALLOC_ARENA_MAX: the C library gives threads allocation arenas of their own, up to eight for each core, and memory
-# freed in one is not used in another. The registry works in several threads, and two arenas lowered the peak of its
-# largest checks by 60 to 105 MB (0.7.8).
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 \
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     GRANTSTAMP_DB=sqlite:////data/grantstamp.db PORT=8000
 WORKDIR /app
 # Every dependency is pinned to exact files, checked by hash, as the workflows pin theirs (0.7). So a deploy

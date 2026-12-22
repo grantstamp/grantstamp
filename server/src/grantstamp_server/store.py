@@ -1547,20 +1547,23 @@ class Store:
 
     def alerted(self, asked: Sequence[tuple[str, str, str]], kind: str, since: int) -> set[str]:
         """The stamps among these (owner, stamp, caller's id) whose owner got an alert of this kind about that caller
-        since then."""
-        rows = [(o, sid, f'%"principal": "{who}"%') for o, sid, who in asked]
-        return {r["stamp_id"] for r in self._against(
-            ("owner_id", "stamp_id", "said"), rows,
-            "SELECT DISTINCT a.stamp_id FROM asked JOIN alerts a ON a.owner_id = asked.owner_id AND "
-            "a.stamp_id = asked.stamp_id WHERE a.kind = ? AND a.ts >= ? AND a.detail LIKE asked.said", (kind, since))}
+        since then. An owner's alerts are read once, however many of the owner's stamps are asked for. Read once for
+        each, the time grew with the square of their number (0.7.8)."""
+        said = [(o, sid, f'%"principal": "{who}"%') for o, sid, who in asked]
+        told = {(r["owner_id"], r["stamp_id"], r["said"]) for r in self._against(
+            ("owner_id", "said"), sorted({(o, who) for o, _sid, who in said}),
+            "SELECT DISTINCT a.owner_id, a.stamp_id, asked.said FROM asked JOIN alerts a ON a.owner_id = asked.owner_id "
+            "WHERE a.kind = ? AND a.ts >= ? AND a.detail LIKE asked.said", (kind, since))}
+        return {x[1] for x in said if x in told}
 
     def told_of(self, new_stamp: str, asked: Sequence[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
-        """Which of these (owner, stamp, kind of alert) were told of ``new_stamp`` already."""
-        return {(r["owner_id"], r["stamp_id"], r["kind"]) for r in self._against(
-            ("owner_id", "stamp_id", "kind"), asked,
+        """Which of these (owner, stamp, kind of alert) were told of ``new_stamp`` already. Each owner's alerts are read
+        once, as in alerted()."""
+        told = {(r["owner_id"], r["stamp_id"], r["kind"]) for r in self._against(
+            ("owner_id",), sorted({(o,) for o, _sid, _kind in asked}),
             "SELECT DISTINCT a.owner_id, a.stamp_id, a.kind FROM asked JOIN alerts a ON a.owner_id = asked.owner_id "
-            "AND a.stamp_id = asked.stamp_id AND a.kind = asked.kind WHERE a.detail LIKE ?",
-            (f'%"new_stamp": "{new_stamp}"%',))}
+            "WHERE a.detail LIKE ?", (f'%"new_stamp": "{new_stamp}"%',))}
+        return told.intersection(asked)
 
     def create_alert(self, owner_id: str, stamp_id: str | None, kind: str, detail: dict[str, Any]) -> dict[str, Any]:
         return self.create_alerts([(owner_id, stamp_id, kind, detail)])[0]

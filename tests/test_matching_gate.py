@@ -482,7 +482,7 @@ def test_requests_that_wait_their_turn_hold_only_what_they_sent(tmp_path, monkey
 
 def test_the_server_process_switches_threads_often(tmp_path, monkeypatch):
     """A thread that gives its turn up waits for it for up to the switch interval while another computes. At Python's
-    5 ms, a check that takes 1.2 seconds took 46 beside one busy thread. An app made for tests or inside another
+    5 ms, a check that takes 2 seconds took 56 beside one busy thread. An app made for tests or inside another
     program leaves the setting as it is."""
     was = sys.getswitchinterval()
     settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True)

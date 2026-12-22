@@ -38,7 +38,7 @@ def _layer(rng: random.Random, pool: list[int], s: int, n: int) -> dict:
     return {"s": s, "h": [_hex(h) for h in got]}
 
 
-def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhashes: list[int], recipe: str,
+def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhashes: list[int], recipes: list[str],
           large: bool = False) -> dict:
     e: dict = {"sha256": f"{rng.randrange(1 << 20):064x}" if rng.random() < 0.8 else "ab" * 32,
                "size": rng.choice((1023, 1024, 5000) if large else (10, 2000, 5000)),
@@ -51,12 +51,19 @@ def _file(rng: random.Random, pools: dict[str, list[int]], keys: list[str], dhas
     if rng.random() < 0.3:
         e["dhash"] = _hex(rng.choice(dhashes) ^ (1 << rng.randrange(64) if rng.random() < 0.5 else 0))
     if rng.random() < 0.3:   # often enough that three owners share a procedure's features (0.7.7 review)
-        e["recipes"] = {recipe: _layer(rng, pools["chunks"][:12], rng.choice((0, 1)), rng.randrange(1, 12))}
+        # up to three procedures, in any order: a pair counts by its best one, and their features are the same numbers
+        e["recipes"] = {rid: _layer(rng, pools["chunks"][:12], rng.choice((0, 1)), rng.randrange(1, 12))
+                        for rid in rng.sample(recipes, rng.choice((1, 1, 2, 3)))}
     if rng.random() < 0.1:
         e["conditional_on"] = rng.choice(keys)
     if rng.random() < 0.05:
         e["third_party"] = True
     return e
+
+
+def _answer(store, bundle, **kw) -> list[dict]:
+    """The matcher's answer, its files as lists."""
+    return [{**r, "evidence": matching.as_lists(r["evidence"])} for r in matching.match(store, bundle, **kw)]
 
 
 def _world(seed: int, tmp_path, large: bool = False):
@@ -68,14 +75,14 @@ def _world(seed: int, tmp_path, large: bool = False):
              for name in LAYERS}
     keys = [f"{rng.getrandbits(256):064x}" for _ in range(3)]
     dhashes = [rng.getrandbits(64) for _ in range(5)] + [0, 1 << rng.randrange(64), (1 << 64) - 1]   # flat ones too
-    recipe = "sha256:" + "1" * 64
+    recipes = ["sha256:" + c * 64 for c in "123"]
     owners = [store.create_owner(f"o{i}", None, None, public_jwk(generate_key()))["id"] for i in range(rng.randrange(1, 6))]
     stamps = []
     registered: list[dict] = []
     for k in range(rng.randrange(1, 9)):
         oid = rng.choice(owners)
         sid = store.create_stamp(oid, f"s{k}", "1", None, None, {"default": "ask"})
-        files = [_file(rng, pools, keys, dhashes, recipe, large) for _ in range(rng.randrange(1, 12))]
+        files = [_file(rng, pools, keys, dhashes, recipes, large) for _ in range(rng.randrange(1, 12))]
         for e in files:
             if rng.random() < 0.15:
                 e["markers"] = [sid]
@@ -92,7 +99,7 @@ def _world(seed: int, tmp_path, large: bool = False):
             store.db.execute("UPDATE files SET origin = ? WHERE id = ?", ("sha256:" + "0" * 64, row["id"]))
     query = []
     for _ in range(rng.randrange(1, 15)):
-        e = _file(rng, pools, keys, dhashes, recipe, large)
+        e = _file(rng, pools, keys, dhashes, recipes, large)
         if large and registered and rng.random() < 0.5:
             # a near copy of a registered file, or one with it inside: a few features gone, or many added
             base = rng.choice(registered)
@@ -136,11 +143,63 @@ def test_bulk_grading_gives_the_pairwise_answer_on_random_registries(tmp_path, m
     for seed in range(120):
         store, bundle, kw = _world(seed * 7 + cap + budget % 5, tmp_path)
         want = match_pairwise(store, bundle, **kw)
-        got = matching.match(store, bundle, **kw)
+        got = _answer(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
         store.db.close()
         seen += len(want)
     assert seen > 100   # the worlds do match
+
+
+@pytest.mark.parametrize("features,block,group,cap,rows", [(8192, 64, 500_000, 1024, 250_000), (65, 3, 40, 1024, 7),
+                                                           (3, 1, 500_000, 3, 250_000), (64, 2, 1, 3, 1)])
+def test_bulk_grading_gives_the_pairwise_answer_with_tables(tmp_path, monkeypatch, features, block, group, cap, rows):
+    """Features counted as bits (matching.py TABLES): every one, or only the 65 or 3 that make most rows, so that a
+    pair shares features in the table and out of it. In blocks of a few files that groups cut across. A table is made
+    whenever a layer has a row, whatever it costs."""
+    monkeypatch.setattr(matching, "TABLE_ROWS", 1)
+    monkeypatch.setattr(matching, "TABLE_SHARED", 1)
+    monkeypatch.setattr(matching, "TABLE_FEATURES", features)
+    monkeypatch.setattr(matching, "GROUP_COST", group)
+    monkeypatch.setattr(matching, "MAX_HOLDERS", cap)
+    monkeypatch.setattr(matching, "ROW_BUDGET", rows)
+    monkeypatch.setattr(matching._Table, "BLOCK", block)
+    made = []
+    real = matching._table
+    monkeypatch.setattr(matching, "_table", lambda *a: made.append(real(*a)) or made[-1])
+    monkeypatch.setattr(matching, "_worth", lambda table: True)
+    for seed in range(90):
+        store, bundle, kw = _world(seed * 3 + features + 40_000, tmp_path, large=seed % 3 == 0)
+        want = match_pairwise(store, bundle, **kw)
+        got = _answer(store, bundle, **kw)
+        assert json.dumps(got) == json.dumps(want), (seed, kw)
+        store.db.close()
+    assert sum(t is not None for t in made) > 100
+
+
+def _alike(n: int, shared: int, seed: int) -> list[dict]:
+    """Files made from one template: each has all but one of these shared features, and two of its own."""
+    rng = random.Random(seed)
+    template = [rng.getrandbits(64) for _ in range(shared)]
+    return [{"sha256": f"{rng.getrandbits(256):064x}", "size": 2000, "kind": "code",
+             "winnow": {"s": 0, "h": sorted(_hex(h) for i, h in enumerate(template) if i != k % shared)},
+             "strings": {"s": 0, "h": sorted(_hex(rng.getrandbits(64)) for _ in range(2))}} for k in range(n)]
+
+
+def test_files_made_from_one_template_are_counted_as_bits(tmp_path, monkeypatch):
+    """Each of 200 files shares some 150 features with each of the 200 registered ones: six million rows. Counted as
+    bits they cost a tenth, so a project of such files is not refused, and the answer is the same as row by row."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    oid = store.create_owner("o", None, None, public_jwk(generate_key()))["id"]
+    files = _alike(200, 150, 5)
+    store.add_files(store.create_stamp(oid, "s", "1", None, None, {"default": "ask"}), oid, files)
+    costs, answers = [], []
+    for rows in (matching.TABLE_ROWS, 10**12):
+        monkeypatch.setattr(matching, "TABLE_ROWS", rows)
+        budget = matching.Budget()
+        answers.append(_answer(store, {"files": files[::-1]}, budget=budget))
+        costs.append(budget.cost)
+    assert answers[0] == answers[1] and answers[0][0]["evidence"]["files_matched"] == 200
+    assert costs[1] - costs[0] > 5_500_000, costs
 
 
 @pytest.mark.parametrize("group", [500_000, 300])
@@ -152,7 +211,7 @@ def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path, monke
     for seed in range(60):
         store, bundle, kw = _world(seed + 9000, tmp_path, large=True)
         want = match_pairwise(store, bundle, **kw)
-        got = matching.match(store, bundle, **kw)
+        got = _answer(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
         store.db.close()
         copies += sum(len(r["evidence"].get("copy_idx", [])) for r in want)
@@ -180,10 +239,35 @@ def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monke
             return orig(what, value, params, after, most)
 
         store.db.page = page
-        got = matching.match(store, bundle, **kw)
+        got = _answer(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
         store.db.close()
     assert later["feats"] > 100 and (later["files"] or rows > 2), later   # features and hashes did take many pages
+
+
+def test_a_registrants_live_stamps_are_left_out_and_still_hold_what_they_hold(tmp_path):
+    """The search for conflicts names the registrant, whose live stamps it would not report. The rest of the answer is
+    as if they were asked for: they keep their places among the first holders, and the suspended ones are reported."""
+    left_out = 0
+    for seed in range(80):
+        store, bundle, kw = _world(seed * 5 + 70_000, tmp_path)
+        kw = {**kw, "statuses": ("active", "suspended"), "exclude_owner": None}
+        owner = store.db.query("SELECT owner_id FROM stamps ORDER BY id")[0]["owner_id"]
+        every = _answer(store, bundle, **kw)
+        want = [r for r in every if not (r["owner_id"] == owner and r["status"] == "active")]
+        assert _answer(store, bundle, registrant=owner, **kw) == want, seed
+        store.db.close()
+        left_out += len(every) - len(want)
+    assert left_out > 20
+
+
+def test_growing_arrays_hold_ids_past_four_bytes():
+    import numpy as np
+
+    ids = matching._Growing(np.int32)
+    for x in ([1, 2**31 - 1], [], [2**31, 5], [2**62]):
+        ids.add(np.array(x, dtype=np.int64))
+    assert ids.array().tolist() == [1, 2**31 - 1, 2**31, 5, 2**62] and ids.array().dtype == np.int64
 
 
 def test_bulk_grading_rounds_shares_as_python_does():

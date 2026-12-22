@@ -42,8 +42,8 @@ from grantstamp.util import hex_to_u64, u64_to_i64
 
 from . import rules
 from .db import Database
-from .matching import (MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, informative, match,
-                       parse_query)
+from .matching import (MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, as_lists, informative,
+                       match, parse_query)
 from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
@@ -176,7 +176,8 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     found_by_marker = {sealed.stamps[sh]["name"] for sh in sealed.markers.values() if sh in sealed.stamps}
     graded = {**bundle, "files": [_markers_found(e, found_by_marker) for e in bundle.get("files", [])]}
     try:
-        results = match(store, graded, common_owners=int(view.notice["common_owners"]))
+        results = [{**r, "evidence": as_lists(r["evidence"])}
+                   for r in match(store, graded, common_owners=int(view.notice["common_owners"]))]
     except QueryError as exc:   # past a bound on one request (0.7.8)
         raise MapError(f"the bundle cannot be checked: {exc}") from None
     by_name = {st["name"]: st for st in sealed.stamps.values()}

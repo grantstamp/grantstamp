@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
 """Bounds on one request (0.7.8, matching.py BOUNDS and READS). What all its searches cost together is bounded, and it
-is refused before any group is graded. So is the number of pairs of a stamp and a checked file its answer names, as
-the groups come. The registry's operator sets both. No feature is refused for being common: its files are read in
-pages."""
+is refused before any group is graded. So is the memory that what it finds may take, as it finds it. The registry's
+operator sets both. No feature is refused for being common: its files are read in pages."""
 
 import sqlite3
 
@@ -47,32 +46,38 @@ def _checked(n: int) -> dict:
                        "chunks": {"s": 0, "h": sorted(FEATS + OTHER)}} for i in range(n)]}
 
 
-def test_the_cost_is_rows_read_features_and_rows_made_and_past_it_nothing_is_graded(tmp_path, monkeypatch):
-    """The check's file has 15 chunks, 10 of them held by one registered file. It reads 10 rows of the feature table,
-    and makes 10 rows of a feature and a file it counts for: a cost of 10 + 15 + 10 = 35. At 35 it is graded, and at
-    34 it is refused before any group, whether the bound is the module's or the caller's. Below 10 the reads alone
-    pass it."""
+def test_the_cost_follows_the_work_and_past_it_nothing_is_graded(tmp_path, monkeypatch):
+    """The check's file has 15 chunks, 10 of them held by one registered file. It asks for 15 features, reads 10 rows
+    of the feature table and one registered file, and makes 10 rows of a feature and a file it counts for. Then one
+    pair is graded, and one stamp found, in one file. One less than what comes before the groups is refused before any
+    of them, whether the bound is the module's or the caller's. Below what the reads cost, those alone pass it."""
     store = _store(tmp_path)
-    budget = Budget(cost=35)
-    assert matching.match(store, _checked(1), budget=budget) and budget.cost == 35
+    budget = Budget()
+    assert matching.match(store, _checked(1), budget=budget)
+    before = 15 * matching.ASK_COST + 10 * matching.READ_COST + matching.FILE_COST + 15 + 10
+    after = matching.LAYER_COST + matching.GRADE_COST + matching.NAME_COST + matching.STAMP_COST
+    assert budget.cost == before + after
+    assert matching.match(store, _checked(1), budget=Budget(cost=budget.cost))
     calls = []
     monkeypatch.setattr(matching, "_group_pairs", lambda *a, **k: calls.append(a))
-    for cost in (34, 9):
+    for cost in (before - 1, 15 * matching.ASK_COST + 9):
         with pytest.raises(matching.QueryError, match=f"costs more than {cost}, .* Check fewer files at a time"):
             matching.match(store, _checked(1), budget=Budget(cost=cost))
-    monkeypatch.setattr(matching, "MAX_COST", 34)
+    monkeypatch.setattr(matching, "MAX_COST", before - 1)
     with pytest.raises(matching.QueryError, match="too large to match at once"):
         matching.match(store, _checked(1))
     assert not calls
 
 
 def test_searches_of_one_request_share_its_budget(tmp_path):
-    """Two searches of 35 each, one after the other: 70 in all, so the second is refused at 69."""
+    """Two searches that cost the same, one after the other: the second is refused at one less than both cost."""
     store = _store(tmp_path)
-    budget = Budget(cost=70)
+    one = Budget()
+    matching.match(store, _checked(1), budget=one)
+    budget = Budget(cost=2 * one.cost)
     for _ in range(2):
         assert matching.match(store, _checked(1), budget=budget)
-    budget = Budget(cost=69, remedy="Upload fewer files at a time")
+    budget = Budget(cost=2 * one.cost - 1, remedy="Upload fewer files at a time")
     matching.match(store, _checked(1), budget=budget)
     with pytest.raises(matching.QueryError, match="Upload fewer files at a time"):
         matching.match(store, _checked(1), budget=budget)
@@ -126,7 +131,7 @@ def test_a_very_common_feature_takes_few_reads_and_each_row_counts_once(tmp_path
                          "chunks": {"s": 0, "h": sorted([common, *own, *unknown])}}]}
     whole = Budget()
     want = matching.match(store, bundle, budget=whole)
-    assert whole.cost == 120 + 561 + 120
+    assert whole.cost == 561 * matching.ASK_COST + 120 * matching.READ_COST + 60 * matching.FILE_COST + 561 + 120
     monkeypatch.setattr(matching, "READ_ROWS", 10)
     reads = []
     for name in ("found", "counts", "page"):
@@ -138,18 +143,33 @@ def test_a_very_common_feature_takes_few_reads_and_each_row_counts_once(tmp_path
     assert reads.count("page") == 7   # six pages of ten rows, and one that finds no more
 
 
+def _peak(monkeypatch, run):
+    """What run() gives, and the most memory its budget held."""
+    most = []
+    real = Budget.hold
+    monkeypatch.setattr(Budget, "hold", lambda self, size: real(self, size) or most.append(self.held))
+    out = run()
+    monkeypatch.setattr(Budget, "hold", real)
+    return out, max(most)
+
+
 @pytest.mark.parametrize("group", [500_000, 1])
-def test_an_answer_names_at_most_max_answer_pairs(tmp_path, monkeypatch, group):
-    """Three stamps found in each of two checked files name six pairs. Six pass and five are refused, also when each
-    file is a group of its own and the bound is passed in the second group."""
+def test_what_a_request_finds_takes_at_most_max_held(tmp_path, monkeypatch, group):
+    """Three stamps found in two checked files. A bound of exactly what the request holds at its most passes, and one
+    byte less is refused, also when each file is a group of its own. What stays held at the end is the answer."""
     monkeypatch.setattr(matching, "GROUP_COST", group)
     store = _store(tmp_path, stamps=3)
-    got = matching.match(store, _checked(2), budget=Budget(answer=6))
+    budget = Budget()
+    got, most = _peak(monkeypatch, lambda: matching.match(store, _checked(2), budget=budget))
     assert sum(r["evidence"]["files_matched"] for r in got) == 6
-    with pytest.raises(matching.QueryError, match="more than 5 pairs of a stamp and a file"):
-        matching.match(store, _checked(2), budget=Budget(answer=5))
-    monkeypatch.setattr(matching, "MAX_ANSWER", 5)
+    # three registered files, three stamps with their rows, and three stamps found; of six pairs, 3 bytes each stay
+    runs = 3 if group == 500_000 else 6
+    assert budget.held == 3 * matching.HELD_STAMP + 6 * 3 + 8 * runs
+    assert matching.match(store, _checked(2), budget=Budget(held=most)) == got
     with pytest.raises(matching.QueryError, match="matches too much to answer at once"):
+        matching.match(store, _checked(2), budget=Budget(held=most - 1))
+    monkeypatch.setattr(matching, "MAX_HELD", 1000)
+    with pytest.raises(matching.QueryError, match="takes more than 0 MB, .* Check fewer files at a time"):
         matching.match(store, _checked(2))
 
 
@@ -158,9 +178,51 @@ def test_a_stamp_found_only_by_its_marker_counts_in_the_answer(tmp_path):
     store = _store(tmp_path, stamps=3)
     named = [r["id"] for r in store.db.query("SELECT id FROM stamps")]
     bundle = {"files": [{"sha256": "f" * 64, "size": 10, "kind": "code", "markers": named}]}
-    assert len(matching.match(store, bundle, budget=Budget(answer=3))) == 3
-    with pytest.raises(matching.QueryError, match="more than 2 pairs"):
-        matching.match(store, bundle, budget=Budget(answer=2))
+    assert len(matching.match(store, bundle, budget=Budget(held=3 * matching.HELD_STAMP))) == 3
+    with pytest.raises(matching.QueryError, match="matches too much"):
+        matching.match(store, bundle, budget=Budget(held=3 * matching.HELD_STAMP - 1))
+
+
+def test_files_in_dispute_count_in_the_memory_of_a_request(tmp_path):
+    """A signed-only file with the bytes of a stamp's file disputes every copy of them that another file is."""
+    store = _store(tmp_path)
+    other = store.create_owner("p", None, None, public_jwk(generate_key()))["id"]
+    sid = store.create_stamp(other, "signed", "1", None, None, {"default": "ask"})
+    store.add_files(sid, other, [{"sha256": f"{1:064x}", "size": 500, "kind": "code", "conditional_on": "k" * 64}])
+    few, many = Budget(), Budget()
+    assert all(r["disputes"] for r in matching.match(store, _checked(1), budget=few))
+    got = matching.match(store, _checked(9), budget=many)
+    assert len(got[0]["disputes"]) == 9
+    assert many.held - few.held == 8 * (matching.HELD_DISPUTE + 3)
+
+
+@pytest.mark.parametrize("sha", ["ab" * 31 + "00", "ab" * 30 + "0000", "00" * 31 + "01"])
+def test_a_dispute_is_found_whatever_a_hash_ends_with(tmp_path, sha):
+    """The matcher keeps a file's hash as 32 bytes, and an array drops zero bytes at the end of each."""
+    store = _store(tmp_path)
+    owners = [store.create_owner(n, None, None, public_jwk(generate_key()))["id"] for n in "pq"]
+    for o, only in zip(owners, ({}, {"conditional_on": "k" * 64})):
+        store.add_files(store.create_stamp(o, "s", "1", None, None, {"default": "ask"}), o, [
+            {"sha256": sha, "size": 500, "kind": "code", "strings": {"s": 0, "h": sorted(FEATS + OTHER)}, **only}])
+    got = matching.match(store, {"files": [{"sha256": "f" * 64, "size": 500, "kind": "code",
+                                            "strings": {"s": 0, "h": sorted(FEATS + OTHER)}}]})
+    assert [(r["owner_id"], r["disputes"]) for r in got] == [(owners[0], {0: [(owners[1], "k" * 64)]})]
+
+
+def test_the_files_that_match_a_stamp_are_lists_only_while_they_are_read():
+    """A stamp's lists share its files' places and flags. They read as lists do, compare with them, and join."""
+    of, flags = np.array([1, 4, 7, 4999], dtype=np.uint16), np.array([1, 3, 2, 1], dtype=np.uint8)
+    every, one, two, none = (matching.Places(of, flags, mask) for mask in (0, 1, 2, 4))
+    assert (every, one, two, none) == ([1, 4, 7, 4999], [1, 4, 4999], [4, 7], []) and [4, 7] == two != one
+    assert [len(x) for x in (every, one, two, none)] == [4, 3, 2, 0] and one and not none
+    assert one[0] == 1 and one[-1] == 4999 and one[:2] == [1, 4] and 4999 in one and 7 not in one
+    evidence = {"query_idx": every, "strong_idx": one, "files_matched": 4, "layers": {"chunks": 1.0}}
+    assert matching.as_lists(evidence) == {"query_idx": [1, 4, 7, 4999], "strong_idx": [1, 4, 4999], "files_matched": 4,
+                                           "layers": {"chunks": 1.0}}
+    both = matching.joined([(evidence, range(5000)), ({**evidence, "files_matched": 9}, range(5000, 10_000))])
+    assert both["strong_idx"] == [1, 4, 4999, 5001, 5004, 9999] and both["files_matched"] == 4
+    assert matching.files_in(two, [9, 1], []).tolist() == [1, 4, 7, 9] and matching.files_in([]).tolist() == []
+    assert matching.files_but(every, two).tolist() == [1, 4999] and matching.files_but([3, 2], []).tolist() == [2, 3]
 
 
 def test_a_procedure_counts_each_side_once_however_many_files_hold_it(tmp_path, monkeypatch):
@@ -197,21 +259,27 @@ def _registry(tmp_path, **limits):
 
 
 def test_the_registry_states_its_limits_on_one_request(tmp_path):
-    http, *_ = _registry(tmp_path, max_cost=59, max_answer=7, max_body=2**20)
+    http, *_ = _registry(tmp_path, max_cost=59, max_memory=7, max_body=2**20)
     assert http.get("/.well-known/grantstamp").json()["limits_per_request"] == {
-        "bytes": 2**20, "files": matching.MAX_QUERY_FILES, "cost": 59, "pairs": 7}
+        "bytes": 2**20, "files": matching.MAX_QUERY_FILES, "cost": 59, "memory": 7}
 
 
-def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path):
+def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path, monkeypatch):
     """Through the registry, with its operator's settings: the check and the upload get a 400 that says what to do,
     and the upload stores nothing."""
-    http, first, second = _registry(tmp_path, max_answer=1)
+    http, first, second = _registry(tmp_path)
     files = [{"path": "a", "kind": "code", "size": 500, "sha256": f"{1:064x}", "chunks": {"s": 0, "h": FEATS}}]
     first.register({"files": files}, title="first", version="1")
     twice = {"files": [{"path": f"c{i}", **_checked(2)["files"][i]} for i in range(2)]}
-    with pytest.raises(RegistryError) as e:
-        first.check(twice)
-    assert e.value.status == 400 and "Check fewer files at a time" in str(e.value.detail)
+    one = Budget()
+    matching.match(http.app.state.store, {"files": twice["files"][:1]}, budget=one)
+    for limit, most in (("max_cost", one.cost), ("max_memory", 1000)):
+        with monkeypatch.context() as m:
+            m.setattr(http.app.state.settings, limit, most)
+            with pytest.raises(RegistryError) as e:
+                first.check(twice)
+            assert e.value.status == 400 and "Check fewer files at a time" in str(e.value.detail)
+    monkeypatch.setattr(http.app.state.settings, "max_cost", one.cost)
     assert first.check({"files": twice["files"][:1]})["verdict"]["stamp"]
     with pytest.raises(RegistryError) as e:
         second.register(twice, title="second", version="1")
@@ -254,3 +322,64 @@ def test_a_policy_change_past_the_bound_says_who_can_raise_it(tmp_path, monkeypa
     with pytest.raises(RegistryError) as e:
         second.set_policy(sid, {"preset": "open"})
     assert e.value.status == 400 and "Only the registry's operator can raise this limit" in str(e.value.detail)
+
+
+def _same(n: int, size: int = 500) -> list[dict]:
+    """Files that each hold the ten features: copies of each other in all but their bytes."""
+    return [{"path": f"f{i}", "kind": "code", "size": size, "sha256": f"{i + 1:064x}", "chunks": {"s": 0, "h": FEATS}}
+            for i in range(n)]
+
+
+def test_an_owners_alerts_are_read_once_however_many_stamps_a_check_finds(tmp_path, monkeypatch):
+    """A check that finds many stamps of one owner asks once which of them the owner was told of. It asked once for
+    each, and each time read all of the owner's alerts, so the time grew with the square of their number (0.7.8)."""
+    http, first, second = _registry(tmp_path)
+    store = http.app.state.store
+    oid = store.db.query("SELECT id FROM owners WHERE name = 'first'")[0]["id"]
+    for k in range(30):
+        store.add_files(store.create_stamp(oid, f"s{k}", "1", None, None, {"default": "ask"}), oid, _same(1))
+    asked, real = [], store._against
+
+    def against(names, rows, *a):
+        asked.append((names, len(rows)))
+        return real(names, rows, *a)
+
+    monkeypatch.setattr(store, "_against", against)
+    for _ in range(2):
+        assert second.check({"files": _same(1)})["matches_total"] == 30
+    assert [n for names, n in asked if "said" in names and n] == [1, 1]
+    told = [a for a in first.alerts()["alerts"] if a["kind"] == "match"]
+    assert len(told) == len({a["stamp_id"] for a in told}) == 30   # each stamp's owner is told once
+
+
+def test_an_owners_next_release_is_not_matched_against_the_earlier_ones(tmp_path, monkeypatch):
+    """The search for conflicts reports none of the registrant's own live stamps, and finds another owner's."""
+    http, first, second = _registry(tmp_path)
+    for k in range(3):
+        first.register({"files": _same(2)}, title="t", version=str(k), exclusive=False)
+    found = []
+    real = app_module.match
+    monkeypatch.setattr(app_module, "match", lambda *a, **k: found.append(real(*a, **k)) or found[-1])
+    first.register({"files": _same(2)}, title="t", version="4", exclusive=False)
+    assert found and not any(found)
+    found.clear()
+    second.register({"files": _same(2)}, title="u", version="1", exclusive=False)
+    assert len(found[0]) == 4
+
+
+def test_lists_of_files_are_cut_when_an_answer_names_many_stamps(tmp_path, monkeypatch):
+    """Each stamp's lists hold all its files while they are few. Lists for thousands of stamps are cut, those that
+    refuse first, but never below twenty (0.7.8)."""
+    http, first, second = _registry(tmp_path)
+    for k in range(2):
+        first.register({"files": _same(30, 5000)}, title="t", version=str(k))
+    mine = {"files": [{**f, "sha256": "f" * 60 + f"{i:04x}" if i < 5 else f["sha256"]}
+                      for i, f in enumerate(_same(30, 5000))]}
+    for most, places in ((app_module.MAX_LISTED, 30), (50, 25), (2, 20)):
+        monkeypatch.setattr(app_module, "MAX_LISTED", most)
+        with pytest.raises(RegistryError) as e:
+            second.register(mine, title="u", version="1")
+        assert e.value.status == 409 and len(e.value.detail["existing"]) == 2
+        for x in e.value.detail["existing"]:
+            assert x["copy_idx"] == list(range(5, 30))[:places]
+            assert x["matched_idx"] == [*range(5, 30), *range(5)][:places]

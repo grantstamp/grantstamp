@@ -84,10 +84,10 @@ class Settings:
     pow_bits: int = 20
     pow_credit: int = 60
     max_body: int = 64 * 1024 * 1024
-    # The most one check or upload may cost, and the most pairs of a stamp and a file its answer may name (0.7.8,
-    # matching.MAX_COST and MAX_ANSWER). Past either, it is refused with a clear error.
-    max_cost: int = 100_000_000
-    max_answer: int = 1_000_000
+    # The most one check or upload may cost, and the most memory, in bytes, that what it finds may take (0.7.8,
+    # matching.MAX_COST and MAX_HELD). Past either, it is refused with a clear error.
+    max_cost: int = 300_000_000
+    max_memory: int = 128 << 20
     # One request matches at a time, in a worker thread. Another waits at most match_wait seconds for its turn, then is
     # told to come back with 503 (0.7.8). The bodies of requests at work at once hold at most body_budget bytes, or
     # max_body and 8 MiB more when it is 0, so many large bodies are never read at once.
@@ -181,8 +181,8 @@ class Settings:
             pow_bits=_int("POW_BITS", 20),
             pow_credit=_int("POW_CREDIT", 60),
             max_body=_int("MAX_BODY", 64 * 1024 * 1024),
-            max_cost=max(1, _int("MAX_COST", 100_000_000)),
-            max_answer=max(1, _int("MAX_ANSWER", 1_000_000)),
+            max_cost=max(1, _int("MAX_COST", 300_000_000)),
+            max_memory=max(1, _int("MAX_MEMORY", 128 << 20)),
             match_wait=max(0, _int("MATCH_WAIT", 20)),
             body_budget=max(0, _int("BODY_BUDGET", 0)),
             common_owners=_int("COMMON_OWNERS", 3),

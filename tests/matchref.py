@@ -9,6 +9,7 @@ does, so a test that changes one changes it for both."""
 from __future__ import annotations
 
 import json
+import math
 from collections import defaultdict
 from typing import Any
 
@@ -17,7 +18,7 @@ from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import i64_to_u64, u64_to_i64
 from grantstamp_server import matching as M
 from grantstamp_server.matching import (
-    HOLDING, PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _lower, _score, first_holders, informative, parse_query,
+    HOLDING, PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _score, first_holders, informative, parse_query,
 )
 from grantstamp_server.store import LAYER_COLUMNS, LAYER_IDS, Store
 
@@ -33,6 +34,11 @@ def held_and_more(fids: Any, status: Any, statuses: tuple[str, ...], owner_of: d
     kept = [f for f in first_holders(holding, owner_of, common_owners, cond_of) if status(f) in statuses]
     more = sorted({f for f in fids if status(f) in statuses and status(f) not in HOLDING})[:M.MAX_HOLDERS]
     return kept + more
+
+
+def _lower(hits: int, p: float) -> float:
+    """A count kept at the rate p, less PROSE_MARGIN standard deviations of it (binomial), at least 0."""
+    return max(0.0, hits - M.PROSE_MARGIN * math.sqrt(hits * (1 - p)))
 
 
 def _prose_short(hits: int) -> bool:
