@@ -694,6 +694,56 @@ class Database:
             cur = self.conn.cursor()
             cur.executemany(self._sql(sql), rows)
 
+    # executemany() sends each row by itself, and a hosted database is a round trip away for each batch of them. An
+    # upload of 5,000 files took over 15,000 statements so. The three below take a few for any number of rows (0.7.8).
+
+    def insert(self, table: str, columns: Sequence[str], rows: Iterable[Sequence[Any]], then: str = "") -> None:
+        """Rows of a table, some thousands of values in one statement. ``then``: what follows the values, such as
+        ON CONFLICT."""
+        rows = [tuple(r) for r in rows]
+        if not rows:
+            return
+        each = max(1, (30_000 if self.dialect == "postgres" else 900) // len(columns))
+        one = f"({', '.join('?' * len(columns))})"
+        with self.transaction() if len(rows) > each else self.lock:
+            for i in range(0, len(rows), each):
+                part = rows[i:i + each]
+                self.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES {', '.join([one] * len(part))} {then}",
+                             [x for r in part for x in r])
+
+    def insert_numbers(self, table: str, columns: Sequence[str], arrays: Sequence[Any]) -> None:
+        """Rows of whole numbers, given as an int64 array for each column: 100,000 rows in one statement on Postgres."""
+        n = len(arrays[0])
+        names = ", ".join(columns)
+        if self.dialect != "postgres":
+            marks = ", ".join("?" * len(columns))
+            for i in range(0, n, 100_000):
+                self.executemany(f"INSERT INTO {table} ({names}) VALUES ({marks})",
+                                 zip(*(a[i:i + 100_000].tolist() for a in arrays)))
+            return
+        with self.transaction() if n > 100_000 else self.lock:
+            for i in range(0, n, 100_000):
+                self.execute(f"INSERT INTO {table} ({names}) SELECT * FROM unnest({', '.join('?' * len(columns))})",
+                             [_packed(a[i:i + 100_000]) for a in arrays])
+
+    def new_ids(self, table: str, n: int) -> list[int]:
+        """The ids that the next n rows of a table take, in their order, for a caller that inserts the rows itself in
+        the same transaction."""
+        if not self._in_tx:
+            raise RuntimeError("new_ids() belongs in the transaction that inserts the rows")
+        if self.dialect == "postgres":
+            return sorted(int(r["id"]) for r in self.query(
+                "SELECT nextval(pg_get_serial_sequence(?, 'id')) AS id FROM generate_series(1, ?)", (table, n)))
+        last = self.one("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,))   # and inserting them moves it on
+        first = int(last["seq"]) + 1 if last else 1
+        return list(range(first, first + n))
+
+    def execute_in(self, sql: str, values: Any, prefix: Sequence[Any] = ()) -> None:
+        """A statement with an IN ({IN}), over ``values`` in batches."""
+        with self.transaction() if len(values) > self.wide else self.lock:
+            for ask, params in self._batches(sql, values, prefix, self.wide):
+                self.execute(ask, params)
+
     def query(self, sql: str, params: Sequence[Any] = (), *, raw: bool = False) -> list[Any]:
         """Rows as dicts. raw: rows as the driver gives them, which can be read by column name on both drivers,
         for a caller that reads many rows and keeps none (0.7.7)."""
@@ -829,16 +879,21 @@ class Database:
     def in_batches_iter(self, sql_template: str, values: Any, prefix: Sequence[Any] = (), size: int = 900, *,
                         raw: bool = False) -> Iterator[list[Any]]:
         """in_batches(), a batch of rows at a time, so that a caller that reads many rows keeps only a smaller form of
-        each batch (0.7.8). ``values`` may be a NumPy array: each batch goes as Python numbers."""
+        each batch (0.7.8). ``values`` is a list or a NumPy array: each batch goes as Python values."""
+        for ask, params in self._batches(sql_template, values, prefix, size):
+            yield self.query(ask, params, raw=raw)
+
+    def _batches(self, sql: str, values: Any, prefix: Sequence[Any], size: int) -> Iterator[tuple[str, list[Any]]]:
+        """The statement for each batch of values, and its parameters. On Postgres a batch is one array, whatever its
+        length."""
         for i in range(0, len(values), size):
             batch = values[i:i + size]
             batch = batch.tolist() if hasattr(batch, "tolist") else list(batch)
-            if self.dialect == "postgres":   # one array, whatever the batch's length
+            if self.dialect == "postgres":
                 kind = "bigint" if isinstance(batch[0], Integral) else "text"
-                yield self.query(sql_template.replace("IN ({IN})", f"= ANY(?::{kind}[])"), [*prefix, batch], raw=raw)
+                yield sql.replace("IN ({IN})", f"= ANY(?::{kind}[])"), [*prefix, batch]
             else:
-                marks = ",".join("?" for _ in batch)
-                yield self.query(sql_template.replace("{IN}", marks), [*prefix, *batch], raw=raw)
+                yield sql.replace("{IN}", ",".join("?" * len(batch))), [*prefix, *batch]
 
     def close(self) -> None:
         with self.lock:

@@ -22,6 +22,7 @@ import time
 from collections import deque
 from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from typing import Any, Callable
@@ -45,7 +46,6 @@ from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, normalize_policy
 from grantstamp.tokens import verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
-from .atrest import SealError
 from .beacons import KIND as BEACON, Beacons
 from .config import Settings
 from .db import Database, Resting
@@ -66,7 +66,7 @@ from . import arbiter as arbiter_mod
 from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import (COMMIT_KINDS, LEVEL_LABEL, LEVELS, PUBLIC_NAME_LEVELS, RECEIPT_TYP, SIM_LAYER_NAMES, Store, file_parts,
+from .store import (COMMIT_KINDS, LEVEL_LABEL, PUBLIC_NAME_LEVELS, RECEIPT_TYP, SIM_LAYER_NAMES, Store, file_parts,
                     identity_level)
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
@@ -746,45 +746,59 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return p
 
     async def principal(request: Request, body: bytes) -> Principal:
+        """Who sent a request. A signed one is verified in a worker thread: that hashes the whole body, and reads the
+        database, which another request's upload may hold for some seconds (0.7.8)."""
         if "signature-input" not in request.headers:
             return anonymous(request)
-
-        def resolve(kid: str):
-            return store.public_key(kid)
-
         try:
-            kid = _verify(request, body, resolve)
+            return await run_in_threadpool(signed_principal, request, body)
         except HTTPException as exc:
             agent_hdr = request.headers.get("signature-agent")
             if "unknown key" not in str(exc.detail) or not agent_hdr:
                 raise
-            agent_url = agent_hdr.strip().strip('"')
-            try:   # in a worker thread, with a deadline, so a slow agent holds up nothing else
-                keys = await run_in_threadpool(fetch_key_directory, agent_url, dev=s.dev)
-            except Exception as e:  # noqa: BLE001
-                raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
-            agent = store.agent_by_url(agent_url)
-            for jwk in keys:
-                try:
-                    jwk_to_public_key(jwk)
-                except ValueError:
-                    continue
-                kid2 = thumbprint(jwk)
-                if store.key_info(kid2):
-                    continue
-                if agent is None:
-                    agent = store.create_agent(agent_url, agent_url, None, jwk)
-                else:
-                    store.add_key(kid2, "agent", agent["id"], jwk)
-            kid = _verify(request, body, resolve)
-        info = store.key_info(kid)
-        assert info is not None
+        agent_url = agent_hdr.strip().strip('"')
+        try:   # in a worker thread, with a deadline, so a slow agent holds up nothing else
+            keys = await run_in_threadpool(fetch_key_directory, agent_url, dev=s.dev)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
+        await run_in_threadpool(add_agent_keys, agent_url, keys)
+        return await run_in_threadpool(signed_principal, request, body)
+
+    def add_agent_keys(agent_url: str, keys: list[Any]) -> None:
+        agent = store.agent_by_url(agent_url)
+        for jwk in keys:
+            try:
+                jwk_to_public_key(jwk)
+            except ValueError:
+                continue
+            kid = thumbprint(jwk)
+            if store.key_info(kid):
+                continue
+            if agent is None:
+                agent = store.create_agent(agent_url, agent_url, None, jwk)
+            else:
+                store.add_key(kid, "agent", agent["id"], jwk)
+
+    def signed_principal(request: Request, body: bytes) -> Principal:
+        known: dict[str, dict[str, Any]] = {}   # the key that verifies, as it was read: one read for both uses
+
+        def resolve(kid: str) -> Any:
+            info = store.key_info(kid)
+            if info is None:
+                return None
+            known[kid] = info
+            return jwk_to_public_key(info["jwk"])
+
+        kid = _verify(request, body, resolve)
+        info = known[kid]
         if info["ptype"] == "agent":
             agent = store.agent(info["pid"])
             trust = agent["trust"] if agent else "registered"
         else:
             trust = "owner"
-        return Principal(info["ptype"], info["pid"], trust, kid, store.principal_hash(f"{info['ptype']}:{info['pid']}"))
+        p = Principal(info["ptype"], info["pid"], trust, kid, store.principal_hash(f"{info['ptype']}:{info['pid']}"))
+        agent_limit(p)   # read here, so that ratelimit() finds it in memory
+        return p
 
     def agent_limit(p: Principal) -> int | None:
         """An agent's own limit, if the operator set one (rechecked every minute)."""
@@ -907,12 +921,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {**{u: policy.get("uses", {}).get(u, policy.get("default")) for u in USES},
                 "accept_purposes": ",".join(sorted(policy.get("accept_purposes") or []))}
 
-    # MATCHING. A check or an upload matches in a worker thread, so the registry answers other requests meanwhile,
-    # its health check, pages and small calls among them. Before 0.7.8 it matched inside the event loop, which then
-    # answered nothing else until it was done. One request matches at a time (Gate), since the memory of a match is
-    # bounded for one, not for several, and the hosted instance has 512 MB. A registration holds ``registering``
-    # from its search for other owners' stamps until its files are stored, so that no other registration is stored
-    # in between unseen.
+    # MATCHING. A check or an upload is read, matched, answered and stored in worker threads, so the registry answers
+    # other requests meanwhile, its health check, pages and small calls among them. Before 0.7.8 all of it ran inside
+    # the event loop, which then answered nothing else until it was done. One request matches at a time (Gate), since
+    # the memory of a match is bounded for one, not for several, and the hosted instance has 512 MB. A registration,
+    # a move and a change of policy hold ``registering`` from their search for other owners' stamps until what they
+    # write is written, so that no other of them comes in between unseen.
     match_gate = Gate(s.match_wait)
     registering = asyncio.Lock()
 
@@ -932,6 +946,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise
         work.add_done_callback(_done)
         return await asyncio.shield(work)
+
+    async def to_the_end(fn: Callable[[], Any]) -> Any:
+        """fn, which writes, in a worker thread. A request that is cancelled meanwhile still waits for its end, so
+        ``registering`` is held until what it guards is written or undone. An upload was stored in the event loop, where
+        a large one held up every other request (0.7.8)."""
+        work = asyncio.ensure_future(run_in_threadpool(fn))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            await asyncio.wait({work})
+            raise
 
     def budget_for(files: int, remedy: str) -> Budget:
         """What one request may take, in all its searches together (matching, BOUNDS). A request of more files than one
@@ -1069,12 +1094,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "next": "write to the registry operator"})
         others = []
         similar = []   # stamps found high, of which no file of the newcomer's is a copy (0.7.7)
-        for r in found:
-            # a stamp a case suspended still blocks while the case can be appealed: a won appeal must not
-            # meet a newcomer who registered the same content in the meantime
-            held = r["status"] == "suspended" and r["owner_id"] != oid and \
-                store.holding_case(r["stamp_id"], s.appeal_days) is not None
-            if r["owner_id"] == oid or (r["status"] != "active" and not held) or RANK[r["band"]] < RANK["high"]:
+        high = [r for r in found if r["owner_id"] != oid and RANK[r["band"]] >= RANK["high"]]
+        prosed = [r for r in wide if r["owner_id"] != oid and RANK[r["band"]] >= RANK["high"]]
+        # read for all of them at once: one by one, each took up to eight statements (0.7.8). A stamp a case suspended
+        # still blocks while the case can be appealed: a won appeal must not meet a newcomer who registered the same
+        # content in the meantime
+        holding = store.holding_cases([r["stamp_id"] for r in high + prosed if r["status"] == "suspended"],
+                                      s.appeal_days)
+        stamps = store.stamps_of(r["stamp_id"] for r in high + prosed)
+        owners = store.owners_public(d["owner_id"] for d in stamps.values())
+        proved = store.codesign_keys_of(d["owner_id"] for d in stamps.values()) if own_keys else {}
+        for r in high:
+            held = r["stamp_id"] in holding
+            if r["status"] != "active" and not held:
                 continue
             if not r["evidence"].get("copy_idx") and not r["evidence"].get("marker"):
                 # Only a copy refuses a registration, or makes the newcomer a co-owner (0.7.7). Unrelated projects
@@ -1083,7 +1115,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 # stamps. A copier can leave any layer out anyway. Such a stamp is listed, and its owner told.
                 similar.append(r)
                 continue
-            d = store.stamp(r["stamp_id"])
+            d = stamps.get(r["stamp_id"])
             if not d:
                 continue
             # Signed by the newcomer's own key, which the earlier owner has not proven: the newcomer's copies count only
@@ -1091,7 +1123,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # a file that is only similar refuses nothing, so it must not stop this either (0.7.7 review).
             key_files = decisive(r)
             signed = {own_key(i) for i in key_files}
-            if key_files and None not in signed and not signed & {k["key"] for k in store.codesign_keys(d["owner_id"])}:
+            if key_files and None not in signed and not signed & proved.get(d["owner_id"], set()):
                 for i in key_files:
                     conditional[position[i]] = own_key(i)   # type: ignore[assignment]
                 if passed is not None:
@@ -1107,7 +1139,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     similar.append({**r, "band": "high", "signed_copies": len(key_files), "evidence": {
                         **ev, "query_idx": rest, "copy_idx": [], "marker": False, "manifest": False}})
                 continue
-            o = store.owner_public(d["owner_id"]) or {}
+            o = owners.get(d["owner_id"], {})
             why = []
             if held:
                 why.append("a case suspended it, and the case is not final yet")
@@ -1138,10 +1170,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             })
         if overlaps is not None:
             for r in similar:   # high, with no copy among the files: reported and told, never refused (0.7.7)
-                d = store.stamp(r["stamp_id"])
+                d = stamps.get(r["stamp_id"])
                 if not d:
                     continue
-                o = store.owner_public(d["owner_id"]) or {}
+                o = owners.get(d["owner_id"], {})
                 overlaps.append({
                     "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"], "via": "similar",
                     "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
@@ -1155,16 +1187,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # Stamps the older layers find high are named above. One that a newcomer's signed copies passed (0.7.2) is
             # left out here too, as through 0.7.6: its signed copies can carry its marker, which would lift any text
             # to high in this search. A text copy beside such copies is found by checks (third review of 0.7.7).
-            high = {r["stamp_id"] for r in found if RANK[r["band"]] >= RANK["high"]}
-            for r in wide:   # stamps only prose finds high: reported and told, never refused (fifteenth review)
-                held = r["status"] == "suspended" and store.holding_case(r["stamp_id"], s.appeal_days) is not None
-                if r["owner_id"] == oid or r["stamp_id"] in high or RANK[r["band"]] < RANK["high"] or \
-                        (r["status"] != "active" and not held):
+            named = {r["stamp_id"] for r in high}
+            for r in prosed:   # stamps only prose finds high: reported and told, never refused (fifteenth review)
+                if r["stamp_id"] in named or (r["status"] != "active" and r["stamp_id"] not in holding):
                     continue
-                d = store.stamp(r["stamp_id"])
+                d = stamps.get(r["stamp_id"])
                 if not d:
                     continue
-                o = store.owner_public(d["owner_id"]) or {}
+                o = owners.get(d["owner_id"], {})
                 overlaps.append({
                     "stamp": d["id"], "title": d["title"], "version": d["version"], "band": r["band"], "via": "prose",
                     "registered": d["created"], "exclusive": bool(d["exclusive"]), "policy": uses_of(d["policy"]),
@@ -1174,24 +1204,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                               "public_contact": o.get("public_contact"), "verified_domains": o.get("verified_domains")},
                 })
         if refuse and any(x["conflict"] for x in others):
-            refusal = jws_sign({  # signed, so the refused owner can show it to another registry or in a case
-                "iss": s.public_url, "iat": now(), "owner": oid, "reason": "conflict",
-                "files_digest": "sha256:" + digest_json({"files": files}),
-                "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
-                            for x in others if x["conflict"]],
-            }, store.registry_key(), typ=claims.REFUSAL_TYP)
-            raise HTTPException(409, detail={
-                "error": "this content is already stamped and your claim conflicts with it",
-                "existing": others,
-                "refusal": refusal,
-                "next": "Earlier stamps take precedence. If the matched files are someone else's (a library or "
-                        "runtime you ship), leave them out with --exclude and register again. Otherwise talk to the "
-                        "owners listed, or open a case with the registry operator and show your proof: "
-                        f"{case_url(others[0]['stamp'])}",
-            })
+            raise refused(oid, files, others)
         for i, k in conditional.items():
             files[i]["conditional_on"] = k
         return others
+
+    def refused(oid: str, files: list[dict[str, Any]], others: list[dict[str, Any]]) -> HTTPException:
+        """The refusal of a claim that conflicts with others' stamps, as coexist() found them."""
+        refusal = jws_sign({  # signed, so the refused owner can show it to another registry or in a case
+            "iss": s.public_url, "iat": now(), "owner": oid, "reason": "conflict",
+            "files_digest": "sha256:" + digest_json({"files": files}),
+            "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
+                        for x in others if x["conflict"]],
+        }, store.registry_key(), typ=claims.REFUSAL_TYP)
+        return HTTPException(409, detail={
+            "error": "this content is already stamped and your claim conflicts with it",
+            "existing": others,
+            "refusal": refusal,
+            "next": "Earlier stamps take precedence. If the matched files are someone else's (a library or "
+                    "runtime you ship), leave them out with --exclude and register again. Otherwise talk to the "
+                    "owners listed, or open a case with the registry operator and show your proof: "
+                    f"{case_url(others[0]['stamp'])}",
+        })
 
     def match_all(files: list[dict[str, Any]], statuses: tuple[str, ...], budget: Budget,
                   without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
@@ -1258,44 +1292,35 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 out[o] = out.get(o, 0) + 1
         return out
 
-    def tell_disputed(disputed: dict[str, int], sid: str, oid: str) -> None:
-        """Tell each owner whose signed-only files a new stamp holds byte for byte, and the new stamp's owner: copies
-        of those files that the key did not sign are in dispute. Once for each upload, with that upload's count of
-        files, as tell_passed does: alerts that count files add up."""
-        for o, n in sorted(disputed.items()):
-            store.create_alert(o, None, "in-dispute", {"new_stamp": sid, "new_owner": oid, "files": n})
+    def tell_owners(sid: str, oid: str, *, co_owners: list[dict[str, Any]], passed: list[dict[str, Any]],
+                    disputed: dict[str, int], overlaps: list[dict[str, Any]]) -> None:
+        """Tell the owners whom an upload of a new stamp concerns. A few statements tell any number of them (0.7.8).
+
+        Of a co-owner, and of an overlap, each owner is told once for each pair of stamps, however many uploads of the
+        new stamp find it (sixteenth review):
+          - co-owner: an owner who shares content with the new stamp
+          - overlap: only prose finds the owner's earlier stamp high (0.7.5, "prose-overlap"), or the other layers do
+            but none of the new files is a copy of its files (0.7.7, "overlap"). Neither refuses a registration, so
+            the owner hears of it and can open a case (fifteenth review)
+
+        Of the others, once for each upload, with that upload's count of files. Alerts that count files add up:
+          - signed-only: a claim that counts for signed copies alone passed the owner's earlier stamp (0.7.2). The key
+            holder's stamp now decides the copies its key signed
+          - in-dispute: the new stamp holds the owner's signed-only files byte for byte, so copies of them that the key
+            did not sign are in dispute. The new stamp's owner is told too, as "disputed"
+        """
+        new = {"new_stamp": sid, "new_owner": oid}
+        pairs = [(x["owner"]["id"], x["stamp"], "co-owner", new) for x in co_owners]
+        pairs += [(x["owner"]["id"], x["stamp"], "prose-overlap" if x.get("via") == "prose" else "overlap",
+                   {**new, "band": x["band"],
+                    **({"signed_copies": x["signed_copies"]} if x.get("signed_copies") else {})}) for x in overlaps]
+        told = store.told_of(sid, [x[:3] for x in pairs])
+        wanted: list[tuple[str, str | None, str, dict[str, Any]]] = [x for x in pairs if x[:3] not in told]
+        wanted += [(x["owner"], x["stamp"], "signed-only", {**new, "files": x["files"]}) for x in passed]
+        wanted += [(o, None, "in-dispute", {**new, "files": n}) for o, n in sorted(disputed.items())]
         if disputed:
-            store.create_alert(oid, sid, "disputed", {"files": sum(disputed.values()), "by": sorted(disputed)})
-
-    def told(owner_id: str, stamp_id: str, kind: str, sid: str) -> bool:
-        """Whether this owner was told already, for this stamp of theirs, of the new stamp sid."""
-        return store.db.one("SELECT id FROM alerts WHERE owner_id = ? AND stamp_id = ? AND kind = ? AND detail LIKE ?",
-                            (owner_id, stamp_id, kind, f'%"new_stamp": "{sid}"%')) is not None
-
-    def tell_overlaps(overlaps: list[dict[str, Any]], sid: str, oid: str) -> None:
-        """Tell each owner whose earlier stamp a new stamp overlaps without a copy: only prose finds it high (0.7.5,
-        "prose-overlap"), or the other layers find it high but none of the new files is a copy of its files (0.7.7,
-        "overlap"). Neither refuses a registration, so the owner hears of it and can open a case (fifteenth review).
-        Once for each pair of stamps, however many uploads of the new stamp find it (sixteenth review)."""
-        for x in overlaps:
-            kind = "prose-overlap" if x.get("via") == "prose" else "overlap"
-            if not told(x["owner"]["id"], x["stamp"], kind, sid):
-                store.create_alert(x["owner"]["id"], x["stamp"], kind, {
-                    "new_stamp": sid, "new_owner": oid, "band": x["band"],
-                    **({"signed_copies": x["signed_copies"]} if x.get("signed_copies") else {})})
-
-    def tell_co_owners(co_owners: list[dict[str, Any]], sid: str, oid: str) -> None:
-        """Tell each owner who shares content with a new stamp, once for each pair of stamps."""
-        for x in co_owners:
-            if not told(x["owner"]["id"], x["stamp"], "co-owner", sid):
-                store.create_alert(x["owner"]["id"], x["stamp"], "co-owner", {"new_stamp": sid, "new_owner": oid})
-
-    def tell_passed(passed: list[dict[str, Any]], sid: str, oid: str) -> None:
-        """Tell each owner whose earlier stamp a signed-only claim passed (0.7.2): the key holder's stamp now
-        decides the copies its key signed. Once for each upload, with the files of that upload."""
-        for x in passed:
-            store.create_alert(x["owner"], x["stamp"], "signed-only", {"new_stamp": sid, "new_owner": oid,
-                                                                       "files": x["files"]})
+            wanted.append((oid, sid, "disputed", {"files": sum(disputed.values()), "by": sorted(disputed)}))
+        store.create_alerts(wanted)
 
     def codesign_roots() -> dict[bytes, list[Any]]:
         return cached("codesign-roots", 86400, lambda: publisher_mod.trusted_roots(s.codesign_roots or None))
@@ -1489,18 +1514,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def deliver(alerts: list[dict[str, Any]], tasks: BackgroundTasks | None) -> None:
         """Send alerts to owners' webhooks. Without ``tasks`` (outside a request) they go out on a worker thread."""
-        if alerts:
-            store.mark_alerts_sent([a["id"] for a in alerts if a.get("id")])
+        if not alerts:
+            return
+        store.mark_alerts_sent([a["id"] for a in alerts if a.get("id")])
+        hooks = store.webhooks_of(a["owner_id"] for a in alerts)
+        alerts = [a for a in alerts if a["owner_id"] in hooks]
+        stamps = store.stamps_of(a["stamp_id"] for a in alerts if a.get("stamp_id"))
         for a in alerts:
-            try:
-                o = store.owner(a["owner_id"])
-            except SealError:   # a webhook address that does not open: this alert is not sent, and no other waits
-                logger.error("the webhook address of %s does not open", a["owner_id"])
-                continue
-            if not o or not o.get("webhook_url"):
-                continue
-            fmt = o.get("webhook_format") or "json"
-            stamp = store.stamp(a["stamp_id"]) if a.get("stamp_id") else None
+            url, fmt = hooks[a["owner_id"]]
+            stamp = stamps.get(a["stamp_id"])
             title = stamp["title"] if stamp else a.get("stamp_id")
             text = (f"{brand.BRAND} alert ({a['kind']}): {title}: {alert_text(a)} {page_url(a.get('stamp_id'))}"
                     if a.get("stamp_id") else f"{brand.BRAND} alert ({a['kind']}): {alert_text(a)}")
@@ -1513,14 +1535,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             sig = jws_sign({"digest": digest_json(payload), "iat": now()}, store.registry_key(),
                            typ="grantstamp-webhook+jws")
             if tasks is not None:
-                tasks.add_task(post_webhook, o["webhook_url"], payload, {"Grantstamp-Signature": sig}, dev=s.dev)
+                tasks.add_task(post_webhook, url, payload, {"Grantstamp-Signature": sig}, dev=s.dev)
             else:
-                threading.Thread(target=post_webhook, args=(o["webhook_url"], payload, {"Grantstamp-Signature": sig}),
+                threading.Thread(target=post_webhook, args=(url, payload, {"Grantstamp-Signature": sig}),
                                  kwargs={"dev": s.dev}, daemon=True).start()
 
     # ================================================================ public metadata
     @app.get("/healthz")
-    def healthz():
+    async def healthz():   # in the event loop: it needs no worker thread, which could all be waiting for the database
         return {"ok": True, "version": __version__, "commit": s.commit or None, "started": started}
 
     cache: dict[str, tuple[float, Any]] = {}
@@ -2194,79 +2216,86 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         oid = require_owner(p)
         ratelimit(request, p, cost=10)
-        data = parse_json(body)
-        peer = peers.get(str(data.get("registry", "")).rstrip("/"))
-        if peer is None:
-            raise HTTPException(400, "this registry does not list the stamp's registry as a peer")
-        if peer.origin == tree.origin:
-            raise HTTPException(400, "that stamp is in this registry's own log")
-        item = data.get("stamp") if isinstance(data.get("stamp"), dict) else {}
-        origin_sid = str(item.get("stamp", ""))
-        try:
-            _h, ticket = jws_verify(str(data.get("ticket", "")), peer.key, typ=portable.MOVE_TYP)
-        except SignatureError as exc:
-            raise HTTPException(403, f"the move ticket does not verify with the peer's keys: {exc}") from exc
-        if str(ticket.get("iss", "")).rstrip("/") != peer.url:
-            raise HTTPException(403, "the move ticket was issued by another registry")
-        if str(ticket.get("to", "")).rstrip("/") != s.public_url.rstrip("/"):
-            raise HTTPException(403, "the move ticket names another destination")
-        if ticket.get("sub") != p.kid:
-            raise HTTPException(403, "the move ticket names another key than the one that signed this request")
-        now_stamp = (ticket.get("stamps") or {}).get(origin_sid) if isinstance(ticket.get("stamps"), dict) else None
-        if not isinstance(now_stamp, dict):
-            raise HTTPException(403, "the move ticket does not name this stamp")
-        iat, exp = ticket.get("iat"), ticket.get("exp")
-        if not isinstance(iat, int) or not isinstance(exp, int) or exp <= now() or iat > now() + 300 \
-                or exp - iat > portable.MOVE_SECONDS + 300:
-            raise HTTPException(403, "the move ticket has expired or is not valid: ask the stamp's registry for a new "
-                                     "one. `grantstamp owner move` asks again when it runs, and skips stamps that "
-                                     "moved already")
-        earlier = store.moved_here(peer.origin, origin_sid)
-        if earlier:
-            raise HTTPException(409, f"this stamp was moved here before, as {earlier}. A stamp can move here once.")
-        # The owner's claims must verify with this owner's own keys here: the current ones, and ones this
-        # registry itself saw replaced. Never with keys a peer names: a peer could then give an owner's stamp
-        # to another account, with its place in line.
-        claim_keys = {k["kid"]: jwk_to_public_key(k["jwk"]) for k in store.keys_for(oid) + store.former_keys(oid)}
-        try:
-            got = portable.check_stamp(item, peer.policy, claim_keys.get)
-        except portable.MoveError as exc:
-            raise HTTPException(400, f"the proof does not hold: {exc}") from exc
-        if got.get("origin_owner") != ticket.get("owner"):
-            raise HTTPException(400, "the proof is about another owner's stamp")
-        require_stamper(oid)
-        # what the stamp says now, as the ticket binds it, reached through the owner's own signed claims
-        if got["policy_now"] != now_stamp.get("policy") or bool(got["listed_now"]) != bool(now_stamp.get("listed")):
-            raise HTTPException(400, "the owner's signed claims do not end at the policy and listing the stamp's "
-                                     "registry holds now")
-        if digest_json(item.get("policy")) != now_stamp.get("policy"):
-            raise HTTPException(400, "the stamp's policy differs from the one its registry holds now")
-        try:
-            policy = normalize_policy(item.get("policy"))
-        except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
-            raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
-                                "policy: an object such as {\"preset\": \"standard\"}") from exc
-        listed, exclusive = now_stamp.get("listed") is not False, now_stamp.get("exclusive") is not False
-        title = one_line(got["title"], "title", 200) or ""
-        version = one_line(got.get("version"), "version", 60, required=False)
-        kind = one_line(item.get("kind"), "kind", 40, required=False)
-        description = one_line(item.get("description"), "description", 1000, required=False)
-        for b in got["bundles"]:
-            if len(b["files"]) > MAX_FILES_PER_UPLOAD or not all(
-                    isinstance(e, dict) and isinstance(e.get("sha256"), str) and len(e["sha256"]) == 64
-                    for e in b["files"]):
-                raise HTTPException(400, f"each upload holds at most {MAX_FILES_PER_UPLOAD} files, each with a 64-hex sha256")
-        files = [f for b in got["bundles"] for f in b["files"]]
-        check_leaves(files)
-        new_recipes: dict[str, Any] = {}
-        for b in got["bundles"]:
-            new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
-        third = await run_in_threadpool(third_party, files, oid)   # it may read many signatures
+
+        def moved_once(peer: Any, origin_sid: str) -> None:
+            earlier = store.moved_here(peer.origin, origin_sid)
+            if earlier:
+                raise HTTPException(409, f"this stamp was moved here before, as {earlier}. A stamp can move here once.")
+
+        def read_move() -> tuple[Any, ...]:   # in a worker thread, as an upload is read
+            data = parse_json(body)
+            peer = peers.get(str(data.get("registry", "")).rstrip("/"))
+            if peer is None:
+                raise HTTPException(400, "this registry does not list the stamp's registry as a peer")
+            if peer.origin == tree.origin:
+                raise HTTPException(400, "that stamp is in this registry's own log")
+            item = data.get("stamp") if isinstance(data.get("stamp"), dict) else {}
+            origin_sid = str(item.get("stamp", ""))
+            try:
+                _h, ticket = jws_verify(str(data.get("ticket", "")), peer.key, typ=portable.MOVE_TYP)
+            except SignatureError as exc:
+                raise HTTPException(403, f"the move ticket does not verify with the peer's keys: {exc}") from exc
+            if str(ticket.get("iss", "")).rstrip("/") != peer.url:
+                raise HTTPException(403, "the move ticket was issued by another registry")
+            if str(ticket.get("to", "")).rstrip("/") != s.public_url.rstrip("/"):
+                raise HTTPException(403, "the move ticket names another destination")
+            if ticket.get("sub") != p.kid:
+                raise HTTPException(403, "the move ticket names another key than the one that signed this request")
+            now_stamp = (ticket.get("stamps") or {}).get(origin_sid) if isinstance(ticket.get("stamps"), dict) else None
+            if not isinstance(now_stamp, dict):
+                raise HTTPException(403, "the move ticket does not name this stamp")
+            iat, exp = ticket.get("iat"), ticket.get("exp")
+            if not isinstance(iat, int) or not isinstance(exp, int) or exp <= now() or iat > now() + 300 \
+                    or exp - iat > portable.MOVE_SECONDS + 300:
+                raise HTTPException(403, "the move ticket has expired or is not valid: ask the stamp's registry for a "
+                                         "new one. `grantstamp owner move` asks again when it runs, and skips stamps "
+                                         "that moved already")
+            moved_once(peer, origin_sid)
+            # The owner's claims must verify with this owner's own keys here: the current ones, and ones this
+            # registry itself saw replaced. Never with keys a peer names: a peer could then give an owner's stamp
+            # to another account, with its place in line.
+            claim_keys = {k["kid"]: jwk_to_public_key(k["jwk"]) for k in store.keys_for(oid) + store.former_keys(oid)}
+            try:
+                got = portable.check_stamp(item, peer.policy, claim_keys.get)
+            except portable.MoveError as exc:
+                raise HTTPException(400, f"the proof does not hold: {exc}") from exc
+            if got.get("origin_owner") != ticket.get("owner"):
+                raise HTTPException(400, "the proof is about another owner's stamp")
+            require_stamper(oid)
+            # what the stamp says now, as the ticket binds it, reached through the owner's own signed claims
+            if got["policy_now"] != now_stamp.get("policy") or bool(got["listed_now"]) != bool(now_stamp.get("listed")):
+                raise HTTPException(400, "the owner's signed claims do not end at the policy and listing the stamp's "
+                                         "registry holds now")
+            if digest_json(item.get("policy")) != now_stamp.get("policy"):
+                raise HTTPException(400, "the stamp's policy differs from the one its registry holds now")
+            try:
+                policy = normalize_policy(item.get("policy"))
+            except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
+                raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
+                                    "policy: an object such as {\"preset\": \"standard\"}") from exc
+            listed, exclusive = now_stamp.get("listed") is not False, now_stamp.get("exclusive") is not False
+            title = one_line(got["title"], "title", 200) or ""
+            version = one_line(got.get("version"), "version", 60, required=False)
+            kind = one_line(item.get("kind"), "kind", 40, required=False)
+            description = one_line(item.get("description"), "description", 1000, required=False)
+            for b in got["bundles"]:
+                if len(b["files"]) > MAX_FILES_PER_UPLOAD or not all(
+                        isinstance(e, dict) and isinstance(e.get("sha256"), str) and len(e["sha256"]) == 64
+                        for e in b["files"]):
+                    raise HTTPException(400, f"each upload holds at most {MAX_FILES_PER_UPLOAD} files, each with a "
+                                             "64-hex sha256")
+            files = [f for b in got["bundles"] for f in b["files"]]
+            check_leaves(files)
+            new_recipes: dict[str, Any] = {}
+            for b in got["bundles"]:
+                new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
+            third = third_party(files, oid)
+            return (peer, origin_sid, now_stamp, got, policy, listed, exclusive, title, version, kind, description,
+                    files, new_recipes, third)
+        (peer, origin_sid, now_stamp, got, policy, listed, exclusive, title, version, kind, description,
+         files, new_recipes, third) = await run_in_threadpool(read_move)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        found = await matched(coexist, oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed,
-                              overlaps=overlaps, budget=budget_for(len(files), ONLY_OPERATOR))
-        disputed = disputed_files(files, oid, third)
         first = got["uploads"][0]
         anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
         # "witnessed" is the time the origin's own witnesses gave. The OpenTimestamps proof travels with the
@@ -2278,9 +2307,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         named = now_stamp.get("open_cases") if isinstance(now_stamp.get("open_cases"), list) else []
         if any(ID_RE.match(str(c)) for c in named):   # cases nobody had reviewed yet at the origin: shown here too
             origin["open_cases"] = [str(c) for c in named if ID_RE.match(str(c))][:20]
-        conflicting = [x for x in found if x["conflict"]]
         upload_of = [n for n, b in enumerate(got["bundles"]) for _f in b["files"]]   # which upload holds each file
-        if conflicting:
+
+        def open_cases(conflicting: list[dict[str, Any]]) -> HTTPException:
             o = store.owner(oid) or {}
             cases, alerts = [], []
             for x in conflicting:
@@ -2322,42 +2351,56 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                 "earlier": [{"stamp": x["stamp"], "registered": x.get("registered"), "why": x["conflict"]}
                                             for x in conflicting], "cases": cases},
                                store.registry_key(), typ=claims.REFUSAL_TYP)
-            raise HTTPException(409, detail={
+            return HTTPException(409, detail={
                 "error": "this stamp conflicts with a stamp here, so it was not moved. A case was opened so that a "
                          "person decides with the proof in hand.",
                 "existing": conflicting, "cases": cases, "refusal": refusal})
-        fair_use(oid, stamps=1, files=files)
-        seed, (root, nparts) = await commitment(files)
-        with store.db.transaction():
-            for rid, doc in new_recipes.items():
-                store.publish_recipe(oid, rid, doc)
-            sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
-            ids: list[int] = []
-            counts = store.add_files(sid, oid, files, ids)
-            digest = digest_json(got["bundles"][0])
-            store.set_stamp_digest(sid, digest, first["opening"]["sent"])
-            store.record_move(sid, origin)
-            store.add_claim(sid, "register", first["kid"], first["claim"])
-            entry = store.log_append("stamp.registered", sid, {   # here, every moved file dates from this entry
-                "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
-                "policy": policy, "claim": first["opening"]["claim"], "origin": origin,
-                "commit": {"root": root.hex(), "parts": nparts}})
-            store.log_commitment(entry["seq"], sid, seed, root, nparts, ids, moved=True)   # an import
-            for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
-                store.add_claim(sid, "files", u["kid"], u["claim"])
-                store.log_append("stamp.files", sid, {"files": digest_json(b["files"]), "sent": u["opening"]["sent"],
-                                                      "claim": u["opening"]["claim"],
-                                                      "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"],
-                                                                 "witnessed": u["witnessed"]}})
-            for c in got["later"]:
-                store.add_claim(sid, c["act"], c["kid"], c["claim"])
-        tell_co_owners([x for x in found if not x["conflict"]], sid, oid)
-        tell_passed(passed, sid, oid)
-        tell_disputed(disputed, sid, oid)
-        tell_overlaps(overlaps, sid, oid)   # told, with no case: prose refuses nothing (fifteenth review)
-        return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
-                "in_dispute": sum(disputed.values()), "overlaps": overlaps,
-                "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
+
+        async with registering:   # as a registration: nothing that conflicts comes between the search and the move
+            await run_in_threadpool(moved_once, peer, origin_sid)   # nor another move of the same stamp
+            found = await matched(coexist, oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed,
+                                  overlaps=overlaps, budget=budget_for(len(files), ONLY_OPERATOR))
+            conflicting = [x for x in found if x["conflict"]]
+            if conflicting:
+                raise await to_the_end(lambda: open_cases(conflicting))
+            disputed = await run_in_threadpool(disputed_files, files, oid, third)
+            await run_in_threadpool(fair_use, oid, stamps=1, files=files)
+            seed, (root, nparts) = await commitment(files)
+
+            def store_it() -> tuple[str, dict[str, int], dict[str, Any]]:
+                with store.db.transaction():
+                    for rid, doc in new_recipes.items():
+                        store.publish_recipe(oid, rid, doc)
+                    sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
+                    ids: list[int] = []
+                    counts = store.add_files(sid, oid, files, ids)
+                    digest = digest_json(got["bundles"][0])
+                    store.set_stamp_digest(sid, digest, first["opening"]["sent"])
+                    store.record_move(sid, origin)
+                    store.add_claim(sid, "register", first["kid"], first["claim"])
+                    entry = store.log_append("stamp.registered", sid, {   # here, every moved file dates from this entry
+                        "owner": oid, "title": title, "bundle": digest, "sent": first["opening"]["sent"],
+                        "policy": policy, "claim": first["opening"]["claim"], "origin": origin,
+                        "commit": {"root": root.hex(), "parts": nparts}})
+                    store.log_commitment(entry["seq"], sid, seed, root, nparts, ids, moved=True)   # an import
+                    for u, b in zip(got["uploads"][1:], got["bundles"][1:]):
+                        store.add_claim(sid, "files", u["kid"], u["claim"])
+                        store.log_append("stamp.files", sid, {
+                            "files": digest_json(b["files"]), "sent": u["opening"]["sent"],
+                            "claim": u["opening"]["claim"],
+                            "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"],
+                                       "witnessed": u["witnessed"]}})
+                    for c in got["later"]:
+                        store.add_claim(sid, c["act"], c["kid"], c["claim"])
+                return sid, counts, entry
+            sid, counts, entry = await to_the_end(store_it)
+
+        def said() -> dict[str, Any]:
+            tell_owners(sid, oid, co_owners=found, passed=passed, disputed=disputed, overlaps=overlaps)
+            return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
+                    "in_dispute": sum(disputed.values()), "overlaps": overlaps,
+                    "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
+        return await run_in_threadpool(said)
 
     @app.get("/v1/owners/{oid}/identity/attestation")
     async def identity_attestation(oid: str, request: Request):
@@ -2631,42 +2674,48 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         oid = require_owner(p)
         ratelimit(request, p, cost=10)
-        data = parse_json(body)
-        title = one_line(data.get("title"), "title", 200) or ""
-        for field, most in (("version", 60), ("kind", 40), ("description", 1000)):
-            one_line(data.get(field), field, most, required=False)
-        try:
-            policy = normalize_policy(data.get("policy"))
-        except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
-            raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
-                                "policy: an object such as {\"preset\": \"standard\"}") from exc
-        bundle = data.get("bundle") or {"files": []}
-        files = bundle.get("files") if isinstance(bundle, dict) else None
-        if not isinstance(files, list) or len(files) > MAX_FILES_PER_UPLOAD:
-            raise HTTPException(400, f"bundle.files must be a list of at most {MAX_FILES_PER_UPLOAD} files. "
-                                     "Upload more with POST /v1/stamps/{id}/files")
-        for e in files:
-            if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
-                raise HTTPException(400, "every file needs a 64-hex sha256")
-        check_leaves(files)   # before the dry run and the search for conflicts, which run on them
-        sent = digest_sent(bundle)   # before the registry adds anything: what the owner can show again later
-        listed = data.get("listed", True) is not False
-        exclusive = data.get("exclusive", True) is not False
-        expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
-                  "files": claims.files_digest(files), "n": len(files), "listed": listed}
-        try:  # clients from 0.3 also sign whether the stamp is exclusive, and from 0.6 the upload as sent
-            if isinstance(data.get("claim"), str):
-                claimed = jws_decode_unverified(data["claim"])[1]
-                if "exclusive" in claimed:
-                    expect["exclusive"] = exclusive
-                if "sent" in claimed:
-                    expect["sent"] = sent
-        except SignatureError:
-            pass
-        claim = take_claim(data, oid, "register", expect)
-        require_stamper(oid)
-        third = await run_in_threadpool(third_party, files, oid)   # it may read many signatures
-        new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
+
+        # Reading and checking a large upload takes seconds of work, so it is done in a worker thread (0.7.8)
+        def read_upload() -> tuple[Any, ...]:
+            data = parse_json(body)
+            title = one_line(data.get("title"), "title", 200) or ""
+            for field, most in (("version", 60), ("kind", 40), ("description", 1000)):
+                one_line(data.get(field), field, most, required=False)
+            try:
+                policy = normalize_policy(data.get("policy"))
+            except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
+                raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
+                                    "policy: an object such as {\"preset\": \"standard\"}") from exc
+            bundle = data.get("bundle") or {"files": []}
+            files = bundle.get("files") if isinstance(bundle, dict) else None
+            if not isinstance(files, list) or len(files) > MAX_FILES_PER_UPLOAD:
+                raise HTTPException(400, f"bundle.files must be a list of at most {MAX_FILES_PER_UPLOAD} files. "
+                                         "Upload more with POST /v1/stamps/{id}/files")
+            for e in files:
+                if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
+                    raise HTTPException(400, "every file needs a 64-hex sha256")
+            check_leaves(files)   # before the dry run and the search for conflicts, which run on them
+            sent = digest_sent(bundle)   # before the registry adds anything: what the owner can show again later
+            listed = data.get("listed", True) is not False
+            exclusive = data.get("exclusive", True) is not False
+            expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
+                      "files": claims.files_digest(files), "n": len(files), "listed": listed}
+            try:  # clients from 0.3 also sign whether the stamp is exclusive, and from 0.6 the upload as sent
+                if isinstance(data.get("claim"), str):
+                    claimed = jws_decode_unverified(data["claim"])[1]
+                    if "exclusive" in claimed:
+                        expect["exclusive"] = exclusive
+                    if "sent" in claimed:
+                        expect["sent"] = sent
+            except SignatureError:
+                pass
+            claim = take_claim(data, oid, "register", expect)
+            require_stamper(oid)
+            third = third_party(files, oid)
+            new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
+            return data, title, policy, bundle, files, sent, listed, exclusive, claim, third, new_recipes
+        (data, title, policy, bundle, files, sent, listed, exclusive, claim, third,
+         new_recipes) = await run_in_threadpool(read_upload)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
         async with registering:
@@ -2674,42 +2723,47 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                       overlaps=overlaps)
             others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
             signed_only = sum(1 for e in files if e.get("conditional_on"))
-            disputed = disputed_files(files, oid, third)
+            disputed = await run_in_threadpool(disputed_files, files, oid, third)
             if data.get("dry_run") is True:
                 return JSONResponse({"dry_run": True, "co_owners": co_owners, "outranked": [],
                                      "third_party": len(third),
                                      "signed_by_others": others, "signed_only": signed_only,
                                      "in_dispute": sum(disputed.values()), "overlaps": overlaps}, status_code=200)
-            fair_use(oid, stamps=1, files=files)
+            await run_in_threadpool(fair_use, oid, stamps=1, files=files)
             seed, (root, nparts) = await commitment(files)
-            with store.db.transaction():
-                for rid, doc in new_recipes.items():
-                    store.publish_recipe(oid, rid, doc)
-                sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
-                                         policy, listed, exclusive)
-                ids: list[int] = []
-                counts = store.add_files(sid, oid, files, ids)
-                digest = digest_json(bundle)
-                store.set_stamp_digest(sid, digest, sent)
-                logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
-                          "commit": {"root": root.hex(), "parts": nparts}}
-                if claim:
-                    logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
-                    store.add_claim(sid, "register", *claim)
-                entry = store.log_append("stamp.registered", sid, logged)
-                store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
-        tell_co_owners(co_owners, sid, oid)
-        tell_passed(passed, sid, oid)
-        tell_disputed(disputed, sid, oid)
-        tell_overlaps(overlaps, sid, oid)
-        return {
-            "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], "co_owners": co_owners,
-            "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
-            "in_dispute": sum(disputed.values()), "overlaps": overlaps,
-            "marker": marker(sid), "notice": notice(sid, site_base, store.owner_row(oid)["name"]),  # type: ignore[index]
-            "page": page_url(sid),
-            "receipt": registration_receipt(sid, oid, claim, entry),
-        }
+
+            def store_it() -> tuple[str, dict[str, int], dict[str, Any]]:
+                with store.db.transaction():
+                    for rid, doc in new_recipes.items():
+                        store.publish_recipe(oid, rid, doc)
+                    sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
+                                             policy, listed, exclusive)
+                    ids: list[int] = []
+                    counts = store.add_files(sid, oid, files, ids)
+                    digest = digest_json(bundle)
+                    store.set_stamp_digest(sid, digest, sent)
+                    logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
+                              "commit": {"root": root.hex(), "parts": nparts}}
+                    if claim:
+                        logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
+                        store.add_claim(sid, "register", *claim)
+                    entry = store.log_append("stamp.registered", sid, logged)
+                    store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
+                return sid, counts, entry
+            sid, counts, entry = await to_the_end(store_it)
+
+        def said() -> dict[str, Any]:
+            tell_owners(sid, oid, co_owners=co_owners, passed=passed, disputed=disputed, overlaps=overlaps)
+            return {
+                "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], "co_owners": co_owners,
+                "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
+                "in_dispute": sum(disputed.values()), "overlaps": overlaps,
+                "marker": marker(sid),
+                "notice": notice(sid, site_base, store.owner_row(oid)["name"]),  # type: ignore[index]
+                "page": page_url(sid),
+                "receipt": registration_receipt(sid, oid, claim, entry),
+            }
+        return await run_in_threadpool(said)
 
     @app.post("/v1/stamps/{sid}/files")
     async def add_files(sid: str, request: Request):
@@ -2718,25 +2772,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         d = own_stamp(p, sid)
         ratelimit(request, p, cost=10)
-        data = parse_json(body)
-        files = data.get("files")
-        if not isinstance(files, list) or not files or len(files) > MAX_FILES_PER_UPLOAD:
-            raise HTTPException(400, f"files must be a non-empty list of at most {MAX_FILES_PER_UPLOAD}")
-        for e in files:
-            if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
-                raise HTTPException(400, "every file needs a 64-hex sha256")
-        check_leaves(files)
-        sent = digest_sent({"files": files, "recipes": data.get("recipes")})
-        expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
-        try:
-            if isinstance(data.get("claim"), str) and "sent" in jws_decode_unverified(data["claim"])[1]:
-                expect["sent"] = sent
-        except SignatureError:
-            pass
-        claim = take_claim(data, d["owner_id"], "files", expect)
-        require_stamper(d["owner_id"])
-        third = await run_in_threadpool(third_party, files, d["owner_id"])   # it may read many signatures
-        new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
+
+        def read_upload() -> tuple[Any, ...]:   # as on registration
+            data = parse_json(body)
+            files = data.get("files")
+            if not isinstance(files, list) or not files or len(files) > MAX_FILES_PER_UPLOAD:
+                raise HTTPException(400, f"files must be a non-empty list of at most {MAX_FILES_PER_UPLOAD}")
+            for e in files:
+                if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
+                    raise HTTPException(400, "every file needs a 64-hex sha256")
+            check_leaves(files)
+            sent = digest_sent({"files": files, "recipes": data.get("recipes")})
+            expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
+            try:
+                if isinstance(data.get("claim"), str) and "sent" in jws_decode_unverified(data["claim"])[1]:
+                    expect["sent"] = sent
+            except SignatureError:
+                pass
+            claim = take_claim(data, d["owner_id"], "files", expect)
+            require_stamper(d["owner_id"])
+            third = third_party(files, d["owner_id"])
+            return files, sent, claim, third, take_recipes(d["owner_id"], data.get("recipes"), files)
+        files, sent, claim, third, new_recipes = await run_in_threadpool(read_upload)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
         async with registering:
@@ -2745,30 +2802,36 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
             # files had come in that one (seventeenth review). Its owner was told of it then. The registry knows that
             # from its alerts, which it keeps for RETENTION_DAYS
-            shared = [x for x in overlaps if told(x["owner"]["id"], x["stamp"], "co-owner", sid)]
+            told = await run_in_threadpool(store.told_of, sid, [(x["owner"]["id"], x["stamp"], "co-owner")
+                                                                for x in overlaps])
+            shared = [x for x in overlaps if (x["owner"]["id"], x["stamp"], "co-owner") in told]
             if shared:
                 overlaps[:] = [x for x in overlaps if x not in shared]
                 co_owners = [*co_owners,
                              *({**{k: v for k, v in x.items() if k != "via"}, "conflict": []} for x in shared)]
             others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
-            disputed = disputed_files(files, d["owner_id"], third)
-            fair_use(d["owner_id"], files=files)
+            disputed = await run_in_threadpool(disputed_files, files, d["owner_id"], third)
+            await run_in_threadpool(fair_use, d["owner_id"], files=files)
             seed, (root, nparts) = await commitment(files)
-            with store.db.transaction():
-                for rid, doc in new_recipes.items():
-                    store.publish_recipe(d["owner_id"], rid, doc)
-                ids: list[int] = []
-                counts = store.add_files(sid, d["owner_id"], files, ids)
-                logged = {"files": digest_json(files), "sent": sent, "commit": {"root": root.hex(), "parts": nparts}}
-                if claim:
-                    logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
-                    store.add_claim(sid, "files", *claim)
-                entry = store.log_append("stamp.files", sid, logged)
-                store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
-        tell_co_owners(co_owners, sid, d["owner_id"])   # as on registration (sixteenth review)
-        tell_passed(passed, sid, d["owner_id"])
-        tell_disputed(disputed, sid, d["owner_id"])
-        tell_overlaps(overlaps, sid, d["owner_id"])
+
+            def store_it() -> dict[str, int]:
+                with store.db.transaction():
+                    for rid, doc in new_recipes.items():
+                        store.publish_recipe(d["owner_id"], rid, doc)
+                    ids: list[int] = []
+                    counts = store.add_files(sid, d["owner_id"], files, ids)
+                    logged = {"files": digest_json(files), "sent": sent,
+                              "commit": {"root": root.hex(), "parts": nparts}}
+                    if claim:
+                        logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
+                        store.add_claim(sid, "files", *claim)
+                    entry = store.log_append("stamp.files", sid, logged)
+                    store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
+                return counts
+            counts = await to_the_end(store_it)
+        # as on registration (sixteenth review)
+        await run_in_threadpool(tell_owners, sid, d["owner_id"], co_owners=co_owners, passed=passed, disputed=disputed,
+                                overlaps=overlaps)
         return {"stored": counts, "conflicts": [], "third_party": len(third), "signed_by_others": others,
                 "in_dispute": sum(disputed.values()), "signed_only": sum(1 for e in files if e.get("conditional_on")),
                 "co_owners": co_owners, "overlaps": overlaps}
@@ -2786,54 +2849,59 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, str(exc) if isinstance(exc, PolicyError) else
                                 "policy: an object such as {\"preset\": \"standard\"}") from exc
         claim = take_claim(data, d["owner_id"], "policy", {"stamp": sid, "policy": digest_json(policy)})
-        co_owners: list[dict[str, Any]] = []
-        if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
-            shared = [{"sha256": f["sha256"], "size": f["size"],   # the stamp's own claimed files
-                       **({"signed_by": {"key": f["cond_key"]}, "signed_reported": {"key": f["cond_key"]}}
-                          if f["cond_key"] else {})}
-                      for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
-                                              "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]   # all, in parts
-            budget = budget_for(len(shared), ONLY_OPERATOR)
-            co_owners = await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False,
-                                      budget=budget)
-            if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):
-                await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]),
-                              budget=budget)  # refuses, with the reasons
-        if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
-            # Shared content: the change waits until every co-owner has asked for the same policy, then all
-            # stamps change at once, so the registry never holds two policies for the same content.
-            mine = {"policy": policy, "kid": claim[0] if claim else None, "token": claim[1] if claim else None,
-                    "uses": uses_of(policy), "at": now()}
-            store.set_pending_policy(sid, mine)
-            waiting = []
-            for x in co_owners:
-                other = store.stamp(x["stamp"]) or {}
-                pend = json.loads(other.get("pending_policy") or "null")
-                if not pend or pend.get("uses") != mine["uses"]:
-                    waiting.append({"stamp": x["stamp"], "owner": x["owner"], "page": x["page"]})
-            if waiting:
-                for x in waiting:
-                    store.create_alert(x["owner"]["id"], x["stamp"], "policy-proposed",
-                                       {"from_stamp": sid, "policy": mine["uses"],
-                                        "how": f"grantstamp policy {x['stamp']} with the same choices"})
-                return JSONResponse({"pending": True, "stamp": store.stamp_public(sid), "waiting_for": waiting,
-                                     "detail": "Other owners share this content. The new policy takes effect when "
-                                               "each of them asks for the same one."}, status_code=202)
+        def shared_files() -> list[dict[str, Any]]:   # the stamp's own claimed files, all of them
+            return [{"sha256": f["sha256"], "size": f["size"],
+                     **({"signed_by": {"key": f["cond_key"]}, "signed_reported": {"key": f["cond_key"]}}
+                        if f["cond_key"] else {})}
+                    for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
+                                            "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]
+
+        def change(co_owners: list[dict[str, Any]]) -> Any:
+            if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
+                # Shared content: the change waits until every co-owner has asked for the same policy, then all
+                # stamps change at once, so the registry never holds two policies for the same content.
+                mine = {"policy": policy, "kid": claim[0] if claim else None, "token": claim[1] if claim else None,
+                        "uses": uses_of(policy), "at": now()}
+                store.set_pending_policy(sid, mine)
+                waiting = []
+                theirs = store.stamps_of(x["stamp"] for x in co_owners)
+                for x in co_owners:
+                    pend = json.loads(theirs.get(x["stamp"], {}).get("pending_policy") or "null")
+                    if not pend or pend.get("uses") != mine["uses"]:
+                        waiting.append({"stamp": x["stamp"], "owner": x["owner"], "page": x["page"]})
+                if waiting:
+                    store.create_alerts((x["owner"]["id"], x["stamp"], "policy-proposed",
+                                         {"from_stamp": sid, "policy": mine["uses"],
+                                          "how": f"grantstamp policy {x['stamp']} with the same choices"})
+                                        for x in waiting)
+                    return JSONResponse({"pending": True, "stamp": store.stamp_public(sid), "waiting_for": waiting,
+                                         "detail": "Other owners share this content. The new policy takes effect when "
+                                                   "each of them asks for the same one."}, status_code=202)
+                with store.db.transaction():
+                    for x in [{"stamp": sid}, *co_owners]:
+                        target = store.stamp(x["stamp"]) or {}
+                        pend = mine if x["stamp"] == sid else json.loads(target.get("pending_policy") or "null")
+                        store.update_policy(x["stamp"], pend["policy"])
+                        if pend.get("token"):
+                            store.add_claim(x["stamp"], "policy", pend["kid"], pend["token"])
+                        store.set_pending_policy(x["stamp"], None)
+                return {"stamp": store.stamp_public(sid), "changed_together": [x["stamp"] for x in co_owners]}
             with store.db.transaction():
-                for x in [{"stamp": sid}, *co_owners]:
-                    target = store.stamp(x["stamp"]) or {}
-                    pend = mine if x["stamp"] == sid else json.loads(target.get("pending_policy") or "null")
-                    store.update_policy(x["stamp"], pend["policy"])
-                    if pend.get("token"):
-                        store.add_claim(x["stamp"], "policy", pend["kid"], pend["token"])
-                    store.set_pending_policy(x["stamp"], None)
-            return {"stamp": store.stamp_public(sid), "changed_together": [x["stamp"] for x in co_owners]}
-        with store.db.transaction():
-            store.update_policy(sid, policy)
-            store.set_pending_policy(sid, None)
-            if claim:
-                store.add_claim(sid, "policy", *claim)
-        return {"stamp": store.stamp_public(sid)}
+                store.update_policy(sid, policy)
+                store.set_pending_policy(sid, None)
+                if claim:
+                    store.add_claim(sid, "policy", *claim)
+            return {"stamp": store.stamp_public(sid)}
+
+        async with registering:   # so that no registration of the same content comes between the search and the change
+            co_owners: list[dict[str, Any]] = []
+            if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
+                shared = await run_in_threadpool(shared_files)
+                co_owners = await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False,
+                                          budget=budget_for(len(shared), ONLY_OPERATOR))
+                if co_owners and (d["exclusive"] or any(x["exclusive"] for x in co_owners)):
+                    raise refused(d["owner_id"], shared, co_owners)
+            return await to_the_end(lambda: change(co_owners))
 
     @app.put("/v1/stamps/{sid}/listing")
     async def put_listing(sid: str, request: Request):
@@ -3067,28 +3135,35 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, str(exc)) from exc
 
     # ================================================================ check
-    def licensed_uses(tokens: list[str], stamp: dict[str, Any]) -> tuple[set[str], list[dict[str, Any]]]:
-        uses: set[str] = set()
-        report = []
-        for t in tokens[:8]:
-            if not isinstance(t, str):
-                continue
+    def license_reader(tokens: list[Any]) -> Callable[[dict[str, Any]], tuple[set[str], list[dict[str, Any]]]]:
+        """What a caller's licence tokens allow for a stamp, and a report on each token. Each key and each revocation
+        is read once, however many stamps the caller's check found (0.7.8)."""
+        key_info = lru_cache(maxsize=None)(store.key_info)
+        is_revoked = lru_cache(maxsize=None)(store.is_revoked)
 
-            def resolve(kid: str):
-                info = store.key_info(kid)
-                if info and info["ptype"] == "owner" and info["pid"] == stamp["owner_id"]:
-                    return jwk_to_public_key(info["jwk"])
-                return None
+        def licensed_uses(stamp: dict[str, Any]) -> tuple[set[str], list[dict[str, Any]]]:
+            uses: set[str] = set()
+            report = []
+            for t in tokens[:8]:
+                if not isinstance(t, str):
+                    continue
 
-            try:
-                payload = verify_license(t, resolve, stamp_id=stamp["id"], owner_id=stamp["owner_id"],
-                                         is_revoked=lambda jti: store.is_revoked(jti, stamp["owner_id"]))
-                uses |= set(payload.get("uses", []))
-                report.append({"valid": True, "subject": payload.get("sub"), "uses": payload.get("uses"),
-                               "exp": payload.get("exp")})
-            except SignatureError as exc:
-                report.append({"valid": False, "reason": str(exc)})
-        return uses, report
+                def resolve(kid: str):
+                    info = key_info(kid)
+                    if info and info["ptype"] == "owner" and info["pid"] == stamp["owner_id"]:
+                        return jwk_to_public_key(info["jwk"])
+                    return None
+
+                try:
+                    payload = verify_license(t, resolve, stamp_id=stamp["id"], owner_id=stamp["owner_id"],
+                                             is_revoked=lambda jti: is_revoked(jti, stamp["owner_id"]))
+                    uses |= set(payload.get("uses", []))
+                    report.append({"valid": True, "subject": payload.get("sub"), "uses": payload.get("uses"),
+                                   "exp": payload.get("exp")})
+                except SignatureError as exc:
+                    report.append({"valid": False, "reason": str(exc)})
+            return uses, report
+        return licensed_uses
 
     ACCOUNTABLE = {
         "publisher": "The owner has proven, with a code-signing certificate, that they are a software publisher.",
@@ -3206,10 +3281,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                   budget=budget_for(n_files, "Check fewer files at a time"))
         except QueryError as exc:
             raise HTTPException(400, str(exc)) from exc
+        return await run_in_threadpool(answer, found, bundle, p, use, purpose, tokens, qd, tasks)
+
+    def answer(found: list[dict[str, Any]], bundle: dict[str, Any], p: Principal, use: str, purpose: str | None,
+               tokens: list[Any], qd: str, tasks: BackgroundTasks) -> dict[str, Any]:
+        """A check's answer, from the stamps that matching found, and the events and alerts their owners get. It runs in
+        a worker thread, and reads what it needs of all the stamps at once (0.7.8)."""
         store.bump("checks")
         detailed = p.trust in ("trusted",)
         show_low = p.ptype != "anonymous"
-        owners_cache: dict[str, dict[str, Any]] = {}
         qlist = bundle.get("files", []) if isinstance(bundle, dict) else []
         # The key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature
         # (0.7.2). It is not checked here. It changes only this caller's own answer, the answer names the bundle by
@@ -3227,20 +3307,22 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         disputers = {o for r in found for pairs in r.get("disputes", {}).values() for o, _k in pairs}
         wanted = ({r["owner_id"] for r in found} if signer else set()) | disputers
         standing = store.codesign_standing(wanted) if wanted else {}
+        shown = [r for r in found if r["band"] != "low" or show_low]
+        stamps = store.stamps_of(r["stamp_id"] for r in shown)
+        owners = store.owners_public(r["owner_id"] for r in shown)
+        cases = store.cases_for(stamps)
+        recipes = store.recipes_of(r["stamp_id"] for r in shown if r["evidence"].get("recipes"))
+        licensed_uses = license_reader(tokens)
         matches = []
         proven_keys: set[str] = set()  # keys that sign matched files and that a matching stamp's owner proved
-        for r in found:
-            if r["band"] == "low" and not show_low:
-                continue
-            stamp = store.stamp(r["stamp_id"])
+        for r in shown:
+            stamp = stamps.get(r["stamp_id"])
             if stamp is None:
                 continue
-            if r["owner_id"] not in owners_cache:
-                owners_cache[r["owner_id"]] = store.owner_public(r["owner_id"]) or {}
-            owner = owners_cache[r["owner_id"]]
+            owner = owners.get(r["owner_id"], {})
             is_owner_self = p.ptype == "owner" and p.pid == r["owner_id"]
-            lic_uses, lic_report = licensed_uses(tokens, stamp) if tokens else (set(), [])
-            case = store.case_for_stamp(stamp["id"])
+            lic_uses, lic_report = licensed_uses(stamp) if tokens else (set(), [])
+            case = cases[stamp["id"]]
             # does a file that matches this stamp show that it comes from the stamp's owner? Signed with a key the
             # owner proved, or an exact copy of a file an arbiter confirmed (0.7.2). A third-party file elsewhere
             # in the caller's folder does not count.
@@ -3283,7 +3365,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 item["publisher_mismatch"] = {"file_signed_by": [signer_name.get(k) or k for k in foreign],
                                               "keys": foreign}
             if r["evidence"].get("recipes"):  # which of the owner's own procedures recognised the content
-                item["matched_recipes"] = [x for x in store.stamp_recipes(stamp["id"]) if x["digest"] in r["evidence"]["recipes"]]
+                item["matched_recipes"] = [x for x in recipes[stamp["id"]] if x["digest"] in r["evidence"]["recipes"]]
             if detailed or is_owner_self:
                 item["confidence"] = r["score"]
                 item["evidence"] = r["evidence"]
@@ -3309,27 +3391,29 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         partial = bool(top_ev) and top_ev.get("files_matched", 0) < top_ev.get("query_files", 0)
         # events and alerts (never for an owner checking their own content); owners see a pseudonym of the
         # caller that is different for every owner and changes every day
-        new_alerts = []
         t = now()
-        for r, item in matches:
-            if p.ptype == "owner" and p.pid == r["owner_id"]:
-                continue
-            cid = store.caller_id(p.hash, r["owner_id"])
-            store.record_event(r["stamp_id"], r["owner_id"], r["band"], r["score"], cid, p.ptype, use,
-                               item["decision"]["action"], qd)
+        others = [(r, item["decision"]["action"], store.caller_id(p.hash, r["owner_id"])) for r, item in matches
+                  if not (p.ptype == "owner" and p.pid == r["owner_id"])]
+        store.record_events((r["stamp_id"], r["owner_id"], r["band"], r["score"], cid, p.ptype, use, action, qd)
+                            for r, action, cid in others)
+        high = [(r["owner_id"], r["stamp_id"], cid) for r, _a, cid in others if RANK[r["band"]] >= RANK["high"]]
+        misses = store.near_misses([(r["stamp_id"], cid) for r, _a, cid in others if r["band"] in ("medium", "low")],
+                                   t - 3600)
+        probed = [(r["owner_id"], r["stamp_id"], cid) for r, _a, cid in others if misses.get(r["stamp_id"], 0) >= 5]
+        told_match = store.alerted(high, "match", t - 600)
+        told_probing = store.alerted(probed, "probing", t - 3600)
+        wanted_alerts: list[tuple[str, str | None, str, dict[str, Any]]] = []
+        for r, action, cid in others:
+            sid, oid = r["stamp_id"], r["owner_id"]
             detail = {"band": r["band"], "use": use, "ptype": p.ptype, "principal": cid,
-                      "decision": item["decision"]["action"], "files_matched": r["evidence"]["files_matched"]}
+                      "decision": action, "files_matched": r["evidence"]["files_matched"]}
             if purpose:
                 detail["purpose"] = purpose  # the owner sees what the caller declared
-            if RANK[r["band"]] >= RANK["high"]:
-                if not store.recent_alert(r["owner_id"], r["stamp_id"], "match", t - 600, cid):
-                    new_alerts.append(store.create_alert(r["owner_id"], r["stamp_id"], "match", detail))
-            if r["band"] in ("medium", "low"):
-                n = store.recent_event_count(r["stamp_id"], cid, t - 3600, ("medium", "low"))
-                if n >= 5 and not store.recent_alert(r["owner_id"], r["stamp_id"], "probing", t - 3600, cid):
-                    new_alerts.append(store.create_alert(r["owner_id"], r["stamp_id"], "probing",
-                                                         {**detail, "near_misses_last_hour": n}))
-        deliver(new_alerts, tasks)
+            if RANK[r["band"]] >= RANK["high"] and sid not in told_match:
+                wanted_alerts.append((oid, sid, "match", detail))
+            if misses.get(sid, 0) >= 5 and sid not in told_probing:
+                wanted_alerts.append((oid, sid, "probing", {**detail, "near_misses_last_hour": misses[sid]}))
+        deliver(store.create_alerts(wanted_alerts), tasks)
         # What the registry checked and what the caller reported, apart (0.7.2): origin rests on a key the owner
         # proved to the registry, or on an arbiter's statement the registry checked. The signers are the caller's.
         top_origin = None

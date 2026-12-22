@@ -8,10 +8,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
+import numpy as np
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from grantstamp import brand, commit
@@ -22,6 +24,8 @@ from grantstamp.util import canonical_json, digest_json, hex_to_u64, i64_to_u64,
 from grantstamp.fingerprint.background import filter_layer
 from .atrest import INDEXED, SEALED, AtRest, SealError
 from .db import Database
+
+logger = logging.getLogger("grantstamp")
 
 # What was checked about who stands behind an owner account, strongest first, and how a stamp page says it.
 LEVELS = ("publisher", "identity", "operator", "attested", "account")
@@ -451,22 +455,47 @@ class Store:
                         (self.at_rest().seal(contact, field="contact", row=oid), oid))
 
     def owner_public(self, oid: str) -> dict[str, Any] | None:
-        o = self.owner_row(oid)
+        o = self.owners_public([oid]).get(oid)
         if not o:
             return None
-        domains = self.verified_domains_of([oid])[oid]
-        settled = [d["domain"] for d in domains if not d["new"]]
-        return {
-            "id": o["id"], "name": o["name"], "url": o["url"], "status": o["status"], "created": o["created"],
-            "domains": domains,
-            "verified_domains": settled,
-            "verified": bool(settled),
-            "identity": self.identity(oid),
-            "public_contact": o.get("public_contact"),
-            "terms": o.get("terms"),
-            "keys": [{"kid": k["kid"], "jwk": k["jwk"]} for k in self.keys_for(oid)],
-            "codesign_keys": self.codesign_keys(oid),
-        }
+        return {**o, "keys": [{"kid": k["kid"], "jwk": k["jwk"]} for k in self.keys_for(oid)],
+                "codesign_keys": self.codesign_keys(oid)}
+
+    def owners_public(self, oids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """owner_public() for many owners, without their keys, in three reads for every 500 or so. An owner that does
+        not exist is left out. A check or an upload names each stamp's owner so, not one by one (0.7.8)."""
+        rows = self.db.in_batches("SELECT id, name, url, status, created, public_contact, terms FROM owners "
+                                  "WHERE id IN ({IN})", list(dict.fromkeys(oids)))
+        ids = [o["id"] for o in rows]
+        domains, idents = self.verified_domains_of(ids), self.identities_of(ids)
+        out = {}
+        for o in rows:
+            settled = [d["domain"] for d in domains[o["id"]] if not d["new"]]
+            out[o["id"]] = {
+                "id": o["id"], "name": o["name"], "url": o["url"], "status": o["status"], "created": o["created"],
+                "domains": domains[o["id"]],
+                "verified_domains": settled,
+                "verified": bool(settled),
+                "identity": self.identity_from(idents[o["id"]]),
+                "public_contact": o["public_contact"],
+                "terms": o["terms"],
+            }
+        return out
+
+    def webhooks_of(self, oids: Iterable[str]) -> dict[str, tuple[str, str]]:
+        """The webhook address and format of each of these owners that has one. An address that does not open is left
+        out, and logged: its owner's alerts are not sent, and no other owner's wait."""
+        out = {}
+        for o in self.db.in_batches("SELECT id, webhook_url, webhook_format FROM owners WHERE webhook_url IS NOT NULL "
+                                    "AND id IN ({IN})", list(dict.fromkeys(oids))):
+            try:
+                url = self.at_rest().open(o["webhook_url"], field="webhook_url", row=o["id"])
+            except SealError:
+                logger.error("the webhook address of %s does not open", o["id"])
+                continue
+            if url:
+                out[o["id"]] = (url, o["webhook_format"] or "json")
+        return out
 
     # ------------------------------------------------------------ identity on record and contact
     def identities(self, oid: str, *, include_expired: bool = False) -> list[dict[str, Any]]:
@@ -741,6 +770,11 @@ class Store:
             row["policy"] = json.loads(row["policy"])
         return row
 
+    def stamps_of(self, sids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """stamp() for many stamps, in one read for every 900. One that does not exist is left out (0.7.8)."""
+        rows = self.db.in_batches("SELECT * FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids)))
+        return {r["id"]: {**r, "policy": json.loads(r["policy"])} for r in rows}
+
     def stamps_for_owner(self, oid: str) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM stamps WHERE owner_id = ? ORDER BY created", (oid,))
         for r in rows:
@@ -846,6 +880,13 @@ class Store:
                              "FROM codesign_keys k WHERE k.owner_id = ? ORDER BY k.proven_at, k.key", (oid,))
         return [{**{f: r[f] for f in ("key", "publisher", "issuer", "proven_at")}, "standing": int(r["holders"]) == 1}
                 for r in rows]
+
+    def codesign_keys_of(self, oids: Iterable[str]) -> dict[str, set[str]]:
+        """Every key each of these owners proved, whoever else proved it, in one read for every 900 owners (0.7.8)."""
+        out: dict[str, set[str]] = {oid: set() for oid in oids}
+        for r in self.db.in_batches("SELECT owner_id, key FROM codesign_keys WHERE owner_id IN ({IN})", list(out)):
+            out[r["owner_id"]].add(r["key"])
+        return out
 
     def codesign_standing(self, oids: Iterable[str]) -> dict[str, set[str]]:
         """For each owner, the keys they proved that no other owner proved: the keys that give origin. One read for
@@ -978,9 +1019,16 @@ class Store:
         return int(row["n"]) if row else 0
 
     def stamp_recipes(self, sid: str) -> list[dict[str, Any]]:
-        rows = self.db.query("SELECT r.digest, r.name, r.doc FROM stamp_recipes sr JOIN recipes r ON r.digest = sr.digest "
-                             "WHERE sr.stamp_id = ? ORDER BY r.name", (sid,))
-        return [{"digest": r["digest"], "name": r["name"], "about": json.loads(r["doc"]).get("about", "")} for r in rows]
+        return self.recipes_of([sid])[sid]
+
+    def recipes_of(self, sids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """stamp_recipes() for many stamps, in one read for every 900 (0.7.8)."""
+        out: dict[str, list[dict[str, Any]]] = {sid: [] for sid in sids}
+        for r in self.db.in_batches("SELECT sr.stamp_id, r.digest, r.name, r.doc FROM stamp_recipes sr JOIN recipes r "
+                                    "ON r.digest = sr.digest WHERE sr.stamp_id IN ({IN}) ORDER BY r.name", list(out)):
+            out[r["stamp_id"]].append({"digest": r["digest"], "name": r["name"],
+                                       "about": json.loads(r["doc"]).get("about", "")})
+        return out
 
     def active_recipes(self, limit: int = 200) -> list[dict[str, Any]]:
         """Recipes used by at least one live stamp, most used first: what an agent should run."""
@@ -1192,16 +1240,21 @@ class Store:
     def holding_case(self, sid: str, appeal_days: int) -> dict[str, Any] | None:
         """A case that suspended this stamp and is not final yet: under appeal, or decided within the time to
         appeal. While any one holds, the suspended stamp still blocks conflicting registrations."""
-        for row in self._without_claimant(self.db.query(
-                "SELECT * FROM disputes WHERE stamp_id = ? AND status IN ('upheld', 'lapsed', 'appealed') "
-                "ORDER BY resolved DESC", (sid,))):
-            if row.get("appeal_decided"):
+        return self.holding_cases([sid], appeal_days).get(sid)
+
+    def holding_cases(self, sids: Iterable[str], appeal_days: int) -> dict[str, dict[str, Any]]:
+        """holding_case() for many stamps, in one read for every 900. A stamp that no case holds is left out (0.7.8)."""
+        out: dict[str, dict[str, Any]] = {}
+        for row in self._without_claimant(self.db.in_batches(
+                "SELECT * FROM disputes WHERE stamp_id IN ({IN}) AND status IN ('upheld', 'lapsed', 'appealed') "
+                "ORDER BY resolved DESC", list(dict.fromkeys(sids)))):
+            if row["stamp_id"] in out or row.get("appeal_decided"):
                 continue
             if row["status"] == "appealed" and json.loads(row["appeal"] or "{}").get("from") == "rejected":
                 continue          # the claimant appeals a rejection: this case never suspended the stamp
             if row["status"] == "appealed" or now() <= int(row["resolved"] or 0) + appeal_days * 86400:
-                return row
-        return None
+                out[row["stamp_id"]] = row
+        return out
 
     def other_suspending_cases(self, sid: str, except_case: str) -> list[str]:
         """Other cases whose outcome keeps this stamp suspended: upheld or lapsed, or under appeal from one."""
@@ -1215,44 +1268,55 @@ class Store:
 
     def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]], ids: list[int] | None = None) -> dict[str, int]:
         """Store file records and their features. Background features are dropped. With ids, also collect each
-        file's id, in order."""
-        n_feats = 0
-        added_bytes = 0
+        file's id, in order. A few statements store any number of files (0.7.8)."""
+        columns = ("id", "stamp_id", "owner_id", "path", "size", "kind", "sha256",
+                   *(f"{k}_{x}" for k in SIM_LAYER_NAMES for x in ("s", "k")), "dhash", "recipes", "publisher",
+                   "third_party", "cond_key")
+        rows: list[tuple[Any, ...]] = []
+        procedures: dict[str, None] = {}
+        marks: list[tuple[str, int]] = []
+        n_feats = added_bytes = held = 0
         with self.db.transaction():
-            for e in files:
+            fids = self.db.new_ids("files", len(files))
+            for fid, e in zip(fids, files):
                 # a third-party file is listed, and carries no claim: no features, no procedures, no marker (0.7.2)
                 third = bool(e.get("third_party"))
                 lay = {k: (None if third else e.get(k)) for k in SIM_LAYER_NAMES}
                 own = {} if third else (e.get("recipes") or {})
-                fid = self.db.insert_returning_id(
-                    f"INSERT INTO files (stamp_id, owner_id, path, size, kind, sha256, {LAYER_COLUMNS}, dhash, "
-                    "recipes, publisher, third_party, cond_key) VALUES (?, ?, ?, ?, ?, ?, "
-                    + "?, " * (2 * len(SIM_LAYER_NAMES)) + "?, ?, ?, ?, ?)",
-                    (sid, owner_id, "", int(e.get("size", 0)), e.get("kind"),   # no path: a registry needs none
-                     str(e["sha256"]).lower(),
-                     *(x for k in SIM_LAYER_NAMES
-                       for x in ((lay[k]["s"], len(lay[k]["h"])) if lay[k] else (None, None))),
-                     None if third else e.get("dhash"),
-                     json.dumps({rid: [int(lay_["s"]), len(lay_["h"])] for rid, lay_ in sorted(own.items())})
-                     if own else None,
-                     json.dumps(e["signed_reported"], sort_keys=True) if e.get("signed_reported") else None,
-                     1 if third else 0, None if third else e.get("conditional_on")),
-                )
-                for rid in own:
-                    self.db.execute("INSERT INTO stamp_recipes (stamp_id, digest) VALUES (?, ?) "
-                                    "ON CONFLICT (stamp_id, digest) DO NOTHING", (sid, rid))
-                rows = [] if third else [(lid, h, fid) for lid, h in feature_rows(e)]
-                self.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, ?)", rows)
-                n_feats += len(rows)
-                if ids is not None:
-                    ids.append(fid)
-                for m in ([] if third else e.get("markers", []) or []):
-                    if m == sid:
-                        self.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
+                rows.append((
+                    fid, sid, owner_id, "", int(e.get("size", 0)), e.get("kind"),   # no path: a registry needs none
+                    str(e["sha256"]).lower(),
+                    *(x for k in SIM_LAYER_NAMES
+                      for x in ((lay[k]["s"], len(lay[k]["h"])) if lay[k] else (None, None))),
+                    None if third else e.get("dhash"),
+                    json.dumps({rid: [int(lay_["s"]), len(lay_["h"])] for rid, lay_ in sorted(own.items())})
+                    if own else None,
+                    json.dumps(e["signed_reported"], sort_keys=True) if e.get("signed_reported") else None,
+                    1 if third else 0, None if third else e.get("conditional_on")))
+                procedures.update(dict.fromkeys(own))
+                if sid in ([] if third else e.get("markers", []) or []):
+                    marks.append((sid, fid))
                 if not e.get("member") and "!/" not in str(e.get("path", "")):   # a file inside an archive
                     added_bytes += int(e.get("size", 0))                         # is counted in the archive
+            self.db.insert("files", columns, rows)
+            del rows
+            self.db.insert("stamp_recipes", ("stamp_id", "digest"), [(sid, rid) for rid in procedures],
+                           "ON CONFLICT (stamp_id, digest) DO NOTHING")
+            self.db.insert("stamp_markers", ("stamp_id", "file_id"), marks)
+            part: list[Any] = []   # rows of (layer, value, file id), some 100,000 to a statement
+            for fid, e in [*zip(fids, files), (0, {})]:   # and once more, for the last ones
+                if part and (held >= 100_000 or not fid):
+                    self.db.insert_numbers("feats", ("layer", "h", "file_id"), list(np.concatenate(part).T))
+                    part, held = [], 0
+                got = [] if e.get("third_party") else feature_rows(e)
+                if got:
+                    part.append(np.column_stack([np.array(got, dtype=np.int64), np.full(len(got), fid)]))
+                    held += len(got)
+                    n_feats += len(got)
             self.db.execute("UPDATE stamps SET files = files + ?, bytes = bytes + ?, updated = ? WHERE id = ?",
                             (len(files), added_bytes, now(), sid))
+        if ids is not None:
+            ids.extend(fids)
         return {"files": len(files), "features": n_feats}
 
     # ------------------------------------------------------------ what each upload commits to (from 0.6.4)
@@ -1262,8 +1326,7 @@ class Store:
         Each file notes the entry that commits to it. entry: the entry that holds the commitment, public."""
         self.db.execute("INSERT INTO upload_commits (seq, stamp_id, seed, root, parts, files, entry) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)", (seq, sid, seed.hex(), root.hex(), parts, json.dumps(file_ids), entry))
-        for fid in file_ids:
-            self.db.execute("UPDATE files SET commit_seq = ? WHERE id = ?", (seq, fid))
+        self.db.execute_in("UPDATE files SET commit_seq = ? WHERE id IN ({IN})", file_ids, [seq])
 
     def log_commitment(self, upload: int, sid: str, seed: bytes, root: bytes, parts: int,
                        file_ids: list[int], moved: bool = False) -> dict[str, Any]:
@@ -1431,31 +1494,60 @@ class Store:
         return sorted(r["sha256"][len(prefix):] for r in rows)
 
     # ------------------------------------------------------------ events and alerts
-    def record_event(self, stamp_id: str, owner_id: str, band: str, score: float | None, principal: str,
-                     ptype: str, use: str, decision: str, qd: str) -> None:
-        self.db.execute(
-            "INSERT INTO events (ts, stamp_id, owner_id, band, score, principal, ptype, use_, decision, qd) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (now(), stamp_id, owner_id, band, score, principal, ptype, use, decision, qd))
+    # A check writes and asks for every stamp it found at once: for each by itself, a check that found a dozen took
+    # over a hundred statements (0.7.8).
+    def record_events(self, found: Iterable[tuple[Any, ...]]) -> None:
+        """What a check found, for the owners of its stamps to see: for each stamp (its id, its owner, band, score, the
+        caller's id for that owner, what kind of caller, use, decision, the digest of what was sent)."""
+        t = now()
+        self.db.insert("events", ("ts", "stamp_id", "owner_id", "band", "score", "principal", "ptype", "use_",
+                                  "decision", "qd"), [(t, *x) for x in found])
 
-    def recent_event_count(self, stamp_id: str, principal: str, since: int, bands: tuple[str, ...]) -> int:
-        marks = ",".join("?" for _ in bands)
-        row = self.db.one(
-            f"SELECT COUNT(*) AS n FROM events WHERE stamp_id = ? AND principal = ? AND ts >= ? AND band IN ({marks})",
-            (stamp_id, principal, since, *bands))
-        return int(row["n"]) if row else 0
+    def _against(self, names: Sequence[str], rows: Sequence[Sequence[str]], sql: str,
+                 params: Sequence[Any] = ()) -> Iterator[dict[str, Any]]:
+        """The rows of a query that joins ``asked``, a table of these rows of text, 200 at a time."""
+        one = f"({', '.join('?' * len(names))})"
+        for i in range(0, len(rows), 200):
+            part = rows[i:i + 200]
+            yield from self.db.query(f"WITH asked({', '.join(names)}) AS (VALUES {', '.join([one] * len(part))}) {sql}",
+                                     [*(x for r in part for x in r), *params])
 
-    def recent_alert(self, owner_id: str, stamp_id: str, kind: str, since: int, principal: str) -> bool:
-        rows = self.db.query("SELECT detail FROM alerts WHERE owner_id = ? AND stamp_id = ? AND kind = ? AND ts >= ?",
-                             (owner_id, stamp_id, kind, since))
-        return any(json.loads(r["detail"]).get("principal") == principal for r in rows)
+    def near_misses(self, asked: Sequence[tuple[str, str]], since: int) -> dict[str, int]:
+        """For each (stamp, caller's id), how often a check of that caller found the stamp below high since then."""
+        return {r["stamp_id"]: int(r["n"]) for r in self._against(
+            ("stamp_id", "principal"), asked,
+            "SELECT e.stamp_id, COUNT(*) AS n FROM asked JOIN events e ON e.stamp_id = asked.stamp_id AND "
+            "e.principal = asked.principal WHERE e.ts >= ? AND e.band IN ('medium', 'low') GROUP BY e.stamp_id",
+            (since,))}
+
+    def alerted(self, asked: Sequence[tuple[str, str, str]], kind: str, since: int) -> set[str]:
+        """The stamps among these (owner, stamp, caller's id) whose owner got an alert of this kind about that caller
+        since then."""
+        rows = [(o, sid, f'%"principal": "{who}"%') for o, sid, who in asked]
+        return {r["stamp_id"] for r in self._against(
+            ("owner_id", "stamp_id", "said"), rows,
+            "SELECT DISTINCT a.stamp_id FROM asked JOIN alerts a ON a.owner_id = asked.owner_id AND "
+            "a.stamp_id = asked.stamp_id WHERE a.kind = ? AND a.ts >= ? AND a.detail LIKE asked.said", (kind, since))}
+
+    def told_of(self, new_stamp: str, asked: Sequence[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
+        """Which of these (owner, stamp, kind of alert) were told of ``new_stamp`` already."""
+        return {(r["owner_id"], r["stamp_id"], r["kind"]) for r in self._against(
+            ("owner_id", "stamp_id", "kind"), asked,
+            "SELECT DISTINCT a.owner_id, a.stamp_id, a.kind FROM asked JOIN alerts a ON a.owner_id = asked.owner_id "
+            "AND a.stamp_id = asked.stamp_id AND a.kind = asked.kind WHERE a.detail LIKE ?",
+            (f'%"new_stamp": "{new_stamp}"%',))}
 
     def create_alert(self, owner_id: str, stamp_id: str | None, kind: str, detail: dict[str, Any]) -> dict[str, Any]:
-        aid = new_id(brand.ID_ALERT)
+        return self.create_alerts([(owner_id, stamp_id, kind, detail)])[0]
+
+    def create_alerts(self, wanted: Iterable[tuple[str, str | None, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        """An alert for each (owner, stamp, kind, detail)."""
         t = now()
-        self.db.execute("INSERT INTO alerts (id, ts, owner_id, stamp_id, kind, detail) VALUES (?, ?, ?, ?, ?, ?)",
-                        (aid, t, owner_id, stamp_id, kind, json.dumps(detail)))
-        return {"id": aid, "ts": t, "owner_id": owner_id, "stamp_id": stamp_id, "kind": kind, "detail": detail}
+        made = [{"id": new_id(brand.ID_ALERT), "ts": t, "owner_id": o, "stamp_id": sid, "kind": kind, "detail": detail}
+                for o, sid, kind, detail in wanted]
+        self.db.insert("alerts", ("id", "ts", "owner_id", "stamp_id", "kind", "detail"),
+                       [(a["id"], t, a["owner_id"], a["stamp_id"], a["kind"], json.dumps(a["detail"])) for a in made])
+        return made
 
     def undelivered_alerts(self, since: int, limit: int = 200) -> list[dict[str, Any]]:
         """Alerts not yet offered to a webhook, such as those the operator's commands or the sweep created."""
@@ -1468,9 +1560,7 @@ class Store:
         return rows
 
     def mark_alerts_sent(self, ids: list[str]) -> None:
-        t = now()
-        for aid in ids:
-            self.db.execute("UPDATE alerts SET sent = ? WHERE id = ?", (t, aid))
+        self.db.execute_in("UPDATE alerts SET sent = ? WHERE id IN ({IN})", ids, [now()])
 
     def alerts_for(self, owner_id: str, since: int = 0, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM alerts WHERE owner_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",

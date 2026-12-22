@@ -173,6 +173,91 @@ def test_one_registration_at_a_time_from_its_search_to_its_files(tmp_path, monke
     assert len(refused) == 1 and refused[0].status == 409, out
 
 
+def test_the_registry_answers_while_an_upload_is_stored(tmp_path):
+    """Storing holds the database, for seconds when an upload is large. The health check answers meanwhile. A signed
+    request waits for the database in a worker thread, so it holds up nothing else. Once the upload is stored, both
+    finish."""
+    app = _app(tmp_path)
+    store = app.state.store
+    storing, go = threading.Event(), threading.Event()
+    real = store.add_files
+
+    def slow(*a, **k):   # inside the transaction, so the database is held
+        storing.set()
+        assert go.wait(20)
+        return real(*a, **k)
+
+    with TestClient(app) as http:   # one event loop for every request, as a server has
+        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+        c.create_owner("First", "x@first.example", "https://first.example")
+        store.add_files = slow
+        out: dict = {}
+
+        def run(name, what):
+            out[name] = what()
+
+        first = threading.Thread(target=run, args=("stored", lambda: c.register({"files": FILES}, title="t",
+                                                                                version="1")))
+        first.start()
+        assert storing.wait(20)
+        second = threading.Thread(target=run, args=("alerts", c.alerts))
+        second.start()
+        time.sleep(0.3)
+        t = time.monotonic()
+        assert http.get("/healthz").status_code == 200
+        assert time.monotonic() - t < 1 and not out   # answered while both wait for the database
+        go.set()
+        first.join(20)
+        second.join(20)
+    assert out["stored"]["stored"]["files"] == 1 and out["alerts"]["alerts"] == []
+
+
+def test_a_change_of_policy_holds_off_registrations_from_its_search_to_its_change(tmp_path):
+    """A stamp shares its content with no one, and its owner changes its policy. A registration of the same content must
+    not be searched for between that search and the change: both would then hold, with policies that differ."""
+    app = _app(tmp_path)
+    store = app.state.store
+    changing, go = threading.Event(), threading.Event()
+    real = store.update_policy
+
+    def slow(*a, **k):
+        changing.set()
+        assert go.wait(20)
+        return real(*a, **k)
+
+    files = [{"path": "big", "kind": "code", "size": 5000, "sha256": "cd" * 32,
+              "chunks": {"s": 0, "h": [f"{0x5151 * (i + 1):016x}" for i in range(20)]}}]
+    with TestClient(app) as http:
+        owners = []
+        for name in ("First", "Second"):
+            c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+            c.create_owner(name, f"x@{name.lower()}.example", f"https://{name.lower()}.example")
+            owners.append(c)
+        sid = owners[0].register({"files": files}, title="t", version="1", exclusive=False)["stamp"]["id"]
+        store.update_policy = slow
+        out: dict = {}
+
+        def run(name, what):
+            try:
+                out[name] = what()
+            except RegistryError as exc:
+                out[name] = exc
+
+        first = threading.Thread(target=run, args=("policy", lambda: owners[0].set_policy(sid, {"preset": "open"})))
+        first.start()
+        assert changing.wait(20)
+        second = threading.Thread(target=run, args=("stamp", lambda: owners[1].register(
+            {"files": files}, title="u", version="1", exclusive=False, policy={"preset": "standard"})))
+        second.start()
+        time.sleep(0.5)
+        assert not out
+        go.set()
+        first.join(20)
+        second.join(20)
+    assert out["policy"]["stamp"]["policy"] == store.stamp(sid)["policy"]
+    assert isinstance(out["stamp"], RegistryError) and out["stamp"].status == 409   # it met the new policy
+
+
 def test_a_client_comes_back_when_the_registry_is_busy():
     """A 503 with a Retry-After of at most a minute is sent again up to BUSY_TRIES times. A registry that rests, or
     asks for a longer wait, is not asked again."""
