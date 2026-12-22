@@ -158,23 +158,30 @@ def test_bulk_grading_gives_the_pairwise_answer_with_large_files(tmp_path, monke
     assert copies > 20   # the worlds do hold copies
 
 
-def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monkeypatch):
-    """Reads of the feature table that hold only as many rows as the most-held feature has files, so that batches of
-    features split, down to one feature, and the next batch is sized from the last (0.7.8, READS)."""
-    split = 0
+@pytest.mark.parametrize("rows,cap,signed", [(1, 1024, (64, 256)), (2, 2, (1, 2)), (3, 1024, (1, 1)), (7, 1, (2, 3))])
+def test_bulk_grading_gives_the_pairwise_answer_when_reads_split(tmp_path, monkeypatch, rows, cap, signed):
+    """Reads that hold a few rows each, so that batches of features split down to one feature, and a feature or an
+    exact hash held by more files than one read holds is read in pages, by file id (0.7.8, READS). With small limits
+    on what counts for a feature too, so that they are reached on one page, on a later one, and on none."""
+    monkeypatch.setattr(matching, "READ_ROWS", rows)
+    monkeypatch.setattr(matching, "MAX_HOLDERS", cap)
+    monkeypatch.setattr(matching, "COND_PER_KEY", signed[0])
+    monkeypatch.setattr(matching, "COND_ALL", signed[1])
+    later = {"feats": 0, "files": 0}
     for seed in range(60):
-        store, bundle, kw = _world(seed * 11 + 5000, tmp_path, large=seed % 2 == 1)
-        most = store.db.query("SELECT MAX(n) AS m FROM (SELECT COUNT(*) AS n FROM feats GROUP BY layer, h) AS c")[0]["m"]
-        monkeypatch.setattr(matching, "READ_ROWS", max(1, int(most or 1)))
+        store, bundle, kw = _world(seed * 11 + 5000 + rows, tmp_path, large=seed % 6 == 1)
         want = match_pairwise(store, bundle, **kw)
-        reads = []
-        orig = store.db.query
-        store.db.query = lambda sql, params=(), **k: reads.append(sql) or orig(sql, params, **k)
+        orig = store.db.page
+
+        def page(what, value, params, after, most):
+            later[what.table] += after >= 0
+            return orig(what, value, params, after, most)
+
+        store.db.page = page
         got = matching.match(store, bundle, **kw)
         assert json.dumps(got) == json.dumps(want), (seed, kw)
-        split += sum("FROM feats WHERE layer" in q for q in reads)
         store.db.close()
-    assert split > 200   # many reads, so batches did split
+    assert later["feats"] > 100 and (later["files"] or rows > 2), later   # features and hashes did take many pages
 
 
 def test_bulk_grading_rounds_shares_as_python_does():

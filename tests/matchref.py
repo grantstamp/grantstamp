@@ -17,10 +17,43 @@ from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import i64_to_u64, u64_to_i64
 from grantstamp_server import matching as M
 from grantstamp_server.matching import (
-    PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _corroborated, _layer_band, _lower, _prose_short, _score,
-    held_and_more, informative, parse_query,
+    HOLDING, PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _lower, _score, first_holders, informative, parse_query,
 )
 from grantstamp_server.store import LAYER_COLUMNS, LAYER_IDS, Store
+
+
+# Rules the server's matcher now applies to arrays, one pair or one feature at a time as they were through 0.7.6
+def held_and_more(fids: Any, status: Any, statuses: tuple[str, ...], owner_of: dict[int, str], common_owners: int,
+                  cond_of: dict[int, str | None]) -> list[int]:
+    """first_holders() among the files of stamps that hold fingerprints (HOLDING), as every check counts them,
+    then of those the files whose stamp has one of ``statuses``, and besides them the files of stamps asked for
+    that hold nothing, such as suspended ones: at most MAX_HOLDERS of them, and in no one's place. Otherwise two
+    suspended stamps would take both places in a conflict check, and hide the live stamp behind them."""
+    holding = [f for f in fids if status(f) in HOLDING]
+    kept = [f for f in first_holders(holding, owner_of, common_owners, cond_of) if status(f) in statuses]
+    more = sorted({f for f in fids if status(f) in statuses and status(f) not in HOLDING})[:M.MAX_HOLDERS]
+    return kept + more
+
+
+def _prose_short(hits: int) -> bool:
+    """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF). hits
+    are counted at the rate compared. They are not scaled up by that rate: a registrant who knows which features it
+    keeps could choose a passage that the scaled count lifts over the line."""
+    return hits < M.PROSE_MIN_REF
+
+
+def _layer_band(layer: str, hits: int, c: float) -> str:
+    for band in ("high", "medium", "low"):
+        min_hits, min_c = M.THRESHOLDS[layer][band]
+        if hits >= min_hits and c >= min_c:
+            return band
+    return "none"
+
+
+def _corroborated(ev: dict[str, Any]) -> bool:
+    """Strings or chunks agree on this pair, so winnow may count in plain text (0.7.4)."""
+    return any(name in ev and ev[name]["hits"] >= hits and ev[name]["c"] >= c
+               for name, (hits, c) in M.CORROBORATE.items())
 
 
 def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,

@@ -11,11 +11,17 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import struct
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import lru_cache
+from numbers import Integral
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
+
+import numpy as np
 
 logger = logging.getLogger("grantstamp")
 
@@ -384,6 +390,44 @@ AUTOID = {
 }
 
 
+class _Int8s(bytes):
+    """A list of whole numbers as one bigint[], in the binary form that Postgres takes."""
+
+
+def _packed(values: Any) -> _Int8s:
+    """An int64 array as an _Int8s: one dimension of these many elements, each with its length and its value. psycopg
+    took 1 to 3 microseconds to write each number of a list, half the time of a read (0.7.8)."""
+    body = np.empty(len(values), dtype=[("length", ">i4"), ("value", ">i8")])
+    body["length"], body["value"] = 8, values
+    return _Int8s(struct.pack(">5i", 1, 0, 20, len(values), 1) + body.tobytes())   # 20: the type number of bigint
+
+
+@lru_cache(maxsize=1)
+def _packed_dumper() -> Any:
+    """What tells psycopg to send an _Int8s as it is."""
+    from psycopg import pq  # type: ignore
+    from psycopg.adapt import Dumper  # type: ignore
+
+    class PackedDumper(Dumper):
+        format = pq.Format.BINARY
+        oid = 1016   # the type number of bigint[]
+
+        def dump(self, obj: Any) -> Any:
+            return obj
+
+    return PackedDumper
+
+
+@dataclass(frozen=True)
+class Lookup:
+    """A way to find whole numbers by a value: the ``number`` of each row of ``table`` whose ``value`` is asked for and
+    that meets ``where``. For example, the files that hold each of a list of features (Database.found)."""
+    table: str
+    number: str
+    value: str
+    where: str
+
+
 class Resting(Exception):
     """The database may not be woken now. The wake budget (wake.py) rests until ``until``."""
 
@@ -396,6 +440,7 @@ class Database:
     def __init__(self, url: str):
         self.url = url
         self.lock = threading.RLock()
+        self.conn: Any   # a psycopg or a sqlite3 connection, by the dialect
         if url.startswith(("postgres://", "postgresql://")):
             self.dialect = "postgres"
             self._connect()
@@ -433,6 +478,7 @@ class Database:
         # A transaction says BEGIN itself (0.7).
         self.conn = psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=20,
                                     keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+        self.conn.adapters.register_dumper(_Int8s, _packed_dumper())
 
     def _reconnect(self) -> None:
         try:
@@ -651,16 +697,22 @@ class Database:
     def query(self, sql: str, params: Sequence[Any] = (), *, raw: bool = False) -> list[Any]:
         """Rows as dicts. raw: rows as the driver gives them, which can be read by column name on both drivers,
         for a caller that reads many rows and keeps none (0.7.7)."""
+        def read() -> list[Any]:
+            rows = self._raw_execute(sql, params).fetchall()   # on Postgres, autocommitted
+            return list(rows) if raw else [dict(r) for r in rows]
+        return self._reading(read)
+
+    def _reading(self, read: Callable[[], Any]) -> Any:
+        """Run a read with the connection held. Outside a transaction, one that finds the connection lost runs again on
+        a new one."""
         with self.lock:
             if self._in_tx:
-                rows = self._raw_execute(sql, params).fetchall()
-                return list(rows) if raw else [dict(r) for r in rows]
+                return read()
             self._ensure_connection()
             try:
                 for attempt in (1, 2):
                     try:
-                        rows = self._raw_execute(sql, params).fetchall()   # on Postgres, autocommitted
-                        return list(rows) if raw else [dict(r) for r in rows]
+                        return read()
                     except Exception as exc:  # noqa: BLE001
                         self._recover()
                         lost = self.dialect == "postgres" and self._is_connection_error(exc)
@@ -669,6 +721,82 @@ class Database:
                 raise AssertionError("unreachable")
             finally:
                 self._ended()
+
+    def found(self, what: Lookup, values: Any, params: Sequence[Any] = (), most: int | None = None) -> Any:
+        """The numbers of the rows that have each of these values: (place of the value in values, number), as two int64
+        arrays, for a caller that reads many rows. None when there are more than ``most``. ``values``: an int64
+        array or a list of texts, each value once. ``params``: those of what.where.
+
+        They never become Python rows. Postgres sends them packed, 12 bytes a row where a row of a plain query took some
+        40, and SQLite's are read a chunk at a time (0.7.8). On Postgres each value's rows are found by themselves,
+        through the index. For a long list the planner would otherwise read the whole table."""
+        return self._reading(lambda: self._found(what, what.number, "", values, params, most))
+
+    def counts(self, what: Lookup, values: Any, params: Sequence[Any] = ()) -> Any:
+        """How many rows have each of these values, as an int64 array in the order of values."""
+        out = np.zeros(len(values), dtype=np.int64)
+        at, n = self._reading(lambda: self._found(what, "COUNT(*)", "", values, params, None))
+        out[at] = n
+        return out
+
+    def page(self, what: Lookup, value: Any, params: Sequence[Any], after: int, most: int) -> Any:
+        """Of the rows that have this value, the first ``most`` numbers larger than ``after``, in their order."""
+        values = [value] if isinstance(value, str) else np.array([value], dtype=np.int64)
+        return self._reading(lambda: self._found(what, what.number, f" AND {what.number} > ? ORDER BY {what.number} "
+                                                 "LIMIT ?", values, [*params, after, most], None))[1]
+
+    def _found(self, what: Lookup, number: str, then: str, values: Any, params: Sequence[Any],
+               most: int | None) -> Any:
+        limit = "" if most is None else f" LIMIT {most + 1}"   # one row more than asked for shows that there are more
+        if self.dialect == "postgres":
+            from psycopg.rows import tuple_row  # type: ignore
+
+            text = isinstance(values, list)
+            each = (f"SELECT q.n - 1, t.x FROM unnest(?::{'text' if text else 'bigint'}[]) WITH ORDINALITY AS q(v, n) "
+                    f"CROSS JOIN LATERAL (SELECT {number} FROM {what.table} WHERE {what.value} = q.v AND {what.where}"
+                    f"{then} OFFSET 0) AS t(x){limit}")
+            fits = "TRUE" if most is None else f"COUNT(*) <= {most}"
+            n, rows = self.conn.cursor(binary=True, row_factory=tuple_row).execute(self._sql(
+                f"SELECT COUNT(*), CASE WHEN {fits} THEN string_agg(int4send(a::int4) || int8send(b), ''::bytea) END "
+                f"FROM ({each}) AS p(a, b)"), (values if text else _packed(values), *params)).fetchone()
+            if most is not None and n > most:
+                return None
+            got = np.frombuffer(rows or b"", dtype=[("place", ">i4"), ("number", ">i8")])
+            return got["place"].astype(np.int64), got["number"].astype(np.int64)
+        asked = values if isinstance(values, list) else values.tolist()
+        place = {v: i for i, v in enumerate(asked)}
+        group = f" GROUP BY {what.value}" if number != what.number else ""
+        lite = self.conn.cursor()
+        lite.row_factory = None   # tuples, not rows by column name
+        lite.execute(f"SELECT {what.value}, {number} FROM {what.table} WHERE {what.value} IN "
+                     f"({','.join('?' * len(asked))}) AND {what.where}{group}{then}"
+                     f"{limit}", (*asked, *params))
+        n, first, second = 0, [], []
+        while rows := lite.fetchmany(20_000):
+            n += len(rows)
+            first.append(np.array([place[r[0]] for r in rows], dtype=np.int64))
+            second.append(np.array([r[1] for r in rows], dtype=np.int64))
+        if most is not None and n > most:
+            return None
+        none = np.zeros(0, dtype=np.int64)
+        return np.concatenate(first or [none]), np.concatenate(second or [none])
+
+    def grouped(self, sql: str, column: str, ids: Any) -> Iterator[tuple[dict[str, Any], Any]]:
+        """The rows of a statement that groups the rows of these ids, each with the ids of its group as an int64 array.
+        In ``sql``, {IDS} stands for those of ``column`` in a group, and IN ({IN}) for the ones asked for. Many rows
+        that say the same come as one, with 8 bytes for each id on Postgres (0.7.8)."""
+        pg = self.dialect == "postgres"
+        sql = sql.replace("{IDS}", f"string_agg(int8send({column}), ''::bytea) AS ids" if pg
+                          else f"group_concat({column}) AS ids")
+        for i in range(0, len(ids), self.many):
+            part = ids[i:i + self.many]
+            if pg:
+                ask = self._sql(sql.replace("IN ({IN})", "= ANY(?)"))
+                for r in self._reading(lambda: self.conn.cursor(binary=True).execute(ask, (_packed(part),)).fetchall()):
+                    yield r, np.frombuffer(r["ids"], dtype=">i8").astype(np.int64)
+            else:
+                for r in self.query(sql.replace("{IN}", ",".join("?" * len(part))), part.tolist()):
+                    yield r, np.array([int(x) for x in str(r["ids"]).split(",")], dtype=np.int64)
 
     def one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
         rows = self.query(sql, params)
@@ -680,15 +808,23 @@ class Database:
             row = cur.fetchone()
             return int(row["id"] if isinstance(row, dict) else row[0])
 
-    def in_batches(self, sql_template: str, values: list[Any], prefix: Sequence[Any] = (), size: int = 900, *,
-                   raw: bool = False):
-        """Run ``sql_template`` (with ``{IN}`` placeholder) over ``values`` in batches."""
-        out: list[Any] = []
-        for i in range(0, len(values), size):
-            batch = values[i:i + size]
-            marks = ",".join("?" for _ in batch)
-            out.extend(self.query(sql_template.replace("{IN}", marks), list(prefix) + list(batch), raw=raw))
-        return out
+    @property
+    def many(self) -> int:
+        """How many values one statement asks for whose answer is packed (found, grouped). A hosted Postgres is a round
+        trip away from the registry, about 57 ms from the first one's host, and finds 32,768 features in 40 to 80 ms.
+        Older SQLite takes 999 parameters (0.7.8)."""
+        return 32_768 if self.dialect == "postgres" else 900
+
+    @property
+    def wide(self) -> int:
+        """How many values one statement of a request asks for whose answer is rows: fewer, since each becomes a
+        Python object (0.7.8)."""
+        return 8192 if self.dialect == "postgres" else 900
+
+    def in_batches(self, sql_template: str, values: Any, prefix: Sequence[Any] = (), size: int = 900, *,
+                   raw: bool = False) -> list[Any]:
+        """Run ``sql_template`` (with an ``IN ({IN})``) over ``values`` in batches."""
+        return [r for rows in self.in_batches_iter(sql_template, values, prefix, size, raw=raw) for r in rows]
 
     def in_batches_iter(self, sql_template: str, values: Any, prefix: Sequence[Any] = (), size: int = 900, *,
                         raw: bool = False) -> Iterator[list[Any]]:
@@ -697,8 +833,12 @@ class Database:
         for i in range(0, len(values), size):
             batch = values[i:i + size]
             batch = batch.tolist() if hasattr(batch, "tolist") else list(batch)
-            marks = ",".join("?" for _ in batch)
-            yield self.query(sql_template.replace("{IN}", marks), list(prefix) + batch, raw=raw)
+            if self.dialect == "postgres":   # one array, whatever the batch's length
+                kind = "bigint" if isinstance(batch[0], Integral) else "text"
+                yield self.query(sql_template.replace("IN ({IN})", f"= ANY(?::{kind}[])"), [*prefix, batch], raw=raw)
+            else:
+                marks = ",".join("?" for _ in batch)
+                yield self.query(sql_template.replace("{IN}", marks), [*prefix, *batch], raw=raw)
 
     def close(self) -> None:
         with self.lock:

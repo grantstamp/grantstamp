@@ -53,7 +53,7 @@ from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
-from .matching import BANDS, MAX_QUERY_FILES, RANK, QueryError, manifest_stamp_of, markers_of, match
+from .matching import BANDS, MAX_QUERY_FILES, RANK, Budget, QueryError, manifest_stamp_of, markers_of, match
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
@@ -933,10 +933,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         work.add_done_callback(_done)
         return await asyncio.shield(work)
 
+    def budget_for(files: int, remedy: str) -> Budget:
+        """What one request may take, in all its searches together (matching, BOUNDS). A request of more files than one
+        check may hold is a move or a policy change, whose files came in several uploads, each with a budget of its
+        own. So it may cost as much for each MAX_QUERY_FILES of them. Its answer is held whole, so it is bounded as
+        one answer is."""
+        parts = max(1, -(-files // MAX_QUERY_FILES))
+        return Budget(s.max_cost * parts, s.max_answer, remedy)
+
+    ONLY_OPERATOR = "Only the registry's operator can raise this limit"
+
     def coexist(oid: str, files: list[dict[str, Any]], policy: dict[str, Any], exclusive: bool, *,
                 ignore: set[int] | None = None, refuse: bool = True,
                 passed: list[dict[str, Any]] | None = None,
-                overlaps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                overlaps: list[dict[str, Any]] | None = None, budget: Budget | None = None) -> list[dict[str, Any]]:
         """Other owners' live stamps on the same content. Refuses the request if any of them conflicts.
 
         The registry never holds two claims that disagree over a copy. Order of entry decides: whoever stamped first
@@ -975,6 +985,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         checked = [f for i, f in enumerate(files) if i not in (ignore or set())]
         if not checked:
             return []
+        budget = budget or budget_for(len(files), "Upload fewer files at a time")   # for both searches together
         position = [i for i in range(len(files)) if i not in (ignore or set())]   # back to the caller's own list
         own_keys = store.codesign_standing([oid])[oid]
 
@@ -1007,8 +1018,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 or f.get("markers") or f.get("manifest_hint")]
         try:
             found = match_all([{k: v for k, v in f.items() if k != "manifest_hint"} for f in checked],
-                              statuses=("active", "suspended"), without=("prose",), copies=True)
-            wide = match_all([f for _, f in lean], statuses=("active", "suspended")) if lean else []
+                              ("active", "suspended"), budget, without=("prose",), copies=True)
+            wide = match_all([f for _, f in lean], ("active", "suspended"), budget) if lean else []
         except QueryError as exc:   # nothing that cannot be checked for conflicts is stored
             raise HTTPException(400, str(exc)) from exc
         back = [i for i, _ in lean]   # a file of the second search, back to its place among the checked files
@@ -1182,23 +1193,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             files[i]["conditional_on"] = k
         return others
 
-    def match_all(files: list[dict[str, Any]], statuses: tuple[str, ...],
+    def match_all(files: list[dict[str, Any]], statuses: tuple[str, ...], budget: Budget,
                   without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
         """match(), for any number of files. A check holds at most MAX_QUERY_FILES, and a moved stamp can hold
         more, so they are matched in parts. Each file is graded on its own, so the parts add up: a stamp's band is
         that of its best file, several strong files corroborate as in one check, and so does a marker."""
         if len(files) <= MAX_QUERY_FILES:
             return match(store, {"files": files}, common_owners=s.common_owners, statuses=statuses, without=without,
-                         copies=copies, max_cost=s.max_cost, max_answer=s.max_answer)
+                         copies=copies, budget=budget)
         merged: dict[str, dict[str, Any]] = {}
         lists = ("query_idx", "strong_idx", "support_idx", "exact_idx", "confirmed_idx",
                  *(("copy_idx", "high_idx") if copies else ()))
-        named = 0   # the pairs of a stamp and a file the merged answer names: bounded as one answer is (0.7.8)
         for start in range(0, len(files), MAX_QUERY_FILES):
             part = match(store, {"files": files[start:start + MAX_QUERY_FILES]}, common_owners=s.common_owners,
-                         statuses=statuses, without=without, copies=copies, max_cost=s.max_cost,
-                         max_answer=s.max_answer - named)
-            named += sum(r["evidence"]["files_matched"] for r in part)
+                         statuses=statuses, without=without, copies=copies, budget=budget)
             for r in part:
                 ev = {**r["evidence"], **{k: [i + start for i in r["evidence"].get(k, [])] for k in lists}}
                 disputes = {q + start: pairs for q, pairs in r.get("disputes", {}).items()}
@@ -2257,7 +2265,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
         found = await matched(coexist, oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed,
-                              overlaps=overlaps)
+                              overlaps=overlaps, budget=budget_for(len(files), ONLY_OPERATOR))
         disputed = disputed_files(files, oid, third)
         first = got["uploads"][0]
         anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
@@ -2785,9 +2793,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                           if f["cond_key"] else {})}
                       for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
                                               "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]   # all, in parts
-            co_owners = await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False)
+            budget = budget_for(len(shared), ONLY_OPERATOR)
+            co_owners = await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False,
+                                      budget=budget)
             if any(x["exclusive"] for x in co_owners) or (co_owners and d["exclusive"]):
-                await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]))  # refuses, with the reasons
+                await matched(coexist, d["owner_id"], shared, policy, bool(d["exclusive"]),
+                              budget=budget)  # refuses, with the reasons
         if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
             # Shared content: the change waits until every co-owner has asked for the same policy, then all
             # stamps change at once, so the registry never holds two policies for the same content.
@@ -3191,8 +3202,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "license_tokens must be a list")
         qd = digest_sent(bundle)   # before matching: what cannot be digested is not matched or counted
         try:
-            found = await matched(match, store, bundle, common_owners=s.common_owners, max_cost=s.max_cost,
-                                  max_answer=s.max_answer)
+            found = await matched(match, store, bundle, common_owners=s.common_owners,
+                                  budget=budget_for(n_files, "Check fewer files at a time"))
         except QueryError as exc:
             raise HTTPException(400, str(exc)) from exc
         store.bump("checks")

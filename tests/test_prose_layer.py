@@ -1960,14 +1960,23 @@ def test_padding_a_short_registration_claims_no_more(registry, owner, padded):
     assert RANK[_band(owner["client"], "copy.txt", SPEECH.upper().encode(), sid)] >= RANK["medium"]   # a copy still matches
 
 
-def test_a_sampled_count_is_not_scaled_up_to_the_line():
-    """What is found counts at the rate compared. Scaled up by that rate, with a margin for chance, it let a
-    registrant who knows which features a rate keeps choose a passage the scaled count lifted over the line
-    (seventh review)."""
-    from grantstamp_server.matching import _prose_short
+@needs_server
+@pytest.mark.parametrize("found,band", [(99, "low"), (100, "high")])
+def test_a_passage_needs_a_hundred_features_found_to_count_in_full(tmp_path, found, band):
+    """The line is on what is found (PROSE_MIN_REF). A long text holds all of a registered passage. Found with 99
+    features, the passage counts at most 0.2 of itself, which is low. Found with 100, it counts in full."""
+    from grantstamp.crypto import public_jwk
+    from grantstamp_server.db import Database
+    from grantstamp_server.matching import match
+    from grantstamp_server.store import Store
 
-    assert _prose_short(99) and not _prose_short(100)
-    assert _prose_short(70)    # the seventh review's chosen passage: 70 kept at 2^-1, scaled to 140
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    oid = store.create_owner("o", None, None, public_jwk(generate_key()))["id"]
+    sid = store.create_stamp(oid, "passage", "1", None, None, {"default": "ask"})
+    passage = _kept(0, found, 41)
+    store.add_files(sid, oid, [{"sha256": "1" * 64, "size": 3000, "kind": "text", "prose": {"s": 0, "h": _hex(passage)}}])
+    text = {"sha256": "2" * 64, "size": 90000, "kind": "text", "prose": {"s": 0, "h": _hex(passage + _kept(0, 2000, 42))}}
+    assert [r["band"] for r in match(store, {"files": [text]})] == [band]
 
 
 def _kept(rate: int, n: int, seed: int) -> list[int]:
