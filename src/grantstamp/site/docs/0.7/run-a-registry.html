@@ -205,7 +205,7 @@ git remote add origin https://github.com/&lt;org&gt;/grantstamp.git &amp;&amp; g
 <li><code>GRANTSTAMP_DB</code>: the Neon connection string.</li>
 <li><code>GRANTSTAMP_PUBLIC_URL</code>: <code>https://registry.grantstamp.io</code>.</li>
 <li><code>GRANTSTAMP_REGISTRY_KEY</code>: a PEM key that keeps receipts verifiable even if the database is reset. From 0.6.7 it also seals private data in the database, so keep it here and never in the database. Generate it locally with <code>python -c "from grantstamp.crypto import generate_key, private_key_to_pem; print(private_key_to_pem(generate_key()).decode())"</code>.</li>
-<li>Optional: <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code>, the most one check or upload may cost, and the most memory, in bytes, that its JSON and what it finds may take. The defaults, 300 million and 128 MB, are about twice what the largest real checks in the lab need (the implementation notes, under Matching and bands).</li>
+<li>Optional: <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code>, the most one check or upload may cost, and the most memory, in bytes, that its JSON and what it finds may take. The defaults, 300 million and 128 MB, are about twice what the largest real checks in the lab need (the implementation notes, under Matching and bands). <code>GRANTSTAMP_PROCESS_MEMORY</code> is the most memory, in bytes, that the whole process may have, for a container that does not say. The server names it in its first lines.</li>
 <li>Optional: <code>GRANTSTAMP_MATCH_WAIT</code>, the seconds a check or an upload waits for its turn to match, 20 by default, and <code>GRANTSTAMP_BODY_BUDGET</code>, the bytes the bodies of requests at work may hold at once. Its default is the largest body and 8 MiB more.</li>
 <li>Optional: <code>GRANTSTAMP_MAX_BODY</code>, the largest request the registry takes, in bytes, 64 MiB by default. With the default limits, the largest real requests in the lab brought the registry to about 270 MB of memory, and the most we could make it use was about 330 MB. So it runs on a free instance of 512 MB.</li>
 <li><code>GRANTSTAMP_LINKEDIN_CLIENT_ID</code> and <code>GRANTSTAMP_LINKEDIN_CLIENT_SECRET</code>: from your LinkedIn developer app, with the product "Sign In with LinkedIn using OpenID Connect" added and <code>https://registry.grantstamp.io/v1/identity/linkedin/callback</code> listed under Auth &gt; Authorized redirect URLs. Without them, owners are told to write to you to be checked by hand.</li>
@@ -307,7 +307,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <li>The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).</li>
 <li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).</li>
 <li>The token key comes from the registry key and <code>GRANTSTAMP_TOKEN_KEY_GENERATION</code> (1 by default). To stop new checks from using older copies, raise that number and restart. A new generation is then built and logged under the new key.</li>
-<li>The web server builds maps of up to 150,000 features, which takes some 130 MB of memory beside its other work. Up to 0.7.7 it was 400,000, more than a server of 512 MB can build. <code>GRANTSTAMP_MAP_LIMIT</code> sets another limit, for a machine with more memory. For a bigger map still, run <code>grantstamp admin build-map</code> on such a machine.</li>
+<li>The web server builds maps that weigh up to 150,000, which takes some 130 MB of memory beside its other work. A feature weighs 1, a file and a stamp 3 each, and each 150 characters of a policy 1. Up to 0.7.7 the limit was 400,000 features, more than a server of 512 MB can build. <code>GRANTSTAMP_MAP_LIMIT</code> sets another limit, for a machine with more memory. For a bigger map still, run <code>grantstamp admin build-map</code> on such a machine.</li>
 <li>A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (<code>--max-age</code>).</li>
 </ul>
 <p>See <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a>.</p>
@@ -441,7 +441,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED</code> / <code>_VERIFIED</code></td>
 <td>250,000 / 2,000,000</td>
-<td>Fingerprint features one owner may store (about 92 bytes each).</td>
+<td>Fingerprint features one owner may store (about 90 bytes each). A file counts as 5 more, an image's hash as 4 and a stamp as 50 (0.7.8).</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_QUOTA_FEATURES_UNVERIFIED_TOTAL</code></td>
@@ -451,7 +451,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_QUOTA_FEATURES_TOTAL</code></td>
 <td>4,000,000</td>
-<td>Features the whole registry may store. The default stays well inside a 1 GB database. Raise it when you have more room. <code>GET /v1/status</code> shows how much is used.</td>
+<td>Features the whole registry may store. The default stays well inside a 1 GB database. Raise it when you have more room, and <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code> with it. <code>GET /v1/status</code> shows how much is used.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_DB_BUDGET_CU_HOURS</code></td>
@@ -471,7 +471,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_LIMIT_ANONYMOUS</code> and the other <code>LIMIT_*</code></td>
 <td>30, 600, 6,000 a minute</td>
-<td>Rate limits per caller class.</td>
+<td>Rate limits per caller class. <code>LIMIT_CHANGE</code>, 600 a minute, is for an owner's changes of its stamps, tokens and account (0.7.8).</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_OPEN_REGISTRATION</code></td>

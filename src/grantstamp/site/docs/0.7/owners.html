@@ -237,7 +237,7 @@ grantstamp alerts
 <li>another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)</li>
 <li>a case about one of your stamps is opened, noticed, lapses or is decided</li>
 </ul>
-<p>If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.</p>
+<p>If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. One check, or one registration by someone else, alerts you about at most 100 of your stamps (0.7.8). Callers appear under an id that is different for each owner and changes every day.</p>
 <h2 id="9-share-and-embed">9. Share and embed<a class="anchor" href="#9-share-and-embed" title="Link to this section">#</a></h2>
 <ul>
 <li><strong>Link and QR code.</strong> Every stamp has a page at <code>https://grantstamp.io/s/&lt;id&gt;</code>, with a QR code. <code>grantstamp qr stamp_... --out stamp.png</code> saves the code for a box, a store page or a slide. The page opens in any browser at once. Link previews and tools that run no script see it within half an hour of registering, when the website next copies the registry. An unlisted stamp's page opens in a browser only.</li>
@@ -273,7 +273,7 @@ grantstamp owner move --to https://other.example                # move your acti
 <li><strong>Your identity.</strong> The attestation lasts 90 days. The other registry shows it as attested by this one. It does not count there as proof that you are a software publisher: prove that there again.</li>
 </ul>
 <h2 id="fair-use-limits">Fair-use limits<a class="anchor" href="#fair-use-limits" title="Link to this section">#</a></h2>
-<p>Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features:</p>
+<p>Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features. A file counts as 5 features too, an image as 4 more and a stamp as 50 (0.7.8):</p>
 <table tabindex="0">
 <thead>
 <tr>

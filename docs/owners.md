@@ -193,7 +193,7 @@ You are alerted when:
 - another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
-If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.
+If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. One check, or one registration by someone else, alerts you about at most 100 of your stamps (0.7.8). Callers appear under an id that is different for each owner and changes every day.
 
 ## 9. Share and embed
 
@@ -243,7 +243,7 @@ grantstamp owner move --to https://other.example                # move your acti
 
 ## Fair-use limits
 
-Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features:
+Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features. A file counts as 5 features too, an image as 4 more and a stamp as 50 (0.7.8):
 
 | | Features | About as much as |
 | --- | --- | --- |
