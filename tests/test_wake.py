@@ -722,7 +722,7 @@ def test_a_body_without_its_length_is_counted_as_it_comes(registry, monkeypatch)
 
 
 @pytest.mark.parametrize("path, most", [
-    ("/v1/tokens", "LIST_BODY"), ("/v1/stamps/stamp_0123456789abcdef/origin", "LIST_BODY"),
+    ("/v1/tokens", "TOKENS_BODY"), ("/v1/stamps/stamp_0123456789abcdef/origin", "SMALL_BODY"),
     ("/v1/agents", "SMALL_BODY"), ("/v1/log/cosign", "SMALL_BODY")])
 def test_a_route_takes_no_body_larger_than_it_can_need(registry, path, most):
     from grantstamp_server import app

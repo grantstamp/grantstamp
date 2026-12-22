@@ -9,7 +9,8 @@ server (``grantstamp admin ...``). Every change is written to the transparency l
 from __future__ import annotations
 
 import json
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 from .db import Database
 from .store import Store
@@ -118,6 +119,17 @@ UNSIGNED = ("this registry lists arbiters, so notices and decisions must be sign
             "use grantstamp arbiter notice or grantstamp arbiter decide")
 
 
+def _in_one_step(change: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """A change of a case that reads the case and writes its change in one transaction, with the case held. Otherwise
+    an owner's answer could be overwritten by a decision made without it, or the other way round (0.7.8)."""
+    @wraps(change)
+    def run(store: Store, *args: Any, **kw: Any) -> dict[str, Any]:
+        with store.db.transaction():
+            return change(store, *args, **kw)
+    return run
+
+
+@_in_one_step
 def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "", *,
                  signed: tuple[str, str] | None = None, require_signed: bool = False) -> dict[str, Any]:
     """After judging that a case has merit: formally ask the stamp's owner to answer within ``days``.
@@ -126,7 +138,7 @@ def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "
     never sent must not be able to suspend their stamp. The result includes an email ready to send."""
     from grantstamp.util import iso
 
-    d = store.dispute(dispute_id)
+    d = store.dispute(dispute_id, hold=True)
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] not in ("open", "answered"):
@@ -156,6 +168,7 @@ def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "
 
 
 
+@_in_one_step
 def record_appeal(store: Store, dispute_id: str, by: str, statement: str, evidence: list[str], *,
                   appeal_days: int = 30, signed: tuple[str, str] | None = None) -> dict[str, Any]:
     """The side that lost may appeal a decision once, within ``appeal_days``: the owner an upheld or lapsed
@@ -165,7 +178,7 @@ def record_appeal(store: Store, dispute_id: str, by: str, statement: str, eviden
 
     if by not in ("owner", "claimant"):
         raise SystemExit("an appeal is made by the owner or the claimant")
-    d = store.dispute(dispute_id)
+    d = store.dispute(dispute_id, hold=True)
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d.get("appeal"):
@@ -193,6 +206,7 @@ def record_appeal(store: Store, dispute_id: str, by: str, statement: str, eviden
     return store.dispute(dispute_id) or {}
 
 
+@_in_one_step
 def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *,
                   signed: tuple[str, str] | None = None, arbiters: int = 0) -> dict[str, Any]:
     """Decide an appeal. The result is final. Where more than one arbiter is listed, the one who decided
@@ -201,7 +215,7 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
 
     if status not in ("upheld", "rejected"):
         raise SystemExit("an appeal ends upheld or rejected")
-    d = store.dispute(dispute_id)
+    d = store.dispute(dispute_id, hold=True)
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] != "appealed":
@@ -241,6 +255,7 @@ def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]
     return store.owner_public(owner_id) or {}
 
 
+@_in_one_step
 def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str, *,
                     without_notice: bool = False, reopen: bool = False,
                     signed: tuple[str, str] | None = None, require_signed: bool = False,
@@ -251,7 +266,7 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
         raise SystemExit("status must be upheld, rejected or withdrawn")
     if require_signed and not signed:
         raise SystemExit(UNSIGNED)
-    d = store.dispute(dispute_id) or {}
+    d = store.dispute(dispute_id, hold=True) or {}
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] == "appealed":

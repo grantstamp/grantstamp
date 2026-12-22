@@ -789,9 +789,25 @@ class Store:
         return row
 
     def stamps_of(self, sids: Iterable[str]) -> dict[str, dict[str, Any]]:
-        """stamp() for many stamps, in one read for every 900. One that does not exist is left out (0.7.8)."""
-        rows = self.db.in_batches("SELECT * FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids)))
-        return {r["id"]: {**r, "policy": json.loads(r["policy"])} for r in rows}
+        """What an answer says of each of many stamps, in one read for every 900. One that does not exist is left out. A
+        policy can take 25 KB, so stamps with the same one share it, and its text is not kept (0.7.8)."""
+        out: dict[str, dict[str, Any]] = {}
+        policies: dict[bytes, dict[str, Any]] = {}   # by the hash of their text
+        for rows in self.db.in_batches_iter("SELECT id, owner_id, status, created, exclusive, title, version, policy "
+                                            "FROM stamps WHERE id IN ({IN})", list(dict.fromkeys(sids))):
+            for r in rows:
+                text = r["policy"]
+                key = hashlib.sha256(text.encode()).digest()
+                if key not in policies:
+                    policies[key] = json.loads(text)
+                out[r["id"]] = {**r, "policy": policies[key]}
+        return out
+
+    def pending_policies(self, sids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """The policy that each of these stamps' owners has asked for and waits for others to ask for too, if any."""
+        rows = self.db.in_batches("SELECT id, pending_policy FROM stamps WHERE pending_policy IS NOT NULL AND id IN "
+                                  "({IN})", list(dict.fromkeys(sids)))
+        return {r["id"]: json.loads(r["pending_policy"]) for r in rows}
 
     def stamps_for_owner(self, oid: str) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM stamps WHERE owner_id = ? ORDER BY created", (oid,))
@@ -1629,10 +1645,12 @@ class Store:
         self.log_append("dispute.opened", did, {"stamp": stamp_id})  # the claimant is not in the public log
         return self.dispute(did)  # type: ignore[return-value]
 
-    def dispute(self, did: str) -> dict[str, Any] | None:
+    def dispute(self, did: str, *, hold: bool = False) -> dict[str, Any] | None:
         """A case, with the claimant's name and contact opened: for the operator, and for the stamp's owner once
-        a notice was issued."""
-        row = self.db.one("SELECT * FROM disputes WHERE id = ?", (did,))
+        a notice was issued. ``hold``, in a transaction: no one else changes it until that ends (0.7.8). An owner's
+        answer, an arbiter's statement, the sweep and the operator's commands can come at the same moment."""
+        lock = " FOR UPDATE" if hold and self.db.dialect == "postgres" else ""   # SQLite has one writer at a time
+        row = self.db.one(f"SELECT * FROM disputes WHERE id = ?{lock}", (did,))
         if row:
             row["evidence"] = json.loads(row["evidence"] or "[]")
             for f in ("claimant", "contact"):
@@ -1675,8 +1693,12 @@ class Store:
         """Suspend stamps whose owners let an operator notice pass unanswered. Returns the lapsed cases."""
         rows = self._without_claimant(self.db.query("SELECT * FROM disputes WHERE status = 'noticed' AND respond_by < ? "
                                                     "AND notice_sent_to IS NOT NULL", (now(),)))
+        lapsed = []
         for d in rows:
             with self.db.transaction():
+                if (self.dispute(d["id"], hold=True) or {}).get("status") != "noticed":   # answered a moment before
+                    continue
+                lapsed.append(d)
                 self.db.execute("UPDATE disputes SET status = 'lapsed', resolution = ?, resolved = ? WHERE id = ?",
                                 ("no answer to the notice by the date given", now(), d["id"]))
                 if (self.stamp(d["stamp_id"]) or {}).get("status") in ("active", "conflict"):
@@ -1687,7 +1709,7 @@ class Store:
                     self.create_alert(stamp["owner_id"], d["stamp_id"], "lapsed",
                                       {"case": d["id"], "detail": "no answer to the notice by the date given; "
                                                                   "the stamp is suspended"})
-        return rows
+        return lapsed
 
     def resolve_dispute(self, did: str, status: str, resolution: str, *, reopened: bool = False,
                         without_notice: bool = False, signed: tuple[str, str] | None = None) -> None:

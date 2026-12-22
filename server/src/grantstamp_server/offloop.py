@@ -8,13 +8,26 @@ on the event loop. Nothing was answered meanwhile. Beside an upload of 63 MiB an
 waited 11 seconds.
 
 FastAPI's advice for a database library that cannot be awaited is a plain ``def`` route, which runs in a pool of
-threads. But these routes were written to run one at a time. Between two awaits, nothing else changes what a route
+threads. But these routes were written to run one at a time. Between two awaits, no other of them changes what a route
 has read: that no one else holds a key, an identity or a domain, for example. In a pool, two of them could both find
 it free. Django has the same problem with code written for one thread, and runs all of it in one thread
 (sync_to_async, thread_sensitive). So these routes keep one thread, but no longer the network's: a second event loop
 runs them. The first one reads requests, sends answers and says that the registry is alive.
 
+What runs in worker threads can still change what a route has read: a request in its turn (app.Gate), and the sweep. So
+a route that decides by something they write reads it again in the transaction that writes its own change.
+
+ANSWERS. A ``def`` route runs in a worker thread, but its answer becomes JSON in the loop that calls it. For 5,000
+entries of the log that takes some 60 ms here, and longer on a small instance, while the health check waits. So these
+routes are called from a third loop, which never waits for the database. A refusal can name thousands of stamps, so it
+becomes JSON where its route ran.
+
 The database layer notices a use on the wrong loop (db.ConnectionLock).
+
+ERRORS. An error holds the calls that it passed through, and so all that they had at hand: a request's body, or the
+document parsed from it. When a worker thread hands it to a loop, it also ends up in a ring. One of those calls holds
+the future, and the future holds the error. Python frees a ring only when it next looks for rings, which can be many
+requests later. in_thread() hands an error over without what the calls held, and in no ring.
 """
 
 from __future__ import annotations
@@ -22,21 +35,60 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
+import traceback
 import weakref
 from concurrent.futures import Future
 from typing import Any, Callable, Coroutine
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 
 BODY = "grantstamp.body"   # in a request's scope: the body that the app's middleware has read (app.Body)
+
+
+def _let_go(error: BaseException) -> None:
+    """Empty the calls that an error passed through, and those of its causes. A log still shows where it was raised."""
+    seen: list[BaseException] = []
+    errors: list[BaseException | None] = [error]
+    while errors:
+        e = errors.pop()
+        if e is not None and not any(e is x for x in seen):
+            seen.append(e)
+            traceback.clear_frames(e.__traceback__)
+            errors += [e.__cause__, e.__context__]
+
+
+def caught(fn: Callable[..., Any], *args: Any, **kw: Any) -> tuple[BaseException | None, Any]:
+    """What ``fn`` raises and what it returns, one of them None (ERRORS)."""
+    try:
+        return None, fn(*args, **kw)
+    except BaseException as exc:
+        _let_go(exc)
+        return exc, None
+
+
+def settled(error: BaseException | None, result: Any) -> Any:
+    """What caught() caught: raised or returned here."""
+    if error is None:
+        return result
+    try:
+        raise error
+    finally:
+        del error   # else this call, which the error holds from now on, would hold the error
+
+
+async def in_thread(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
+    """What ``fn`` gives, called in a worker thread, whose errors hold nothing of the request (ERRORS)."""
+    return settled(*await run_in_threadpool(caught, fn, *args, **kw))
 
 
 class RoutesLoop:
     """An event loop in a thread of its own, started when the first route needs it."""
 
-    def __init__(self) -> None:
-        self._starting = threading.Lock()
+    def __init__(self, name: str) -> None:
+        self.name, self._starting = name, threading.Lock()
         self._runs: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
 
     @staticmethod
@@ -51,7 +103,7 @@ class RoutesLoop:
         with self._starting:
             if self._runs is None:
                 up: Future[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = Future()
-                threading.Thread(target=self._run, args=(up,), name="grantstamp-routes", daemon=True).start()
+                threading.Thread(target=self._run, args=(up,), name=self.name, daemon=True).start()
                 self._runs = up.result()
             return self._runs[0]
 
@@ -67,24 +119,34 @@ class RoutesLoop:
 
 
 def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str]) -> None:
-    """Every ``async def`` route that ``app`` is given from now on runs in the routes' loop, but those of the paths in
-    ``stay``, which must answer whatever else happens and use no database. ``def`` routes run in worker threads, as
-    before."""
-    loop = RoutesLoop()
-    weakref.finalize(app, loop.close)
+    """Every route that ``app`` is given from now on runs in the routes' loop if it is ``async def``, and is called from
+    the answers' loop if it is ``def`` (ANSWERS). Not so those of the paths in ``stay``, which must answer whatever else
+    happens and use no database."""
+    routes, answers = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-answers")
+    weakref.finalize(app, routes.close)
+    weakref.finalize(app, answers.close)
 
     class Route(APIRoute):
         def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
             handler = super().get_route_handler()
-            if self.path in stay or not inspect.iscoroutinefunction(self.endpoint):
+            if self.path in stay:
                 return handler
+            loop = routes if inspect.iscoroutinefunction(self.endpoint) else answers
+
+            async def answered(request: Request) -> Response:
+                try:
+                    return await handler(request)
+                except HTTPException as exc:
+                    if isinstance(exc.detail, str):
+                        raise
+                    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
             async def run_there(request: Request) -> Response:
                 # as the app's middleware holds it: neither copied nor awaited in the other loop. It reads the body of
                 # every request that uses the database, and a route that does not reads none
                 held = request.scope.get(BODY)
                 request._body = held.data if held is not None else b""
-                return await loop.run(handler(request))
+                return await loop.run(answered(request))
             return run_there
 
     app.router.route_class = Route

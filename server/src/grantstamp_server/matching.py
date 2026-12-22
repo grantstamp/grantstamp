@@ -108,8 +108,8 @@ MAX_COST = 300_000_000   # the most one request may cost (BOUNDS, 0.7.8). A row 
 ASK_COST, READ_COST, FILE_COST = 25, 20, 80   # what each feature asked for, row read and registered file read costs
 LAYER_COST, GRADE_COST = 2, 8        # a pair that may reach a band in one layer, and one graded with all its layers
 NAME_COST, STAMP_COST = 10, 3000     # a file that a stamp matches, and a stamp found
-MAX_HELD = 128 << 20     # the most memory that what one request finds may take, in bytes (BOUNDS, 0.7.8)
-HELD_FILE, HELD_STAMP, HELD_DISPUTE = 100, 12_000, 520   # what a registered file, a stamp and a dispute take of it
+MAX_HELD = 128 << 20     # the most memory that one request may hold besides its features (BOUNDS, 0.7.8)
+HELD_FILE, HELD_STAMP, HELD_DISPUTE = 125, 12_000, 520   # what a registered file, a stamp and a dispute take of it
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
 # ones as the map (0.7.2).
@@ -139,6 +139,12 @@ class QueryError(ValueError):
     pass
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+# What a search needs of each stamp, and the most bytes that its policy takes, which the caller reads for its answer. A
+# policy is kept as ASCII, with an escape for any other character. One such makes a text of Python's up to four times as
+# large (bundles, VALUES)
+_STAMPS = ("SELECT id, owner_id, status, created, seq, LENGTH(policy) * CASE WHEN REPLACE(policy, '\\u', '') = policy "
+           "THEN 1 ELSE 4 END AS policy FROM stamps WHERE id IN ({IN})")
 _NEVER = 1 << 62   # after any place of a pair
 _TWO_TO = 2.0 ** np.arange(64)
 
@@ -372,7 +378,7 @@ class Budget:
     def hold(self, size: int) -> None:
         self.held += size
         if self.held > self.max_held:
-            raise QueryError("this request matches too much to answer at once: what it finds takes more than "
+            raise QueryError("this request matches too much to answer at once: what it holds and finds takes more than "
                              f"{self.max_held / 2**20:,.0f} MB, the most one request here may. {self.remedy}")
 
 
@@ -563,14 +569,25 @@ def _first_holders_in(ks: Any, fs: Any, holders: _Holders) -> tuple[Any, Any]:
     ks, fs, at = ks[known], fs[known], at[known]
     if not len(ks):
         return none, none
-    starts = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
-    grp = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, len(ks)]))
+    starts = _heads(ks)
+    n = len(starts)   # the features here, each a group of rows
+    grp = np.repeat(np.arange(n), np.diff(np.r_[starts, len(ks)]))
     holds, asked, key = holders.holds[at], holders.asked[at], holders.key[at]
-    signed = np.bincount(grp, weights=key >= 0, minlength=len(starts)) > 0   # features a signed-only file holds
-    easy = ~signed[grp]
+    # Signed-only files have places of their own: for each feature, the first COND_PER_KEY of each key, and of those the
+    # first COND_ALL. The other files have the rest of MAX_HOLDERS
+    signed = np.flatnonzero(holds & (key >= 0))
+    room = np.full(n, MAX_HOLDERS)
+    if len(signed):
+        who = grp[signed] * len(holders.of) + key[signed]
+        o = np.argsort(who, kind="stable")
+        first = np.zeros(len(signed), dtype=bool)
+        first[o] = _nth(who[o]) < COND_PER_KEY
+        signed = signed[first]
+        signed = signed[_nth(grp[signed]) < COND_ALL]
+        room -= np.bincount(grp[signed], minlength=n)
     # Each owner's first file for each feature, and the owners of a feature in the order of those. The files of the
-    # first common_owners - 1 of them count, MAX_HOLDERS at most, and of those the ones a search asks for.
-    rows = np.flatnonzero(easy & holds)
+    # first common_owners - 1 of them count, as many as there is room for
+    rows = np.flatnonzero(holds & (key < 0))
     if len(rows):
         who = grp[rows] * len(holders.of) + holders.owner[at[rows]]
         o = np.argsort(who, kind="stable")
@@ -582,26 +599,15 @@ def _first_holders_in(ks: Any, fs: Any, holders: _Holders) -> tuple[Any, Any]:
         mine = np.zeros(len(rows), dtype=bool)
         mine[o] = allowed[np.cumsum(head) - 1]
         rows = rows[mine]
-        rows = rows[_nth(grp[rows]) < MAX_HOLDERS]
-        rows = rows[asked[rows]]
+        rows = rows[_nth(grp[rows]) < room[grp[rows]]]
+    count = np.concatenate([signed, rows])
+    count = count[asked[count]]   # of those, the ones a search asks for
     # then the files of stamps asked for that hold nothing, MAX_HOLDERS at most, in no one's place
-    more = np.flatnonzero(easy & ~holds & asked)
+    more = np.flatnonzero(~holds & asked)
     more = more[_nth(grp[more]) < MAX_HOLDERS]
-    out = [(grp[rows], np.zeros(len(rows), dtype=np.int64), fs[rows]),
-           (grp[more], np.ones(len(more), dtype=np.int64), fs[more])]
-    for g in np.flatnonzero(signed).tolist():   # signed-only files have places of their own: first_holders() decides
-        a, b = int(starts[g]), int(starts[g + 1]) if g + 1 < len(starts) else len(ks)
-        row = dict(zip(fs[a:b].tolist(), range(a, b)))
-        kept = first_holders([f for f, i in row.items() if holds[i]],
-                             {f: int(holders.owner[at[i]]) for f, i in row.items()}, holders.owners + 1,
-                             {f: holders.of[key[i]] if key[i] >= 0 else None for f, i in row.items()})
-        rest = [f for f, i in row.items() if not holds[i] and asked[i]][:MAX_HOLDERS]
-        for then, part in ((0, [f for f in kept if asked[row[f]]]), (1, rest)):
-            out.append((np.full(len(part), g, dtype=np.int64), np.full(len(part), then, dtype=np.int64),
-                        np.array(part, dtype=np.int64)))
-    og, phase, of = (np.concatenate(x) for x in zip(*out))
-    o = np.lexsort((of, phase, og))
-    return ks[starts[og[o]]], of[o]
+    out = np.concatenate([count, more])
+    o = np.lexsort((fs[out], np.r_[np.zeros(len(count), dtype=np.int8), np.ones(len(more), dtype=np.int8)], grp[out]))
+    return ks[out[o]], fs[out[o]]
 
 
 class _Growing:
@@ -668,18 +674,6 @@ def _expand(start: Any, cnt: Any) -> Any:
     return np.repeat(start - (np.cumsum(cnt) - cnt), cnt) + np.arange(int(cnt.sum()))
 
 
-# the set bits of each 16-bit number
-_BITS16 = np.array([i.bit_count() for i in range(1 << 16)], dtype=np.uint8)
-
-
-def _bits(x: Any) -> Any:
-    """The set bits of each unsigned 64-bit value."""
-    if hasattr(np, "bitwise_count"):   # NumPy 2
-        return np.bitwise_count(x)
-    x = np.ascontiguousarray(x, dtype=np.uint64)
-    return _BITS16[x.view(np.uint16).reshape(*x.shape, 4)].sum(axis=-1, dtype=np.uint8)
-
-
 def _bands16(hashes: Any) -> Any:
     """The four bands of each image hash, as grantstamp.fingerprint.image.bands() makes them, hash after hash."""
     v = hashes.astype(np.uint64)
@@ -719,7 +713,7 @@ class _Bands:
         for lo, hi, _base in _slices(cnt):
             r = self.row[_expand(self.start[at[lo:hi]], cnt[lo:hi])]
             kk = np.repeat(k[lo:hi], cnt[lo:hi])
-            d = _bits(hashes[kk] ^ self.hash[r])
+            d = np.bitwise_count(hashes[kk] ^ self.hash[r])
             ok = d <= 10
             yield kk[ok], r[ok], d[ok]
 
@@ -884,9 +878,9 @@ class _Table:
                 mine, theirs = self.q_kept[w, lo:hi], self.p_kept[w, near]
                 some = np.flatnonzero(mine)
                 if len(some) == len(mine):
-                    hits += _bits(mine[:, None] & theirs)
+                    hits += np.bitwise_count(mine[:, None] & theirs)
                 elif len(some):
-                    hits[some] += _bits(mine[some, None] & theirs)
+                    hits[some] += np.bitwise_count(mine[some, None] & theirs)
             yield lo, self.place[near], hits
 
     def first(self, q: Any, of: Any) -> Any:
@@ -896,7 +890,7 @@ class _Table:
         for w in np.flatnonzero(np.bitwise_or.reduce(self.q[:, int(q.min()):int(q.max()) + 1], axis=1)).tolist():
             both = np.where(line >= 0, self.q[w, q] & self.p[w, line], np.uint64(0))
             hit = np.flatnonzero(both)
-            low = _bits((both[hit] - np.uint64(1)) & ~both[hit])   # the place of the lowest bit
+            low = np.bitwise_count((both[hit] - np.uint64(1)) & ~both[hit])   # the place of the lowest bit
             out[hit] = np.minimum(out[hit], self.at[64 * w + low.astype(np.int64)])
         return out
 
@@ -956,7 +950,7 @@ def _near_images(db: Any, reads: _Reads, budget: Budget, hashes: Any) -> tuple[A
             if not rows:
                 continue
             h = np.array([int(r["dhash"], 16) for r in rows], dtype=np.uint64)
-            n = _bits(h)
+            n = np.bitwise_count(h)
             says = (n > DHASH_FLAT) & (n < 64 - DHASH_FLAT)
             some = _Bands(h[says])
             budget.spend(int(some.rows(mine).sum()))
@@ -972,7 +966,8 @@ def _near_images(db: Any, reads: _Reads, budget: Budget, hashes: Any) -> tuple[A
 
 
 def _sha_bytes(sha: str) -> bytes:
-    """A SHA-256's bytes, or none for text that is not one, which no signed-only file can share."""
+    """A SHA-256's bytes, or none for text that is not one, which no signed-only file can share. An array of S32 gives
+    bytes back without the zeros at their end, so there none looks like 32 zeros. _Files.hashed tells them apart."""
     try:
         return bytes.fromhex(sha)
     except ValueError:
@@ -998,7 +993,8 @@ class _Files:
         self.k = {name: np.zeros(n, dtype=np.int32) for name in SIM_LAYERS}
         self.key = np.full(n, -2, dtype=np.int32)  # the key a signed-only file counts for, by its code. -2: none
         self.confirmed = np.zeros(n, dtype=bool)   # an arbiter confirmed that the file comes from its stamp's owner
-        self.sha = np.zeros(n, dtype="S32")        # its bytes, which an array gives back without the zeros at the end
+        self.sha = np.zeros(n, dtype="S32")        # its bytes (_sha_bytes)
+        self.hashed = np.zeros(n, dtype=bool)      # whether it has any
         self.dispute: dict[int, str] = {}          # the key that a check map says disputes a file
         self.keys: dict[str, int] = {}             # a key's code, for registered and checked files alike
         self.codes: dict[str, int] = {}            # the code of each checked procedure that a registered file holds
@@ -1014,7 +1010,8 @@ class _Files:
                 self.s[name][i] = [r[f"{name}_s"] or 0 for r in rows]
                 self.k[name][i] = [r[f"{name}_k"] or 0 for r in rows]
             self.confirmed[i] = [bool(r["origin"]) for r in rows]
-            self.sha[i] = [_sha_bytes(r["sha256"]) for r in rows]
+            shas = [_sha_bytes(r["sha256"]) for r in rows]
+            self.sha[i], self.hashed[i] = shas, [len(x) == 32 for x in shas]
             for p, r in zip(i.tolist(), rows):
                 if r["cond_key"]:
                     self.key[p] = self.keys.setdefault(r["cond_key"], len(self.keys))
@@ -1045,7 +1042,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
 
     ``registrant``: an owner whose live stamps are left out, while they still hold what they hold. A search for
     conflicts reports only the suspended stamps of the owner who registers. So the owner's earlier versions, which can
-    be hundreds, cost next to nothing (0.7.8).
+    be hundreds, cost only the reading of their rows (0.7.8).
 
     ``budget`` bounds what the request may still take, its other searches included. A request past it is refused with
     QueryError (BOUNDS below).
@@ -1072,7 +1069,8 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     # one's commonness.
     holders = _Holders(db, statuses, common_owners, registrant)
     reads = _Reads(db, budget, holders)
-    shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES})
+    # a text of 64 characters that is no hash matches nothing, and Postgres takes none that holds a NUL (0.7.8)
+    shas = sorted({q.sha256 for q in qfiles if q.size >= MIN_EXACT_BYTES and _SHA256.fullmatch(q.sha256)})
     same_n, same_f = _joined(_first_holders_in(at, fs, holders) for at, fs in reads.copies(shas))
     files = _Distinct(budget)   # that count for something
     files.add(same_f)
@@ -1115,8 +1113,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     budget.hold(1000 * len(F.stamps) + 24 * len(F.own_key))   # kept while their files are matched
     marker_stamps = {m for q in qfiles for m in q.markers} | {q.manifest_stamp for q in qfiles if q.manifest_stamp}
     stamps: dict[str, dict[str, Any]] = {}
-    for r in db.in_batches("SELECT id, owner_id, status, created, seq FROM stamps WHERE id IN ({IN})",
-                           sorted(set(F.stamps) | marker_stamps), size=db.wide):
+    for r in db.in_batches(_STAMPS, sorted(set(F.stamps) | marker_stamps), size=db.wide):
         if r["status"] in statuses and r["owner_id"] != exclude_owner \
                 and not (r["owner_id"] == registrant and r["status"] in HOLDING):
             stamps[r["id"]] = r
@@ -1157,7 +1154,7 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
         if q.signer is not None:
             q_key[q.idx] = F.keys.setdefault(q.signer, len(F.keys))
         if q.size >= MIN_EXACT_BYTES:
-            q_same[q.idx] = number[q.sha256]
+            q_same[q.idx] = number.get(q.sha256, len(shas))
         plain[q.idx] = q.kind in PROSE_KINDS
         prosed[q.idx] = q.kind in PROSE_KINDS and "prose" in q.layers
         for name in found:
@@ -1241,8 +1238,10 @@ def _features(qfiles: list[QFile], name: str, *, g0: int, g1: int, budget: int) 
         yield np.concatenate(q_parts), np.concatenate(h_parts)
 
 
-_TWINS = ("SELECT f.sha256, f.owner_id, f.cond_key FROM files f JOIN stamps s ON s.id = f.stamp_id WHERE f.cond_key IS "
-          "NOT NULL AND COALESCE(f.third_party, 0) = 0 AND s.status IN ('active', 'conflict') AND f.sha256 IN ({IN})")
+# Who registered these bytes as signed-only, and with which key: each once, however many of an owner's files hold them
+TWINS = ("SELECT DISTINCT f.sha256, f.owner_id, f.cond_key FROM files f JOIN stamps s ON s.id = f.stamp_id WHERE "
+         "f.cond_key IS NOT NULL AND COALESCE(f.third_party, 0) = 0 AND s.status IN ('active', 'conflict') AND "
+         "f.sha256 IN ({IN})")
 
 
 @dataclass
@@ -1288,16 +1287,20 @@ class _Req:
         F = self.F
         open_ = F.live & (F.key < 0)
         twins: dict[bytes, set[tuple[str | None, str]]] = defaultdict(set)   # by the hash, as F.sha gives it back
-        shas = [sha.ljust(32, b"\0").hex() for sha in np.unique(F.sha[open_]).tolist() if sha]
-        for r in self.db.in_batches(_TWINS, shas, size=self.db.wide):
-            twins[bytes.fromhex(r["sha256"]).rstrip(b"\0")].add((r["owner_id"], r["cond_key"]))
+        may = [np.array([p for p in F.dispute if open_[p]], dtype=np.int64)]   # the files that a key may dispute
+        ask = np.flatnonzero(open_ & F.hashed)
+        for lo in range(0, len(ask), self.db.wide):   # some at a time: a million files' hashes as texts take 200 MB
+            at = ask[lo:lo + self.db.wide]
+            shas = F.sha[at].tolist()
+            for r in self.db.in_batches(TWINS, sorted({x.ljust(32, b"\0").hex() for x in shas}), size=self.db.wide):
+                self.budget.hold(HELD_DISPUTE)
+                twins[bytes.fromhex(r["sha256"]).rstrip(b"\0")].add((r["owner_id"], r["cond_key"]))
+            may.append(at[[sha in twins for sha in shas]])
         self.disputed = np.full(self.nf, -1, dtype=np.int32)
-        may = np.isin(F.sha, np.array(list(twins), dtype="S32")) if twins else np.zeros(self.nf, dtype=bool)
-        may[list(F.dispute)] = True
         # Files of one stamp that the same owners and keys dispute are one claim. Their bytes, seen before, tell which
         seen: dict[tuple[int, bytes, str | None], int] = {}
         claim: dict[tuple[int, frozenset[tuple[str | None, str]]], int] = {}
-        for p in np.flatnonzero(may & open_).tolist():
+        for p in map(int, np.unique(np.concatenate(may))):
             what = (int(F.stamp[p]), bytes(F.sha[p]), F.dispute.get(p))
             if what not in seen:
                 named: set[tuple[str | None, str]] = {(None, what[2])} if what[2] else set()
@@ -1685,17 +1688,18 @@ def _group_pairs(R: _Req, g0: int, g1: int, stamps_of: "_Stamps",
 # BOUNDS. One request costs at most MAX_COST, all its searches together (Budget). The cost follows the time: each part
 # of the work has a weight, in rows that matching makes, some 70 ns each in the lab. They were measured there on 22
 # Dec, over 151 public repositories, each checked against all of them. A feature asked for takes about 1.9 us on
-# Postgres and 0.3 on SQLite, a row read 1.1 and 1.6, and grading a pair 0.7. Estimates came within 0.7 to 2.7 times
-# the time measured, most of that on small requests. The costliest of the 151 cost 140 million, and took 8 to 12 s. The cost
-# is counted as the work comes, and what the groups cost is worked out before any of them is graded.
+# Postgres and 0.3 on SQLite, a row read 1.1 and 1.6, and grading a pair 0.7. For these, estimates came within 0.7 to
+# 2.7 times the time measured, most of that on small requests. The costliest of the 151 cost 140 million, and took 8
+# to 12 s. The cost is counted as the work comes, and what the groups cost is worked out before any of them is graded.
 #
-# What a request finds takes at most MAX_HELD bytes, its answer and its earlier searches' included. Counted are the
-# features found and the files they count for, what is kept of those files, tables, the files each stamp matches,
-# files in dispute, and for each stamp found what its entry in the answer takes, some 12 KB. The largest of the 151
-# held 55 MB.
+# A request holds at most MAX_HELD bytes besides the features it sends: its document (bundles, VALUES), what its
+# searches find, and its answer. Counted are the features found and the files they count for, what is kept of those
+# files, tables, the files each stamp matches, files in dispute, and for each stamp found what its entry in the answer
+# takes, some 12 KB and its policy. Each counts as it comes, by its size as measured in the lab. No one measures the
+# process itself. The largest of the 151 held 62 MB.
 #
-# Past either bound, the request is refused with an error that says what its caller can do, so it never takes or holds
-# more (0.7.8). The registry's operator can raise both. GitHub's GraphQL API works out a call's load from its
+# Past either bound, the request is refused with an error that says what its caller can do (0.7.8). The registry's
+# operator can raise both. GitHub's GraphQL API works out a call's load from its
 # arguments before it runs, and refuses one of more than 500,000 nodes. Elasticsearch refuses a response of more
 # aggregation buckets than its search.max_buckets allows.
 #
@@ -1866,7 +1870,7 @@ class _Stamps:
         code = st * self.nq + q   # in order, as the pairs came in the order of their checked files
         head = _heads(code)
         run = _heads(st[head])
-        self.hold(6 * len(head) + 8 * len(run))   # counted as the groups come, so it never holds more (BOUNDS)
+        self.hold(6 * len(head) + 8 * len(run))   # counted as the groups come (BOUNDS)
         self.budget.spend(NAME_COST * len(head))
         self.run.add(st[head[run]])
         self.run_len.add(np.diff(run, append=len(head)))
@@ -1901,7 +1905,8 @@ class _Stamps:
             marker |= {m for m in q.markers if m in stamps}
             if q.manifest_stamp and q.manifest_stamp in stamps:
                 manifest.add(q.manifest_stamp)
-        _u, sha_code = np.unique([q.sha256 for q in qfiles], return_inverse=True)
+        number: dict[str, int] = {}   # in a dict: an array would take texts that differ in NULs at the end for one
+        sha_code = np.array([number.setdefault(q.sha256, len(number)) for q in qfiles], dtype=np.int64)
         of, flags, ends = self._by_stamp()
         self.hold(-3 * len(of))   # held twice until here
         files_of = np.bincount(self.f_stamp[self.matched], minlength=len(self.stamp_name))
@@ -1911,7 +1916,7 @@ class _Stamps:
         found_ids = [self.stamp_name[s] for s in found]
         results = []
         only_named = sorted((marker | manifest) - set(found_ids))   # stamps no pair stands for
-        self.hold(HELD_STAMP * (len(found) + len(only_named)))
+        self.hold(sum(HELD_STAMP + stamps[sid]["policy"] for sid in [*found_ids, *only_named]))
         self.budget.spend(STAMP_COST * (len(found) + len(only_named)))
         for sid in [*found_ids, *only_named]:
             s = code_of.get(sid)

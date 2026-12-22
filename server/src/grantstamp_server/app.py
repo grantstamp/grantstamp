@@ -24,7 +24,7 @@ import time
 from collections import defaultdict, deque
 from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from importlib import resources
 from pathlib import Path
 from typing import Any, Callable
@@ -47,7 +47,7 @@ from grantstamp.crypto import (SignatureError, jwk_to_public_key, jws_decode_unv
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, normalize_policy
-from grantstamp.tokens import verify_license
+from grantstamp.tokens import License, verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex
 from . import bundles
 from .beacons import KIND as BEACON, Beacons
@@ -58,10 +58,10 @@ from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT, MapService,
                       TokenKey, blinded_for, epoch_of, price, tokens_for)
-from .matching import (BANDS, MAX_QUERY_FILES, RANK, Budget, QueryError, as_lists, files_but, files_in, joined,
+from .matching import (BANDS, MAX_QUERY_FILES, RANK, TWINS, Budget, QueryError, as_lists, files_but, files_in, joined,
                        manifest_stamp_of, markers_of, match)
 from .net import LinkedIn, Verifier, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
-from .offloop import BODY, keep_routes_off_the_network_loop
+from .offloop import BODY, caught, in_thread, keep_routes_off_the_network_loop, settled
 from .pages import badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg, stamp_page
 from .ratelimit import RateLimiter
 from grantstamp import portable
@@ -80,18 +80,22 @@ ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 STAMP_PAGE = re.compile(r"/s/[a-z]{3,5}_[0-9a-z]{16}")   # a stamp's page, without its QR codes and badge
 # The most a request may send. Its body is held whole, and takes more memory once it is parsed, so each route takes what
 # it can need and no more (0.7.8). A bundle of features: the operator's MAX_BODY. A call to the token service, of
-# 65,536 blinded elements or 200,000 features, is under 5 MB, and an arbiter's statement names every file it is about.
-# Anything else is far under 1 MiB: the largest are 400 KB of Bitcoin headers and a signature of 256 KB in base64.
+# 65,536 blinded elements or 200,000 features, is under 5 MB. Anything else is far under 1 MiB: the largest are 400 KB
+# of Bitcoin headers, a signature of 256 KB in base64, and an arbiter's statement about 1,000 files, of 90 KB.
 BUNDLES = re.compile(r"/v1/(check|stamps|stamps/import|stamps/[^/]+/files)")
-LISTS = re.compile(r"/v1/(tokens|stamps/[^/]+/origin)")
-LIST_BODY = 8 * 1024 * 1024
+TOKENS_BODY = 8 * 1024 * 1024
 SMALL_BODY = 1024 * 1024
+MAX_TICKET = 1024 * 1024   # characters of a move ticket, which names at most 500 stamps
 FIRST_MAPS_PAGE = 50   # the page size clients ask for (grantstamp.mirror.FIRST_MAPS_PAGE)
 FIRST_MAPS_BYTES = 1 << 20   # a page of first-map evidence stops before this, after its first document
 MAX_RECIPES_PER_STAMP = 4
 MAX_RECIPES_PER_OWNER = 12
 MAX_FILES_PER_UPLOAD = 5000
 MAX_LISTED = 500_000   # places of files that the stamps an upload matches list in one answer, in each of their lists
+MAX_NAMED = 20_000     # and the names of files that one answer holds, in all of its lists together
+HELD_OWN = 420         # the bytes that one of a stamp's own files takes while its policy changes
+ALERTS_SENT = 100      # alerts that a request sends to webhooks itself, one after the other. The sweep sends the rest
+ALERT_THREADS = 16     # and this many threads send what the sweep finds
 MAX_REPORTED = 64   # reported signers a receipt names: a bundle with more keys is not one software release
 FEED_BYTES = 400_000   # one hand-over of Bitcoin headers: 2,016 of them in hex are about 330 KB
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
@@ -183,7 +187,7 @@ def one_line(value: Any, field: str, most: int, *, required: bool = True) -> str
     """Owner-written text that the registry shows or passes on: one line, no control characters."""
     if value is None and not required:
         return None
-    if isinstance(value, (dict, list)):   # stored as sent, which a database cannot take (twenty-second review)
+    if isinstance(value, (dict, list, bool)):   # stored as sent, which a database cannot take (twenty-second review)
         raise HTTPException(400, f"{field} must be a single line of text")
     raw = str(value)
     try:
@@ -197,6 +201,20 @@ def one_line(value: Any, field: str, most: int, *, required: bool = True) -> str
         raise HTTPException(400, f"{field} is required and may be at most {most} characters" if required
                                  else f"{field} may be at most {most} characters")
     return v or None
+
+
+def place(n: int) -> int:
+    """A place in the log, or a time, that a caller gave: within what every database counts."""
+    return max(0, min(n, (1 << 63) - 1))
+
+
+def pieces(value: Any, field: str) -> list[str]:
+    """Up to 20 short texts that a caller sent, in a list or as one text alone."""
+    if value is None:
+        return []
+    if not isinstance(value, (list, str)):
+        raise HTTPException(400, f"{field} must be a list of texts")
+    return [str(x)[:500] for x in ([value] if isinstance(value, str) else value[:20])]
 
 
 @dataclass
@@ -215,21 +233,35 @@ def _site_dir() -> Path:
 BUSY = "the registry is busy with another request's matching: try again shortly"
 
 
-def _malloc_trim() -> Callable[[], None]:
-    """glibc's malloc_trim, or nothing where the C library has none (musl, macOS, Windows)."""
+def _memory_goes_back() -> Callable[[], None]:
+    """Ask glibc to give memory back to the system sooner. What it returns gives back the free pages between blocks in
+    use. Neither does anything where the C library has no such call (musl, macOS, Windows).
+
+    BLOCKS. A block of BLOCK bytes or more is mapped by itself, so it goes back as soon as it is freed, and a body that
+    grows is moved by the system without a copy. glibc starts out so, from 128 KiB. But when it frees such a block, it
+    serves the next ones of that size from its heap, up to 32 MiB. Several large bodies that grow at once then leave
+    holes there that nothing else fits. Setting the size stops that (mallopt(3), M_MMAP_THRESHOLD). In the lab it
+    saved 140 MB of 500 (0.7.8).
+
+    ENDS. What is free at the end of a thread's arena goes back only once it is longer than a limit, and malloc_trim(3)
+    leaves it there. glibc raises that limit too, to twice the largest block that it has unmapped. So 27 MB stayed
+    after an upload. The limit is BLOCK now (M_TRIM_THRESHOLD)."""
     try:
-        trim = ctypes.CDLL(None).malloc_trim
+        libc = ctypes.CDLL(None)
+        trim, mallopt = libc.malloc_trim, libc.mallopt
     except (AttributeError, OSError, TypeError):
         return lambda: None
+    mallopt(M_MMAP_THRESHOLD, BLOCK)
+    mallopt(M_TRIM_THRESHOLD, BLOCK)
     return lambda: trim(ctypes.c_size_t(0)) and None
 
 
-# Give the memory that is free back to the system. The C library keeps it, in the arena it came from, for threads that
-# use the same arena. So it was a matter of luck whether a match could use what its request's body had taken, and it
-# made peaks up to 45 MB higher. Called in each turn, once the body is parsed and at the end, it takes some
-# milliseconds for a large request and far under one for a small one. After a large check the registry goes back to 140
-# to 180 MB, where it stayed near 300 (0.7.8).
-hand_back = _malloc_trim()
+M_TRIM_THRESHOLD, M_MMAP_THRESHOLD, BLOCK = -1, -3, 1 << 20
+# Give the memory that is free back to the system. The C library keeps the smaller blocks, in the arena they came
+# from, for threads that use the same arena. So it was a matter of luck whether a match could use what its request's
+# document had taken. Called in each turn, once the body is parsed and at the end, it takes some milliseconds for a
+# large request and far under one for a small one.
+hand_back = _memory_goes_back()
 
 
 class Gate:
@@ -468,7 +500,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     async def limit_body(request: Request, call_next):
         path = request.url.path
         max_body = s.max_body if BUNDLES.fullmatch(path) else \
-            min(s.max_body, LIST_BODY if LISTS.fullmatch(path) else SMALL_BODY)
+            min(s.max_body, TOKENS_BODY if path == "/v1/tokens" else SMALL_BODY)
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > max_body:
             return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
@@ -487,7 +519,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if until is not None:
                     return resting_response(request, until)
                 cache["work"] = (time.monotonic(), None)
-                await run_in_threadpool(sweep_if_due)
+                await in_thread(sweep_if_due)
             else:
                 # outside the gate only the token service takes a body: anything else answers without reading one
                 if request.method == "POST" and request.url.path == "/v1/tokens":
@@ -495,7 +527,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     if refused is not None:
                         return refused
                 if not app.state.database_sleeps and request.url.path != "/healthz":
-                    await run_in_threadpool(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
+                    await in_thread(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
         finally:
             if BODY in request.scope:
@@ -670,7 +702,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         lapsed = store.lapse_overdue_notices()
         store.apply_due_recoveries()
         cached("purge", 3600, lambda: store.purge_old(s.retention_days))
-        deliver(store.undelivered_alerts(now() - 2 * 86400), None)  # notices, lapses, co-owners, decisions
+        if not outbox:   # notices, lapses, co-owners, decisions
+            deliver(store.undelivered_alerts(now() - 2 * 86400), None)
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
             background(tree.push, "the push to the witnesses")
         if s.map_enabled:  # a new generation of the check map when stamps changed
@@ -785,15 +818,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return out
 
     def _verify(request: Request, body: bytes, resolve) -> str:
-        last: Exception | None = None
+        last = ""   # what the error says, not the error: kept here, it and this call would hold each other (offloop)
         for auth in authorities(request):
             try:
                 return verify_request(method=request.method, authority=auth, path=request.url.path,
                                       query=request.url.query, headers=dict(request.headers), body=body,
                                       resolve_key=resolve, nonce_cache=nonces)
             except HttpSigError as exc:
-                last = exc
-                if str(exc) != "bad signature":
+                last = str(exc)
+                if last != "bad signature":
                     break
         raise HTTPException(401, f"signature rejected: {last}")
 
@@ -844,7 +877,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise
         if p.kid:
             _make_room(token_callers, TOKEN_CALLER_TTL)
-            token_callers[p.kid] = (time.monotonic(), await run_in_threadpool(store.public_key, p.kid), p)
+            token_callers[p.kid] = (time.monotonic(), await in_thread(store.public_key, p.kid), p)
         return p
 
     async def principal(request: Request, body: bytes) -> Principal:
@@ -853,18 +886,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if "signature-input" not in request.headers:
             return anonymous(request)
         try:
-            return await run_in_threadpool(signed_principal, request, body)
+            return await in_thread(signed_principal, request, body)
         except HTTPException as exc:
             agent_hdr = request.headers.get("signature-agent")
             if "unknown key" not in str(exc.detail) or not agent_hdr:
                 raise
         agent_url = agent_hdr.strip().strip('"')
         try:   # in a worker thread, with a deadline, so a slow agent holds up nothing else
-            keys = await run_in_threadpool(fetch_key_directory, agent_url, dev=s.dev)
+            keys = await in_thread(fetch_key_directory, agent_url, dev=s.dev)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
-        await run_in_threadpool(add_agent_keys, agent_url, keys)
-        return await run_in_threadpool(signed_principal, request, body)
+        await in_thread(add_agent_keys, agent_url, keys)
+        return await in_thread(signed_principal, request, body)
 
     adding_agents = threading.Lock()   # two first requests of one agent at once would both add it
 
@@ -940,27 +973,31 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         "challenge from GET /v1/pow and send it in the Grantstamp-PoW header",
             }, headers={"Retry-After": "30"})
 
-    def parse_json(body: bytes, *, bundle: bool = False) -> dict[str, Any]:
-        """A request's body. bundle: it may hold a million features, which come as arrays (bundles.py)."""
+    def parse_json(body: bytes, read: Callable[[bytes], Any] = bundles.plain) -> Any:
+        """A request's body, as ``read`` gives it: its document, or with a bundle also what it takes (bundles.py)."""
         try:
-            data = bundles.loads(body) if bundle else bundles.plain(body)
+            got = read(body)
         except bundles.TooMuch as exc:
             raise HTTPException(413, str(exc)) from exc
+        except bundles.OddText as exc:
+            raise HTTPException(400, str(exc)) from exc
         except (ValueError, RecursionError) as exc:   # not UTF-8, not JSON, a number of too many digits, or nested
             raise HTTPException(400, "body must be JSON") from exc   # too deep
-        if not isinstance(data, dict):
+        if not isinstance(got[0] if isinstance(got, tuple) else got, dict):
             raise HTTPException(400, "body must be a JSON object")
-        return data
+        return got
 
-    def parse_bundle(request: Request) -> dict[str, Any]:
-        """The document of a check, an upload or a move. Its body is freed before anything is matched, and its room
-        goes to other requests."""
-        data = parse_json(taken_body(request), bundle=True)
+    def parse_bundle(request: Request, remedy: str) -> tuple[dict[str, Any], Budget]:
+        """The document of a check, an upload or a move, and what the request may still take, less the memory that the
+        document takes. Its body is freed before anything is matched, and its room goes to other requests."""
+        data, size = parse_json(taken_body(request), lambda body: bundles.loads(body, s.max_memory))
         hand_back()
         body = request.scope.get(BODY)
         if body is not None:
             body.loop.call_soon_threadsafe(bodies.end, body)   # they are kept by the loop that reads them
-        return data
+        budget = Budget(s.max_cost, s.max_memory, remedy)
+        budget.hold(size)
+        return data, budget
 
     def require_owner(p: Principal, oid: str | None = None) -> str:
         if p.ptype != "owner" or p.pid is None:
@@ -981,12 +1018,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(403, "not your stamp")
         return d
 
+    def claim_says(data: dict[str, Any]) -> dict[str, Any]:
+        """What the claim that a client sent says, before anyone has checked it. take_claim() refuses a bad one, and a
+        long one is not parsed: it could hold anything (0.7.8)."""
+        token = data.get("claim")
+        if not isinstance(token, str) or len(token) > claims.MAX_CLAIM:
+            return {}
+        try:
+            said = jws_decode_unverified(token)[1]
+        except SignatureError:
+            return {}
+        return said if isinstance(said, dict) else {}
+
     def take_claim(data: dict[str, Any], oid: str, act: str, expect: dict[str, Any]) -> tuple[str, str] | None:
         """Check the owner's signed claim for this change, if the client sent one."""
         token = data.get("claim")
         if token is None:
             return None
-        if not isinstance(token, str) or len(token) > 4096:
+        if not isinstance(token, str) or len(token) > claims.MAX_CLAIM:
             raise HTTPException(400, "claim must be a compact JWS")
 
         def resolve(kid: str):
@@ -1060,34 +1109,39 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     async def in_turn(fn: Callable[[], Any]) -> Any:
         """fn, in a worker thread, once it is this request's turn. The turn lasts until fn ends, even if the request
         has gone, so two are never at work at once."""
-        def turn() -> Any:
+        def turn() -> tuple[BaseException | None, Any]:
             try:
-                return fn()
+                return caught(fn)
             finally:
                 hand_back()
+
+        def begin() -> asyncio.Future[tuple[BaseException | None, Any]]:
+            try:
+                work = asyncio.ensure_future(run_in_threadpool(turn))
+            except BaseException:
+                match_gate.leave()
+                raise
+            work.add_done_callback(_done)
+            return asyncio.shield(work)
         await match_gate.enter()
-        try:
-            work = asyncio.ensure_future(run_in_threadpool(turn))
-        except BaseException:
-            match_gate.leave()
-            raise
-        work.add_done_callback(_done)
-        return await asyncio.shield(work)
+        return settled(*await begin())   # held by no variable here, where an error would come to hold it (offloop)
 
-    def budget_for(files: int, remedy: str) -> Budget:
-        """What one request may take, in all its searches together (matching, BOUNDS). A request of more files than one
-        check may hold is a move or a policy change, whose files came in several uploads, each with a budget of its
-        own. So it may cost as much for each MAX_QUERY_FILES of them. Its answer is held whole, so it is bounded as
-        one answer is."""
-        parts = max(1, -(-files // MAX_QUERY_FILES))
-        return Budget(s.max_cost * parts, s.max_memory, remedy)
-
+    # What a request that is too large can do about it. The client sends the parts of an upload itself
+    FEWER_CHECKED = "Check fewer files at a time"
+    FEWER_SENT = "Send fewer files in one upload"
     ONLY_OPERATOR = "Only the registry's operator can raise this limit"
 
+    def cost_of(files: int) -> int:
+        """What one request may cost, in all its searches together (matching, BOUNDS). A request of more files than one
+        check may hold is a move or a policy change, whose files came in several uploads, each with a budget of its
+        own. So it may cost as much for each MAX_QUERY_FILES of them. Its answer is held whole, so its memory is
+        bounded as one answer's is."""
+        return s.max_cost * max(1, -(-files // MAX_QUERY_FILES))
+
     def coexist(oid: str, files: list[dict[str, Any]], policy: dict[str, Any], exclusive: bool, *,
-                ignore: set[int] | None = None, refuse: bool = True,
-                passed: list[dict[str, Any]] | None = None,
-                overlaps: list[dict[str, Any]] | None = None, budget: Budget | None = None) -> list[dict[str, Any]]:
+                budget: Budget, ignore: set[int] | None = None, refuse: bool = True,
+                passed: list[dict[str, Any]] | None = None, overlaps: list[dict[str, Any]] | None = None,
+                shared: Callable[[str, Any], None] | None = None) -> list[dict[str, Any]]:
         """Other owners' live stamps on the same content. Refuses the request if any of them conflicts.
 
         The registry never holds two claims that disagree over a copy. Order of entry decides: whoever stamped first
@@ -1122,11 +1176,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         a reported signature to its file, so such a claim takes nothing from the earlier stamp: copies that
         the key did not sign still follow the earlier stamp, and only the key's holder can sign one. Each earlier
         stamp passed this way is added to ``passed``, so that its owner can be told.
+
+        ``shared`` is told of each stamp returned, and of all the caller's files that can refuse over it. The lists in
+        the answer can be cut (listed_files).
         """
         checked = [f for i, f in enumerate(files) if i not in (ignore or set())]
         if not checked:
             return []
-        budget = budget or budget_for(len(files), "Upload fewer files at a time")   # for both searches together
         position = np.array([i for i in range(len(files)) if i not in (ignore or set())])   # in the caller's own list
         own_keys = store.codesign_standing([oid])[oid]
 
@@ -1195,9 +1251,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             first = decisive(r)
             return np.concatenate([first, files_but(places(r), first)])
 
+        names: dict[int, str] = {}   # of the files that the answer names, each cut once for all the stamps
+        most = 20                    # how many files each list of an answer names, fewer when it lists many stamps
+
         def paths(r: dict[str, Any], which: Any = None) -> list[str]:
-            return [str(checked[i].get("path") or f"file {i + 1}")[:300]
-                    for i in (ordered(r) if which is None else which)[:20].tolist()]
+            first = (ordered(r) if which is None else which)[:most].tolist()
+            for i in first:
+                if i not in names:
+                    names[i] = str(checked[i].get("path") or f"file {i + 1}")[:300]
+            return [names[i] for i in first]
 
         for r in mine:  # an owner whose stamp on this content was suspended after a case cannot stamp it again
             if r["owner_id"] == oid and r["status"] == "suspended" and RANK[r["band"]] >= RANK["high"]:
@@ -1211,10 +1273,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         high = [r for r in found if r["owner_id"] != oid and RANK[r["band"]] >= RANK["high"]]
         prosed = [r for r in wide if r["owner_id"] != oid and RANK[r["band"]] >= RANK["high"]]
         room = max(20, MAX_LISTED // max(1, len(high) + len(prosed)))
+        most = min(20, max(1, MAX_NAMED // (3 * max(1, len(high) + len(prosed)))))
 
         def listed_files(which: Any) -> list[int]:
             """These files by their places in the caller's own list. A list for each of thousands of stamps would make
-            an answer of hundreds of megabytes, so each is cut then, to its first files (0.7.8)."""
+            an answer of hundreds of megabytes, so each is cut then, to its first files, and so are their names
+            (0.7.8)."""
             return position[which[:room]].tolist()
         # read for all of them at once: one by one, each took up to eight statements (0.7.8). A stamp a case suspended
         # still blocks while the case can be appealed: a won appeal must not meet a newcomer who registered the same
@@ -1270,6 +1334,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if uses_of(d["policy"]) != uses_of(policy):
                 why.append("the policies differ")
             refusing = decisive(r)
+            if shared is not None:
+                shared(d["id"], position[refusing])
             # of those, the files that refuse by its marker alone, and are no copy: named apart (fifth review)
             marked = files_but(marking[r["stamp_id"]] if r["evidence"].get("marker") else [],
                                r["evidence"].get("copy_idx", []))
@@ -1385,10 +1451,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if i not in ignore and not e.get("conditional_on")}
         if not shas:
             return {}
-        rows = store.db.in_batches("SELECT f.sha256, f.owner_id, f.cond_key FROM files f JOIN stamps s ON s.id = "
-                                   "f.stamp_id WHERE f.cond_key IS NOT NULL AND COALESCE(f.third_party, 0) = 0 AND "
-                                   "f.owner_id != ? AND s.status IN ('active', 'conflict') AND f.sha256 IN ({IN})",
-                                   sorted(shas), prefix=[oid])
+        rows = [r for r in store.db.in_batches(TWINS, sorted(shas)) if r["owner_id"] != oid]
         if not rows:
             return {}
         standing = store.codesign_standing({r["owner_id"] for r in rows})
@@ -1625,8 +1688,29 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "not found")
         return value
 
+    # A call to a webhook takes 1.5 MB while it lasts, up to 10 seconds. The sweep gave each alert a thread of its own.
+    # Now a few threads send them, and the sweep brings no more until all of them have been taken (0.7.8).
+    outbox: deque[Callable[[], Any]] = deque()
+    senders, sending = [0], threading.Lock()
+    app.state.outbox = outbox
+
+    def send_waiting() -> None:
+        while True:
+            with sending:
+                if not outbox:
+                    senders[0] -= 1
+                    return
+                send = outbox.popleft()
+            try:
+                send()
+            except Exception:  # noqa: BLE001  (the others still go out)
+                logger.exception("an alert was not sent")
+
     def deliver(alerts: list[dict[str, Any]], tasks: BackgroundTasks | None) -> None:
-        """Send alerts to owners' webhooks. Without ``tasks`` (outside a request) they go out on a worker thread."""
+        """Send alerts to owners' webhooks: after the answer, for those a request made, and otherwise by threads of
+        their own. A request sends its first ones, and leaves the rest to the sweep."""
+        if tasks is not None:
+            alerts = alerts[:ALERTS_SENT]
         if not alerts:
             return
         store.mark_alerts_sent([a["id"] for a in alerts if a.get("id")])
@@ -1650,8 +1734,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if tasks is not None:
                 tasks.add_task(post_webhook, url, payload, {"Grantstamp-Signature": sig}, dev=s.dev)
             else:
-                threading.Thread(target=post_webhook, args=(url, payload, {"Grantstamp-Signature": sig}),
-                                 kwargs={"dev": s.dev}, daemon=True).start()
+                outbox.append(partial(post_webhook, url, payload, {"Grantstamp-Signature": sig}, dev=s.dev))
+                with sending:
+                    more = senders[0] < ALERT_THREADS
+                    senders[0] += more
+                if more:
+                    threading.Thread(target=send_waiting, name="grantstamp-alerts", daemon=True).start()
 
     # ================================================================ public metadata
     @app.get("/healthz")
@@ -1737,7 +1825,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/v1/log")
     def log(after: int = 0, limit: int = 500):
-        return {"entries": store.log_entries(after, limit)}
+        return {"entries": store.log_entries(place(after), max(0, limit))}
 
     @app.get("/v1/log/head")
     def log_head():
@@ -1768,7 +1856,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if said["added"]:
                 beacons.log(hourly=True)
             return said
-        return await run_in_threadpool(take)
+        return await in_thread(take)
 
     @app.get("/v1/bitcoin/beacons")
     def bitcoin_beacons(after: int = 0, limit: int = 20):
@@ -1776,7 +1864,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         the beacon before it named. The digest of each payload is the one in the log entry."""
         rows = store.db.query("SELECT l.seq, l.ts, l.digest, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
                               "WHERE l.kind = ? AND l.seq > ? ORDER BY l.seq LIMIT ?",
-                              (BEACON, max(0, after), max(1, min(limit, 50))))
+                              (BEACON, place(after), max(1, min(limit, 50))))
         if beacons.enabled:
             beacons.chain()   # read once after a restart, so that the newest block it knows shows here
         return {"beacons": [{"seq": r["seq"], "ts": r["ts"], "digest": r["digest"], "payload": json.loads(r["payload"])}
@@ -1793,7 +1881,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                               "JOIN log_openings o ON o.seq = l.seq WHERE l.kind IN (?, ?) AND l.seq > ? "
                               "AND NOT (l.kind = 'stamp.roots' AND l.subject LIKE ?) "   # unlisted, before 0.7:
                               "ORDER BY l.seq LIMIT ?",
-                              (*COMMIT_KINDS, max(0, after), "sha256:%", max(1, min(limit, 200))))
+                              (*COMMIT_KINDS, place(after), "sha256:%", max(1, min(limit, 200))))
         # its count of parts was never public, and was not padded
         return {"commits": [{"seq": r["seq"], "kind": r["kind"], "subject": r["subject"], "digest": r["digest"],
                              "payload": json.loads(r["payload"])} for r in rows]}
@@ -1813,7 +1901,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(400, "this route takes only after and limit")
         if limit not in (1, FIRST_MAPS_PAGE):
             raise HTTPException(400, f"limit is 1 or {FIRST_MAPS_PAGE}")
-        if after != 0 and not store.map_generation_at(after, after + 1):
+        if after != place(after) or (after and not store.map_generation_at(after, place(after + 1))):
             raise HTTPException(400, "after is 0, or the seq of a map generation's entry or of the entry before it")
         docs = store.first_map_docs(after, limit, max_bytes=FIRST_MAPS_BYTES)
         cache = "public, max-age=86400" if docs else "public, max-age=600"
@@ -1855,7 +1943,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         ratelimit(request, p)
         body = (await request.body()).decode("utf-8", "replace")
         try:
-            stored = await run_in_threadpool(tree.accept, body)
+            stored = await in_thread(tree.accept, body)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         return {"stored": stored}
@@ -1889,9 +1977,21 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """
         if not s.map_enabled:
             raise HTTPException(404, "this registry does not publish a check map")
-        body = await request.body()
-        p = await token_caller(request, body)
-        data = parse_json(body)
+        p = await token_caller(request, await request.body())
+        ratelimit(request, p, charge=False)   # a caller past its limit waits for no turn. What it costs is known then
+        try:   # one call at a time from here on: while it waits, a call holds only the bytes it sent (0.7.8)
+            await asyncio.wait_for(token_slots.acquire(), TOKEN_WAIT)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, "the token service is busy: try again shortly",
+                                headers={"Retry-After": "15"}) from None
+        try:
+            return await tokens_now(request, p)
+        finally:
+            token_slots.release()
+
+    async def tokens_now(request: Request, p: Principal) -> dict[str, Any]:
+        """A call to the token service, in its turn."""
+        data = parse_json(taken_body(request))
         blinded = data.get("blinded")
         asked = blinded if isinstance(blinded, dict) else {k: v for k, v in data.items() if k not in ("epoch", "key_generation")}
         current = epoch_of()
@@ -1916,8 +2016,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         map_due()
         # what may still need the database comes before the charge: a caller turned away while the registry
         # rests pays nothing
-        held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so a client can refuse a
-        said = await run_in_threadpool(token_key_said) if blinded is not None and not earlier else None   # host serving an old one
+        held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so that a client can refuse
+        said = await in_thread(token_key_said) if blinded is not None and not earlier else None   # a host's old one
         if earlier:
             said = {"suite": maptokens.SUITE, "key": key.public.hex(), "key_id": key.key_id(), "generation": generation,
                     "jws": key.statement}
@@ -1928,16 +2028,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 return {**blinded_for(key, epoch, blinded), "token_key": said}
             return {"tokens": tokens_for(key, epoch, data)}
         try:
-            await asyncio.wait_for(token_slots.acquire(), TOKEN_WAIT)
-        except asyncio.TimeoutError:
-            raise HTTPException(503, "the token service is busy: try again shortly",
-                                headers={"Retry-After": "15"}) from None
-        try:
-            out = await run_in_threadpool(work)
+            out = await in_thread(work)
         except ValueError as exc:   # an element that is not one, or a proof that cannot be made, included
             raise HTTPException(400, str(exc)) from None
-        finally:
-            token_slots.release()
         return {"epoch": epoch, "key_id": key.key_id(), "key_generation": generation, **out,
                 "generation": held.get("generation"), "made": held.get("made")}
 
@@ -2150,7 +2243,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         owned = {d["domain"]: d for d in (store.owner_public(rec["owner_id"]) or {}).get("domains", [])}
         if domain not in owned or owned[domain].get("new"):
             raise HTTPException(400, "the domain must be one the owner verified, and not a new one")
-        how = await run_in_threadpool(ver.verify, domain, f"grantstamp-recover={rid}:{rec['kid']}")
+        how = await in_thread(ver.verify, domain, f"grantstamp-recover={rid}:{rec['kid']}")
         if not how:
             raise HTTPException(400, f"no record found: add TXT {brand.DNS_LABEL}.{domain} = "
                                      f"grantstamp-recover={rid}:{rec['kid']} and try again")
@@ -2334,7 +2427,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def move_here(request: Request, tasks: BackgroundTasks, p: Principal, oid: str) -> dict[str, Any]:
         """A move, in its turn: nothing that conflicts, nor another move of the same stamp, comes in between."""
-        data = parse_bundle(request)
+        data, budget = parse_bundle(request, ONLY_OPERATOR)
         peer = peers.get(str(data.get("registry", "")).rstrip("/"))
         if peer is None:
             raise HTTPException(400, "this registry does not list the stamp's registry as a peer")
@@ -2343,7 +2436,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         item = data.get("stamp") if isinstance(data.get("stamp"), dict) else {}
         origin_sid = str(item.get("stamp", ""))
         try:
-            _h, ticket = jws_verify(str(data.get("ticket", "")), peer.key, typ=portable.MOVE_TYP)
+            said = str(data.get("ticket", ""))
+            if len(said) > MAX_TICKET:   # refused before any of it is parsed
+                raise SignatureError("malformed token: too long")
+            _h, ticket = jws_verify(said, peer.key, typ=portable.MOVE_TYP)
         except SignatureError as exc:
             raise HTTPException(403, f"the move ticket does not verify with the peer's keys: {exc}") from exc
         if str(ticket.get("iss", "")).rstrip("/") != peer.url:
@@ -2416,7 +2512,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         named = now_stamp.get("open_cases") if isinstance(now_stamp.get("open_cases"), list) else []
         if any(ID_RE.match(str(c)) for c in named):   # cases nobody had reviewed yet at the origin: shown here too
             origin["open_cases"] = [str(c) for c in named if ID_RE.match(str(c))][:20]
-        upload_of = [n for n, b in enumerate(got["bundles"]) for _f in b["files"]]   # which upload holds each file
+        upload_of = np.repeat(np.arange(len(got["bundles"])), [len(b["files"]) for b in got["bundles"]])   # each file's
+        # the uploads that hold the copies that conflict with each stamp here, not every file that matches (fourth
+        # review of 0.7.7)
+        uploads_with: dict[str, list[int]] = {}
 
         def open_cases(conflicting: list[dict[str, Any]]) -> HTTPException:
             o = store.owner(oid) or {}
@@ -2428,10 +2527,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if open_case:
                     cases.append(open_case["id"])
                     continue
-                # the uploads that hold the copies that conflict, not every file that matches (fourth review of 0.7.7)
-                held = [got["uploads"][k] for k in
-                        sorted({upload_of[i] for i in (x.get("copy_idx") or x.get("matched_idx") or [])
-                                if 0 <= i < len(upload_of)}) or [0]]
+                held = [got["uploads"][k] for k in uploads_with.get(x["stamp"]) or [0]]
                 seqs, times = [u["entry"]["seq"] for u in held], [u["witnessed"] for u in held]
                 one = len(held) == 1
                 if None in times:
@@ -2465,8 +2561,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                          "person decides with the proof in hand.",
                 "existing": conflicting, "cases": cases, "refusal": refusal})
 
-        found = coexist(oid, files, policy, exclusive, ignore=third, refuse=False, passed=passed, overlaps=overlaps,
-                        budget=budget_for(len(files), ONLY_OPERATOR))
+        budget.max_cost = cost_of(len(files))
+        found = coexist(oid, files, policy, exclusive, budget=budget, ignore=third, refuse=False, passed=passed,
+                        overlaps=overlaps,
+                        shared=lambda sid, which: uploads_with.update({sid: np.unique(upload_of[which]).tolist()}))
         conflicting = [x for x in found if x["conflict"]]
         if conflicting:
             raise open_cases(conflicting)
@@ -2586,8 +2684,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         data = parse_json(body)
         try:
             blob = base64.b64decode(str(data.get("signature", "")), validate=True)
-            inner = await run_in_threadpool(publisher_mod.verify_blob, blob, roots=codesign_roots(), strict_time=True,
-                                            check_revocation=True)
+            inner = await in_thread(publisher_mod.verify_blob, blob, roots=codesign_roots(), strict_time=True,
+                                    check_revocation=True)
             parts = inner["content"].decode("ascii", "replace").strip().split(":")
             if len(parts) != 4 or parts[1] != oid or not parts[2].isdigit() or int(parts[2]) < now() \
                     or not hmac.compare_digest(":".join(parts), _publisher_challenge(oid, int(parts[2]))):
@@ -2690,13 +2788,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "request a challenge first")
         if row["verified_at"]:
             return {"domain": domain, "verified": True, "method": row["method"]}
-        method = await run_in_threadpool(ver.verify, domain, row["challenge"])
+        method = await in_thread(ver.verify, domain, row["challenge"])
         if not method:
             return JSONResponse({"domain": domain, "verified": False,
                                  "detail": "challenge not found in DNS TXT or the .well-known file yet; "
                                            "DNS changes can take a few minutes"}, status_code=409)
         lookup = getattr(ver, "registered", None)
-        registered = await run_in_threadpool(lookup, domain) if lookup else None
+        registered = await in_thread(lookup, domain) if lookup else None
         store.mark_domain_verified(oid, domain, method, registered)
         others = [o for o in store.domain_owners(domain) if o != oid]
         for other in others:
@@ -2741,7 +2839,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         body = await request.body()
         data = parse_json(body)
         jwk = data.get("jwk")
-        name = str(data.get("name", "")).strip()
+        name = str(data.get("name") or "").strip()
         if not isinstance(jwk, dict) or not name or len(name) > 200:
             raise HTTPException(400, "name and jwk are required")
         try:
@@ -2778,7 +2876,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def register_now(request: Request, oid: str) -> Any:
         """A registration, in its turn."""
-        data = parse_bundle(request)
+        data, budget = parse_bundle(request, FEWER_SENT)
         title = one_line(data.get("title"), "title", 200) or ""
         said = {}
         for field, most in (("version", 60), ("kind", 40), ("description", 1000)):
@@ -2803,22 +2901,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         exclusive = data.get("exclusive", True) is not False
         expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
                   "files": claims.files_digest(files), "n": len(files), "listed": listed}
-        try:  # clients from 0.3 also sign whether the stamp is exclusive, and from 0.6 the upload as sent
-            if isinstance(data.get("claim"), str):
-                claimed = jws_decode_unverified(data["claim"])[1]
-                if "exclusive" in claimed:
-                    expect["exclusive"] = exclusive
-                if "sent" in claimed:
-                    expect["sent"] = sent
-        except SignatureError:
-            pass
+        claimed = claim_says(data)
+        if "exclusive" in claimed:   # clients from 0.3 also sign this, and from 0.6 the upload as sent
+            expect["exclusive"] = exclusive
+        if "sent" in claimed:
+            expect["sent"] = sent
         claim = take_claim(data, oid, "register", expect)
         require_stamper(oid)
         third = third_party(files, oid)
         new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        co_owners = coexist(oid, files, policy, exclusive, ignore=third, passed=passed, overlaps=overlaps)
+        co_owners = coexist(oid, files, policy, exclusive, budget=budget, ignore=third, passed=passed,
+                            overlaps=overlaps)
         others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
         signed_only = sum(1 for e in files if e.get("conditional_on"))
         disputed = disputed_files(files, oid, third)
@@ -2868,7 +2963,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def add_now(request: Request, p: Principal, sid: str) -> dict[str, Any]:
         """More files for a stamp, in their turn, under the policy that the stamp has by then."""
         d = own_stamp(p, sid)
-        data = parse_bundle(request)
+        data, budget = parse_bundle(request, FEWER_SENT)
         files = data.get("files")
         if not isinstance(files, list) or not files or len(files) > MAX_FILES_PER_UPLOAD:
             raise HTTPException(400, f"files must be a non-empty list of at most {MAX_FILES_PER_UPLOAD}")
@@ -2878,19 +2973,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         check_leaves(files)
         sent = digest_sent({"files": files, "recipes": data.get("recipes")})
         expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
-        try:
-            if isinstance(data.get("claim"), str) and "sent" in jws_decode_unverified(data["claim"])[1]:
-                expect["sent"] = sent
-        except SignatureError:
-            pass
+        if "sent" in claim_says(data):
+            expect["sent"] = sent
         claim = take_claim(data, d["owner_id"], "files", expect)
         require_stamper(d["owner_id"])
         third = third_party(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
         passed: list[dict[str, Any]] = []
         overlaps: list[dict[str, Any]] = []
-        co_owners = coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), ignore=third, passed=passed,
-                            overlaps=overlaps)
+        co_owners = coexist(d["owner_id"], files, d["policy"], bool(d["exclusive"]), budget=budget, ignore=third,
+                            passed=passed, overlaps=overlaps)
         # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
         # files had come in that one (seventeenth review). Its owner was told of it then. The registry knows that
         # from its alerts, which it keeps for RETENTION_DAYS
@@ -2942,13 +3034,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         claim = take_claim(data, d["owner_id"], "policy", {"stamp": sid, "policy": digest_json(policy)})
         co_owners: list[dict[str, Any]] = []
         if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
+            n = int(d["files"] or 0)
+            budget = Budget(cost_of(n), s.max_memory, ONLY_OPERATOR)
+            try:
+                budget.hold(HELD_OWN * n)
+            except QueryError as exc:
+                raise HTTPException(400, str(exc)) from exc
             shared = [{"sha256": f["sha256"], "size": f["size"],   # the stamp's own claimed files, all of them
                        **({"signed_by": {"key": f["cond_key"]}, "signed_reported": {"key": f["cond_key"]}}
                           if f["cond_key"] else {})}
                       for f in store.db.query("SELECT sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
                                               "COALESCE(third_party, 0) = 0 ORDER BY id", (sid,))]
-            co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), refuse=False,
-                                budget=budget_for(len(shared), ONLY_OPERATOR))
+            co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), budget=budget, refuse=False)
             if co_owners and (d["exclusive"] or any(x["exclusive"] for x in co_owners)):
                 raise refused(d["owner_id"], shared, co_owners)
         if co_owners and any(x["policy"] != uses_of(policy) for x in co_owners):
@@ -2958,9 +3055,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "uses": uses_of(policy), "at": now()}
             store.set_pending_policy(sid, mine)
             waiting = []
-            theirs = store.stamps_of(x["stamp"] for x in co_owners)
+            theirs = store.pending_policies(x["stamp"] for x in co_owners)
             for x in co_owners:
-                pend = json.loads(theirs.get(x["stamp"], {}).get("pending_policy") or "null")
+                pend = theirs.get(x["stamp"])
                 if not pend or pend.get("uses") != mine["uses"]:
                     waiting.append({"stamp": x["stamp"], "owner": x["owner"], "page": x["page"]})
             if waiting:
@@ -3047,7 +3144,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """Search listed stamps by title, version, kind or owner name. A full stamp id finds that stamp."""
         p = await principal(request, b"")
         ratelimit(request, p, cost=0.5)
-        q = q.strip()[:100]
+        q = q.replace("\0", " ").strip()[:100]   # no database looks for a NUL
         limit = max(1, min(limit, 50))
         if owner is not None:
             check_id(owner)
@@ -3058,7 +3155,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         "owner": {"id": d["owner"]["id"], "name": d["owner"]["name"],
                                   "verified": d["owner"]["verified"]}}] if d and d["status"] == "active" else []
         else:
-            results = store.search_stamps(q, owner, before, limit)
+            results = store.search_stamps(q, owner, before if before is None else place(before), limit)
         for r in results:
             r["page"] = page_url(r["id"])
         return {"query": q, "results": results,
@@ -3225,28 +3322,35 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     # ================================================================ check
     def license_reader(tokens: list[Any]) -> Callable[[dict[str, Any]], tuple[set[str], list[dict[str, Any]]]]:
-        """What a caller's licence tokens allow for a stamp, and a report on each token. Each key and each revocation
+        """What a caller's licence tokens allow for a stamp, and a report on each token. Each token, key and revocation
         is read once, however many stamps the caller's check found (0.7.8)."""
-        key_info = lru_cache(maxsize=None)(store.key_info)
         is_revoked = lru_cache(maxsize=None)(store.is_revoked)
+
+        def reader(token: str) -> tuple[License | None, str | None, str | None]:
+            """A token, the owner whose key it names, and why no stamp can use it. A key has one owner, so the
+            signature is checked once, for all the stamps of that owner."""
+            try:
+                read = License(token)
+            except SignatureError as exc:
+                return None, None, str(exc)
+            info = store.key_info(read.jws.kid)
+            if not info or info["ptype"] != "owner":
+                return read, None, None
+            return read, info["pid"], None if read.jws.signed_by(jwk_to_public_key(info["jwk"])) else "bad signature"
+        given = [reader(t) for t in tokens[:8] if isinstance(t, str)]
 
         def licensed_uses(stamp: dict[str, Any]) -> tuple[set[str], list[dict[str, Any]]]:
             uses: set[str] = set()
             report = []
-            for t in tokens[:8]:
-                if not isinstance(t, str):
-                    continue
-
-                def resolve(kid: str):
-                    info = key_info(kid)
-                    if info and info["ptype"] == "owner" and info["pid"] == stamp["owner_id"]:
-                        return jwk_to_public_key(info["jwk"])
-                    return None
-
+            for read, signer, why in given:
                 try:
-                    payload = verify_license(t, resolve, stamp_id=stamp["id"], owner_id=stamp["owner_id"],
-                                             is_revoked=lambda jti: is_revoked(jti, stamp["owner_id"]))
-                    uses |= set(payload.get("uses", []))
+                    if read is None or (why and signer == stamp["owner_id"]):
+                        raise SignatureError(why)
+                    if signer != stamp["owner_id"]:
+                        raise SignatureError("unknown signing key")
+                    payload = read.allows(stamp_id=stamp["id"], owner_id=stamp["owner_id"],
+                                          is_revoked=lambda jti: is_revoked(jti, stamp["owner_id"]))
+                    uses |= read.uses
                     report.append({"valid": True, "subject": payload.get("sub"), "uses": payload.get("uses"),
                                    "exp": payload.get("exp")})
                 except SignatureError as exc:
@@ -3354,7 +3458,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def check_now(request: Request, tasks: BackgroundTasks, p: Principal) -> dict[str, Any]:
         """A check, in its turn."""
-        data = parse_bundle(request)
+        data, budget = parse_bundle(request, FEWER_CHECKED)
         bundle = data.get("bundle")
         listed = bundle.get("files") if isinstance(bundle, dict) else None
         n_files = len(listed) if isinstance(listed, list) else 0     # anything else is refused below, as a 400
@@ -3371,8 +3475,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # before matching: what cannot be digested is not matched or counted
         qd = digest_sent(bundle)
         try:
-            found = match(store, bundle, common_owners=s.common_owners,
-                          budget=budget_for(n_files, "Check fewer files at a time"))
+            found = match(store, bundle, common_owners=s.common_owners, budget=budget)
         except QueryError as exc:
             raise HTTPException(400, str(exc)) from exc
         return answer(found, bundle, p, use, purpose, tokens, qd, tasks)
@@ -3406,7 +3509,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         owners = store.owners_public(r["owner_id"] for r in shown)
         cases = store.cases_for(stamps)
         recipes = store.recipes_of(r["stamp_id"] for r in shown if r["evidence"].get("recipes"))
-        licensed_uses = license_reader(tokens)
+        licensed_uses = license_reader(tokens if shown else [])
         matches = []
         proven_keys: set[str] = set()  # keys that sign matched files and that a matching stamp's owner proved
         for r in shown:
@@ -3415,7 +3518,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 continue
             owner = owners.get(r["owner_id"], {})
             is_owner_self = p.ptype == "owner" and p.pid == r["owner_id"]
-            lic_uses, lic_report = licensed_uses(stamp) if tokens else (set(), [])
+            lic_uses, lic_report = licensed_uses(stamp)
             case = cases[stamp["id"]]
             # does a file that matches this stamp show that it comes from the stamp's owner? Signed with a key the
             # owner proved, or an exact copy of a file an arbiter confirmed (0.7.2). A third-party file elsewhere
@@ -3646,8 +3749,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         stamp = store.stamp(sid)
         if not stamp:
             raise HTTPException(404, "no such stamp")
-        claimant, contact, reason = (str(data.get(k, "")).strip() for k in ("claimant", "contact", "reason"))
-        evidence = [str(x)[:500] for x in (data.get("evidence") or [])][:20]
+        claimant, contact, reason = (str(data.get(k) or "").strip() for k in ("claimant", "contact", "reason"))
+        evidence = pieces(data.get("evidence"), "evidence")
         if not claimant or not contact or not reason or len(reason) > 4000:
             raise HTTPException(400, "claimant, contact and reason (<=4000 chars) are required")
         d = store.create_dispute(sid, claimant[:200], contact[:200], reason, evidence)
@@ -3721,23 +3824,23 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             kid, st = arbiter_mod.verify(token, arbiters, s.public_url, dsp)
         except ValueError as exc:
             raise HTTPException(403, str(exc)) from exc
-        d = store.dispute(dsp)
-        if not d:
-            raise HTTPException(404, "no such case")
-        if st.get("stamp") != d["stamp_id"]:
-            raise HTTPException(403, "the statement names another stamp")
         used = "sha256:" + sha256_hex(token.rsplit(".", 1)[0].encode())   # what was signed, not how it is spelled
-        if st["stage"] != d["status"]:
-            raise HTTPException(409, f"the case is {d['status']} now, not {st['stage']}: sign a new statement")
-        days = st.get("days", s.notice_days)
-        if st["act"] == "notice" and (not isinstance(days, int) or not 1 <= days <= 90):
-            raise HTTPException(400, "days must be between 1 and 90")
-        evidence = [str(x) for x in st["evidence"]] if isinstance(st.get("evidence"), list) else []
-        if store.statement_used(used):
-            raise HTTPException(409, "this statement was used before")
         signed, extra = (kid, token), {}
         try:
-            with store.db.transaction():    # used and applied together, or neither
+            with store.db.transaction():    # read, used and applied together, or none of them
+                d = store.dispute(dsp, hold=True)
+                if not d:
+                    raise HTTPException(404, "no such case")
+                if st.get("stamp") != d["stamp_id"]:
+                    raise HTTPException(403, "the statement names another stamp")
+                if st["stage"] != d["status"]:
+                    raise HTTPException(409, f"the case is {d['status']} now, not {st['stage']}: sign a new statement")
+                days = st.get("days", s.notice_days)
+                if st["act"] == "notice" and (not isinstance(days, int) or not 1 <= days <= 90):
+                    raise HTTPException(400, "days must be between 1 and 90")
+                evidence = [str(x) for x in st["evidence"]] if isinstance(st.get("evidence"), list) else []
+                if store.statement_used(used):
+                    raise HTTPException(409, "this statement was used before")
                 store.use_statement(used, dsp)
                 if st["act"] == "notice":
                     res = admin_ops.issue_notice(store, dsp, days, str(st.get("sent_to", "")), signed=signed)
@@ -3778,8 +3881,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         ratelimit(request, p, cost=5)
         data = parse_json(body)
         try:
-            admin_ops.record_appeal(store, dsp, "owner", str(data.get("statement", "")),
-                                    [str(x) for x in (data.get("evidence") or [])], appeal_days=s.appeal_days)
+            admin_ops.record_appeal(store, dsp, "owner", str(data.get("statement") or ""),
+                                    pieces(data.get("evidence"), "evidence"), appeal_days=s.appeal_days)
         except SystemExit as exc:
             raise HTTPException(409, str(exc)) from exc
         return case_view(store.dispute(dsp) or {})
@@ -3797,10 +3900,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if d["status"] != "noticed":
             raise HTTPException(409, "there is no open notice on this case")
         data = parse_json(body)
-        statement = str(data.get("statement", "")).strip()
+        statement = str(data.get("statement") or "").strip()
         if not 1 <= len(statement) <= 8000:
             raise HTTPException(400, "statement (up to 8000 characters) is required")
-        store.record_response(dsp, statement, [str(x)[:500] for x in (data.get("evidence") or [])][:20])
+        evidence = pieces(data.get("evidence"), "evidence")
+        with store.db.transaction():   # a decision or the sweep, in a thread of its own, may have come first (0.7.8)
+            if (store.dispute(dsp, hold=True) or {}).get("status") != "noticed":
+                raise HTTPException(409, "there is no open notice on this case")
+            store.record_response(dsp, statement, evidence)
         return {"id": dsp, "status": "answered"}
 
     @app.get("/robots.txt", include_in_schema=False)

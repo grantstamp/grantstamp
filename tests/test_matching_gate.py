@@ -7,12 +7,14 @@ busy."""
 
 import asyncio
 import contextvars
+import gc
 import json
 import sys
 import threading
 import time
 
 import httpx
+import numpy as np
 import pytest
 
 try:
@@ -23,12 +25,14 @@ try:
 except ImportError:  # pragma: no cover
     pytest.skip("grantstamp-server not installed (pip install -e ./server)", allow_module_level=True)
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier
 from grantstamp import claims, commit
-from grantstamp.client import BUSY_TRIES, Client, RegistryError
-from grantstamp.crypto import generate_key
+from grantstamp.client import BUSY_TRIES, RATE_TRIES, Client, RegistryError
+from grantstamp.crypto import generate_key, public_jwk
+from grantstamp.httpsig import sign_request
 
 FILES = [{"path": "a", "kind": "code", "size": 500, "sha256": "1" * 64, "chunks": {"s": 0, "h": ["0000000000001111"]}}]
 
@@ -140,6 +144,8 @@ def test_the_bodies_at_work_hold_at_most_their_budget(tmp_path, monkeypatch):
             held.go.set()
             assert [(await x).status_code for x in (first, waits, small)] == [200] * 3
             assert (await c.post("/v1/check", content=_check(12_000))).status_code == 200
+
+    asyncio.run(run())
 
 
 def test_a_request_whose_turn_does_not_come_is_told_to_come_back(tmp_path, monkeypatch):
@@ -401,19 +407,12 @@ def test_a_change_of_policy_holds_off_registrations_from_its_search_to_its_chang
     assert isinstance(out["stamp"], RegistryError) and out["stamp"].status == 409   # it met the new policy
 
 
-def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path):
+def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path, monkeypatch):
     """An owner adds a file that another owner's stamp holds, which its stamp's policy allows, while a change of that
-    policy is at work. The upload waits its turn, and must then see the new policy, or two stamps would hold one file
-    and disagree."""
+    policy searches for others. The upload waits its turn, and must then see the new policy, or two stamps would hold
+    one file and disagree. It read its stamp before it waited, and so searched under the old policy."""
     app = _app(tmp_path)
     store = app.state.store
-    changing, go = threading.Event(), threading.Event()
-    real = store.update_policy
-
-    def slow(*a, **k):
-        changing.set()
-        assert go.wait(20)
-        return real(*a, **k)
 
     def file(path, sha):
         return {"path": path, "kind": "code", "size": 5000, "sha256": sha * 32,
@@ -427,7 +426,8 @@ def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path):
         kw = {"version": "1", "exclusive": False, "policy": {"preset": "open"}}
         owners[0].register({"files": [file("shared", "cd")]}, title="t", **kw)
         sid = owners[1].register({"files": [file("own", "ab")]}, title="u", **kw)["stamp"]["id"]
-        store.update_policy = slow
+        held = Held()
+        monkeypatch.setattr(app_module, "match", held)
         out: dict = {}
 
         def upload():
@@ -443,17 +443,271 @@ def test_an_upload_is_searched_under_the_policy_its_stamp_has_by_then(tmp_path):
 
         change = threading.Thread(target=run, args=("policy", lambda: owners[1].set_policy(sid, {"preset": "standard"})))
         change.start()
-        assert changing.wait(20)
+        assert held.started.wait(20)   # it searches, and holds no lock of the database
         late = threading.Thread(target=run, args=("files", upload))
         late.start()
-        time.sleep(0.5)
+        time.sleep(0.7)
         assert not out
-        go.set()
+        held.go.set()
         change.join(20)
         late.join(20)
     assert out["policy"]["stamp"]["policy"] == store.stamp(sid)["policy"]
     assert isinstance(out["files"], RegistryError) and out["files"].status == 409
     assert store.db.query("SELECT COUNT(*) AS n FROM files WHERE stamp_id = ?", (sid,))[0]["n"] == 1
+
+
+def test_a_withdrawal_waits_for_the_search_that_is_under_way(tmp_path, monkeypatch):
+    """Whatever changes which stamps are live takes a turn, so that a search and what is written after it agree."""
+    app = _app(tmp_path)
+    with TestClient(app) as http:
+        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+        c.create_owner("First", "x@first.example", "https://first.example")
+        sid = c.register({"files": [{**FILES[0], "size": 5000}]}, title="t", version="1")["stamp"]["id"]
+        held = Held()
+        monkeypatch.setattr(app_module, "match", held)
+        done: list = []
+        body = _check().replace(b'"size": 500', b'"size": 5000')
+        check = threading.Thread(target=lambda: done.append(http.post("/v1/check", content=body).json()))
+        check.start()
+        assert held.started.wait(20)
+        gone = threading.Thread(target=lambda: done.append(c.withdraw(sid)))
+        gone.start()
+        time.sleep(0.5)
+        assert not done and app.state.store.stamp(sid)["status"] == "active"
+        held.go.set()
+        check.join(20)
+        gone.join(20)
+    assert done[0]["matches_total"] == 1 and app.state.store.stamp(sid)["status"] == "withdrawn"
+
+
+def test_first_requests_of_an_agent_at_one_moment_add_it_once(tmp_path, monkeypatch):
+    """Each reads the agent's keys from its site, then adds them in a worker thread, where two could both find that the
+    registry does not know it."""
+    key, spare = generate_key(), generate_key()
+    met = threading.Barrier(6)
+
+    def fetch(url, **kw):
+        met.wait(10)
+        return [public_jwk(key), public_jwk(spare)]
+
+    monkeypatch.setattr(app_module, "fetch_key_directory", fetch)
+    app = _app(tmp_path)
+    store = app.state.store
+    real = store.agent_by_url
+    monkeypatch.setattr(store, "agent_by_url", lambda url: (real(url), time.sleep(0.05))[0])
+    kinds: list = []
+    with TestClient(app) as http:
+        def first():
+            c = Client("http://testserver", key, http=http, signature_agent="https://agent.example")
+            kinds.append(c.whoami()["kind"])
+        threads = [threading.Thread(target=first) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+    assert kinds == ["agent"] * 6
+    assert [store.db.one(f"SELECT COUNT(*) AS n FROM {t}")["n"] for t in ("agents", "keys")] == [1, 2]
+
+
+def _requests(c, other, sid):
+    """Requests of a bundle that end in every way, by name: the status each gets, and what makes one."""
+    feats = [f"{(i + 1) << 40 | 7:016x}" for i in range(20_000)]
+    files = [{"path": f"f{k}", "kind": "code", "size": 5000, "sha256": f"{k + 7:064x}", "chunks": {"s": 0, "h": feats}}
+             for k in range(3)]
+    check, no_hash = ({"use": "analyze", "bundle": {"files": some}} for some in (files, [{}, *files]))
+    stranger = Client("http://testserver", generate_key(), http=c.http, solve_pow=False)
+
+    def one(path, doc, who=None, cut=lambda b: b, late=b""):
+        body = cut(json.dumps(doc).encode())
+        url = f"http://testserver{path}"
+        return lambda: (path, body + late, sign_request("POST", url, body, who.key) if who else {})
+    stamp = {"title": "t", "bundle": {"files": files}}
+    return {
+        "answered": (200, one("/v1/check", check)),
+        "not JSON": (400, one("/v1/check", check, cut=lambda b: b[:-1])),
+        "not UTF-8": (400, one("/v1/check", check, cut=lambda b: b[:-2] + b"\xff}")),
+        "a file without a hash": (400, one("/v1/check", no_hash)),
+        "a key it does not know": (401, one("/v1/check", check, stranger)),
+        "a bad signature": (401, one("/v1/check", check, c, late=b" ")),
+        "an upload with a bad policy": (400, one("/v1/stamps", {**stamp, "policy": {"uses": 5}}, c)),
+        "more files for another's stamp": (403, one(f"/v1/stamps/{sid}/files", {"files": files}, other)),
+        "a move from no peer": (400, one("/v1/stamps/import", {"registry": "https://x.example", "stamp": {
+            "files": files}}, c)),
+        "a dry run": (200, one("/v1/stamps", {**stamp, "dry_run": True}, c)),
+    }
+
+
+async def _straight(app, path, body, headers):
+    """The status of a request that goes straight to the app. The client that other tests use keeps in rings of its own
+    what it sent."""
+    status, coming = [], [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        return coming.pop() if coming else {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+    head = {"host": "testserver", "content-type": "application/json", "content-length": str(len(body)), **headers}
+    await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+               "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "state": {},
+               "client": ("testclient", 1), "server": ("testserver", 80),
+               "headers": [(k.lower().encode(), v.encode()) for k, v in head.items()]}, receive, send)
+    return status[0]
+
+
+def test_a_request_leaves_nothing_of_its_body_behind(tmp_path):
+    """An error holds the calls that it passed through, with all that they had at hand. Handed from a worker thread to
+    a loop, it ended up in a ring, which Python frees only when it next looks for rings. Without the collector, only
+    rings are left, and none may hold a body, its document or its features."""
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    left = {}
+
+    async def run(kinds):
+        for name, (status, make) in kinds.items():
+            assert await _straight(app, *make()) == status, name
+            await asyncio.sleep(0.05)
+            gc.collect()
+            gc.garbage.clear()
+            gc.set_debug(gc.DEBUG_SAVEALL)   # what is only in rings goes to gc.garbage
+            assert await _straight(app, *make()) == status, name
+            await asyncio.sleep(0.05)
+            gc.collect()
+            gc.set_debug(0)
+            held = {id(x): x for y in gc.garbage for x in (y, *gc.get_referents(y))}.values()
+            left[name] = max((sys.getsizeof(x) for x in held if isinstance(
+                x, (bytes, bytearray, str, np.ndarray, list, dict))), default=0)
+            del held
+            gc.garbage.clear()
+
+    with TestClient(app) as http:
+        c, other = (Client("http://testserver", generate_key(), http=http, solve_pow=True) for _ in range(2))
+        for name, who in (("First", c), ("Second", other)):
+            who.create_owner(name, f"x@{name.lower()}.example", f"https://{name.lower()}.example")
+        sid = c.register({"files": FILES}, title="t", version="1")["stamp"]["id"]
+        gc.disable()
+        try:
+            asyncio.run(run(_requests(c, other, sid)))
+        finally:
+            gc.set_debug(0)
+            gc.garbage.clear()
+            gc.enable()
+    assert max(left.values()) < 100_000, left   # a body here has 1.2 MB, and its features take 480 KB
+
+
+def test_an_error_from_a_thread_says_where_it_was_raised_and_holds_nothing(tmp_path):
+    from grantstamp_server.offloop import caught, in_thread
+
+    def inner(body):
+        try:
+            raise ValueError("inner")
+        except ValueError as exc:
+            raise KeyError("outer") from exc
+
+    def fails(body):
+        return inner(body)
+
+    async def run():
+        with pytest.raises(KeyError) as e:
+            await in_thread(fails, b"x" * 1000)
+        lines = [f.name for f in e.traceback]
+        assert "inner" in lines and "fails" in lines
+        for error in (e.value, e.value.__cause__):
+            tb = error.__traceback__
+            while tb:
+                assert tb.tb_frame.f_code.co_name not in ("inner", "fails") or not tb.tb_frame.f_locals
+                tb = tb.tb_next
+        assert await in_thread(int, "12", base=8) == 10
+
+    asyncio.run(run())
+    assert caught(int, "7") == (None, 7) and isinstance(caught(int, "x")[0], ValueError)
+
+
+def test_plain_routes_become_json_off_the_loop_that_answers_the_network(tmp_path):
+    """A long answer takes tens of milliseconds to become JSON, and so does a refusal that names many stamps. The
+    health check waits for neither."""
+    app = _app(tmp_path)
+    seen: dict = {}
+
+    class Told(dict):
+        def items(self):
+            seen[self["name"]] = threading.current_thread().name
+            return super().items()
+
+    @app.get("/v1/test/{kind}")
+    def plain(kind: str):
+        seen["route"] = threading.current_thread().name
+        if kind == "refused":
+            raise HTTPException(409, detail=Told(name=kind))
+        return Told(name=kind)
+
+    @app.get("/v1/test-async")
+    async def waits():
+        return Told(name="async")
+
+    with TestClient(app) as http:
+        assert http.get("/v1/test/answered").json() == {"name": "answered"}
+        r = http.get("/v1/test/refused")
+        assert (r.status_code, r.json()) == (409, {"detail": {"name": "refused"}})
+        assert http.get("/v1/test-async").json() == {"name": "async"}
+    assert seen["answered"] == "grantstamp-answers" and seen["async"] == "grantstamp-routes"
+    assert seen["route"] not in ("grantstamp-answers", "grantstamp-routes")   # in a worker thread, as before
+
+
+def test_alerts_go_out_by_a_few_threads(tmp_path, monkeypatch):
+    """The sweep gave each alert a thread of its own. Now a few threads send them all, one after the other."""
+    app = _app(tmp_path)
+    store = app.state.store
+    busy, most, sent, lock = [0], [0], [], threading.Lock()
+
+    def post(url, payload, headers, dev=False):
+        with lock:
+            busy[0] += 1
+            most[0] = max(most[0], busy[0])
+        time.sleep(0.01)
+        with lock:
+            busy[0] -= 1
+            sent.append(payload["alert"]["id"])
+        if len(sent) % 3 == 0:
+            raise RuntimeError("one that fails stops no other")
+
+    monkeypatch.setattr(app_module, "post_webhook", post)
+    with TestClient(app) as http:
+        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+        oid = c.create_owner("First", "x@first.example", "https://first.example")["owner"]["id"]
+        c.set_webhook(oid, "https://hooks.example/x", "json")
+        store.create_alerts((oid, None, "key-contested", {"n": i}) for i in range(150))
+        app.state.sweep()
+        deadline = time.monotonic() + 20
+        while len(sent) < 150 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(sent) == len(set(sent)) == 150 and 1 < most[0] <= app_module.ALERT_THREADS
+        assert store.undelivered_alerts(0) == [] and not app.state.outbox
+
+
+def test_a_request_sends_its_first_alerts_and_leaves_the_rest_to_the_sweep(tmp_path, monkeypatch):
+    app = _app(tmp_path)
+    store = app.state.store
+    sent: list = []
+    monkeypatch.setattr(app_module, "post_webhook", lambda url, payload, headers, dev=False: sent.append(payload))
+    monkeypatch.setattr(app_module, "ALERTS_SENT", 2)
+    with TestClient(app) as http:
+        c = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+        oid = c.create_owner("First", "x@first.example", "https://first.example")["owner"]["id"]
+        c.set_webhook(oid, "https://hooks.example/x", "json")
+        for i in range(5):
+            c.register({"files": [{**FILES[0], "size": 5000}]}, title=f"t{i}", version="1")
+        app.state.cache["sweep"] = (time.monotonic(), [])   # no sweep for a minute
+        body = _check().replace(b'"size": 500', b'"size": 5000')
+        assert http.post("/v1/check", content=body).json()["matches_total"] == 5
+        assert len(sent) == 2 and len(store.undelivered_alerts(0)) == 3
+        app.state.sweep()
+        deadline = time.monotonic() + 20
+        while len(sent) < 5 and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert len(sent) == 5 and store.undelivered_alerts(0) == []
 
 
 def test_requests_that_wait_their_turn_hold_only_what_they_sent(tmp_path, monkeypatch):
@@ -464,7 +718,7 @@ def test_requests_that_wait_their_turn_hold_only_what_they_sent(tmp_path, monkey
     monkeypatch.setattr(app_module, "match", held)
     read = []
     real = app_module.bundles.loads
-    monkeypatch.setattr(app_module.bundles, "loads", lambda body: read.append(len(body)) or real(body))
+    monkeypatch.setattr(app_module.bundles, "loads", lambda body, most: read.append(len(body)) or real(body, most))
 
     async def run():
         async with _client(app) as c:
@@ -535,28 +789,39 @@ def test_a_client_comes_back_when_the_registry_is_busy():
 
 
 def test_a_registration_in_parts_waits_out_a_busy_registry(registry, owner, monkeypatch):
-    """A 503 in the middle of one left it half sent."""
+    """A 503 in the middle of one left it half sent. So its later uploads are sent more often than a call that has
+    stored nothing yet, and neither without end."""
     from grantstamp import client as client_module
 
     c = owner["client"]
-    c.sleep = lambda _s: None
-    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
+    slept: list[float] = []
+    c.sleep = slept.append
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: pytest.fail("the call waits as the registry says"))
     monkeypatch.setattr(client_module, "UPLOAD_MAX_FILES", 1)
-    real, busy, seen = c.http.request, [2 * (BUSY_TRIES + 1)], []
+    real, busy, seen = c.http.request, {"/v1/stamps": 0, "/files": RATE_TRIES}, []
 
     def request(method, url, **kw):
-        if url.endswith("/files") and busy[0]:
-            busy[0] -= 1
-            return httpx.Response(503, headers={"retry-after": "1"}, json={"detail": "busy"})
-        seen.append(url)
+        kind = "/files" if url.endswith("/files") else "/v1/stamps" if url.endswith("/v1/stamps") else None
+        if kind:
+            seen.append(kind)
+            if busy[kind]:
+                busy[kind] -= 1
+                return httpx.Response(503, headers={"retry-after": "1"}, json={"detail": "busy"})
         return real(method, url, **kw)
 
     monkeypatch.setattr(c.http, "request", request)
     files = [{"path": f"f{i}", "kind": "code", "size": 9, "sha256": f"{i + 1:064x}"} for i in range(3)]
     sid = c.register({"files": files}, title="t", version=5)["stamp"]["id"]
     store = registry["app"].state.store
-    assert busy == [0] and store.db.query("SELECT COUNT(*) AS n FROM files WHERE stamp_id = ?", (sid,))[0]["n"] == 3
+    assert store.db.query("SELECT COUNT(*) AS n FROM files WHERE stamp_id = ?", (sid,))[0]["n"] == 3
+    assert seen.count("/files") == 2 + RATE_TRIES and slept == [1] * RATE_TRIES
     assert store.stamp(sid)["version"] == "5"   # a number is kept as its text, on Postgres too
+    for kind, tries in (("/v1/stamps", BUSY_TRIES), ("/files", RATE_TRIES)):
+        busy.update({"/v1/stamps": 0, "/files": 0, kind: 1000})
+        seen.clear()
+        with pytest.raises(RegistryError) as e:
+            c.register({"files": files}, title="t", version="6")
+        assert e.value.busy and seen.count(kind) == 1 + tries
 
 
 def test_a_check_too_large_for_the_registry_says_what_to_do():

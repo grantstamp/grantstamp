@@ -12,11 +12,15 @@ becomes Python objects. A list written another way is turned into a Features as 
 that holds anything but 16 hex digits stays as it is, for the endpoint to refuse. digest() gives such a document the
 digest that the document as sent has, whichever way its lists were written.
 
-VALUES. What is left of the document becomes Python objects, which take far more memory than their text. Each object
-costs the text a comma, a colon or an opening bracket. So these are counted before the text is parsed, and a document
-may hold MAX_VALUES of them, and MAX_TEXT bytes. The largest of the lab's 159 real checks holds 204,000 of them besides
-its features, in 1.4 MB. A part of an upload holds at most 16 MiB of entries, and one from a client before 0.7.2 may
-hold signatures.
+VALUES. What is left of the document becomes Python objects, which can take far more memory than their text. So the most
+that they can take is worked out before the text is parsed, and a document that could take more than a request may is
+refused. Each value costs the text a comma, a colon or an opening bracket, and each of those counts as VALUE bytes. That
+is about the most one took in any shape of JSON tried here: a dict for each pair, with a key of its own. A real
+request's take some 35. Text counts by its width. Python holds a text in 1, 2 or 4 bytes a character, whichever its
+widest one needs, so one emoji makes a long text four times as large. It counts twice while it is parsed, as a whole
+and in the values. Of the checks of the lab's 151 repositories, the largest held 243,000 values besides its features,
+in 2.1 MB of text, which counts as 31 MB. A part of an upload holds at most 16 MiB of entries, and one from a client
+before 0.7.2 may hold signatures.
 """
 
 from __future__ import annotations
@@ -25,14 +29,17 @@ import hashlib
 import json
 import re
 import secrets
-from typing import Any, Iterator
+import sys
+from typing import Any, Callable, Iterator
 
 import numpy as np
 
-from grantstamp.util import canonical_json, hex_to_u64
+from grantstamp.util import ODD_ESCAPE, canonical_json, hex_to_u64, holds_odd_text
 
-MAX_VALUES = 500_000
-MAX_TEXT = 17 * 1024 * 1024
+# The most bytes that a value takes besides its text (VALUES). Python 3.10's dicts are larger
+VALUE = 110 if sys.version_info >= (3, 11) else 135
+MAX_MEMORY = 128 << 20    # the most a request's document may take, unless its caller says otherwise
+PLAIN_MEMORY = 40 << 20   # and one that holds no bundle. The largest, a call to the token service, counts as 35 MB
 _ROWS = 65_536   # how many features one step handles, so that a step's copies stay small
 _SHORT = 64      # a list of at most this many is read as text, several times as fast as through arrays
 _LIST = {b",": re.compile(rb'"[0-9a-f]{16}"(?:,"[0-9a-f]{16}")*'),
@@ -45,6 +52,10 @@ _QUOTE, _COMMA = ord('"'), ord(",")
 
 class TooMuch(ValueError):
     """A document that holds more than VALUES allows."""
+
+
+class OddText(ValueError):
+    """A document with a text that could be neither stored nor digested."""
 
 
 class Features:
@@ -158,19 +169,43 @@ def numbers(features: Any) -> Any:
     return np.array([hex_to_u64(x) for x in features], dtype=np.uint64)
 
 
-def fits(text: bytes) -> bytes:
-    """The text of a document, if it may be parsed (VALUES)."""
-    if len(text) > MAX_TEXT:
-        raise TooMuch(f"the request holds more than {MAX_TEXT:,} bytes besides its features")
-    if sum(text.count(c) for c in (b",", b":", b"[", b"{")) > MAX_VALUES:
-        raise TooMuch(f"the request's JSON holds more than {MAX_VALUES:,} values besides its features. Write a list of "
-                      "features with no spaces in it, or one after each comma, and in lower case")
-    return text
+_TEXT = re.compile(rb'"[^"]*"')   # a text in JSON that holds no quote
 
 
-def loads(body: bytes) -> Any:
-    """The document that json.loads(body.decode()) gives, but with a Features for each list of features under "h". The
-    same errors come from it, and a TooMuch for one that holds too much."""
+def weigh(text: bytes | bytearray) -> tuple[int, int]:
+    """The most memory that this JSON takes while it is parsed, and the most that its values take after (VALUES)."""
+    top = 0 if text.isascii() else int(np.frombuffer(text, dtype=np.uint8).max())   # the first byte of its widest one
+    width = 4 if top >= 0xF0 else 2 if top >= 0xC4 else 1
+    values = VALUE * sum(text.count(c) for c in (b",", b":", b"[", b"{")) + len(text)
+    longest = 0
+    if width > 1 or b"\\u" in text:
+        # Which of its texts are wide: an escape can stand for a wide character too. A quote in one of them hides where
+        # it ends, and a pattern that allows for quotes takes 120 bytes for each, so then all of it counts as wide
+        for one in [text] if b'\\"' in text else (m.group() for m in _TEXT.finditer(text)):
+            if b"\\u" in one or not one.isascii():
+                values += 3 * len(one)
+                longest = max(longest, len(one))
+    # a text with escapes is put together in a buffer that grows, and is made anew when it turns wide
+    return values + len(text) * width + 5 * longest // 2, values
+
+
+def _parsed(text: bytes | bytearray, most: int, hook: Callable[[dict[str, Any]], Any] | None = None) -> tuple[Any, int]:
+    """The document, if it may be parsed, and the most memory that it takes (VALUES)."""
+    parsing, held = weigh(text)
+    if parsing > most:
+        raise TooMuch(f"the request's JSON could take more than {most / 2**20:,.0f} MB of memory besides its features, "
+                      "the most it may here. Write a list of features with no spaces in it, or one after each comma, "
+                      "and in lower case")
+    doc = json.loads(text.decode("utf-8") or "{}", object_hook=hook)
+    if ODD_ESCAPE.search(text) and holds_odd_text(doc):   # UTF-8 itself holds neither, but an escape can
+        raise OddText("the request holds a text that is not Unicode, or a NUL")
+    return doc, held
+
+
+def loads(body: bytes | bytearray, most: int = MAX_MEMORY) -> tuple[Any, int]:
+    """The document that json.loads(body.decode()) gives, but with a Features for each list of features under "h", and
+    the most memory that it takes besides those. The same errors come from it, and a TooMuch for one that could take
+    more than ``most`` bytes."""
     token = secrets.token_hex(16)   # names a list lifted out. Made for this call, so no body can hold it
     lifted: list[Features] = []
     parts: list[bytes] = []
@@ -186,8 +221,8 @@ def loads(body: bytes) -> Any:
             break
         got = Features.lifted(body, start + 1, end)
         if got is not None:
-            if 4 * len(lifted) > MAX_VALUES:   # each stand-in, in its layer, counts as four
-                raise TooMuch(f"the request holds more than {MAX_VALUES // 4:,} lists of features")
+            if 4 * VALUE * len(lifted) > most:   # each stand-in, in its layer, counts as four values
+                raise TooMuch(f"the request holds more than {most // (4 * VALUE):,} lists of features")
             parts += [body[at:start], f'{{"{token}":{len(lifted)}}}'.encode("ascii")]
             lifted.append(got)
             at = end + 1
@@ -205,39 +240,26 @@ def loads(body: bytes) -> Any:
             if got is not None:
                 d["h"] = got
         return d
-    return json.loads(fits(body).decode("utf-8") or "{}", object_hook=seen)
+    return _parsed(body, most, seen)
 
 
-def plain(body: bytes) -> Any:
+def plain(body: bytes | bytearray, most: int = PLAIN_MEMORY) -> Any:
     """The document of a request that holds no bundle."""
-    return json.loads(fits(body).decode("utf-8") or "{}")
+    return _parsed(body, most)[0]
 
 
 def digest(obj: Any) -> str:
     """grantstamp.util.digest_json() of a document that may hold Features: the SHA-256 of its canonical JSON."""
     token = secrets.token_hex(16)
-    found: list[Features] = []
+    found: list[Features] = []   # in the order that sorted keys give them
 
-    def marked(o: Any) -> Any:
-        """A copy with the token for each Features, in the order that sorted keys give them. With loops, not
-        comprehensions: up to Python 3.11 those take a second frame, so half as deep a document would fail."""
-        if isinstance(o, Features):
-            found.append(o)
-            return token
-        if isinstance(o, dict):
-            d = {}
-            for k in (sorted(o) if all(isinstance(k, str) for k in o) else o):
-                d[k] = marked(o[k])
-            return d
-        if isinstance(o, (list, tuple)):
-            some = []
-            for v in o:
-                some.append(marked(v))
-            return some
-        return o
+    def stand_in(o: Any) -> str:
+        if not isinstance(o, Features):
+            raise TypeError(f"{type(o).__name__} has no form in JSON")
+        found.append(o)
+        return token
     h = hashlib.sha256()
-    pieces = canonical_json(marked(obj)).split(f'"{token}"'.encode("ascii"))
-    for i, piece in enumerate(pieces):
+    for i, piece in enumerate(canonical_json(obj, stand_in).split(f'"{token}"'.encode("ascii"))):
         h.update(piece)
         if i < len(found):
             for some in found[i].json():

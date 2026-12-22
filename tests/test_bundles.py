@@ -12,7 +12,7 @@ import pytest
 
 try:
     from grantstamp_server import bundles, store
-    from grantstamp_server.bundles import Features, digest, loads, numbers
+    from grantstamp_server.bundles import Features, digest, numbers
 except ImportError:  # pragma: no cover
     pytest.skip("grantstamp-server not installed (pip install -e ./server)", allow_module_level=True)
 
@@ -21,6 +21,11 @@ from grantstamp.fingerprint.background import filter_layer, prose_array, strings
 from grantstamp.util import digest_json
 
 rng = random.Random(8)
+
+
+def loads(body: bytes):
+    """The document alone."""
+    return bundles.loads(body)[0]
 
 
 def _feats(n: int) -> list[str]:
@@ -118,32 +123,71 @@ def test_lists_never_become_texts_with_a_space_after_each_comma_or_without(monke
     assert _plain(loads(odd)) == doc and asked == [2, 70]
 
 
-def test_a_document_holds_a_bounded_number_of_values_besides_its_features(monkeypatch):
-    """JSON takes far more memory as Python objects than as text, and each object costs the text a comma, a colon or
-    an opening bracket. These are counted before anything is parsed."""
-    monkeypatch.setattr(bundles, "MAX_VALUES", 100)
-    monkeypatch.setattr(bundles, "MAX_TEXT", 2000)
+E = "\U0001f600"
+
+
+@pytest.mark.parametrize("name, doc, raw", [
+    ("pairs", {f"k{i}": f"v{i}" for i in range(20_000)}, False),
+    ("dicts with keys of their own", [{f"k{i}": f"v{i}"} for i in range(20_000)], False),
+    ("the same in Bengali", [{f"\u0995{i}": f"\u0996{i}"} for i in range(20_000)], True),
+    ("with an emoji each", [{f"{E}{i}": f"{E}{i}"} for i in range(20_000)], True),
+    ("dicts in dicts", [{"a": {"a": {"a": {"a": {}}}}}] * 5_000, False),
+    ("lists", [[]] * 40_000, False),
+    ("one long text", ["a" * 1_000_000], False),
+    ("one with an emoji", ["a" * 1_000_000 + E], True),
+    ("one with an escape for it", ["a" * 1_000_000 + E], False),
+    ("one of escapes alone", [E * 100_000], False),
+    ("one with quotes and an emoji", ['a"' * 300_000 + E], True),
+    ("Latin letters", ["\u00e9" * 500_000], True),
+    ("small texts with an escape each", [E + str(i) for i in range(20_000)], False)])
+def test_a_document_takes_no_more_memory_than_was_worked_out(name, doc, raw):
+    """What JSON takes as Python objects depends on its shape and on its widest characters. The registry works out the
+    most it can take before it parses anything, and that is never less than what it takes, nor far more."""
+    body = json.dumps(doc, separators=(",", ":"), ensure_ascii=not raw).encode()
+    while_parsing, after = bundles.weigh(body)
+    tracemalloc.start()
+    try:
+        got, held = bundles.loads(body)
+        now, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert got == doc and held == after
+    assert most <= while_parsing + 50_000 and now <= after + 50_000, (most, while_parsing, now, after)
+    assert while_parsing < 6 * most, (most, while_parsing)
+
+
+def test_a_document_that_could_take_too_much_is_not_parsed(monkeypatch):
+    def fits(doc, most):
+        body = json.dumps(doc, separators=(",", ":")).encode()
+        assert bundles.weigh(body)[0] == most and _plain(bundles.loads(body, most)[0]) == doc
+        assert bundles.plain(body, most) == doc
+        with monkeypatch.context() as m:
+            m.setattr(bundles.json, "loads", lambda *a, **k: pytest.fail("parsed"))
+            for read in (bundles.loads, bundles.plain):
+                with pytest.raises(bundles.TooMuch, match="more than 0 MB of memory besides its features"):
+                    read(body, most - 1)
+    each = bundles.VALUE
+    fits([1] * 100, 100 * each + 2 * 201)               # its text counts twice, once whole and once in its values
+    fits([[]] * 50, 100 * each + 2 * 151)
+    fits([{"a": 1}] * 10, 30 * each + 2 * 81)
+    fits({"a": "x" * 1000}, 2 * each + 2 * 1008)
     many = {"files": [{"h": _feats(5000)}, {"h": _feats(5000)}]}
-    assert _plain(loads(json.dumps(many).encode())) == many
-    assert loads(b"[" + b",".join([b"1"] * 99) + b"]") == [1] * 99 == bundles.plain(json.dumps([1] * 99).encode())
-    for too_many in ([1] * 101, [[]] * 51, [{"a": 1}] * 34, {str(i): i for i in range(51)}, "x" * 2000,
-                     [{"h": _feats(1)} for _ in range(26)]):
-        body = json.dumps(too_many, separators=(",", ":")).encode()
-        with pytest.raises(bundles.TooMuch):
-            loads(body)
-        with pytest.raises(bundles.TooMuch):
-            bundles.plain(body)
-    monkeypatch.setattr(bundles, "MAX_TEXT", 10**9)
-    with pytest.raises(bundles.TooMuch, match="25 lists"):   # and it stops there, not at the end of the body
-        loads(b'{"h":["0123456789abcdef"]},' * 1000)
+    body = json.dumps(many).encode()
+    assert _plain(bundles.loads(body, 4000)[0]) == many   # features count for nothing here
+    with pytest.raises(bundles.TooMuch, match="more than 25 lists"):   # and it stops there, not at the body's end
+        bundles.loads(b'{"h":["0123456789abcdef"]},' * 1000, 25 * 4 * each)
 
 
 def test_the_registry_says_what_is_too_much(registry, monkeypatch):
     http = registry["http"]
-    monkeypatch.setattr(bundles, "MAX_VALUES", 100)
-    r = http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 200})
-    assert r.status_code == 413 and "more than 100 values besides its features" in r.json()["detail"]
-    assert http.post("/v1/agents", json={"x": [0] * 200}).status_code == 413
+    r = http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 1_300_000})
+    assert r.status_code == 413 and "more than 128 MB of memory besides its features" in r.json()["detail"]
+    assert http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 1_000_000}).status_code == 200
+    r = http.post("/v1/agents", content=b'{"x":[' + b"0," * 400_000 + b"0]}")
+    assert r.status_code == 413 and "more than 40 MB" in r.json()["detail"]
+    # the largest calls that a token service takes: 200,000 features as they are, and 65,536 blinded elements
+    for calls in ({"strings": _feats(1) * 200_000}, {"blinded": {"strings": ["ab" * 32] * 65_536}}):
+        assert bundles.plain(json.dumps(calls).encode()) == calls
     # a procedure's features that are no list were a 500, and so was a number of more than 4,300 digits, which json.loads
     # refuses with an error that is no JSONDecodeError
     odd = {"sha256": "1" * 64, "recipes": {"r": {"h": {}}}}

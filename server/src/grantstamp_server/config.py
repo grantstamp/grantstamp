@@ -84,8 +84,8 @@ class Settings:
     pow_bits: int = 20
     pow_credit: int = 60
     max_body: int = 64 * 1024 * 1024
-    # The most one check or upload may cost, and the most memory, in bytes, that what it finds may take (0.7.8,
-    # matching.MAX_COST and MAX_HELD). Past either, it is refused with a clear error.
+    # The most one check or upload may cost, and the most memory, in bytes, that its JSON and what it finds may take
+    # (0.7.8, matching.MAX_COST and MAX_HELD). Past either, it is refused with a clear error.
     max_cost: int = 300_000_000
     max_memory: int = 128 << 20
     # One request matches at a time, in a worker thread. Another waits at most match_wait seconds for its turn, then is

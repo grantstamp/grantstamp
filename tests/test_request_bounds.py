@@ -4,6 +4,7 @@
 is refused before any group is graded. So is the memory that what it finds may take, as it finds it. The registry's
 operator sets both. No feature is refused for being common: its files are read in pages."""
 
+import json
 import sqlite3
 
 import numpy as np
@@ -77,9 +78,9 @@ def test_searches_of_one_request_share_its_budget(tmp_path):
     budget = Budget(cost=2 * one.cost)
     for _ in range(2):
         assert matching.match(store, _checked(1), budget=budget)
-    budget = Budget(cost=2 * one.cost - 1, remedy="Upload fewer files at a time")
+    budget = Budget(cost=2 * one.cost - 1, remedy="Send fewer files in one upload")
     matching.match(store, _checked(1), budget=budget)
-    with pytest.raises(matching.QueryError, match="Upload fewer files at a time"):
+    with pytest.raises(matching.QueryError, match="Send fewer files in one upload"):
         matching.match(store, _checked(1), budget=budget)
 
 
@@ -153,6 +154,12 @@ def _peak(monkeypatch, run):
     return out, max(most)
 
 
+def _stamp_size(store):
+    """What each stamp found counts: all of _store()'s have one policy."""
+    n = store.db.one("SELECT MAX(LENGTH(policy)) AS n FROM stamps")["n"]
+    return matching.HELD_STAMP + n
+
+
 @pytest.mark.parametrize("group", [500_000, 1])
 def test_what_a_request_finds_takes_at_most_max_held(tmp_path, monkeypatch, group):
     """Three stamps found in two checked files. A bound of exactly what the request holds at its most passes, and one
@@ -164,7 +171,7 @@ def test_what_a_request_finds_takes_at_most_max_held(tmp_path, monkeypatch, grou
     assert sum(r["evidence"]["files_matched"] for r in got) == 6
     # three registered files, three stamps with their rows, and three stamps found; of six pairs, 3 bytes each stay
     runs = 3 if group == 500_000 else 6
-    assert budget.held == 3 * matching.HELD_STAMP + 6 * 3 + 8 * runs
+    assert budget.held == 3 * _stamp_size(store) + 6 * 3 + 8 * runs
     assert matching.match(store, _checked(2), budget=Budget(held=most)) == got
     with pytest.raises(matching.QueryError, match="matches too much to answer at once"):
         matching.match(store, _checked(2), budget=Budget(held=most - 1))
@@ -178,9 +185,9 @@ def test_a_stamp_found_only_by_its_marker_counts_in_the_answer(tmp_path):
     store = _store(tmp_path, stamps=3)
     named = [r["id"] for r in store.db.query("SELECT id FROM stamps")]
     bundle = {"files": [{"sha256": "f" * 64, "size": 10, "kind": "code", "markers": named}]}
-    assert len(matching.match(store, bundle, budget=Budget(held=3 * matching.HELD_STAMP))) == 3
+    assert len(matching.match(store, bundle, budget=Budget(held=3 * _stamp_size(store)))) == 3
     with pytest.raises(matching.QueryError, match="matches too much"):
-        matching.match(store, bundle, budget=Budget(held=3 * matching.HELD_STAMP - 1))
+        matching.match(store, bundle, budget=Budget(held=3 * _stamp_size(store) - 1))
 
 
 def test_files_in_dispute_count_in_the_memory_of_a_request(tmp_path):
@@ -196,7 +203,7 @@ def test_files_in_dispute_count_in_the_memory_of_a_request(tmp_path):
     assert many.held - few.held == 8 * (matching.HELD_DISPUTE + 3)
 
 
-@pytest.mark.parametrize("sha", ["ab" * 31 + "00", "ab" * 30 + "0000", "00" * 31 + "01"])
+@pytest.mark.parametrize("sha", ["ab" * 31 + "00", "ab" * 30 + "0000", "00" * 31 + "01", "00" * 32])
 def test_a_dispute_is_found_whatever_a_hash_ends_with(tmp_path, sha):
     """The matcher keeps a file's hash as 32 bytes, and an array drops zero bytes at the end of each."""
     store = _store(tmp_path)
@@ -207,6 +214,101 @@ def test_a_dispute_is_found_whatever_a_hash_ends_with(tmp_path, sha):
     got = matching.match(store, {"files": [{"sha256": "f" * 64, "size": 500, "kind": "code",
                                             "strings": {"s": 0, "h": sorted(FEATS + OTHER)}}]})
     assert [(r["owner_id"], r["disputes"]) for r in got] == [(owners[0], {0: [(owners[1], "k" * 64)]})]
+
+
+def test_a_dispute_is_read_once_for_each_owner_and_key(tmp_path):
+    """Many files can be registered as signed-only with the same bytes. An owner and a key say the same for all."""
+    store = _store(tmp_path)
+    other = store.create_owner("p", None, None, public_jwk(generate_key()))["id"]
+    for k in range(3):
+        sid = store.create_stamp(other, f"signed {k}", "1", None, None, {"default": "ask"})
+        store.add_files(sid, other, [{"sha256": f"{1:064x}", "size": 500, "kind": "code", "conditional_on": key * 64}
+                                     for key in "aab"])
+    rows = store.db.in_batches(matching.TWINS, [f"{1:064x}"])
+    assert sorted(r["cond_key"][0] for r in rows) == ["a", "b"]
+    got = matching.match(store, _checked(1))
+    assert got[0]["disputes"] == {0: [(other, "a" * 64), (other, "b" * 64)]}
+
+
+def test_texts_that_are_no_hash_match_nothing_and_stay_apart(tmp_path):
+    """A check's hash was only held to 64 characters. One with a NUL failed on Postgres, and an array took two that
+    differ in NULs at their end for one, so three files at medium did not add up."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    oid = store.create_owner("o", None, None, public_jwk(generate_key()))["id"]
+    feats = [sorted(f"{(k + 1) << 40 | i:016x}" for i in range(12)) for k in range(3)]
+    store.add_files(store.create_stamp(oid, "s", "1", None, None, {"default": "ask"}), oid, [
+        {"sha256": f"{k + 7:064x}", "size": 5000, "kind": "code", "strings": {"s": 0, "h": f}}
+        for k, f in enumerate(feats)])
+    odd = ("\u0130" + "a" * 62 + "\0", "i\u0307" + "a" * 62, "b" * 64)   # the first is longer in lower case
+    got = matching.match(store, {"files": [{"sha256": sha, "size": 5000, "kind": "code", "strings": {"s": 0, "h": f}}
+                                           for sha, f in zip(odd, feats)]})
+    assert [r["band"] for r in got] == ["high"] and got[0]["evidence"]["exact_files"] == 0
+
+
+@pytest.mark.parametrize("common_owners", [1, 2, 3])
+def test_the_first_holders_of_many_features_are_those_of_each(tmp_path, monkeypatch, common_owners):
+    """The matcher takes the first holders of many features at once, signed-only files' among them. first_holders()
+    says who they are for one, and the check map uses it. Files of stamps that hold nothing come after them."""
+    for name, most in (("MAX_HOLDERS", 6), ("COND_PER_KEY", 2), ("COND_ALL", 3)):
+        monkeypatch.setattr(matching, name, most)
+    rng = np.random.default_rng(common_owners)
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    owners = [store.create_owner(f"o{i}", None, None, public_jwk(generate_key()))["id"] for i in range(5)]
+    ids: list[int] = []
+    status = ["active", "active", "conflict", "suspended", "withdrawn"]
+    for k in range(40):
+        sid = store.create_stamp(owners[k % 5], "s", "1", None, None, {"default": "ask"})
+        store.add_files(sid, owners[k % 5], [
+            {"sha256": f"{100 * k + i:064x}", "size": 5000, "kind": "code",
+             **({"conditional_on": "abc"[rng.integers(3)] * 64} if rng.random() < 0.4 else {}),
+             **({"third_party": True} if rng.random() < 0.1 else {})} for i in range(8)], ids)
+        store.db.execute("UPDATE stamps SET status = ? WHERE id = ?", (status[rng.integers(5)], sid))
+    rows = {r["id"]: r for r in store.db.query("SELECT f.id, f.owner_id, f.cond_key, f.third_party, s.status "
+                                               "FROM files f JOIN stamps s ON s.id = f.stamp_id")}
+    some = 0
+    for statuses in (("active", "conflict"), ("active", "suspended")):
+        holders = matching._Holders(store.db, statuses, common_owners)
+        for _ in range(40):
+            held = {f: rng.choice(ids, rng.integers(1, 60)) for f in range(12)}
+            want = []
+            for feature, fids in held.items():
+                live = [f for f in sorted(set(fids.tolist())) if not rows[f]["third_party"]]
+                holding = [f for f in live if rows[f]["status"] in matching.HOLDING]
+                first = matching.first_holders(holding, {f: rows[f]["owner_id"] for f in holding}, common_owners,
+                                               {f: rows[f]["cond_key"] for f in holding})
+                late = [f for f in live if f not in holding and rows[f]["status"] in statuses][:matching.MAX_HOLDERS]
+                want += [(feature, f) for f in [*(f for f in first if rows[f]["status"] in statuses), *late]]
+                some += any(rows[f]["cond_key"] for f in first)
+            ks = np.concatenate([np.full(len(f), k) for k, f in held.items()])
+            order = rng.permutation(len(ks))
+            got = matching._first_holders_in(ks[order], np.concatenate(list(held.values()))[order], holders)
+            assert list(zip(*(x.tolist() for x in got))) == want
+    assert some > 300
+
+
+def test_a_stamps_policy_counts_by_its_length(tmp_path):
+    """The caller reads the policy of each stamp found, and it holds an owner's own texts."""
+    store = _store(tmp_path)
+    sid = store.db.one("SELECT id FROM stamps")["id"]
+    bundle = {"files": [{"sha256": "f" * 64, "size": 10, "kind": "code", "markers": [sid]}]}
+    old = store.db.one("SELECT policy FROM stamps")["policy"]
+    for text, each in (("x" * 500, 1), ("x" * 499 + "\U0001f600", 4)):   # one wide character makes all of a text wide
+        new = json.dumps({"default": "ask", "message": text})
+        few, many = Budget(), Budget()
+        for policy, budget in ((old, few), (new, many)):
+            store.db.execute("UPDATE stamps SET policy = ?", (policy,))
+            matching.match(store, bundle, budget=budget)
+        assert many.held - few.held == each * len(new) - len(old)
+
+
+def test_stamps_with_one_policy_share_it(tmp_path):
+    store = _store(tmp_path, stamps=3)
+    sids = [r["id"] for r in store.db.query("SELECT id FROM stamps ORDER BY id")]
+    store.db.execute("UPDATE stamps SET policy = ? WHERE id = ?", ('{"default": "deny"}', sids[2]))
+    got = store.stamps_of([*sids, "stamp_none", sids[0]])
+    assert list(got) == sids and [d["policy"]["default"] for d in got.values()] == ["ask", "ask", "deny"]
+    assert got[sids[0]]["policy"] is got[sids[1]]["policy"]
+    assert {k: v for k, v in store.stamp(sids[0]).items() if k in got[sids[0]]} == got[sids[0]]
 
 
 def test_the_files_that_match_a_stamp_are_lists_only_while_they_are_read():
@@ -273,17 +375,21 @@ def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path, monk
     twice = {"files": [{"path": f"c{i}", **_checked(2)["files"][i]} for i in range(2)]}
     one = Budget()
     matching.match(http.app.state.store, {"files": twice["files"][:1]}, budget=one)
-    for limit, most in (("max_cost", one.cost), ("max_memory", 1000)):
+    # by what it costs, by what it finds beside its own document, and by its document alone
+    for limit, most, status, says in (("max_cost", one.cost, 400, "costs more than"),
+                                      ("max_memory", 14_000, 400, "takes more than 0 MB"),
+                                      ("max_memory", 1000, 413, "besides its features")):
         with monkeypatch.context() as m:
             m.setattr(http.app.state.settings, limit, most)
             with pytest.raises(RegistryError) as e:
                 first.check(twice)
-            assert e.value.status == 400 and "Check fewer files at a time" in str(e.value.detail)
+            assert e.value.status == status and says in str(e.value.detail), e.value.detail
+            assert ("Check fewer files at a time" in str(e.value.detail)) == (status == 400)
     monkeypatch.setattr(http.app.state.settings, "max_cost", one.cost)
     assert first.check({"files": twice["files"][:1]})["verdict"]["stamp"]
     with pytest.raises(RegistryError) as e:
         second.register(twice, title="second", version="1")
-    assert e.value.status == 400 and "Upload fewer files at a time" in str(e.value.detail)
+    assert e.value.status == 400 and "Send fewer files in one upload" in str(e.value.detail)
     assert http.app.state.store.db.query("SELECT COUNT(*) AS n FROM files")[0]["n"] == 1
 
 
@@ -309,7 +415,7 @@ def test_an_uploads_two_searches_share_one_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "max_cost", total - 1)
     with pytest.raises(RegistryError) as e:
         second.register(copy, title="second", version="1", exclusive=False, dry_run=True)
-    assert e.value.status == 400 and "Upload fewer files at a time" in str(e.value.detail)
+    assert e.value.status == 400 and "Send fewer files in one upload" in str(e.value.detail)
 
 
 def test_a_policy_change_past_the_bound_says_who_can_raise_it(tmp_path, monkeypatch):
@@ -352,6 +458,65 @@ def test_an_owners_alerts_are_read_once_however_many_stamps_a_check_finds(tmp_pa
     assert len(told) == len({a["stamp_id"] for a in told}) == 30   # each stamp's owner is told once
 
 
+def test_a_licence_token_is_read_once_however_many_stamps_a_check_finds(tmp_path, monkeypatch):
+    """Each token was decoded again, and its signature checked again, for every stamp found (0.7.8)."""
+    from grantstamp import crypto, tokens
+
+    http, first, second = _registry(tmp_path)
+    store = http.app.state.store
+    ids = {n: store.db.one("SELECT id FROM owners WHERE name = ?", (n,))["id"] for n in ("first", "second")}
+    for n, k in (("first", 5), ("second", 3)):
+        for i in range(k):
+            store.add_files(store.create_stamp(ids[n], f"s{i}", "1", None, None, {"default": "deny"}), ids[n], _same(1))
+    named = sorted(r["id"] for r in store.db.query("SELECT id FROM stamps WHERE owner_id = ?", (ids["first"],)))
+    kw = {"subject": "Acme", "uses": ["port"]}
+    given = [tokens.issue_license(first.key, owner_id=ids["first"], stamps=named[:4], **kw),
+             tokens.issue_license(second.key, owner_id=ids["second"], stamps=["*"], **kw),
+             tokens.issue_license(generate_key(), owner_id=ids["first"], stamps=["*"], **kw)]
+    forged = given[0][:-8] + "AAAAAAAA"
+    opened, checked = [], []
+    for module, name, calls in ((tokens, "jws_open", opened), (crypto, "verify_bytes", checked)):
+        real = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *a, _r=real, _c=calls, **k: _c.append(1) or _r(*a, **k))
+    seen = {}
+    real = app_module.rules.decide
+    monkeypatch.setattr(app_module.rules, "decide", lambda band, policy, use, **k: seen.setdefault(
+        len(seen), k["licensed_uses"]) is None or real(band, policy, use, **k))
+    anyone = Client("http://testserver", None, http=http, solve_pow=False)
+    res = anyone.check({"files": _same(1)}, use="port", license_tokens=[*given, forged, "x" * 70_000, 7])
+    assert res["matches_total"] == 8 and len(opened) == 4 and len(checked) == 3
+    assert sorted(map(sorted, seen.values())) == [[]] + [["port"]] * 7
+    for m in res["matches"]:
+        mine = m["owner"]["id"] == ids["first"]
+        said = [x.get("reason") or "valid" for x in m["licenses"]]
+        covered = "valid" if m["stamp"]["id"] in named[:4] else "token does not cover this stamp"
+        assert said == [covered if mine else "unknown signing key", "unknown signing key" if mine else "valid",
+                        "unknown signing key", "bad signature" if mine else "unknown signing key",
+                        "malformed token: longer than 65,536 characters"]
+
+
+def test_nothing_long_is_parsed_before_its_signature_is_known_to_hold(registry, owner, monkeypatch):
+    """The claim that an upload carries is held to its length before any of it is parsed (0.7.8)."""
+    from grantstamp import claims, crypto
+
+    body = {"title": "t", "bundle": {"files": _same(1)}, "claim": f"e30.{'A' * 100_000}.AAAA"}
+    parsed = []
+    real = crypto.json.loads
+    monkeypatch.setattr(crypto, "json", type("J", (), {"loads": lambda x: parsed.append(len(x)) or real(x),
+                                                       "dumps": json.dumps}))
+    c = owner["client"]
+    for path, sent in (("/v1/stamps", body), ("/v1/stamps/x/files", {**body["bundle"], "claim": body["claim"]})):
+        if "x" in path:
+            path = path.replace("/x/", f"/{c.register({'files': _same(1)}, title='t')['stamp']['id']}/")
+            parsed.clear()
+        with pytest.raises(RegistryError) as e:
+            c._request("POST", path, sent, sign=True)
+        assert e.value.status == 400 and "claim must be a compact JWS" in e.value.detail
+    assert max(parsed, default=0) < claims.MAX_CLAIM
+    with pytest.raises(crypto.SignatureError, match="too long for a claim"):
+        claims.verify(body["claim"], lambda kid: None)
+
+
 def test_an_owners_next_release_is_not_matched_against_the_earlier_ones(tmp_path, monkeypatch):
     """The search for conflicts reports none of the registrant's own live stamps, and finds another owner's."""
     http, first, second = _registry(tmp_path)
@@ -383,3 +548,18 @@ def test_lists_of_files_are_cut_when_an_answer_names_many_stamps(tmp_path, monke
         for x in e.value.detail["existing"]:
             assert x["copy_idx"] == list(range(5, 30))[:places]
             assert x["matched_idx"] == [*range(5, 30), *range(5)][:places]
+            assert len(x["copy_files"]) == len(x["matched_files"]) == 20
+    for most, names in ((app_module.MAX_NAMED, 20), (2 * 3 * 7, 7), (1, 1)):   # and their names, three lists for each
+        monkeypatch.setattr(app_module, "MAX_NAMED", most)
+        with pytest.raises(RegistryError) as e:
+            second.register(mine, title="u", version="1")
+        assert [len(x["copy_files"]) for x in e.value.detail["existing"]] == [names] * 2
+
+
+def test_a_policy_change_counts_the_stamps_own_files(tmp_path, monkeypatch):
+    http, first, _second = _registry(tmp_path)
+    sid = first.register({"files": _same(5, 5000)}, title="t", version="1", exclusive=False)["stamp"]["id"]
+    monkeypatch.setattr(http.app.state.settings, "max_memory", 5 * app_module.HELD_OWN - 1)
+    with pytest.raises(RegistryError) as e:
+        first.set_policy(sid, {"preset": "open"})
+    assert e.value.status == 400 and "Only the registry's operator can raise this limit" in str(e.value.detail)

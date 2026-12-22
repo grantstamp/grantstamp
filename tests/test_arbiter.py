@@ -264,6 +264,43 @@ def test_a_late_answer_that_wins_restores_the_stamp_while_the_lapse_holds_it(cou
     assert store.stamp(sid)["status"] == "active"
 
 
+def test_an_answer_that_comes_after_the_decision_changes_nothing(court, monkeypatch):
+    """The owner's answer finds the notice open, and the case is decided before the answer is written. It then said
+    "answered" over the decision: the stamp stayed suspended with no case that held it, and nothing to appeal."""
+    case, sid, store = court["case"], court["sid"], court["reg"]["store"]
+    court["a1"].arbiter_statement(case, "notice", days=14, sent_to="sha256:" + "0" * 64)
+    real = store.stamp
+
+    def decided_first(x):   # the answer has read the case when it asks whose stamp it is about
+        monkeypatch.setattr(store, "stamp", real)
+        admin.resolve_dispute(store, case, "upheld", "The owner agreed.", without_notice=True)
+        return real(x)
+
+    monkeypatch.setattr(store, "stamp", decided_first)
+    with pytest.raises(RegistryError) as e:
+        court["owner"].respond(case, "It is ours: we wrote it.")
+    assert e.value.status == 409 and "no open notice" in str(e.value.detail)
+    assert store.dispute(case)["status"] == "upheld" and store.dispute(case)["response"] is None
+    assert store.stamp(sid)["status"] == "suspended"
+    assert court["owner"].appeal(case, "We wrote it, and here is how.")["status"] == "appealed"
+
+
+def test_a_notice_answered_a_moment_before_the_sweep_does_not_lapse(court, monkeypatch):
+    case, sid, store = court["case"], court["sid"], court["reg"]["store"]
+    court["a1"].arbiter_statement(case, "notice", days=14, sent_to="sha256:" + "0" * 64)
+    store.db.execute("UPDATE disputes SET respond_by = 1 WHERE id = ?", (case,))
+    real = store._without_claimant
+
+    def answered(rows):   # the sweep has read which notices are overdue
+        store.record_response(case, "It is ours: we wrote it.", [])
+        return real(rows)
+
+    with monkeypatch.context() as m:
+        m.setattr(store, "_without_claimant", answered)
+        assert store.lapse_overdue_notices() == []
+    assert store.dispute(case)["status"] == "answered" and store.stamp(sid)["status"] == "active"
+
+
 def lapse(court):
     reg, case, sid = court["reg"], court["case"], court["sid"]
     store = reg["store"]

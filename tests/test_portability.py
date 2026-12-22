@@ -484,6 +484,35 @@ def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, mon
     assert f"in entry {second_seq} of" in reason and "no later than" in reason
 
 
+def test_a_case_cites_every_upload_of_a_conflict_however_short_its_list_is(pair, monkeypatch):
+    """An answer that names many stamps lists only the first files that match each. The case is for a person to
+    decide, so it names every log entry that holds one (0.7.8)."""
+    import grantstamp.client as client_mod
+    import grantstamp_server.app as app_module
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 25)
+    monkeypatch.setattr(app_module, "MAX_LISTED", 1)
+    files = [{"path": f"f{i}", "sha256": "%064x" % (i + 7), "size": 4096} for i in range(70)]
+
+    def keep(sid_, i, upload):
+        (bundles / sid_).mkdir(parents=True, exist_ok=True)
+        (bundles / sid_ / f"{i}.json").write_text(json.dumps(upload))
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = at_a.register({"files": files}, title="Big", policy={"preset": "standard"}, keep=keep)["stamp"]["id"]
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    early, _ = owner_at(b, generate_key(), "Early Bird")
+    early.register({"files": files[:24] + files[60:]}, title="Some", policy={"preset": "standard"})
+    at_b, _ = owner_at(b, key)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    assert e.value.detail["existing"][0]["copy_idx"] == list(range(20))   # the list is cut before the third upload
+    first, _second, third = (u["entry"]["seq"] for u in item["uploads"])
+    assert f"in entries {first}, {third} of" in b["store"].dispute(e.value.detail["cases"][0])["reason"]
+
+
 def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):
     lone = _registry(tmp_path, "lone")                              # a peer whose log no witness cosigns
     dest = _registry(tmp_path, "dest", peers=json.dumps([peer_entry(lone)]))
