@@ -4,6 +4,8 @@
 keys, checks every statement, and shows each one with the case, so anyone can check who decided what."""
 
 import json
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +18,7 @@ from grantstamp.fingerprint import fingerprint
 
 try:
     from grantstamp_server import admin
+    from grantstamp_server import app as app_module
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -171,6 +174,44 @@ def test_the_owner_appeals_once_and_another_arbiter_decides_for_good(court, buil
     with pytest.raises(RegistryError) as e:
         court["a2"].arbiter_statement(case, "decide", status="upheld", reason="Once more.")
     assert e.value.status == 409
+
+
+@pytest.mark.parametrize("how", ["here", "in another process"])
+def test_an_appeal_won_during_a_search_does_not_let_a_newcomer_in(court, builds, monkeypatch, how):
+    """A suspended stamp holds its content while its case can be appealed. The search for conflicts read the stamp, and
+    then its case. An appeal won in between was seen by neither: the stamp was still suspended, and no case held it
+    any more. Here a decision waits until the registration is done. One made by the operator's command, in another
+    process, is seen in the stamp's status, read again after the case (0.7.8)."""
+    reg, sid, case = court["reg"], court["sid"], court["case"]
+    store, real, out = reg["store"], app_module.match, {}
+    court["a1"].arbiter_statement(case, "decide", status="upheld", reason="Agreed.", without_notice=True)
+    court["owner"].appeal(case, "It is ours.")
+
+    def decide():
+        out["case"] = court["a2"].arbiter_statement(case, "decide-appeal", status="rejected", reason="None shown.")
+
+    def match(*a, **k):   # the search is on its way when the decision comes
+        monkeypatch.setattr(app_module, "match", real)
+        found = real(*a, **k)
+        if how == "here":
+            out["thread"] = threading.Thread(target=decide)
+            out["thread"].start()
+            time.sleep(0.3)
+        else:
+            admin.decide_appeal(store, case, "rejected", "None shown.", arbiters=0)
+        return found
+
+    monkeypatch.setattr(app_module, "match", match)
+    other = make_client(reg, generate_key())
+    other.create_owner("Someone Else", "someone@else.example", None)
+    with pytest.raises(RegistryError) as e:
+        other.register(fingerprint(builds["release"]), title="A copy", policy={"preset": "standard"})
+    assert e.value.status == 409 and e.value.detail["existing"][0]["stamp"] == sid
+    if how == "here":
+        out["thread"].join(20)
+        assert out["case"]["case"]["final"]
+    assert store.stamp(sid)["status"] == "active"
+    assert store.db.query("SELECT COUNT(*) AS n FROM stamps")[0]["n"] == 1
 
 
 def test_only_the_side_that_lost_appeals_and_only_within_the_window(court):

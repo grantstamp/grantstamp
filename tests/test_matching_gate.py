@@ -119,9 +119,10 @@ def test_a_request_that_goes_away_keeps_the_turn_until_its_match_ends(tmp_path, 
 
 
 def test_the_bodies_at_work_hold_at_most_their_budget(tmp_path, monkeypatch):
-    """While a check of some 15 KB matches, another of 12 KB would pass a budget of 25 KB and is told to come back
-    before its body is read. A small one fits, then finds the turn taken. Once the first is done, both pass."""
-    app = _app(tmp_path, match_wait=0, max_body=20_000, body_budget=25_000)
+    """While a check of some 15 KB waits for its turn, another of 12 KB would pass a budget of 25 KB and is told to come
+    back before its body is read. A small one fits, and waits. The one whose turn it is holds no room: its body is gone
+    once it is parsed. Then all pass."""
+    app = _app(tmp_path, max_body=20_000, body_budget=25_000)
     held = Held()
     monkeypatch.setattr(app_module, "match", held)
 
@@ -129,13 +130,31 @@ def test_the_bodies_at_work_hold_at_most_their_budget(tmp_path, monkeypatch):
         async with _client(app) as c:
             first = asyncio.ensure_future(c.post("/v1/check", content=_check(15_000)))
             await _until(held.started)
+            waits = asyncio.ensure_future(c.post("/v1/check", content=_check(15_000)))
+            await asyncio.sleep(0.2)
             big = await c.post("/v1/check", content=_check(12_000))
             assert big.status_code == 503 and big.json().get("busy") is True
-            small = await c.post("/v1/check", content=_check())
-            assert small.status_code == 503 and "busy" not in small.json()
+            small = asyncio.ensure_future(c.post("/v1/check", content=_check()))
+            await asyncio.sleep(0.2)
+            assert not any(x.done() for x in (first, waits, small))
+            held.go.set()
+            assert [(await x).status_code for x in (first, waits, small)] == [200] * 3
+            assert (await c.post("/v1/check", content=_check(12_000))).status_code == 200
+
+
+def test_a_request_whose_turn_does_not_come_is_told_to_come_back(tmp_path, monkeypatch):
+    app = _app(tmp_path, match_wait=0)
+    held = Held()
+    monkeypatch.setattr(app_module, "match", held)
+
+    async def run():
+        async with _client(app) as c:
+            first = asyncio.ensure_future(c.post("/v1/check", content=_check()))
+            await _until(held.started)
+            other = await c.post("/v1/check", content=_check())
+            assert other.status_code == 503 and other.headers["retry-after"] == "15" and "busy" not in other.json()
             held.go.set()
             assert (await first).status_code == 200
-            assert (await c.post("/v1/check", content=_check(12_000))).status_code == 200
 
     asyncio.run(run())
 
@@ -191,6 +210,10 @@ def test_a_body_that_comes_too_slowly_gives_way_when_another_needs_its_room(tmp_
 
 
 def test_the_room_of_bodies_adds_up():
+    asyncio.run(_the_room_of_bodies_adds_up())
+
+
+async def _the_room_of_bodies_adds_up():
     bodies = app_module.Bodies(100)
     a, b = bodies.begin(60), bodies.begin(40)
     assert bodies.add(a, b"x" * 60) and bodies.add(b, b"x" * 40) and not bodies.add(b, b"x") and bodies.held == 100
@@ -509,6 +532,31 @@ def test_a_client_comes_back_when_the_registry_is_busy():
     with pytest.raises(RegistryError):
         c.status()
     assert slept == []
+
+
+def test_a_registration_in_parts_waits_out_a_busy_registry(registry, owner, monkeypatch):
+    """A 503 in the middle of one left it half sent."""
+    from grantstamp import client as client_module
+
+    c = owner["client"]
+    c.sleep = lambda _s: None
+    monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(client_module, "UPLOAD_MAX_FILES", 1)
+    real, busy, seen = c.http.request, [2 * (BUSY_TRIES + 1)], []
+
+    def request(method, url, **kw):
+        if url.endswith("/files") and busy[0]:
+            busy[0] -= 1
+            return httpx.Response(503, headers={"retry-after": "1"}, json={"detail": "busy"})
+        seen.append(url)
+        return real(method, url, **kw)
+
+    monkeypatch.setattr(c.http, "request", request)
+    files = [{"path": f"f{i}", "kind": "code", "size": 9, "sha256": f"{i + 1:064x}"} for i in range(3)]
+    sid = c.register({"files": files}, title="t", version=5)["stamp"]["id"]
+    store = registry["app"].state.store
+    assert busy == [0] and store.db.query("SELECT COUNT(*) AS n FROM files WHERE stamp_id = ?", (sid,))[0]["n"] == 3
+    assert store.stamp(sid)["version"] == "5"   # a number is kept as its text, on Postgres too
 
 
 def test_a_check_too_large_for_the_registry_says_what_to_do():

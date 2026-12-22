@@ -35,6 +35,12 @@ def _plain(o):
     return [_plain(v) for v in o] if isinstance(o, list) else o
 
 
+def _holds(o) -> bool:
+    """Whether features were read into arrays anywhere in a document."""
+    return isinstance(o, Features) or any(map(_holds, o.values() if isinstance(o, dict) else
+                                              o if isinstance(o, list) else ()))
+
+
 ODD = ["ABCDEF0123456789", "0123456789abcde", "0123456789abcdef0", "01234567 9abcdef", "g" * 16, "\u0660" * 16, "", "]",
        '"h":[', 1, None, True, ["0" * 16], {"h": ["0" * 16]}]
 
@@ -80,12 +86,15 @@ def test_a_body_reads_and_digests_as_plain_json_does():
             continue
         assert json.dumps(_plain(got)) == json.dumps(want), body
         assert _said(digest, got) == _said(digest_json, want), body
-        lifted += "Features" in repr(got)
+        assert repr(got) == repr(want)   # where an endpoint takes the text of whatever it was sent
+        lifted += _holds(got)
     assert lifted > 3000
 
 
-def test_a_long_list_is_read_in_steps(monkeypatch):
+@pytest.mark.parametrize("short", [0, 10, 64])
+def test_a_long_list_is_read_in_steps(monkeypatch, short):
     monkeypatch.setattr(bundles, "_ROWS", 7)
+    monkeypatch.setattr(bundles, "_SHORT", short)   # and one of at most this many as text
     for n in (1, 6, 7, 8, 14, 50):
         for feats in (_feats(n), [f.upper() for f in _feats(n)]):
             body = json.dumps({"s": 0, "h": feats}, separators=(",", ":")).encode()
@@ -135,7 +144,10 @@ def test_the_registry_says_what_is_too_much(registry, monkeypatch):
     r = http.post("/v1/check", json={"bundle": {"files": []}, "x": [0] * 200})
     assert r.status_code == 413 and "more than 100 values besides its features" in r.json()["detail"]
     assert http.post("/v1/agents", json={"x": [0] * 200}).status_code == 413
-    # json.loads refuses a number of more than 4,300 digits with an error that is no JSONDecodeError
+    # a procedure's features that are no list were a 500, and so was a number of more than 4,300 digits, which json.loads
+    # refuses with an error that is no JSONDecodeError
+    odd = {"sha256": "1" * 64, "recipes": {"r": {"h": {}}}}
+    assert http.post("/v1/check", json={"bundle": {"files": [odd]}}).status_code == 400
     for path in ("/v1/check", "/v1/agents"):
         assert http.post(path, content=b'{"x":' + b"9" * 5000 + b"}").status_code == 400
 

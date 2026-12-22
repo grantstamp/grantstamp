@@ -27,11 +27,12 @@ RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits u
 
 
 class RegistryError(Exception):
-    def __init__(self, status: int, detail: Any, resting: int | None = None):
+    def __init__(self, status: int, detail: Any, resting: int | None = None, busy: bool = False):
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
         self.resting = resting   # when a registry that rests to stay within a free plan opens again
+        self.busy = busy         # it was at work on other requests, and stored nothing of this one (0.7.8)
 
 
 _BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
@@ -214,7 +215,7 @@ class Client:
                 detail = r.json().get("detail", r.text)
             except (ValueError, AttributeError):
                 detail = r.text
-            raise RegistryError(r.status_code, detail, resting_until(r))
+            raise RegistryError(r.status_code, detail, resting_until(r), busy_for(r) is not None)
         if r.headers.get("content-type", "").startswith("application/json") or \
                 r.headers.get("content-type", "").startswith("application/http-message-signatures-directory"):
             return r.json()
@@ -694,14 +695,16 @@ class Client:
         if cur or not parts:
             parts.append(cur)
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-            """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
-            registry checks the rate before it stores anything, so a refused call stored nothing. Each try signs
-            afresh."""
+            """A call that waits for the owner's rate to refill, or for a registry busy with other requests, rather
+            than leave a registration half sent. The registry checks both before it stores anything, so a refused
+            call stored nothing. Each try signs afresh."""
+            busy = 0
             for attempt in range(RATE_TRIES):
                 try:
                     return call()
                 except RegistryError as exc:
-                    if exc.status != 429 or attempt == RATE_TRIES - 1:
+                    busy += exc.busy   # each time after BUSY_TRIES of its own
+                    if not (exc.status == 429 or exc.busy) or busy > BUSY_TRIES or attempt == RATE_TRIES - 1:
                         raise
                     time.sleep(RATE_WAIT)
             raise AssertionError("unreachable")

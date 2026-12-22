@@ -80,11 +80,10 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str]) -> None
                 return handler
 
             async def run_there(request: Request) -> Response:
+                # as the app's middleware holds it: neither copied nor awaited in the other loop. It reads the body of
+                # every request that uses the database, and a route that does not reads none
                 held = request.scope.get(BODY)
-                if held is not None:
-                    request._body = held.data   # as it is held: neither copied nor awaited in the other loop
-                else:
-                    await request.body()        # it arrives on this loop
+                request._body = held.data if held is not None else b""
                 return await loop.run(handler(request))
             return run_there
 

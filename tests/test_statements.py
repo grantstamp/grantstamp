@@ -7,6 +7,7 @@ stamp it found, an upload three for each file, and eight for each earlier stamp 
 import pytest
 
 try:
+    from grantstamp_server import store as store_module
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -120,6 +121,17 @@ def test_an_upload_takes_as_many_statements_over_many_earlier_stamps_as_over_two
     assert took[0] == took[1] < 60, took
     told = w.app.state.store.db.query("SELECT stamp_id FROM alerts WHERE kind = 'overlap'")
     assert len(told) == len({r["stamp_id"] for r in told}) == 14
+
+
+def test_the_features_of_a_few_files_are_found_by_file(tmp_path):
+    """SQLite chose the index on (layer, h) for them, and read all of a layer to find 20 files."""
+    db = World(tmp_path).app.state.store.db
+    if db.dialect != "sqlite":
+        pytest.skip("Postgres picks by its statistics")
+    what = store_module._BY_FILE
+    plan = db.query(f"EXPLAIN QUERY PLAN SELECT {what.value}, {what.number} FROM {what.table} WHERE {what.value} IN "
+                    f"(1, 2) AND {what.where}", (1,))
+    assert ["feats_file" in r["detail"] for r in plan] == [True], [r["detail"] for r in plan]
 
 
 def test_a_licence_is_read_once_however_many_stamps_a_check_finds(tmp_path):

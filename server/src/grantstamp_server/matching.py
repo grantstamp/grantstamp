@@ -262,7 +262,7 @@ def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[
                     s = int(lay.get("s", 0))
                     h = lay.get("h", [])
                     hs = np.unique(numbers(h if isinstance(h, Features) else h[:MAX_FEATURES])[:MAX_FEATURES])
-                except (ValueError, TypeError, AttributeError) as exc:
+                except (ValueError, TypeError, AttributeError, KeyError) as exc:
                     raise QueryError(f"file {i}: bad recipes layer") from exc
                 if len(hs) and isinstance(rid, str):
                     q.recipes[rid] = (max(0, min(63, s)), hs)
@@ -517,7 +517,7 @@ class _Reads:
                 yield np.full(len(fs), place, dtype=np.int64), fs
             if len(fs) < READ_ROWS:
                 break
-            after = int(fs[-1])
+            after = int(fs.max())   # no database promises the order in which it packs them
         if whole:
             yield np.full(len(kept), place, dtype=np.int64), kept
 

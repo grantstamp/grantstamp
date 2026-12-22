@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 from typing import Any, Iterator
 
@@ -33,6 +34,9 @@ from grantstamp.util import canonical_json, hex_to_u64
 MAX_VALUES = 500_000
 MAX_TEXT = 17 * 1024 * 1024
 _ROWS = 65_536   # how many features one step handles, so that a step's copies stay small
+_SHORT = 64      # a list of at most this many is read as text, several times as fast as through arrays
+_LIST = {b",": re.compile(rb'"[0-9a-f]{16}"(?:,"[0-9a-f]{16}")*'),
+         b", ": re.compile(rb'"[0-9a-f]{16}"(?:, "[0-9a-f]{16}")*')}
 _LAYER = b'"h":'
 _NIBBLE = np.full(256, 255, dtype=np.uint8)   # what each byte is worth as a hex digit in lower case, or 255
 _NIBBLE[np.frombuffer(b"0123456789abcdef", dtype=np.uint8)] = np.arange(16, dtype=np.uint8)
@@ -83,6 +87,10 @@ class Features:
         n, rest = divmod(end - start + len(between), step)
         if n < 1 or rest:
             return None
+        if n <= _SHORT:
+            if not _LIST[between].fullmatch(body, start, end):
+                return None
+            return cls(bytes.fromhex(body[start + 1:end - 1].replace(b'"' + between + b'"', b"").decode("ascii")))
         ends = np.frombuffer(between, dtype=np.uint8)
         out = []
         for lo in range(0, n, _ROWS):
@@ -115,7 +123,8 @@ class Features:
         return list(self) == other if isinstance(other, list) else NotImplemented
 
     def __repr__(self) -> str:
-        return f"<Features: {len(self)}>"
+        """As the list prints: where an endpoint takes the text of whatever it was sent, it is the text it was."""
+        return repr(list(self))
 
     def _digits(self, lo: int) -> bytes:
         if self.text is not None:
@@ -210,14 +219,21 @@ def digest(obj: Any) -> str:
     found: list[Features] = []
 
     def marked(o: Any) -> Any:
-        """A copy with the token for each Features, in the order that sorted keys give them."""
+        """A copy with the token for each Features, in the order that sorted keys give them. With loops, not
+        comprehensions: up to Python 3.11 those take a second frame, so half as deep a document would fail."""
         if isinstance(o, Features):
             found.append(o)
             return token
         if isinstance(o, dict):
-            return {k: marked(o[k]) for k in (sorted(o) if all(isinstance(k, str) for k in o) else o)}
+            d = {}
+            for k in (sorted(o) if all(isinstance(k, str) for k in o) else o):
+                d[k] = marked(o[k])
+            return d
         if isinstance(o, (list, tuple)):
-            return [marked(v) for v in o]
+            some = []
+            for v in o:
+                some.append(marked(v))
+            return some
         return o
     h = hashlib.sha256()
     pieces = canonical_json(marked(obj)).split(f'"{token}"'.encode("ascii"))

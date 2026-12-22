@@ -138,7 +138,9 @@ def identity_level(provider: str, categories: list[str]) -> str:
 
 LAYER_IDS = {"chunks": 1, "strings": 2, "winnow": 3, "dhash": 4, "symbols": 5, "recipe": 6, "prose": 7}
 LAYER_NAMES = {v: k for k, v in LAYER_IDS.items()}
-_BY_FILE = Lookup("feats", "h", "file_id", "layer = ?")   # the features of a layer that files hold
+# The features of a layer that files hold. The + keeps the layer out of the choice of an index: SQLite took the one on
+# (layer, h), and read all of the layer to find 20 files.
+_BY_FILE = Lookup("feats", "h", "file_id", "+layer = ?")
 SIM_LAYER_NAMES = ("chunks", "strings", "winnow", "symbols", "prose")   # prose since 0.7.5
 # each similarity layer's sampling rate and feature count, as a file's row holds them
 LAYER_COLUMNS = ", ".join(f"{n}_s, {n}_k" for n in SIM_LAYER_NAMES)

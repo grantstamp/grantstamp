@@ -736,6 +736,18 @@ def test_a_route_takes_no_body_larger_than_it_can_need(registry, path, most):
     assert http.post("/v1/check", content=big).status_code != 413                  # a check may hold a large bundle
 
 
+def test_a_get_with_a_body_is_held_to_the_same_limit(registry, owner):
+    """A GET can carry a body, and its signature covers it. One was read whole, whatever its size."""
+    from grantstamp_server.app import SMALL_BODY
+
+    http = registry["http"]
+    piece = b"x" * 65_536
+    r = http.request("GET", "/v1/alerts", content=(piece for _ in range(SMALL_BODY // len(piece) + 1)))
+    assert r.status_code == 413
+    assert http.request("GET", "/v1/alerts", content=b"x").status_code == 401   # not signed
+    assert owner["client"].alerts()["alerts"] == []
+
+
 def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
     import httpx
 

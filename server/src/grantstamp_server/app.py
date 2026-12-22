@@ -278,6 +278,7 @@ class Body:
 
     def __init__(self) -> None:
         self.data = bytearray()   # grown in place: a list of chunks and what joins them would hold the body twice
+        self.loop = asyncio.get_running_loop()   # Bodies is only ever changed there
         self.size = 0
         self.since = time.monotonic()
         self.gone = False         # it lost its room to another
@@ -475,7 +476,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # that other requests do not wait for it. Pages, files, health checks, status and stats leave it asleep.
             if uses_database(request.url.path):
                 until = resting_until()            # a registry that rests reads nothing it would turn away
-                if until is None and request.method not in ("GET", "HEAD", "OPTIONS"):
+                if until is None:                  # a GET can carry a body too
                     refused = await read_body(request, max_body)
                     if refused is not None:
                         return refused
@@ -862,7 +863,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         await run_in_threadpool(add_agent_keys, agent_url, keys)
         return await run_in_threadpool(signed_principal, request, body)
 
+    adding_agents = threading.Lock()   # two first requests of one agent at once would both add it
+
     def add_agent_keys(agent_url: str, keys: list[Any]) -> None:
+        with adding_agents:
+            _add_agent_keys(agent_url, keys)
+
+    def _add_agent_keys(agent_url: str, keys: list[Any]) -> None:
         agent = store.agent_by_url(agent_url)
         for jwk in keys:
             try:
@@ -943,9 +950,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return data
 
     def parse_bundle(request: Request) -> dict[str, Any]:
-        """The document of a check, an upload or a move. Its body is freed before anything is matched."""
+        """The document of a check, an upload or a move. Its body is freed before anything is matched, and its room
+        goes to other requests."""
         data = parse_json(taken_body(request), bundle=True)
         hand_back()
+        body = request.scope.get(BODY)
+        if body is not None:
+            body.loop.call_soon_threadsafe(bodies.end, body)   # they are kept by the loop that reads them
         return data
 
     def require_owner(p: Principal, oid: str | None = None) -> str:
@@ -1208,7 +1219,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         proved = store.codesign_keys_of(d["owner_id"] for d in stamps.values()) if own_keys else {}
         for r in high:
             held = r["stamp_id"] in holding
-            if r["status"] != "active" and not held:
+            # the status too as it is now, read after the case: the registry's operator may decide a case in another
+            # process, and a stamp that was suspended when it was found, and is held by no case now, may be back (0.7.8)
+            if "active" not in (r["status"], stamps.get(r["stamp_id"], r)["status"]) and not held:
                 continue
             if not r["evidence"].get("copy_idx") and not r["evidence"].get("marker"):
                 # Only a copy refuses a registration, or makes the newcomer a co-owner (0.7.7). Unrelated projects
@@ -2770,8 +2783,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """A registration, in its turn."""
         data = parse_bundle(request)
         title = one_line(data.get("title"), "title", 200) or ""
+        said = {}
         for field, most in (("version", 60), ("kind", 40), ("description", 1000)):
-            one_line(data.get(field), field, most, required=False)
+            text = one_line(data.get(field), field, most, required=False)
+            said[field] = data[field] if isinstance(data.get(field), str) else text   # a number, as its text
         try:
             policy = normalize_policy(data.get("policy"))
         except (PolicyError, TypeError, ValueError) as exc:   # a policy of the wrong shape (twenty-second review)
@@ -2820,8 +2835,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
-            sid = store.create_stamp(oid, title, data.get("version"), data.get("kind"), data.get("description"),
-                                     policy, listed, exclusive)
+            sid = store.create_stamp(oid, title, said["version"], said["kind"], said["description"], policy, listed,
+                                     exclusive)
             ids: list[int] = []
             counts = store.add_files(sid, oid, files, ids)
             digest = bundles.digest(bundle)
@@ -3015,8 +3030,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         check_id(sid)
         body = await request.body()
         p = await principal(request, body)
+        own_stamp(p, sid)
+        return await in_turn(lambda: withdraw_now(p, sid, parse_json(body)))
+
+    def withdraw_now(p: Principal, sid: str, data: dict[str, Any]) -> dict[str, Any]:
+        """In its turn, so that no upload to the stamp at the same time leaves fingerprints behind."""
         d = own_stamp(p, sid)
-        claim = take_claim(parse_json(body), d["owner_id"], "withdraw", {"stamp": sid})
+        claim = take_claim(data, d["owner_id"], "withdraw", {"stamp": sid})
         with store.db.transaction():
             store.set_stamp_status(sid, "withdrawn", cause={"by": "owner"})
             store.purge_files(sid)  # the fingerprints go; the record and its log entries stay
@@ -3693,6 +3713,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         ratelimit(request, p)          # one signature check: cheap, and arbiters act rarely
         token = str(parse_json(body).get("statement", ""))
+        return await in_turn(lambda: apply_statement(dsp, token))
+
+    def apply_statement(dsp: str, token: str) -> dict[str, Any]:
+        """An arbiter's statement, in its turn. A decision can bring a suspended stamp back, which must not happen
+        between a search for conflicts and the registration it lets through."""
         try:
             kid, st = arbiter_mod.verify(token, arbiters, s.public_url, dsp)
         except ValueError as exc:
