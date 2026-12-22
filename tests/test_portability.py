@@ -8,7 +8,6 @@ Each registry here has an address of its own, so every check that compares addre
 import base64
 import json
 import shutil
-import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,7 +18,8 @@ from grantstamp.client import Client, RegistryError
 from grantstamp.crypto import (generate_key, jwk_to_public_key, jws_sign, jws_verify, private_key_to_pem, public_jwk,
                                thumbprint)
 from grantstamp.fingerprint import fingerprint
-from grantstamp.util import now
+from grantstamp.httpsig import sign_request
+from grantstamp.util import canonical_json, digest_json, now, sha256_hex
 
 try:
     from grantstamp_server import admin
@@ -545,9 +545,7 @@ def test_a_refused_move_opens_a_few_cases_and_their_owners_are_told_later(pair, 
     assert [b["store"].dispute(c)["stamp_id"] for c in detail["cases"]] == here[:3]
     assert not sent and len(b["store"].undelivered_alerts(0)) == 3
     b["app"].state.sweep()
-    deadline = now() + 20
-    while len(sent) < 3 and now() < deadline:
-        time.sleep(0.02)
+    assert b["app"].state.alerts.idle()
     assert sorted(x["stamp_id"] for x in sent) == sorted(here[:3]) and b["store"].undelivered_alerts(0) == []
 
 
@@ -634,3 +632,85 @@ def test_the_cli_keeps_each_upload_and_asks_the_destination_first(pair, builds, 
     assert f"{sid} moved already" in capsys.readouterr().out
     moved = [s for s in b["store"].db.query("SELECT id, origin FROM stamps") if s["origin"]]
     assert len(moved) == 1 and json.loads(moved[0]["origin"])["stamp"] == sid
+
+
+def _places(value, at=()):
+    """Every place in a document, the first element standing for all of a list."""
+    yield at
+    if isinstance(value, dict):
+        for k in value:
+            yield from _places(value[k], (*at, k))
+    elif isinstance(value, list) and value:
+        yield from _places(value[0], (*at, 0))
+
+
+def _with(value, at, odd):
+    if not at:
+        return odd
+    value = json.loads(json.dumps(value))
+    inner = value
+    for k in at[:-1]:
+        inner = inner[k]
+    inner[at[-1]] = odd
+    return value
+
+
+def test_a_move_whose_values_are_odd_is_refused_and_is_never_an_error(pair):
+    """An owner with a valid ticket sends an export in which one value is of another kind, each value in turn. Where a
+    log entry's digest or hash covers it, it is made again too, since anyone can. The registry refuses the move, or
+    takes it where nothing rests on the value. In some two hundred ways it failed instead (0.7.8 review)."""
+    a, b = pair["a"], pair["b"]
+    for r in (a, b):
+        r["app"].state.cache["sweep"] = (float("inf"), [])
+        for k in r["settings"].limits:
+            r["settings"].limits[k] = 10**9
+    for quota in ("quota_stamps_unverified", "quota_features_unverified", "quota_features_unverified_total"):
+        object.__setattr__(b["settings"], quota, 0)
+    key = generate_key()
+    at_a, oid = owner_at(a, key)
+    files = [{"path": f"f{i}", "sha256": f"{i + 7:064x}", "size": 4096,
+              "chunks": {"s": 0, "h": [f"{j + 99:016x}" for j in range(12)]}} for i in range(3)]
+    bundles = pair["tmp"] / "bundles"
+
+    def keep(sid, i, upload):
+        (bundles / sid).mkdir(parents=True, exist_ok=True)
+        (bundles / sid / f"{i}.json").write_text(json.dumps(upload))
+    sid = at_a.register({"files": files}, title="t", policy={"preset": "standard"}, keep=keep)["stamp"]["id"]
+    at_a.set_policy(sid, {"preset": "open"})
+    cosign(pair, a)
+    export = portable.build_export(at_a, oid, bundles=bundles)["stamps"][0]
+    owner_at(b, key)
+    ticket = at_a.move_ticket(oid, b["url"], [sid])["ticket"]
+    whole = {"registry": a["url"], "ticket": ticket, "stamp": export}
+
+    def sealed(doc):
+        """The digest of each entry's payload, where the payload changed, and the hash of each entry, made again."""
+        for up, was in zip(doc["stamp"]["uploads"], export["uploads"]):
+            e = up["entry"]
+            if up["opening"] != was["opening"]:
+                e["digest"] = digest_json(up["opening"])
+            e["hash"] = sha256_hex(canonical_json({k: e[k] for k in portable.LEAF_FIELDS if k != "hash"}))
+        return doc
+    seen, tried = {}, 0
+    for place in _places(whole):
+        for odd in (None, "x", 1.5, [1], {"a": 1}):
+            if place == ("ticket",):
+                continue
+            doc = _with(whole, place, odd)
+            docs = [doc]
+            try:
+                docs.append(sealed(json.loads(json.dumps(doc))))
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError):   # nothing there to seal any more
+                pass
+            for x in docs:
+                raw = json.dumps(x).encode()
+                signed = sign_request("POST", b["url"] + "/v1/stamps/import", raw, key)
+                r = b["http"].post("/v1/stamps/import", content=raw,   # an error in the registry is raised here
+                                   headers={"content-type": "application/json", **signed})
+                assert r.status_code in (201, 400, 403, 409), (place, odd, r.status_code, r.text[:200])
+                seen[r.status_code] = seen.get(r.status_code, 0) + 1
+                tried += 1
+                if r.status_code == 201:
+                    b["store"].db.execute("DELETE FROM moves")
+    assert tried > 500 and seen[400] > 300, seen
+    assert at(b, key).import_stamp(a["url"], ticket, export)["stamp"]["title"] == "t"

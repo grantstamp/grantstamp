@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -102,13 +103,21 @@ def _no_float(text: str) -> Any:
     raise ValueError(f"a number that is not whole: {text[:20]}")
 
 
-def loads(raw: str | bytes) -> Any:
+def _fraction(text: str) -> float:
+    x = float(text)
+    if not math.isfinite(x):   # as 1e999 reads
+        raise ValueError(f"a number that is too large: {text[:20]}")
+    return x
+
+
+def loads(raw: str | bytes, *, fractions: bool = False) -> Any:
     """JSON that a place which may be hostile served, as the protocol's documents are: no number that is not whole,
     no NaN or Infinity, no text that is not Unicode, and no nesting deeper than MAX_JSON_DEPTH. Anything else is a
     ValueError, as any other JSON that does not read, so that the place is passed over like one that served a wrong
-    copy. So whatever reads is something canonical_json, and with it every digest, can take."""
+    copy. So whatever reads is something canonical_json, and with it every digest, can take. ``fractions``: numbers
+    that are not whole may come too."""
     try:
-        value = json.loads(raw, parse_float=_no_float, parse_constant=_no_float)
+        value = json.loads(raw, parse_float=_fraction if fractions else _no_float, parse_constant=_no_float)
     except RecursionError:
         raise ValueError("JSON nested too deeply to read") from None
     stack = [(value, 1)]

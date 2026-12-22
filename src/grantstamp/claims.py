@@ -77,15 +77,17 @@ def sign_origin(key: Ed25519PrivateKey, registry: str, stamp: str, act: str, fil
 
 
 def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *, act: str | None = None,
-           expect: dict[str, Any] | None = None, at: int | None = None) -> tuple[str, dict[str, Any]]:
+           expect: dict[str, Any] | None = None, at: int | None = None,
+           stored: bool = False) -> tuple[str, dict[str, Any]]:
     """Check a claim's signature and contents. Returns ``(kid, payload)``.
 
     ``expect`` lists payload fields that must match exactly. ``at`` checks that the
-    claim was signed within ``MAX_SKEW`` seconds of that time.
+    claim was signed within ``MAX_SKEW`` seconds of that time. ``stored``: a claim that a
+    registry took earlier, read as it was read then (crypto).
     """
     if len(token) > MAX_CLAIM:   # before any of it is parsed
         raise SignatureError("malformed token: too long for a claim")
-    header, payload = jws_verify(token, resolve_key, typ=CLAIM_TYP)
+    header, payload = jws_verify(token, resolve_key, typ=CLAIM_TYP, stored=stored)
     if payload.get("act") not in ACTS or (act is not None and payload.get("act") != act):
         raise SignatureError(f"claim is for {shown(payload.get('act'))}, expected {act!r}")
     for k, v in (expect or {}).items():

@@ -720,6 +720,7 @@ def cmd_register(args):
                       "with --exclude. If they are yours, register and open a case about their stamp.\n")
                 _print_owners(similar, paths)
                 print()
+            _print_left_out(pre, "overlaps")
             if pre.get("in_dispute"):
                 print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
                       "with a key it proved. Copies that key did not sign are in dispute, so agents will ask about "
@@ -742,6 +743,7 @@ def cmd_register(args):
     if others:
         print("This content is already stamped by other owners, who share it under the same policy:\n")
         _print_owners(others, paths)
+        _print_left_out(pre, "co_owners")
         if not args.yes:
             yes = _ask("\nRegister as a co-owner? [y/N] ")
             if yes is None:
@@ -802,6 +804,7 @@ def cmd_register(args):
 def _refused(detail: dict[str, Any], paths: list[str] | None = None) -> None:
     print(f"NOT REGISTERED: {detail.get('error') or 'your claim conflicts with an earlier stamp'}.\n")
     _print_owners(detail["existing"], paths)
+    _print_left_out(detail, "existing")
     if detail.get("refusal"):  # the registry's signed refusal: proof of what was refused, when, and why
         rdir = home_dir() / "refusals"
         rdir.mkdir(parents=True, exist_ok=True)
@@ -813,6 +816,13 @@ def _refused(detail: dict[str, Any], paths: list[str] | None = None) -> None:
 
 def _needs_text(detail: dict[str, Any]) -> str:
     return "NOT REGISTERED: before you can stamp, this owner needs\n  - " + "\n  - ".join(detail["needs"])
+
+
+def _print_left_out(answer: dict[str, Any], name: str) -> None:
+    """How many stamps the registry left out of a list, when there are more than it lists (0.7.8)."""
+    left = (answer.get(f"{name}_total") or 0) - len(answer.get(name) or [])
+    if left > 0:
+        print(f"  The registry counts {left:,} more such stamps that it does not list.\n")
 
 
 def _print_owners(items: list[dict[str, Any]], paths: list[str] | None = None) -> None:
@@ -1141,6 +1151,7 @@ def cmd_policy(args):
               "when each of them asks for the same policy. Waiting for:")
         for w in res["waiting_for"]:
             print(f"  {w['stamp']}  {w['owner'].get('name')}  {w['owner'].get('public_contact') or ''}")
+        _print_left_out(res, "waiting_for")
         return
     if res.get("changed_together"):
         print(f"policy changed together with {', '.join(res['changed_together'])}")

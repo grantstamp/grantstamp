@@ -112,25 +112,31 @@ def jws_sign(payload: dict[str, Any], key: Ed25519PrivateKey, *, typ: str, kid: 
     return signing_input + "." + b64url(sig)
 
 
-def _object_in(raw: bytes) -> dict[str, Any]:
-    """What a part of a token says: an object, in JSON as the protocol signs it, whose texts can be stored and looked
-    up. So it is UTF-8 (RFC 7515), its numbers are whole, and it is not nested deeper than any document here."""
-    try:
-        value = loads(raw.decode("utf-8"))
-        odd = holds_odd_text(value)
-    except UnicodeEncodeError:   # half of a surrogate pair
-        odd = True
-    if odd:
-        raise ValueError("it holds a text that is not Unicode, or a NUL")
+def _object_in(raw: bytes, stored: bool) -> dict[str, Any]:
+    """What a part of a token says: an object. One that someone sends now is UTF-8 (RFC 7515), its texts can be stored
+    and looked up, and it is not nested deeper than any document here (0.7.8). ``stored``: one that a registry keeps,
+    or that someone signed earlier, is read as releases before 0.7.8 read it when it came, so that whatever holds it
+    can still be audited, copied and moved."""
+    if stored:
+        value = json.loads(raw)
+    else:
+        try:
+            value = loads(raw.decode("utf-8"), fractions=True)
+            odd = holds_odd_text(value)
+        except UnicodeEncodeError:   # half of a surrogate pair
+            odd = True
+        if odd:
+            raise ValueError("it holds a text that is not Unicode, or a NUL")
     if not isinstance(value, dict):
         raise ValueError("a part of it is not an object")
     return value
 
 
-def jws_decode_unverified(token: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def jws_decode_unverified(token: str, *, stored: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A token's header and payload, whoever signed it. ``stored``: as in _object_in."""
     try:
         h, p, _s = token.split(".")
-        return _object_in(b64url_decode(h)), _object_in(b64url_decode(p))
+        return _object_in(b64url_decode(h), stored), _object_in(b64url_decode(p), stored)
     except Exception as exc:  # noqa: BLE001
         raise SignatureError(f"malformed token: {exc}") from exc
 
@@ -147,7 +153,7 @@ class OpenJws(NamedTuple):
         return verify_bytes(pub, self.signature, self.signed)
 
 
-def jws_open(token: str, *, typ: str | None = None) -> OpenJws:
+def jws_open(token: str, *, typ: str | None = None, stored: bool = False) -> OpenJws:
     """Read a compact JWS, for a caller that checks one token many times. Raises SignatureError for one that no key
     could make valid."""
     try:
@@ -156,7 +162,7 @@ def jws_open(token: str, *, typ: str | None = None) -> OpenJws:
         raise SignatureError("token must have three parts") from exc
     try:
         raw = [b64url_decode(part) for part in (h_b64, p_b64, s_b64)]
-        header, payload, sig = _object_in(raw[0]), _object_in(raw[1]), raw[2]
+        header, payload, sig = _object_in(raw[0], stored), _object_in(raw[1], stored), raw[2]
     except Exception as exc:  # noqa: BLE001
         raise SignatureError(f"malformed token: {exc}") from exc
     if [b64url(x) for x in raw] != [h_b64, p_b64, s_b64]:
@@ -177,9 +183,10 @@ def jws_verify(
     resolve_key: Callable[[str], Ed25519PublicKey | None],
     *,
     typ: str | None = None,
+    stored: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Verify a compact JWS. ``resolve_key(kid)`` returns the public key or None."""
-    jws = jws_open(token, typ=typ)
+    """Verify a compact JWS. ``resolve_key(kid)`` returns the public key or None. ``stored``: as in _object_in."""
+    jws = jws_open(token, typ=typ, stored=stored)
     pub = resolve_key(jws.kid)
     if pub is None:
         raise SignatureError("unknown signing key")

@@ -148,7 +148,17 @@ def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[
                 digest: Callable[[Any], str] = digest_json) -> dict[str, Any]:
     """Every upload of one exported stamp, with the owner's claims checked against keys the destination
     knows for this owner. Returns what the destination needs to store the stamp. ``digest``: digest_json(), or the
-    same for uploads whose features were read as arrays."""
+    same for uploads whose features were read as arrays. MoveError for anything that does not hold, or is no export."""
+    try:
+        return _check_stamp(item, policy, owner_key, digest)
+    except MoveError:
+        raise
+    except (ArithmeticError, AttributeError, LookupError, RecursionError, TypeError, ValueError) as exc:
+        raise MoveError(f"the export cannot be read ({type(exc).__name__})") from exc
+
+
+def _check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[str], Ed25519PublicKey | None],
+                 digest: Callable[[Any], str]) -> dict[str, Any]:
     sid, uploads = item.get("stamp"), item.get("uploads")
     if not isinstance(sid, str):
         raise MoveError("the export names no stamp")
@@ -168,7 +178,7 @@ def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[
         if not isinstance(token, str) or opening.get("claim") != "sha256:" + sha256_hex(token.encode()):
             raise MoveError("the owner's signed claim for an upload is missing")
         try:
-            kid, claimed = claims.verify(token, owner_key, act="register" if n == 0 else "files")
+            kid, claimed = claims.verify(token, owner_key, act="register" if n == 0 else "files", stored=True)
         except SignatureError as exc:
             raise MoveError(f"the owner's claim does not verify with this owner's keys here: {exc}. A stamp signed "
                             "with a key you have since replaced moves only to a registry that knew that key as "
@@ -200,7 +210,7 @@ def check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[[
         try:
             if not isinstance(token, str):
                 raise SignatureError("it is no text")
-            kid, claimed = claims.verify(token, owner_key)
+            kid, claimed = claims.verify(token, owner_key, stored=True)
         except SignatureError as exc:
             raise MoveError(f"a later claim of the owner does not verify: {exc}") from exc
         if claimed.get("act") not in LATER_ACTS or claimed.get("stamp") != sid:

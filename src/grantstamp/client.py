@@ -28,12 +28,14 @@ RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits u
 
 
 class RegistryError(Exception):
-    def __init__(self, status: int, detail: Any, resting: int | None = None, busy: bool = False):
+    def __init__(self, status: int, detail: Any, resting: int | None = None, busy: bool = False,
+                 after: int | None = None):
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
         self.resting = resting   # when a registry that rests to stay within a free plan opens again
         self.busy = busy         # it was at work on other requests, and stored nothing of this one (0.7.8)
+        self.after = after       # the seconds after which it says to come back, if it says so
 
 
 _BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
@@ -87,6 +89,11 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                 if isinstance(x.get("matched_idx"), list):
                     c["matched_idx"] = sorted({*(c.get("matched_idx") or []), *x["matched_idx"]})
         res["overlaps"] = kept
+    for key in ("co_owners", "overlaps"):   # a registry that lists only the first ones says how many there are (0.7.8)
+        total = max(x.get(f"{key}_total") or 0 for x in (res, more))
+        res.pop(f"{key}_total", None)
+        if total > len(res.get(key) or []):
+            res[f"{key}_total"] = total
     for key in ("third_party", "signed_only", "in_dispute"):
         if isinstance(more.get(key), int):
             res[key] = (res.get(key) or 0) + more[key]
@@ -97,13 +104,18 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
 BUSY_TRIES = 3   # times a call is sent again when the registry says it is busy, and when to come back (0.7.8)
 
 
+def _after(r: httpx.Response) -> int | None:
+    after = r.headers.get("retry-after", "")
+    return int(after) if after.isdigit() else None
+
+
 def busy_for(r: httpx.Response) -> int | None:
     """The seconds to wait before sending a call again, when the registry answered that it is busy (503 with a
     Retry-After of at most a minute). None for any other answer, a resting registry's included."""
     if r.status_code != 503 or resting_until(r) is not None:
         return None
-    after = r.headers.get("retry-after", "")
-    return int(after) if after.isdigit() and int(after) <= 60 else None
+    after = _after(r)
+    return after if after is not None and after <= 60 else None
 
 
 def resting_until(r: httpx.Response) -> int | None:
@@ -217,7 +229,7 @@ class Client:
                 detail = r.json().get("detail", r.text)
             except (ValueError, AttributeError):
                 detail = r.text
-            raise RegistryError(r.status_code, detail, resting_until(r), busy_for(r) is not None)
+            raise RegistryError(r.status_code, detail, resting_until(r), busy_for(r) is not None, _after(r))
         if r.headers.get("content-type", "").startswith("application/json") or \
                 r.headers.get("content-type", "").startswith("application/http-message-signatures-directory"):
             return r.json()
@@ -480,7 +492,7 @@ class Client:
                 names.add(str(origin.get("stamp") or sid))
         for c in proof["claims"]:
             try:
-                kid, payload = claims.verify(c["jws"], owner_keys.get)
+                kid, payload = claims.verify(c["jws"], owner_keys.get, stored=True)
             except SignatureError as exc:
                 res["problems"].append(f"a stored claim does not verify: {exc}")
                 continue
@@ -698,12 +710,13 @@ class Client:
             parts.append(cur)
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
             """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
-            registry checks it before it stores anything, so a refused call stored nothing. Each try signs afresh."""
+            registry checks it before it stores anything, so a refused call stored nothing. Each try signs afresh. A
+            limit that refills only in an hour or a day is not waited for (0.7.8)."""
             for attempt in range(RATE_TRIES):
                 try:
                     return call()
                 except RegistryError as exc:
-                    if exc.status != 429 or attempt == RATE_TRIES - 1:
+                    if exc.status != 429 or attempt == RATE_TRIES - 1 or (exc.after or 0) > 60:
                         raise
                     time.sleep(RATE_WAIT)
             raise AssertionError("unreachable")

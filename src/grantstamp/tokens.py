@@ -19,7 +19,7 @@ from .policy import USES
 from .util import now
 
 TOKEN_TYP = "grantstamp-license+jws"
-MAX_TOKEN = 65_536   # characters: a token that names some 1,700 stamps. "*" stands for all of an owner's (0.7.8)
+MAX_TOKEN = 65_536   # characters: a token that names some 1,900 stamps. "*" stands for all of an owner's (0.7.8)
 
 
 def issue_license(
@@ -73,6 +73,7 @@ class License:
         self.jws = jws_open(token, typ=TOKEN_TYP)
         self.payload = self.jws.payload
         named, uses = self.payload.get("stamps"), self.payload.get("uses")
+        named = [named] if isinstance(named, str) else named   # another issuer's token can name one stamp, or "*", so
         self.stamps = frozenset(x for x in named if isinstance(x, str)) if isinstance(named, list) else frozenset()
         self.uses = frozenset(x for x in uses if x == "*" or x in USES) if isinstance(uses, list) else frozenset()
 

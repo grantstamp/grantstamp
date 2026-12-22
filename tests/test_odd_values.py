@@ -198,16 +198,18 @@ def test_a_licence_token_whose_key_has_an_odd_name_is_no_token(open_registry, ki
     token = _signed(c.key, {"alg": "EdDSA", "typ": "grantstamp-license+jws", "kid": kid}, said)
     for read in (jws_open, jws_decode_unverified):
         with pytest.raises(SignatureError, match="not Unicode, or a NUL"):
-            read(token)
+            read(token, stored=False)
     r = http.post("/v1/check", json={"use": "analyze", "license_tokens": [token], "bundle": {"files": [_entry(1)]}})
     report = r.json()["matches"][0]["licenses"]
     assert r.status_code == 200 and not report[0]["valid"] and "not Unicode, or a NUL" in report[0]["reason"]
 
 
 @pytest.mark.parametrize("payload, reason", [
-    ([], "a part of it is not an object"), ({"nbf": float("inf")}, "not whole"), ({"sub": 1.5}, "not whole"),
-    ({"stamps": 5}, None), ({"stamps": [5, None, ["x"]]}, None), ({"uses": {"a": 1}, "note": ["x"]}, None)])
+    ([], "a part of it is not an object"), ({"nbf": float("inf")}, "not whole"), ({"sub": 1.5}, None),
+    ({"iat": 1_790_000_000.25}, None), ({"stamps": 5}, None), ({"stamps": [5, None, ["x"]]}, None),
+    ({"uses": {"a": 1}, "note": ["x"]}, None)])
 def test_an_odd_licence_token_gets_a_reason_or_is_taken(open_registry, payload, reason):
+    """A token may come from another issuer's tool, which can write a time with a fraction, as through 0.7.7."""
     http, c, oid, _sid = open_registry
     good = issue_license(c.key, owner_id=oid, subject="x", stamps=["*"], uses=["analyze"])
     payload = {**peek(good), **payload} if payload else payload

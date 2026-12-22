@@ -35,6 +35,7 @@ from typing import Any, Iterator
 import httpx
 
 from . import note, tlog
+from .crypto import SignatureError, jws_decode_unverified
 from .util import canonical_json, digest_json, home_dir, loads, sha256_hex
 
 GENESIS = "0" * 64
@@ -338,6 +339,8 @@ def private_subject(sid: str) -> str:
 
 STAMP_ID = re.compile(r"^stamp_[0-9a-z]{16}$")
 LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
+# What reading a record that is none can raise. One such record is a problem of its own, and never stops the others
+UNREADABLE = (AttributeError, KeyError, TypeError, ValueError, SignatureError)
 
 
 def _leaf(e: dict[str, Any]) -> dict[str, Any]:
@@ -353,8 +356,6 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
     owner. The record may carry the payload behind an entry ("openings"). A payload counts only when
     its digest is the logged one, so a host gains nothing by making one up.
     """
-    from .crypto import jws_decode_unverified
-
     pub, proof = rec.get("stamp") or {}, rec.get("proof") or {}
     if pub.get("id") != sid or (proof.get("stamp") or {}).get("id") != sid:
         return ["the record is for another stamp"]
@@ -393,7 +394,7 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
         try:
             h, payload = jws_decode_unverified(c["jws"])
             claims.append((c["jws"], h, payload))
-        except (KeyError, ValueError, TypeError):
+        except (KeyError, ValueError, TypeError, SignatureError):
             problems.append("a claim cannot be read")
     by_hash = {"sha256:" + sha256_hex(j.encode()): (h, payload) for j, h, payload in claims}
     bound: set[str] = set()          # claims the log commits to
@@ -909,7 +910,7 @@ def audit(source: Source, policy: note.Policy, stamps: list[str] | tuple[str, ..
         try:
             tied = tie_problems(sid, rec, entries)
             res = checker._audit_stamp(sid, hash_at, dns_lookup, check_dns, proof=rec["proof"], pub=rec["stamp"])
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        except UNREADABLE as exc:
             tied = []
             res = {"stamp": sid, "title": None, "status": None, "owner": None, "owner_signed": False, "claims": 0,
                    "domains": [], "notes": [], "problems": [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]}
@@ -935,7 +936,7 @@ def record_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]
             return tied
         res = Client("https://mirror.invalid")._audit_stamp(sid, hash_at, None, False,
                                                             proof=rec["proof"], pub=rec["stamp"])
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+    except UNREADABLE as exc:
         return [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]
     return res["problems"]
 
@@ -951,5 +952,5 @@ def _problems(audit_record: Any, sid: str, rec: Any, entries: list[dict[str, Any
         return [] if _shaped(rec) else ["the record cannot be read: not a stamp's record"]
     try:
         return audit_record(sid, rec, entries)
-    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+    except UNREADABLE as exc:
         return [f"the record cannot be read: {type(exc).__name__}: {exc}"[:300]]
