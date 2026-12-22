@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from .util import b64url, b64url_decode, canonical_json, sha256_hex
+from .util import b64url, b64url_decode, canonical_json, holds_odd_text, sha256_hex
 
 
 class SignatureError(Exception):
@@ -112,12 +112,59 @@ def jws_sign(payload: dict[str, Any], key: Ed25519PrivateKey, *, typ: str, kid: 
     return signing_input + "." + b64url(sig)
 
 
+def _json_in(raw: bytes) -> Any:
+    """What a part of a token says: JSON in UTF-8 (RFC 7515), whose texts can be stored and looked up."""
+    value = json.loads(raw.decode("utf-8"))
+    if holds_odd_text(value):
+        raise ValueError("it holds a text that is not Unicode, or a NUL")
+    return value
+
+
 def jws_decode_unverified(token: str) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         h, p, _s = token.split(".")
-        return json.loads(b64url_decode(h)), json.loads(b64url_decode(p))
+        return _json_in(b64url_decode(h)), _json_in(b64url_decode(p))
     except Exception as exc:  # noqa: BLE001
         raise SignatureError(f"malformed token: {exc}") from exc
+
+
+class OpenJws(NamedTuple):
+    """A compact JWS that was read, and whose signature nobody has checked yet."""
+    header: dict[str, Any]
+    payload: Any
+    kid: str
+    signature: bytes
+    signed: bytes   # what the signature covers
+
+    def signed_by(self, pub: Ed25519PublicKey) -> bool:
+        return verify_bytes(pub, self.signature, self.signed)
+
+
+def jws_open(token: str, *, typ: str | None = None) -> OpenJws:
+    """Read a compact JWS, for a caller that checks one token many times. Raises SignatureError for one that no key
+    could make valid."""
+    try:
+        h_b64, p_b64, s_b64 = token.split(".")
+    except ValueError as exc:
+        raise SignatureError("token must have three parts") from exc
+    try:
+        raw = [b64url_decode(part) for part in (h_b64, p_b64, s_b64)]
+        header, payload, sig = _json_in(raw[0]), _json_in(raw[1]), raw[2]
+    except Exception as exc:  # noqa: BLE001
+        raise SignatureError(f"malformed token: {exc}") from exc
+    if [b64url(x) for x in raw] != [h_b64, p_b64, s_b64]:
+        # one token, one spelling: otherwise unused bits make many strings of one signed statement
+        raise SignatureError("malformed token: not in canonical base64url")
+    if not isinstance(header, dict):
+        raise SignatureError("malformed token: its header is not an object")
+    if header.get("alg") != "EdDSA":
+        raise SignatureError("unsupported alg")
+    if typ is not None and header.get("typ") != typ:
+        raise SignatureError(f"unexpected token type {header.get('typ')!r}")
+    kid = header.get("kid")
+    if not isinstance(kid, str):
+        raise SignatureError("missing kid")
+    return OpenJws(header, payload, kid, sig, f"{h_b64}.{p_b64}".encode("ascii"))
 
 
 def jws_verify(
@@ -127,31 +174,13 @@ def jws_verify(
     typ: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Verify a compact JWS. ``resolve_key(kid)`` returns the public key or None."""
-    try:
-        h_b64, p_b64, s_b64 = token.split(".")
-    except ValueError as exc:
-        raise SignatureError("token must have three parts") from exc
-    try:
-        raw = [b64url_decode(part) for part in (h_b64, p_b64, s_b64)]
-        header, payload, sig = json.loads(raw[0]), json.loads(raw[1]), raw[2]
-    except Exception as exc:  # noqa: BLE001
-        raise SignatureError(f"malformed token: {exc}") from exc
-    if [b64url(x) for x in raw] != [h_b64, p_b64, s_b64]:
-        # one token, one spelling: otherwise unused bits make many strings of one signed statement
-        raise SignatureError("malformed token: not in canonical base64url")
-    if header.get("alg") != "EdDSA":
-        raise SignatureError("unsupported alg")
-    if typ is not None and header.get("typ") != typ:
-        raise SignatureError(f"unexpected token type {header.get('typ')!r}")
-    kid = header.get("kid")
-    if not isinstance(kid, str):
-        raise SignatureError("missing kid")
-    pub = resolve_key(kid)
+    jws = jws_open(token, typ=typ)
+    pub = resolve_key(jws.kid)
     if pub is None:
         raise SignatureError("unknown signing key")
-    if not verify_bytes(pub, sig, f"{h_b64}.{p_b64}".encode("ascii")):
+    if not jws.signed_by(pub):
         raise SignatureError("bad signature")
-    return header, payload
+    return jws.header, jws.payload
 
 
 def key_fingerprint_text(jwk: dict[str, Any]) -> str:

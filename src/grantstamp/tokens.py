@@ -14,11 +14,12 @@ from typing import Any, Callable
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from .crypto import SignatureError, jws_decode_unverified, jws_sign, jws_verify
+from .crypto import SignatureError, jws_decode_unverified, jws_open, jws_sign
 from .policy import USES
 from .util import now
 
 TOKEN_TYP = "grantstamp-license+jws"
+MAX_TOKEN = 65_536   # characters: a token that names some 1,700 stamps. "*" stands for all of an owner's (0.7.8)
 
 
 def issue_license(
@@ -51,12 +52,47 @@ def issue_license(
     }
     if note:
         payload["note"] = note[:500]
-    return jws_sign(payload, key, typ=TOKEN_TYP)
+    token = jws_sign(payload, key, typ=TOKEN_TYP)
+    if len(token) > MAX_TOKEN:
+        raise ValueError("a token cannot name so many stamps: name fewer, or '*' for all of yours")
+    return token
 
 
 def peek(token: str) -> dict[str, Any]:
     """Decode without verifying (for display only)."""
     return jws_decode_unverified(token)[1]
+
+
+class License:
+    """A licence token, read once, to be checked for any number of stamps (0.7.8). A registry's check can find thousands
+    of stamps, and reading the token again for each took most of its time."""
+
+    def __init__(self, token: str) -> None:
+        if len(token) > MAX_TOKEN:
+            raise SignatureError(f"malformed token: longer than {MAX_TOKEN:,} characters")
+        self.jws = jws_open(token, typ=TOKEN_TYP)
+        self.payload: dict[str, Any] = self.jws.payload if isinstance(self.jws.payload, dict) else {}
+        named, uses = self.payload.get("stamps"), self.payload.get("uses")
+        self.stamps = frozenset(x for x in named if isinstance(x, str)) if isinstance(named, list) else frozenset()
+        self.uses = frozenset(x for x in uses if x == "*" or x in USES) if isinstance(uses, list) else frozenset()
+
+    def allows(self, *, stamp_id: str | None = None, owner_id: str | None = None,
+               is_revoked: Callable[[str], bool] | None = None, at: int | None = None) -> dict[str, Any]:
+        """Check the audience, time window and scope of a token whose signature holds. Returns the payload."""
+        payload, t = self.payload, at if at is not None else now()
+        if payload.get("aud") != "grantstamp" or payload.get("v") != 1:
+            raise SignatureError("not a Grantstamp v1 licence token")
+        if not isinstance(payload.get("exp"), int) or payload["exp"] < t:
+            raise SignatureError("token expired")
+        if isinstance(payload.get("nbf"), int) and payload["nbf"] > t:
+            raise SignatureError("token not yet valid")
+        if owner_id is not None and payload.get("iss") != owner_id:
+            raise SignatureError("token issued by a different owner")
+        if stamp_id is not None and stamp_id not in self.stamps and "*" not in self.stamps:
+            raise SignatureError("token does not cover this stamp")
+        if is_revoked is not None and is_revoked(str(payload.get("jti"))):
+            raise SignatureError("token revoked")
+        return payload
 
 
 def verify_license(
@@ -69,19 +105,10 @@ def verify_license(
     at: int | None = None,
 ) -> dict[str, Any]:
     """Verify signature, time window, audience, scope. Returns the payload."""
-    _h, payload = jws_verify(token, resolve_key, typ=TOKEN_TYP)
-    t = at if at is not None else now()
-    if not isinstance(payload, dict) or payload.get("aud") != "grantstamp" or payload.get("v") != 1:
-        raise SignatureError("not a Grantstamp v1 licence token")
-    if not isinstance(payload.get("exp"), int) or payload["exp"] < t:
-        raise SignatureError("token expired")
-    if isinstance(payload.get("nbf"), int) and payload["nbf"] > t:
-        raise SignatureError("token not yet valid")
-    if owner_id is not None and payload.get("iss") != owner_id:
-        raise SignatureError("token issued by a different owner")
-    stamps = payload.get("stamps") or []
-    if stamp_id is not None and stamp_id not in stamps and "*" not in stamps:
-        raise SignatureError("token does not cover this stamp")
-    if is_revoked is not None and is_revoked(str(payload.get("jti"))):
-        raise SignatureError("token revoked")
-    return payload
+    read = License(token)
+    pub = resolve_key(read.jws.kid)
+    if pub is None:
+        raise SignatureError("unknown signing key")
+    if not read.jws.signed_by(pub):
+        raise SignatureError("bad signature")
+    return read.allows(stamp_id=stamp_id, owner_id=owner_id, is_revoked=is_revoked, at=at)

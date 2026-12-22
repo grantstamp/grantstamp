@@ -23,7 +23,8 @@ from .util import canonical_json, default_registry, digest_json, sha256_hex
 UPLOAD_MAX_FILES = 2000
 UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 RATE_WAIT = 6.0     # seconds: an owner's rate refills 120 a minute, and each upload costs 10
-RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits up to a minute and more for each
+RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits up to a minute and more for each. One
+                    # under way is sent as often to a registry that is busy, which is better than half of it (0.7.8)
 
 
 class RegistryError(Exception):
@@ -185,14 +186,15 @@ class Client:
 
     # ------------------------------------------------------------ transport
     def _request(self, method: str, path: str, body: Any = None, *, sign: bool | None = None,
-                 params: dict[str, Any] | None = None, key: Ed25519PrivateKey | None = None) -> Any:
+                 params: dict[str, Any] | None = None, key: Ed25519PrivateKey | None = None,
+                 busy_tries: int | None = None) -> Any:
         url = self.base + path
         if params:
             url += "?" + urlencode({k: v for k, v in params.items() if v is not None})
         raw = json.dumps(body, separators=(",", ":")).encode("utf-8") if body is not None else b""
         use_key = key or self.key
         do_sign = (sign if sign is not None else use_key is not None) and use_key is not None
-        pow_needed, busy = False, 0
+        pow_needed, busy, busy_tries = False, 0, self.busy_tries if busy_tries is None else busy_tries
         while True:
             headers = {"content-type": "application/json"} if body is not None else {}
             if do_sign:
@@ -205,7 +207,7 @@ class Client:
                 pow_needed = True
                 continue
             wait = busy_for(r)
-            if wait is not None and busy < self.busy_tries:   # busy with another request: come back when it says
+            if wait is not None and busy < busy_tries:   # busy with another request: come back when it says
                 busy += 1
                 self.sleep(wait)
                 continue
@@ -695,16 +697,13 @@ class Client:
         if cur or not parts:
             parts.append(cur)
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-            """A call that waits for the owner's rate to refill, or for a registry busy with other requests, rather
-            than leave a registration half sent. The registry checks both before it stores anything, so a refused
-            call stored nothing. Each try signs afresh."""
-            busy = 0
+            """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
+            registry checks it before it stores anything, so a refused call stored nothing. Each try signs afresh."""
             for attempt in range(RATE_TRIES):
                 try:
                     return call()
                 except RegistryError as exc:
-                    busy += exc.busy   # each time after BUSY_TRIES of its own
-                    if not (exc.status == 429 or exc.busy) or busy > BUSY_TRIES or attempt == RATE_TRIES - 1:
+                    if exc.status != 429 or attempt == RATE_TRIES - 1:
                         raise
                     time.sleep(RATE_WAIT)
             raise AssertionError("unreachable")
@@ -741,7 +740,8 @@ class Client:
                 claim = self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
                                     sent=digest_json(sent_parts[-1]))
                 return self._request("POST", f"/v1/stamps/{sid}/files", {
-                    "files": part, "recipes": bundle.get("recipes"), "claim": claim}, sign=True)
+                    "files": part, "recipes": bundle.get("recipes"), "claim": claim}, sign=True,
+                    busy_tries=max(self.busy_tries, RATE_TRIES))
             more = patient(upload)
             if keep:
                 keep(sid, len(sent_parts) - 1, sent_parts[-1])

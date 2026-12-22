@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import brand
 
@@ -20,28 +20,31 @@ from . import brand
 _ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 
 
-def canonical_json(obj: Any) -> bytes:
+def _canonical(o: Any) -> None:
+    """Raises ValueError for what canonical JSON has no single form for. Not a function inside canonical_json(): one
+    that calls itself is held by itself, until Python looks for such rings."""
+    if isinstance(o, float):
+        raise ValueError("floats are not allowed in signed or digested payloads")
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if not isinstance(k, str):
+                raise ValueError("object keys must be strings")
+            _canonical(v)
+    elif isinstance(o, (list, tuple)):
+        for v in o:
+            _canonical(v)
+
+
+def canonical_json(obj: Any, default: Callable[[Any], Any] | None = None) -> bytes:
     """Deterministic JSON encoding used for signing and digests.
 
     Keys sorted, no whitespace, UTF-8. Equivalent to RFC 8785 (JCS) for the
     value types this protocol signs (strings, integers, booleans, null, lists,
     objects with ASCII keys). Floats are rejected to avoid number-format drift.
+    ``default`` gives what stands for a value of any other type, as for json.dumps.
     """
-
-    def check(o: Any) -> None:
-        if isinstance(o, float):
-            raise ValueError("floats are not allowed in signed or digested payloads")
-        if isinstance(o, dict):
-            for k, v in o.items():
-                if not isinstance(k, str):
-                    raise ValueError("object keys must be strings")
-                check(v)
-        elif isinstance(o, (list, tuple)):
-            for v in o:
-                check(v)
-
-    check(obj)
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    _canonical(obj)
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=default).encode("utf-8")
 
 
 def b64url(data: bytes) -> str:
@@ -58,6 +61,28 @@ def sha256_hex(data: bytes) -> str:
 
 
 MAX_JSON_DEPTH = 64   # deeper than any document the protocol has: digests walk values recursively
+
+
+# In JSON, an escape that may stand for no text: U+0000, or half of a surrogate pair
+ODD_ESCAPE = re.compile(rb"\\u(?:0000|[dD][89a-fA-F])")
+_ODD_TEXT = re.compile("[\0\ud800-\udfff]")
+
+
+def holds_odd_text(value: Any) -> bool:
+    """Whether parsed JSON holds what no database stores as text. Half of a surrogate pair has no bytes in UTF-8, and
+    RFC 7493 forbids it (Section 2.1). PostgreSQL takes no U+0000 (0.7.8)."""
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, str):
+            if _ODD_TEXT.search(v):
+                return True
+        elif isinstance(v, dict):
+            todo += v
+            todo += v.values()
+        elif isinstance(v, list):
+            todo += v
+    return False
 
 
 def _no_float(text: str) -> Any:

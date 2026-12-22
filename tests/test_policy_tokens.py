@@ -1,8 +1,9 @@
 import pytest
 
-from grantstamp.crypto import SignatureError, generate_key, thumbprint
+from grantstamp.crypto import SignatureError, generate_key, jws_sign, thumbprint
+from grantstamp.util import b64url
 from grantstamp.policy import PRESETS, PURPOSE_USES, PURPOSES, USES, PolicyError, evaluate, normalize_policy
-from grantstamp.tokens import issue_license, verify_license
+from grantstamp.tokens import MAX_TOKEN, TOKEN_TYP, License, issue_license, verify_license
 
 
 def test_normalize_and_presets():
@@ -86,3 +87,36 @@ def test_tokens():
         verify_license(tok, resolve, at=p["exp"] + 1)
     with pytest.raises(ValueError):
         issue_license(key, owner_id="own_x", subject="x", stamps=["stamp_a"], uses=["fly"])
+
+
+def test_a_token_names_a_bounded_number_of_stamps():
+    """A registry reads a caller's tokens for every check, so none may be long. "*" stands for all of an owner's."""
+    key = generate_key()
+    kw = {"owner_id": "own_1", "subject": "Acme", "uses": ["port"]}
+    many = [f"stamp_{i:016d}" for i in range(1700)]
+    token = issue_license(key, stamps=many, **kw)
+    assert len(token) <= MAX_TOKEN and verify_license(token, {thumbprint(key): key.public_key()}.get,
+                                                      stamp_id=many[-1])["sub"] == "Acme"
+    with pytest.raises(ValueError, match="name fewer, or '\\*' for all of yours"):
+        issue_license(key, stamps=[f"stamp_{i:016d}" for i in range(2200)], **kw)
+    long = jws_sign({"aud": "grantstamp", "v": 1, "note": "x" * MAX_TOKEN}, key, typ=TOKEN_TYP)
+    with pytest.raises(SignatureError, match="longer than 65,536 characters"):
+        verify_license(long, {thumbprint(key): key.public_key()}.get)
+
+
+def test_an_odd_token_is_refused_and_never_an_error():
+    key = generate_key()
+    find = {thumbprint(key): key.public_key()}.get
+    for odd in ("", "a.b", "a.b.c", ".".join(b64url(x) for x in (b"[]", b"[]", b"x")),
+                ".".join(b64url(x) for x in (b"5", b"{}", b"x")), "\u00e9.a.b"):
+        with pytest.raises(SignatureError):
+            verify_license(odd, find)
+    for payload in ([], "text", 5, None):   # signed, and no licence
+        with pytest.raises(SignatureError, match="not a Grantstamp v1 licence token"):
+            verify_license(jws_sign(payload, key, typ=TOKEN_TYP), find)
+    good = {"aud": "grantstamp", "v": 1, "iss": "own_1", "exp": 2_000_000_000}
+    for stamps, uses in ((5, {"a": 1}), ("stamp_1", "port"), ([["stamp_1"], {}], [["port"], {}, "port", "fly"])):
+        read = License(jws_sign({**good, "stamps": stamps, "uses": uses}, key, typ=TOKEN_TYP))
+        assert read.uses == ({"port"} if isinstance(uses, list) else set())
+        with pytest.raises(SignatureError, match="does not cover this stamp"):
+            read.allows(stamp_id="stamp_1", owner_id="own_1", at=1_900_000_000)

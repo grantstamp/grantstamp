@@ -44,6 +44,7 @@ IDENTITY_TYP = "grantstamp-identity+jws"  # what a registry checked about who st
 DECISION_TYP = "grantstamp-decision+jws"  # an arbiter's signed statement about a case
 ACTS = ("register", "files", "policy", "listing", "withdraw", "attest")
 MAX_SKEW = 600  # seconds a claim's iat may differ from the registry's clock
+MAX_CLAIM = 4096   # characters: a registry takes no longer one
 
 
 def files_digest(files: list[dict[str, Any]]) -> str:
@@ -82,6 +83,8 @@ def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *,
     ``expect`` lists payload fields that must match exactly. ``at`` checks that the
     claim was signed within ``MAX_SKEW`` seconds of that time.
     """
+    if len(token) > MAX_CLAIM:   # before any of it is parsed
+        raise SignatureError("malformed token: too long for a claim")
     header, payload = jws_verify(token, resolve_key, typ=CLAIM_TYP)
     if payload.get("act") not in ACTS or (act is not None and payload.get("act") != act):
         raise SignatureError(f"claim is for {payload.get('act')!r}, expected {act!r}")
