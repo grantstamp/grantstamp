@@ -12,7 +12,7 @@ import pytest
 
 try:
     from grantstamp_server import app as app_module
-    from grantstamp_server import matching
+    from grantstamp_server import bundles, matching
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
     from grantstamp_server.db import Database
@@ -662,10 +662,15 @@ def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path, monk
     one = Budget()
     matching.match(http.app.state.store, {"files": twice["files"][:1]}, budget=one)
     enough = one.cost + matching.ANSWER_COST   # for one file, the reading of the stamp for the answer included
+    weighed = []
+    with monkeypatch.context() as m:
+        m.setattr(bundles, "weigh", lambda text, real=bundles.weigh: weighed.append(real(text)) or weighed[-1])
+        first.check(twice)
+    document = weighed[-1][0]   # what it takes to parse it, more in Python 3.10
     # by what it costs, by what it finds beside its own document, and by its document alone
     for limit, most, status, says in (("max_cost", enough, 400, "costs more than"),
-                                      ("max_memory", 6000, 400, "takes more than 0 MB"),
-                                      ("max_memory", 1000, 413, "besides its features")):
+                                      ("max_memory", document, 400, "takes more than 0 MB"),
+                                      ("max_memory", document - 1, 413, "besides its features")):
         with monkeypatch.context() as m:
             m.setattr(http.app.state.settings, limit, most)
             with pytest.raises(RegistryError) as e:

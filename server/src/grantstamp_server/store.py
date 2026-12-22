@@ -157,6 +157,8 @@ def counted(files: list[dict[str, Any]]) -> int:
     return sum(FILE_FEATURES + (IMAGE_FEATURES if e.get("dhash") else 0) +
                sum(len(e[k]["h"]) for k in SIM_LAYER_NAMES if e.get(k)) +
                sum(len(lay["h"]) for lay in (e.get("recipes") or {}).values()) for e in files)
+
+
 LOG_GENESIS = "0" * 64
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
