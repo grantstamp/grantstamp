@@ -627,7 +627,7 @@ def test_what_a_move_adds_counts_in_the_day(pair, builds, monkeypatch):
     at_b, oid_b = owner_at(b, key)
     doc = portable.build_export(at_a, oid_a, bundles=bundles)
     ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
-    monkeypatch.setattr(app_module, "KEPT_A_DAY", 1)
+    monkeypatch.setattr(app_module, "KEPT_UNVERIFIED", 1)
     with pytest.raises(RegistryError) as e:
         at_b.import_stamp(a["url"], ticket, doc["stamps"][0])
     assert e.value.status == 429 and at_b.owner_stamps(oid_b)["stamps"] == []

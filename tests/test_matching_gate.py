@@ -165,6 +165,101 @@ def test_a_request_whose_turn_does_not_come_is_told_to_come_back(tmp_path, monke
     asyncio.run(run())
 
 
+ELSEWHERE = {"x-forwarded-for": "198.51.100.9"}   # a request that comes from another address
+
+
+def test_addresses_take_turns_and_so_do_the_callers_at_one():
+    """One that asks for much waits behind itself: another's request comes after one of each address at most."""
+    async def run():
+        gate, came = app_module.Gate(wait=30), []
+        await gate.enter("X", "x1")
+
+        async def ask(address, caller, n):
+            await gate.enter(address, caller)
+            came.append(f"{caller}.{n}")
+
+        async def queue(address, caller, times):
+            for n in range(times):
+                asked[caller, n] = asyncio.ensure_future(ask(address, caller, n))
+                await asyncio.sleep(0)
+
+        async def next_ones(times):
+            came.clear()
+            for _ in range(times):
+                gate.leave()
+                for _ in range(3):
+                    await asyncio.sleep(0)
+            return came
+        asked: dict = {}
+        await queue("A", "a1", 5)
+        await queue("A", "a2", 2)
+        await queue("B", "b1", 1)
+        await queue("C", "c1", 2)
+        assert await next_ones(4) == ["a1.0", "b1.0", "c1.0", "a2.0"]
+        await queue("D", "d1", 1)                            # one that comes now waits for one of each, not for all
+        asked["a1", 1].cancel()                              # one that leaves takes no turn, nor its caller's
+        assert await next_ones(3) == ["c1.1", "a1.2", "d1.0"]
+        assert await next_ones(3) == ["a2.1", "a1.3", "a1.4"]
+        assert gate.held and not gate.lines
+        gate.leave()
+        assert not gate.held
+        await gate.enter("A", "a1")                          # free: no wait
+        assert gate.held and not gate.lines
+    asyncio.run(run())
+
+
+def test_a_turn_given_as_its_request_leaves_goes_to_the_next():
+    """A request is told that it waited too long at the moment its turn comes. The turn is not lost with it."""
+    async def run():
+        gate = app_module.Gate(wait=0.05)
+        await gate.enter("A", "a")
+        late = asyncio.ensure_future(gate.enter("B", "b"))
+        with pytest.raises(HTTPException) as e:
+            await late
+        assert e.value.status_code == 503
+        waits = asyncio.ensure_future(gate.enter("C", "c"))
+        await asyncio.sleep(0)
+        gate.leave()                                         # past the one that has gone
+        await waits
+        assert gate.held and not gate.lines
+        gone, after = (asyncio.ensure_future(gate.enter(x, x)) for x in ("D", "E"))
+        await asyncio.sleep(0)
+        gate.leave()
+        gone.cancel()                                        # its turn had come, and it never took it
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        await after
+        assert gate.held and not gate.lines
+    asyncio.run(run())
+
+
+def test_a_check_waits_for_one_of_each_address_not_for_all_that_one_sends(tmp_path, monkeypatch):
+    app = _app(tmp_path, match_wait=30)
+    order, held = [], Held()
+
+    def match(store, bundle, *a, **k):
+        order.append(bundle["files"][0]["size"])
+        return held(store, bundle, *a, **k)
+    monkeypatch.setattr(app_module, "match", match)
+
+    def sent(c, size, address):
+        body = {"bundle": {"files": [{**FILES[0], "size": size}]}, "use": "analyze"}
+        return asyncio.ensure_future(c.post("/v1/check", json=body, headers={"x-forwarded-for": address}))
+
+    async def run():
+        async with _client(app) as c:
+            many = [sent(c, 1000 + i, "198.51.100.1") for i in range(1)]
+            await _until(held.started)
+            many += [sent(c, 1000 + i, "198.51.100.1") for i in range(1, 8)]
+            await asyncio.sleep(0.2)
+            other = sent(c, 5000, "203.0.113.9")
+            await asyncio.sleep(0.2)
+            held.go.set()
+            assert {r.status_code for r in await asyncio.gather(*many, other)} == {200}
+    asyncio.run(run())
+    assert order[0] == 1000 and 5000 in order[1:3] and sorted(order) == [*range(1000, 1008), 5000]
+
+
 def _slowly(body: bytes, sent: int, go: asyncio.Event):
     """The body in two pieces, the second one once ``go`` is set."""
     async def pieces():
@@ -204,13 +299,34 @@ def test_a_body_that_comes_too_slowly_gives_way_when_another_needs_its_room(tmp_
         async with _client(app) as c:
             slow = asyncio.ensure_future(c.post("/v1/check", **_slowly(_check(18_000), 15_000, go)))
             await asyncio.sleep(0.2)
-            assert (await c.post("/v1/check", content=_check(5_000))).status_code == 200   # there is room for both
-            other = await c.post("/v1/check", content=_check(12_000))
+            assert (await c.post("/v1/check", content=_check(5_000), headers=ELSEWHERE)).status_code == 200   # there is
+            other = await c.post("/v1/check", content=_check(12_000), headers=ELSEWHERE)                     # for both
             go.set()
             late = await slow
         first, second = (late, other) if seconds > 1 else (other, late)
         assert first.status_code == 200
         assert second.status_code == 503 and second.json()["busy"] is True and second.headers["retry-after"] == "15"
+
+    asyncio.run(run())
+
+
+def test_the_bodies_of_one_address_leave_some_room_to_others(tmp_path, monkeypatch):
+    """They hold at most as many bytes as the largest body, together, while they wait for their turns. One of the same
+    address that comes too slowly gives way here as well."""
+    app = _app(tmp_path, max_body=20_000, body_budget=25_000)
+
+    async def run():
+        go = asyncio.Event()
+        async with _client(app) as c:
+            slow = asyncio.ensure_future(c.post("/v1/check", **_slowly(_check(18_000), 18_000, go)))
+            await asyncio.sleep(0.2)
+            assert (await c.post("/v1/check", content=_check(3_000))).status_code == 503
+            r = await c.post("/v1/check", content=iter([_check(3_000)]).__next__(), headers=ELSEWHERE)
+            assert r.status_code == 200
+            monkeypatch.setattr(app_module, "BODY_SECONDS", 0.05)
+            assert (await c.post("/v1/check", content=_check(3_000))).status_code == 200
+            go.set()
+            assert (await slow).status_code == 503
 
     asyncio.run(run())
 
@@ -229,11 +345,30 @@ def test_a_body_that_does_not_say_its_length_is_counted_as_it_comes(tmp_path):
             assert (await c.post("/v1/check", content=pieces(_check(18_000)))).status_code == 200
             slow = asyncio.ensure_future(c.post("/v1/check", **_slowly(_check(18_000), 15_000, go)))
             await asyncio.sleep(0.2)
-            r = await c.post("/v1/check", content=pieces(_check(12_000)))   # there is room for a part of it
+            r = await c.post("/v1/check", content=pieces(_check(12_000)), headers=ELSEWHERE)   # there is for a part
             assert r.status_code == 503 and r.json()["busy"] is True
             go.set()
             assert (await slow).status_code == 200
 
+    asyncio.run(run())
+
+
+def test_a_body_that_comes_slowly_gives_way_only_where_that_helps():
+    """An address that has no room of its own left is refused. Another's body would not help it, and goes on."""
+    async def run():
+        bodies = app_module.Bodies(100, 50)
+        mine, slow = bodies.begin(0, "A"), bodies.begin(0, "B")
+        assert bodies.add(mine, b"x" * 40) and bodies.add(slow, b"x" * 30)
+        bodies.whole(mine)
+        slow.since -= app_module.BODY_SECONDS + 1
+        more = bodies.begin(0, "A")
+        assert not bodies.add(more, b"x" * 20) and not slow.gone and bodies.held == 70
+        assert bodies.add(more, b"x" * 10) and bodies.by == {"A": 50, "B": 30}
+        other = bodies.begin(0, "C")
+        assert bodies.add(other, b"x" * 40) and slow.gone            # here the room of all was short
+        for b in (mine, slow, more, other):
+            bodies.end(b)
+        assert bodies.held == 0 and not bodies.by
     asyncio.run(run())
 
 
@@ -254,7 +389,16 @@ async def _the_room_of_bodies_adds_up():
     assert not bodies.add(b, b"x")
     for body in (a, b, c, a):            # each once, whatever happened to it
         bodies.end(body)
-    assert bodies.held == 0
+    assert bodies.held == 0 and not bodies.by
+    bodies = app_module.Bodies(100, 70)  # and those of one address hold at most 70 of it
+    a, b, c = bodies.begin(60, "one"), bodies.begin(10, "one"), bodies.begin(30, "two")
+    assert bodies.add(a, b"x" * 60) and bodies.begin(11, "one") is None
+    assert bodies.add(b, b"x" * 10) and not bodies.add(b, b"x") and bodies.add(c, b"x" * 30)
+    assert bodies.held == 100 and bodies.by == {"one": 70, "two": 30}
+    bodies.whole(b)
+    a.since = -1000.0                    # late: it gives way to one of its own address, and to one of another
+    d = bodies.begin(20, "one")
+    assert bodies.add(d, b"x" * 20) and a.gone and not c.gone and bodies.held == 60
 
 
 def test_a_route_that_waits_for_the_database_holds_up_nothing_else(tmp_path):
@@ -515,8 +659,8 @@ def test_first_requests_of_an_agent_at_one_moment_add_it_once(tmp_path, monkeypa
     monkeypatch.setattr(app_module, "fetch_key_directory", fetch)
     app = _app(tmp_path)
     store = app.state.store
-    real = store.agent_by_url
-    monkeypatch.setattr(store, "agent_by_url", lambda url: (real(url), time.sleep(0.05))[0])
+    real = store.agent_at
+    monkeypatch.setattr(store, "agent_at", lambda *a: (real(*a), time.sleep(0.05))[0])
     kinds: list = []
     with TestClient(app) as http:
         def first():

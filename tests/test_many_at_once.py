@@ -206,11 +206,12 @@ def test_a_check_reads_whole_policies_and_procedures_only_of_the_stamps_it_shows
     for m in res["matches"]:
         whole = strict if m["stamp"]["id"] == sids[17] else texts[sids.index(m["stamp"]["id"])]
         assert m["policy"] == whole and m["decision"]["message"] == whole["message"]
-    # no more statements for thirty stamps than for one, whose owner is told for the first time
+    # as many statements for thirty stamps as for one, whose owner is told for the first time, and one that counts
+    # those found before in the events that are there
     monkeypatch.setattr(app_module, "MAX_WHOLE", 100)
     other = [{**_files(1, 500, 9000)[0], "chunks": {"s": 0, "h": sorted(h[::-1] for h in FEATS)}}]
     alone = _stamps(store, first.oid, 1, other)
     few = _count(monkeypatch, lambda: second.check({"files": other}))
     many = _count(monkeypatch, lambda: second.check({"files": _files(1, 500)}))
     assert few[0]["matches_total"] == 1 and few[0]["matches"][0]["stamp"]["id"] == alone[0]
-    assert many[0]["matches_total"] == 30 and many[1] <= few[1]
+    assert many[0]["matches_total"] == 30 and many[1] <= few[1] + 1

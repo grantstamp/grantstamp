@@ -402,6 +402,9 @@ COLUMNS = [
     ("files", "prose_k", "INTEGER"),
     ("first_maps", "packed", "BYTEA"),     # the evidence itself, compressed. Before, the generation's document held it
     ("first_maps", "size", "BIGINT"),      # and the bytes that it takes as it is served (0.7.8)
+    ("events", "n", "INTEGER"),            # how many checks a row stands for, one when empty, and when the last of them
+    ("events", "last", "BIGINT"),          # came (0.7.8, Store.record_events)
+    ("agents", "directory", "BIGINT"),     # when a key directory at its address showed that it is its own (0.7.8)
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.
@@ -790,6 +793,13 @@ class Database:
             rows = self._raw_execute(sql, params).fetchall()   # on Postgres, autocommitted
             return list(rows) if raw else [dict(r) for r in rows]
         return self._reading(read)
+
+    def binary(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        """query(), for rows that hold blobs: Postgres sends them as they are, where in a text each byte takes two
+        (0.7.8)."""
+        if self.dialect != "postgres":
+            return self.query(sql, params)
+        return self._reading(lambda: self.conn.cursor(binary=True).execute(self._sql(sql), tuple(params)).fetchall())
 
     def _reading(self, read: Callable[[], Any]) -> Any:
         """Run a read with the connection held. Outside a transaction, one that finds the connection lost runs again on

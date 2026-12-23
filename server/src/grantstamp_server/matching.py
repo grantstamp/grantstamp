@@ -102,7 +102,7 @@ MIN_EXACT_BYTES = 1024
 MAX_QUERY_FILES = 5000   # the most files one bundle may hold: evidence names each, never fewer (0.7)
 ROW_BUDGET = 250_000   # the rows, or checked features, that one step makes or counts at once (0.7.7, 0.7.8)
 GROUP_COST = 500_000   # the most a group of checked files costs, whose pairs are made together (GROUPS, 0.7.8)
-GRADE_PAIRS = 100_000  # about how many of a group's pairs are graded at once, with all their layers (GROUPS, 0.7.8)
+GRADE_PAIRS = 50_000   # about how many of a group's pairs are graded at once, with all their layers (GROUPS, 0.7.8)
 READ_ROWS = 250_000   # the most rows of the feature table that one answer of the database holds (READS, 0.7.8)
 TABLE_ROWS = 1_000_000   # a layer whose features make fewer rows than this is counted row by row (TABLES, 0.7.8)
 TABLE_SHARED = 4         # a feature that fewer checked files hold stays out of the table: it would save too little
@@ -118,8 +118,8 @@ ANSWER_COST = 2500                   # a stamp that an answer reads, judges and 
 MAX_HELD = 128 << 20     # the most memory that one request may hold besides its features (BOUNDS, 0.7.8)
 # What each of these takes of it. A checked file's layer or procedure, besides its features. A registered file that has
 # a feature, first while such files are found, and then while the rows that name them are gone through. A file that may
-# match, an image near a checked one, and a stamp
-HELD_LIST, HELD_FOUND, HELD_PLACED, HELD_FILE, HELD_IMAGE, HELD_STAMP = 300, 30, 5, 64, 48, 600
+# match, an image near a checked one, and a stamp. An owner who claims a file with a key of its own (_Req.learn_rivals)
+HELD_LIST, HELD_FOUND, HELD_PLACED, HELD_FILE, HELD_IMAGE, HELD_STAMP, HELD_CLAIM = 300, 30, 5, 64, 48, 600, 450
 HOLDERS_KEPT = 1_000_000   # the files whose holders a request keeps at once, at 19 bytes each (_Holders, 0.7.8)
 # A feature or a hash counts for at most this many files, signed-only ones included: the first to hold it here.
 # The check map's entries name at most this many files (grantstamp.sealmap.MAX_ITEMS), so matching keeps the same
@@ -507,8 +507,8 @@ class _Reads:
         n = 0
         for x in answers:
             if got and n + len(x[0]) > READ_ROWS:
-                yield _joined(got)
-                got, n = [], 0
+                some, got, n = _joined(got), [], 0   # the answers themselves can go
+                yield some
             got.append(x)
             n += len(x[0])
         if n:
@@ -564,6 +564,15 @@ class _Reads:
             after = int(fs.max())   # no database promises the order in which it packs them
         if whole:
             yield np.full(len(kept), place, dtype=np.int64), kept
+
+
+def _each_once(parts: list[Any]) -> Any:
+    """The numbers of some arrays, in order, each once. A request can send millions, so little is held twice."""
+    out = np.concatenate(parts)
+    out.sort()
+    new = np.ones(len(out), dtype=bool)
+    np.not_equal(out[1:], out[:-1], out=new[1:])
+    return out if new.all() else out[new]
 
 
 def _heads(groups: Any) -> Any:
@@ -953,12 +962,14 @@ def _table(qfiles: list[QFile], name: str, found: tuple[Any, Any, Any, Any], hel
     """A layer's table, if it is worth its cost (TABLES). ``held``: how many checked files hold each of the layer's
     features. ``s`` and ``rate``: as _Table.fill() takes them."""
     ucount = found[2]
-    rows = np.where(held >= TABLE_SHARED, held * ucount, 0)
+    some = np.flatnonzero(held >= TABLE_SHARED)   # a fourth of them at most, where a check sends each feature once
+    rows = held[some].astype(np.int64) * ucount[some]
     if int(rows.sum()) < TABLE_ROWS:
         return None
     k = min(TABLE_FEATURES, int(np.count_nonzero(rows)))
     pick = np.argpartition(-rows, k - 1)[:k]
-    pick = pick[np.argsort(-rows[pick], kind="stable")]   # those that make most rows first
+    pick = some[pick[np.argsort(-rows[pick], kind="stable")]]   # those that make most rows first
+    del some, rows
     most = min(TABLE_WORDS, (budget.max_held - budget.held) // 16)   # words, in half of the memory left at most
     pick = pick[:max(1, int(np.searchsorted(np.cumsum(ucount[pick], dtype=np.int64), 4 * most)))]
     while True:
@@ -1211,11 +1222,11 @@ def match(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
     for name in SIM_LAYERS:
         if name in found:
             uh, _ustart, ucount, _kp = found[name]
-            holds = np.zeros(len(uh), dtype=np.int64)
+            holds = np.zeros(len(uh), dtype=np.uint16)   # a request holds at most MAX_QUERY_FILES
             for QI, QH in _features(qfiles, name, g0=0, g1=nq, budget=ROW_BUDGET):
                 at, hit = _places_in(uh, QH)
                 cost += np.bincount(QI, weights=np.where(hit, ucount[at], 0) + 1, minlength=nq).astype(np.int64)
-                holds += np.bincount(at[hit], minlength=len(uh))
+                np.add.at(holds, at[hit], 1)
             table = _table(qfiles, name, found[name], holds, F.s[name], sq_of[name], budget)
             if table is not None:
                 R.tables[name] = table
@@ -1282,9 +1293,12 @@ def _holding(db: Any, qfiles: list[QFile], shas: list[str], images: Any, without
         else:
             mine = [q.layers[name][1] for q in qfiles if name in q.layers] if name not in without else []
         if mine:
-            keys = np.unique(np.concatenate(mine))   # each feature once, in order, as the database is asked for them
+            budget.room(17 * sum(map(len, mine)))
+            keys = _each_once(mine)   # in order, as the database is asked for them
             del mine
+            budget.hold(8 * len(keys))
             keep(name, keys, reads.features(LAYER_IDS[name], keys.view(np.int64)))
+            budget.hold(-8 * len(keys))
             del keys
     fid, near = _near_images(db, reads, budget, images) if len(images) else (np.zeros(0, dtype=np.int64), None)
     files.add(fid)
@@ -1366,23 +1380,37 @@ class _Req:
         has = np.flatnonzero(open_ & (F.twin > 0))
         asked, a = np.unique(F.twin[has], return_inverse=True)   # files of the same bytes ask once
         self.budget.spend(ASK_COST * len(asked))
-        said = []
-        for r, ids in self.db.grouped(TWINS, "f.id", asked, once=True):
-            self.budget.hold(8 * len(ids))
-            self.budget.spend(HOLDERS_COST + READ_COST * len(ids))
-            said.append((r["owner_id"], r["cond_key"], ids))
-        n = sum(len(ids) for *_x, ids in said)
-        self.budget.room(60 * n)   # for a while
-        alone = self.alone({o for o, _k, _ids in said}) if said and self.alone else {}
         owners = {o: i for i, o in enumerate(F.owners)}
-        rows = [(owners.setdefault(o, len(owners)), keys.setdefault(k, len(keys)), ids) for o, k, ids in said
-                if k in alone.get(o, ())]
-        if rows:
+        said: list[tuple[str, str, Any]] = []
+        claims, with_key = _Growing(np.int64), _Growing(np.int32)   # a content and an owner of it, as one number
+
+        def settle() -> None:
+            """Of the owners read last, those who hold their key alone claim the contents that they said."""
+            alone = self.alone({o for o, _k, _ids in said}) if said and self.alone else {}
+            some = [(owners.setdefault(o, len(owners)), keys.setdefault(k, len(keys)), ids) for o, k, ids in said
+                    if k in alone.get(o, ())]
+            said.clear()
+            if some:
+                self.budget.hold(HELD_CLAIM * len(some))
+                many = [len(x[2]) for x in some]
+                claims.add(np.searchsorted(asked, np.concatenate([x[2] for x in some])) << 32 | np.repeat(
+                    [x[0] for x in some], many))
+                with_key.add(np.repeat([x[1] for x in some], many))
+        n = 0
+        for r, ids in self.db.grouped(TWINS, "f.id", asked, once=True):
+            self.budget.hold(12 * len(ids))
+            self.budget.spend(HOLDERS_COST + READ_COST * len(ids))
+            n += len(ids)
+            said.append((r["owner_id"], r["cond_key"], ids))
+            if len(said) == self.db.wide:   # some at a time: a file can have as many as a registry holds
+                settle()
+        settle()
+        by, key = claims.array(), with_key.array()
+        if len(by):
             # by content, then by owner and key: where a content's rows start and end, and those of the file's owner
-            at = np.searchsorted(asked, np.concatenate([ids for *_x, ids in rows]))
-            owner, key = (np.repeat([x[i] for x in rows], [len(x[2]) for x in rows]) for i in (0, 1))
-            o = np.lexsort((key, owner, at))
-            by, key = at[o] << 32 | owner[o], key[o]
+            self.budget.room(24 * len(by))   # for a while
+            o = np.lexsort((key, by))
+            by, key = by[o], key[o]
             first, end = np.searchsorted(by, a << 32), np.searchsorted(by, (a + 1) << 32)
             mine = a << 32 | F.owner[has]
             lo, hi = np.searchsorted(by, mine), np.searchsorted(by, mine, side="right")
@@ -1391,7 +1419,7 @@ class _Req:
                 there = first < end
                 self.rivals[i, has[there]] = key[first[there]]
                 first = first + 1
-        self.budget.hold(-8 * n)
+        self.budget.hold(-12 * n)
         for p, k in F.dispute.items():
             code = keys.setdefault(k, len(keys))
             if open_[p] and code not in self.rivals[:, p]:
@@ -1773,8 +1801,8 @@ def _grade(R: _Req, layers: dict[str, _Pairs], allk: Any, same: tuple[Any, Any],
 # nothing is kept of it. Checks of the lab's 151 repositories against all of them left out four in five of the files
 # that hold any of their features so (22 Dec).
 #
-# TABLES. Files that a tool makes from one template share most of their features with each other. In OpenSSL's 2,478
-# generated headers, a feature is held by up to 1,024 of them, so one check against an earlier version made 126
+# TABLES. Files that a tool makes from one template share most of their features with each other. In 2,478 headers that
+# one project generates, a feature is held by up to 1,024 of them, so one check against an earlier version made 126
 # million rows of 11 million pairs (22 Dec). For a layer that would make so many, the features that make most of its
 # rows are kept as bits: 64 features to a word, and for each word one number for each registered file and for each
 # checked file. What a pair shares is then the set bits of a few words, at about 1 ns a word, and that check takes 0.5
@@ -1788,8 +1816,8 @@ def _grade(R: _Req, layers: dict[str, _Pairs], allk: Any, same: tuple[Any, Any],
 # too. A table's pairs weigh two each. A file that holds its bytes, or whose image may be near its own, weighs four,
 # since such a pair can stand by itself. Each group's features and pairs are made when the group starts, and freed
 # before the next one (0.7.8). The pairs that can stand are graded GRADE_PAIRS at a time, by checked file, since that
-# takes some 450 bytes a pair. One checked file can make hundreds of thousands of them, with one stamp or with many. So
-# a part can end within a checked file, and the next part adds to what a stamp has for that file (_Stamps). Between
+# takes 450 to 800 bytes a pair. One checked file can make hundreds of thousands of them, with one stamp or with many.
+# So a part can end within a checked file, and the next part adds to what a stamp has for that file (_Stamps). Between
 # groups a request keeps what its answer lists: for each stamp, the checked files it was found in, in three bytes each
 # (_Stamps, Places), and the files in dispute. It also keeps, for the whole request, its checked files, the features
 # found, the registered files that may match, and what it needs of those files (_Files). The free hosted instance has
@@ -1808,11 +1836,11 @@ def _grade(R: _Req, layers: dict[str, _Pairs], allk: Any, same: tuple[Any, Any],
 # is kept of those that may match, images near its own, and tables. The pairs of a group count while it is graded. So do
 # the files each stamp matches, and the stamps, with what the answer keeps of each. Each counts as it comes, by its size
 # as measured in the lab. What a step takes for a moment is not counted, since the steps have sizes of their own:
-# ROW_BUDGET rows, GRADE_PAIRS pairs, READ_ROWS rows of an answer, HOLDERS_KEPT files. That was 45 MB at most beyond
+# ROW_BUDGET rows, GRADE_PAIRS pairs, READ_ROWS rows of an answer, HOLDERS_KEPT files. That was 47 MB at most beyond
 # what counted, in eleven shapes of request (23 Dec). Only a file that is alone in its group can make longer ones, and
 # there what goes beyond GROUP_COST counts too. A count misses what nobody thought of. So a test makes the steps small
 # and compares what is taken with what is counted, and the process itself is measured too, now and then while a request
-# works (Budget.need, memory.py). The largest of the 151 held 62 MB.
+# works (Budget.need, memory.py). The largest of the 151 held 74 MB.
 #
 # Past either bound, the request is refused with an error that says what its caller can do (0.7.8). The registry's
 # operator can raise both. They fit the default quotas, which count what a registry holds in features: a file counts as
@@ -1993,7 +2021,7 @@ class _Stamps:
 
     def add(self, pairs: dict[str, Any], met: Callable[[Any], tuple[Any, Any]]) -> None:
         """Some pairs that stand, in the order of their checked files. met: where match() met some of them."""
-        n, ns = len(pairs["q"]), len(self.id)
+        n = len(pairs["q"])
         if not n:
             return
         order = np.argsort(pairs["stamp"], kind="stable")
@@ -2010,7 +2038,8 @@ class _Stamps:
         self.found[seg] = True
         # Each layer's largest share, and the pair it first appears in: the answer names the layers in the order they
         # first appear, pair by pair, and in the order of LAYERS within a pair
-        found: list[tuple[Any, Any]] = []   # (layer and stamp, row) of the pairs in which a layer can first appear
+        may: list[tuple[int, Any, Any, Any, Any]] = []   # by layer: the stamps where it can first appear here, from
+        asked = np.zeros(n, dtype=bool)                  # which row on, up to which, and the rows that have the layer
         for k, name in enumerate(self.LAYERS):
             if name == "dhash_bits":
                 v = pairs["dhash"][order]
@@ -2031,27 +2060,29 @@ class _Stamps:
             if len(new):   # any pair of that checked file and stamp that has the layer can be the first one met
                 row = first[new]
                 end = np.searchsorted(st * self.nq + q, seg[new] * self.nq + q[row], side="right")
+                may.append((k, seg[new], row, end, present))
                 rows = _expand(row, end - row)
-                of = np.repeat(k * ns + seg[new], end - row)[present[rows]]
-                found.append((of, rows[present[rows]]))
+                asked[rows[present[rows]]] = True
             if name == "dhash_bits":
                 self.best[k, sid] = np.minimum(self.best[k, sid],
                                                np.minimum.reduceat(np.where(present, v, 64), cut)[has])
             else:
                 self.best[k, sid] = np.maximum(self.best[k, sid],
                                                np.maximum.reduceat(np.where(present, v, -np.inf), cut)[has])
-        if found:
-            of, rows = (np.concatenate(x) for x in zip(*found))
-            each, back = np.unique(rows, return_inverse=True)
-            phase, place = (x[back] for x in met(order[each]))
-            o = np.lexsort((place, phase, of))
-            one = o[_heads(of[o])]
-            at = np.divmod(of[one], ns)
-            row, phase, place = rows[one], phase[one], place[one]
-            was_phase, was_place = self.first_phase[at], self.first_place[at]
-            sooner = (self.first_q[at] < 0) | (phase < was_phase) | ((phase == was_phase) & (place < was_place))
-            at = at[0][sooner], at[1][sooner]
-            self.first_q[at], self.first_phase[at], self.first_place[at] = q[row][sooner], phase[sooner], place[sooner]
+        each = np.flatnonzero(asked)
+        phase, place = met(order[each]) if len(each) else (each, each)
+        for k, sid, row, end, present in may:   # one layer at a time, since a pair can have them all
+            rows = _expand(row, end - row)
+            has = present[rows]
+            of, rows = np.repeat(np.arange(len(sid)), end - row)[has], rows[has]
+            at = np.searchsorted(each, rows)
+            o = np.lexsort((place[at], phase[at], of))
+            one = o[_heads(of[o])]   # each stamp has one
+            row, was, here = rows[one], (self.first_phase[k, sid], self.first_place[k, sid]), at[one]
+            sooner = (self.first_q[k, sid] < 0) | (phase[here] < was[0]) | (
+                (phase[here] == was[0]) & (place[here] < was[1]))
+            sid, row, here = sid[sooner], row[sooner], here[sooner]
+            self.first_q[k, sid], self.first_phase[k, sid], self.first_place[k, sid] = q[row], phase[here], place[here]
         b = pairs["band"]
         flags = ((b >= 2) * self.STRONG + pairs["support"] * self.SUPPORT + pairs["exact"] * self.EXACT +
                  pairs["confirmed"] * self.CONFIRMED + (b >= 3) * self.HIGH).astype(np.uint8)

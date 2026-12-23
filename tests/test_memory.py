@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026 The Grantstamp Authors
 """The memory that the server's process has, as a second line behind what each request counts (0.7.8, memory.py). A
-request that finds too little of it left is told to come again, and the process stays up."""
+request that finds too little of it left is told to come again, and the process stays up. And the long answers, which
+are held until their readers have them (answers.py)."""
+import asyncio
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,8 +15,9 @@ from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key
 
 try:
+    from fastapi import HTTPException
     from fastapi.testclient import TestClient
-    from grantstamp_server import bundles, matching, memory
+    from grantstamp_server import answers, bundles, matching, memory
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -66,6 +70,7 @@ def _registry(tmp_path, **settings):
     app = create_app(s)
     http = TestClient(app)
     c = make_client({"http": http}, generate_key())
+    c.busy_tries = 0   # a 503 is what these tests ask for
     c.create_owner("o", "a@o.example", "https://o.example")
     return app, http, c
 
@@ -115,6 +120,202 @@ def test_the_look_before_a_body_is_parsed_asks_for_what_the_parse_takes(tmp_path
     with pytest.raises(RegistryError) as e:
         c.set_policy(sid, {"default": "allow"})
     assert e.value.status == 503 and "too little memory left" in e.value.detail
+
+
+def test_an_uploads_commitment_must_fit_in_the_request_and_in_the_process(tmp_path, monkeypatch):
+    """It is worked out after the searches, a file at a time and a layer at a time, and a file's procedures are one
+    layer. What the largest file takes must fit, by the registry's bound and by what the process has left (0.7.8)."""
+    import tracemalloc
+
+    from grantstamp import commit
+    from grantstamp_server import app as app_module
+    from grantstamp_server.store import file_parts
+
+    def layer(n, salt):
+        return {"s": 0, "h": [f"{(i * 0x9E3779B97F4A7C15 + salt) % 2**64:016x}" for i in range(n)]}
+    small = {"path": "b", "sha256": "cd" * 32, "size": 5000, "kind": "code"}
+    for more in ({"chunks": layer(20_000, 1)}, {"chunks": layer(9000, 1), "strings": layer(20_000, 2)},
+                 {"chunks": layer(9000, 1), "recipes": {f"sha256:{k:064x}": layer(9000, k) for k in range(3)}}):
+        files = [{**small, "chunks": layer(500, 3)}, {**small, **more}, small]
+        for e in files:   # as a request holds them once they were checked
+            for lay in (*(e[k] for k in ("chunks", "strings") if k in e), *(e.get("recipes") or {}).values()):
+                lay["h"] = bundles.Features.of(lay["h"])
+        want = commit.root_and_parts(b"1" * 32, (file_parts(e) for e in files))   # and loads what is loaded once
+        tracemalloc.start()
+        try:
+            assert commit.root_and_parts(b"1" * 32, (file_parts(e) for e in files)) == want
+            taken = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert taken < 1.1 * app_module.commitment_takes(files) + 100_000, (taken, app_module.commitment_takes(files))
+    assert app_module.commitment_takes([small]) == app_module.commitment_takes([]) == 0
+
+    app, http, c = _registry(tmp_path, process_memory=1 << 40)
+    asked, real = [], app.state.watch.need
+    monkeypatch.setattr(app.state.watch, "need", lambda size=0: asked.append(size) or real(size))
+    monkeypatch.setattr(matching.Budget, "LOOK", 1e9)   # it looks now, whenever the last look was
+    upload = {"files": [{**small, "chunks": layer(2000, 1), "strings": layer(1000, 2)}, small]}
+    sid = c.register(upload, title="t", version="1")["stamp"]["id"]
+    assert asked.count(8 * 3000 + 40 * 2000) == 1
+    monkeypatch.setattr(app_module, "commitment_takes", lambda files: 1 << 41)
+    with pytest.raises(RegistryError) as e:
+        c.register(upload, title="u", version="1")
+    assert e.value.status == 413 and "Send fewer files in one upload" in e.value.detail
+    monkeypatch.setattr(app.state.settings, "max_memory", 1 << 42)
+    with pytest.raises(RegistryError) as e:
+        c.register(upload, title="u", version="1")
+    assert e.value.status == 503 and "too little memory left" in e.value.detail
+    monkeypatch.undo()
+    assert len(app.state.store.db.query("SELECT id FROM stamps")) == 1 and c.withdraw(sid)
+
+
+def test_long_answers_share_a_room_and_the_address_that_takes_most_gives_way():
+    """Each holds its text until its reader has it. A short one counts nowhere, and one alone may be longer."""
+    room = answers.Answers(1_000_000)
+
+    def refused(r, size):
+        with pytest.raises(HTTPException) as e:
+            r.grow(size)
+        return r.gone and e.value.status_code == 503 and e.value.headers["Retry-After"] == "15"
+    first = room.room("A")
+    first.grow(5_000_000)
+    short = room.room("B")
+    short.grow(answers.PART)
+    assert room.held() == 5_000_000 and not first.gone and not short.size
+    other = room.room("B")
+    other.grow(400_000)                           # another's comes, so the long one gives way, and learns it later
+    assert first.gone and room.held() == 400_000 and refused(first, 5_000_001) and room.held() == 400_000
+    mine = [room.room("A") for _ in range(4)]
+    for r in mine[:3]:
+        r.grow(200_000)
+    assert refused(mine[3], 200_000) and room.held() == 1_000_000 and not other.gone    # its own last one
+    assert refused(other, 700_000) and room.held() == 600_000                           # which is more than A has
+
+
+def test_an_answer_gives_its_room_back_however_it_ends():
+    room = answers.Answers(300_000)
+    text = ["x" * 100_000]
+    r = answers.written({"a": iter([text, text])}, None, room.room("A"))
+    assert room.held() == len(r.body) > 200_000
+    with pytest.raises(HTTPException):
+        answers.written({"a": iter([text, text])}, None, room.room("A"))
+    assert room.held() == len(r.body)             # one that was refused holds nothing, whoever holds its error
+    del r                                         # nor one whose reader left before it began
+    assert room.held() == 0
+
+    def breaks():
+        yield text
+        raise RuntimeError
+    with pytest.raises(RuntimeError):
+        answers.written({"a": breaks()}, None, room.room("A"))
+    assert room.held() == 0
+
+
+def test_a_long_answer_goes_out_in_parts_and_a_slow_reader_is_cut_off(monkeypatch):
+    now, room, sent = [0.0], answers.Answers(), []
+    monkeypatch.setattr(answers, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def answer():
+        return answers.written({"a": iter([["x" * 100_000], ["y" * 100_000]])}, None, room.room("A"))
+
+    async def quick(message):
+        sent.append(message)
+    asyncio.run(answer()({}, None, quick))
+    body = b"".join(m.get("body", b"") for m in sent)
+    assert json.loads(body) == {"a": ["x" * 100_000, "y" * 100_000]} and room.held() == 0
+    assert dict(sent[0]["headers"])[b"content-length"] == str(len(body)).encode() and sent[-1]["more_body"] is False
+    assert max(len(m.get("body", b"")) for m in sent) == answers.PART and len(sent) == 1 + 4 + 1
+
+    async def slow(message):
+        sent.append(message)
+        if len(sent) == 2:
+            now[0] = answers.READER_WAITS + len(body) / answers.SLOWEST - 0.01
+        if len(sent) == 3:                        # it has as long as a reader may take for the whole, and no longer
+            now[0] += 0.02
+            await asyncio.sleep(60)
+    sent.clear()
+    asyncio.run(answer()({}, None, slow))
+    assert len(sent) == 3 and sent[-1]["more_body"] is True and room.held() == 0
+
+    async def stuck(message):
+        sent.append(message)
+        if len(sent) == 2:
+            room.rooms[-1].gone = True            # another took its room, so it does not wait for its reader's time
+            await asyncio.sleep(60)
+    sent.clear()
+    now[0] = 0.0
+    asyncio.run(answer()({}, None, stuck))
+    assert len(sent) == 2 and room.held() == 0
+
+    cut = []
+    sent.clear()
+    asyncio.run(answer()({answers.CUT: lambda: cut.append(1)}, None, stuck))
+    assert cut == [1] and len(sent) == 2          # its connection ends too
+
+    async def left(message):
+        raise OSError("the reader has gone")
+    with pytest.raises(OSError):
+        asyncio.run(answer()({}, None, left))
+    assert room.held() == 0
+
+
+def test_the_connection_of_a_reader_that_takes_nothing_ends(tmp_path, monkeypatch):
+    """Whatever it asked for. The server's object that sends an answer has the connection, as uvicorn's does."""
+    app, _http, c = _registry(tmp_path)
+
+    class Connection:
+        def __init__(self, takes):
+            self.transport, self.takes, self.sent = self, takes, []
+            self.gone = asyncio.Event()
+
+        def abort(self):
+            self.gone.set()
+
+        async def send(self, message):
+            self.sent.append(message)
+            if len(self.sent) > self.takes:
+                await self.gone.wait()            # as the server's own does, until its connection is lost
+
+    async def ask(path, takes):
+        came = [{"type": "http.request", "body": b"", "more_body": False}]
+
+        async def receive():
+            return came.pop() if came else await asyncio.sleep(60)
+        conn = Connection(takes)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                 "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "client": ("192.0.2.1", 1), "headers": [(b"host", b"testserver")], "server": ("testserver", 80)}
+        begun = asyncio.get_running_loop().time()
+        await app(scope, receive, conn.send)
+        took = asyncio.get_running_loop().time() - begun
+        await asyncio.sleep(0.4)                  # and nothing ends it later, once all was taken
+        return conn, took
+    monkeypatch.setattr(answers, "STALLED", 0.3)
+    for path in ("/v1/log", "/healthz", "/v1/docs"):
+        conn, _took = asyncio.run(ask(path, 100))
+        assert conn.sent[0]["status"] == 200 and not conn.gone.is_set() and len(conn.sent) >= 2
+        conn, took = asyncio.run(ask(path, 1))
+        assert conn.gone.is_set() and 0.25 < took < 10
+
+
+def test_every_long_answer_of_the_registry_counts(tmp_path, monkeypatch):
+    app, http, c = _registry(tmp_path)
+    sid = c.register({"files": [FILE]}, title="t", version="1")["stamp"]["id"]
+    grown = []
+    monkeypatch.setattr(answers.Room, "grow", lambda self, size: grown.append((self.address, size)))
+    for path in ("/v1/log", f"/v1/stamps/{sid}/proof", "/v1/log/first-maps"):
+        r = http.get(path, headers={"x-forwarded-for": "198.51.100.7"})
+        assert r.status_code == 200 and grown[-1] == ("198.51.100.7", len(r.content))
+
+
+def test_a_long_read_looks_at_the_process_as_it_goes(tmp_path, monkeypatch):
+    app, http, c = _registry(tmp_path, process_memory=1 << 40)
+    sid = c.register({"files": [FILE]}, title="t", version="1")["stamp"]["id"]
+    assert http.get("/v1/log").status_code == http.get(f"/v1/stamps/{sid}/proof").status_code == 200
+    monkeypatch.setattr(memory, "used", lambda: 1 << 41)
+    for path in ("/v1/log", f"/v1/stamps/{sid}/proof"):
+        r = http.get(path)
+        assert r.status_code == 503 and r.headers["retry-after"] == "30" and "too little memory" in r.json()["detail"]
 
 
 def test_matching_looks_at_the_process_now_and_then_and_says_what_a_step_takes(monkeypatch):

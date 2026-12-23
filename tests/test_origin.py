@@ -302,6 +302,7 @@ def test_a_dispute_ends_when_the_disputing_account_no_longer_holds_the_key(reg, 
     assert c.check(fingerprint(changed), use="decompile")["matches"][0]["decision"]["via"] == "contested"
     real, rid = new_owner(reg, "Starfall Studio")
     prove(real, rid, key, cert, ca)
+    assert c.check(fingerprint(changed), use="decompile")["verdict"]["decision"] == "allow"   # two hold it: no one's
     admin.withdraw_key(reg["store"], tid, k, "the certificate's holder confirmed the studio's account")
     res = c.check(fingerprint(changed), use="decompile")    # the account ruled against disputes nothing now
     assert res["verdict"]["decision"] == "allow"

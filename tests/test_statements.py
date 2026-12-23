@@ -92,7 +92,7 @@ def test_a_check_takes_as_many_statements_for_many_stamps_as_for_two(tmp_path):
     assert first[0] == first[1] < 30 and again[0] == again[1] < first[0], (first, again)
     alerts = w.app.state.store.db.query("SELECT stamp_id FROM alerts WHERE kind = 'match'")
     assert len(alerts) == len({a["stamp_id"] for a in alerts}) == 13
-    assert w.app.state.store.db.one("SELECT COUNT(*) AS n FROM events")["n"] == 25
+    assert w.app.state.store.db.one("SELECT SUM(n) AS n FROM events")["n"] == 25
 
 
 def test_an_upload_takes_as_many_statements_for_many_files_as_for_two(tmp_path):

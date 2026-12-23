@@ -603,7 +603,7 @@ def test_what_an_owner_adds_for_good_is_little_in_a_day(registry, owner, monkeyp
         for i in range(20):
             sids.append(c.register({"files": []}, title=f"t{i}", policy=long)["stamp"]["id"])
             c.withdraw(sids[-1])
-    assert e.value.status == 429 and "the most it may. Try again tomorrow" in str(e.value.detail)
+    assert e.value.status == 429 and "and no more may be added. Try again tomorrow" in str(e.value.detail)
     assert 4 <= len(sids) <= 6                          # some 11 KB each
     assert c.stamp(sids[-1])["status"] == "withdrawn"   # a withdrawal is never refused for it
     later = time.monotonic() + 86_400

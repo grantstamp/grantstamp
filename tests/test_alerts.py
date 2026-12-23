@@ -44,8 +44,9 @@ class Hooks:
         monkeypatch.setattr(app_module, "post_webhook", self.post)
         self.store.undelivered_alerts(0)   # the first read takes earlier alerts for sent, as releases before 0.3 did
         self.of = {}
+        self.keys = {name: generate_key() for name in names}
         for name in names:
-            self.of[name] = oid = self.store.create_owner(name, None, None, public_jwk(generate_key()))["id"]
+            self.of[name] = oid = self.store.create_owner(name, None, None, public_jwk(self.keys[name]))["id"]
             self.store.set_webhook(oid, f"https://{name}.example/x", "json")
 
     def post(self, url, payload, headers, dev=False):
@@ -117,7 +118,7 @@ def test_alerts_that_a_stop_leaves_waiting_go_out_after_the_start(tmp_path, monk
     w.sender.sweep()   # finds the others waiting here, and brings none a second time
     while w.sender.threads > 1:   # the one that waits for the slow address
         time.sleep(0.01)
-    assert len(w.sender.here) == 20 and [len(line.checks) for line in w.sender.lines.values()] == [19]
+    assert len(w.sender.here) == 20 and [len(line.parts[2]) for line in w.sender.lines.values()] == [19]
     w.sender.stopped = True   # the server stops
     go.set()
     assert w.sender.idle() and [i for _of, i in w.sent] == [0] and w.waiting() == 19
@@ -232,9 +233,74 @@ def test_an_address_rests_and_its_owner_can_name_another(tmp_path, monkeypatch):
     w.make("same", 3)
     w.sender.sweep()
     assert w.sender.idle() and len(w.sent) == 2 and w.waiting() == 5
-    w.store.set_webhook(w.of["dead"], "https://works.example/x", "json")
+    asked, real = [], w.store.undelivered_alerts
+    monkeypatch.setattr(w.store, "undelivered_alerts", lambda *a: asked.extend([sorted(x) for x in a[2:]]) or real(*a))
+    w.sender.sweep()   # not read again, while what they wait for is not over
+    assert w.sender.idle() and asked == [sorted((w.of["dead"], w.of["same"]))] and w.waiting() == 5
+    monkeypatch.setattr(app_module, "check_url", lambda url, **kw: url)   # it looks the name up
+    owner = Client("http://testserver", w.keys["dead"], http=TestClient(w.app))
+    assert owner.set_webhook(w.of["dead"], "https://works.example/x")["webhook"] == "https://works.example/x"
     w.sender.sweep()
     assert w.sender.idle() and w.sent[2:] == [("works", 2), ("works", 3)] and w.waiting() == 3
+
+
+def test_owners_whose_address_rests_take_no_other_owners_place(tmp_path, monkeypatch):
+    """The sweep brings so many alerts at once, the first of each owner first. Those of owners whose address rests are
+    left out, so that the places go to others (tenth review of 0.7.8)."""
+    monkeypatch.setattr(alerts_module, "WAITING", 6)
+    monkeypatch.setattr(alerts_module, "THREADS", 1)
+    names = [f"dead{i}" for i in range(12)]
+    w = Hooks(tmp_path, monkeypatch, *names, "victim")
+    for n in names:
+        w.store.set_webhook(w.of[n], "https://dead.example/x", "json")
+        w.make(n, 2)
+    w.answer["dead"] = lambda n: False
+    w.make("victim", 1, start=7000)
+    w.store.db.execute("UPDATE alerts SET ts = ts + 60 WHERE owner_id = ?", (w.of["victim"],))
+    for _ in range(3):
+        w.sender.sweep()
+        assert w.sender.idle()
+    assert w.sent == [("dead", 0), ("dead", 0), ("victim", 7000)]
+
+
+def test_a_thread_that_cannot_start_is_no_thread(tmp_path, monkeypatch):
+    """It must not count. After as many as may run, no other would start."""
+    w = Hooks(tmp_path, monkeypatch, "one")
+    real, full = threading.Thread.start, [True]
+
+    def start(thread):
+        if full[0] and thread.name == "grantstamp-alerts":
+            raise RuntimeError("can't start new thread")
+        real(thread)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    w.make("one", 1)
+    for _ in range(20):
+        w.sender.sweep()
+    assert w.sender.threads == 0 and w.sent == []
+    full[0] = False
+    w.sender.sweep()
+    assert w.sender.idle() and w.sent == [("one", 0)]
+
+
+def test_an_alert_taken_as_the_connection_is_lost_is_sent_later(tmp_path, monkeypatch):
+    """On Postgres one statement took them. When its answer was lost, it ran again on a new connection, found them
+    taken, and nobody sent them (tenth review of 0.7.8)."""
+    w = Hooks(tmp_path, monkeypatch, "one")
+    w.make("one", 3)
+    db, seen = w.store.db, []
+    real = db.query
+
+    def query(sql, *a, **k):
+        if "sent IS NULL AND id IN" in sql and not seen:
+            seen.append(db._in_tx)
+            real(sql, *a, **k)
+            raise OSError("the connection is lost")
+        return real(sql, *a, **k)
+    monkeypatch.setattr(db, "query", query)
+    w.sender.sweep()
+    assert w.sender.idle() and seen == [True] and w.waiting() == 3 and w.sent == []
+    w.sender.sweep()
+    assert w.sender.idle() and [i for _n, i in w.sent] == [0, 1, 2] and w.waiting() == 0
 
 
 def test_an_address_that_fails_again_and_again_rests_however_few_alerts_come(tmp_path, monkeypatch):
@@ -268,6 +334,22 @@ def test_an_alert_about_a_case_goes_before_those_about_checks_that_wait_in_memor
         time.sleep(0.01)
     go.set()
     assert w.sender.idle() and [n for _of, n in w.sent] == [0, 100, 101, *range(1, 8)]
+
+
+def test_what_was_decided_goes_before_what_others_did(tmp_path, monkeypatch):
+    """A notice must be answered in some days. No number of other owners' uploads or cases comes before it, neither in
+    the sweep nor in memory."""
+    monkeypatch.setattr(alerts_module, "WAITING", 3)
+    w = Hooks(tmp_path, monkeypatch, "one", "two")
+    w.make("one", 20, "co-owner")
+    w.make("one", 1, "notice", 100)
+    w.make("two", 5, "match")
+    w.sender.sweep()
+    assert w.sender.idle() and w.sent[0] == ("one", 100) and {n for name, n in w.sent if name == "two"} == {0}
+    line = alerts_module.Line()
+    for n, kind in enumerate(("match", "co-owner", "probing", "dispute", "lapsed", "decided")):
+        line.add({"id": n, "kind": kind}, None)
+    assert list(line.take(2)) == [4, 5] and list(line.take(9)) == [1, 3, 0, 2] and line.take(1) == {}
 
 
 def test_more_are_taken_at_once_from_an_address_that_answers_quickly(tmp_path, monkeypatch):
@@ -344,7 +426,7 @@ def test_an_alert_with_nowhere_to_go_waits_for_the_next_sweep_alone(tmp_path, mo
     w.sender.add(w.store.create_alerts((none, None, "match", {}) for _ in range(3)))
     assert w.sender.idle() and w.waiting() == 3 and not w.sender.here and not w.sender.lines
     w.sender.sweep()
-    assert w.sender.idle() and w.waiting() == 0 and w.sent == [] and len(w.store.alerts_for(none, 0)) == 3
+    assert w.sender.idle() and w.waiting() == 0 and w.sent == [] and len(w.store.alerts_for(none)[0]) == 3
 
 
 def test_an_alert_that_waited_two_days_is_not_sent(tmp_path, monkeypatch):

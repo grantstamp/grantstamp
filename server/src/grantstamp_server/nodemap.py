@@ -552,6 +552,7 @@ EVIDENCE_PER_BUILD = 4_096   # and a build: uploads left over get theirs at a la
 # of a mirror holds, those of 256 entries of the log. A hash takes some 7 KB, and the bundle of the map that its leaf
 # is in up to 40 KB more, once for an upload. A reader takes no file or page longer than 64 MiB (0.7.8)
 EVIDENCE_UPLOAD, EVIDENCE_BUILD, EVIDENCE_TILE = 4 << 20, 12 << 20, 40 << 20
+EVIDENCE_SMALL = 128 << 10   # what is still left to an upload where others have taken the most: a few of its hashes
 # And for all builds: as many bytes as this for each feature that the quotas allow an owner, the owners without a
 # verified domain, and everyone. The database keeps it in half of them. With no room left, uploads get no evidence
 EVIDENCE_PER_FEATURE = 90
@@ -562,25 +563,38 @@ EVIDENCE_GIVE_UP = 7 * 86400  # an upload none of whose hashes could have eviden
 
 
 class EvidenceRoom:
-    """How many bytes of first-map evidence one build may still write for an owner. ``quotas``: the features that an
-    owner without a verified domain may store, one with, all of those without, and everyone. 0: as many as there are."""
+    """How many bytes of first-map evidence one build may still write for an upload. ``quotas``: the features that an
+    owner without a verified domain may store, one with, all of those without, and everyone. 0: as many as there are.
+
+    An upload dates from its first evidence, so one project's must not keep another's waiting. Evidence that is written
+    again fills at most half of each room, and the first of an upload three quarters. In the rest an upload has
+    EVIDENCE_SMALL, and many uploads fit (0.7.8)."""
 
     def __init__(self, store: Store, verified: AbstractSet[str], quotas: tuple[int, int, int, int]) -> None:
         self.verified = verified
         self.most = [EVIDENCE_PER_FEATURE * q or 1 << 62 for q in quotas]
-        by_owner, self.held, tile = store.evidence_held()
+        by_owner, self.held, self.tile = store.evidence_held()
         self.by_owner = Counter(by_owner)
         self.unproven = sum(n for oid, n in by_owner.items() if oid not in verified)
-        self.left_here = min(EVIDENCE_BUILD, EVIDENCE_TILE - tile)
+        self.left_here = EVIDENCE_BUILD
 
-    def left(self, oid: str) -> int:
+    def left(self, oid: str, again: bool = False) -> int:
+        """``again``: for an upload that has evidence already. In a build those come after all others."""
         proven = oid in self.verified
-        return min(self.left_here, self.most[proven] - self.by_owner[oid], self.most[3] - self.held,
-                   self.left_here if proven else self.most[2] - self.unproven)
+        rooms = [(EVIDENCE_TILE, self.tile), (self.most[3], self.held), (self.most[proven], self.by_owner[oid]),
+                 *([] if proven else [(self.most[2], self.unproven)])]
+
+        def within(eighths: int) -> int:
+            return min(most * eighths // 8 - held for most, held in rooms)
+        if again:
+            return min(self.left_here, max(within(4), min(EVIDENCE_SMALL, within(7))))
+        return max(min(self.left_here - EVIDENCE_BUILD // 4, within(6)),
+                   min(self.left_here, EVIDENCE_SMALL, within(8)))
 
     def take(self, oid: str, size: int) -> None:
         self.by_owner[oid] += size
         self.held += size
+        self.tile += size
         self.left_here -= size
         self.unproven += 0 if oid in self.verified else size
 
@@ -630,7 +644,7 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
         if n_hashes + min(len(places), EVIDENCE_PER_UPLOAD) > EVIDENCE_PER_BUILD:
             break
         owner = stamps[sid]["owner_id"]
-        most = min(EVIDENCE_UPLOAD, room.left(owner))
+        most = min(EVIDENCE_UPLOAD, room.left(owner, c["seq"] in first))
         if most <= 0:
             continue
         sh = stamp_handle[sid]

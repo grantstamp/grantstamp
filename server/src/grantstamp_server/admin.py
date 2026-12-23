@@ -13,7 +13,7 @@ from functools import wraps
 from typing import Any, Callable
 
 from .db import Database
-from .store import Store
+from .store import LOG_LOCK, Store
 
 
 def open_store(db_url: str, registry_key_pem: str | None = None) -> Store:
@@ -431,8 +431,8 @@ def log_registries(store: Store, envelope: Any) -> dict[str, Any]:
     # the checks and the entry in one transaction, with other writers to the log held off: two runs at once
     # could otherwise both follow the same last list, and log two lists with one number
     with store.db.transaction():
-        if store.db.dialect == "postgres":
-            store.db.execute("LOCK TABLE log IN SHARE ROW EXCLUSIVE MODE")
+        if store.db.dialect == "postgres":   # as every other entry is added (Store.log_append_all): two kinds of lock
+            store.db.query("SELECT pg_advisory_xact_lock(?)", (LOG_LOCK,))   # could wait for each other (0.7.8)
         roots = store.registries_logged("registries.root")
         try:
             if what == reg.ROOT_TYPE:
@@ -481,7 +481,7 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
                                      for r in store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))],
         "keys": store.db.query("SELECT kid, created, revoked FROM keys WHERE pid = ?", (owner_id,)),
         "claims": {sid: store.claims_for(sid) for sid in sids},
-        "alerts": store.alerts_for(owner_id, limit=1000),
+        "alerts": store.alerts_for(owner_id, most=1000)[0],
     }
 
 

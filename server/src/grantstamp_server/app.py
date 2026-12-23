@@ -51,6 +51,7 @@ from grantstamp.tokens import License, verify_license
 from grantstamp.util import digest_json, iso, now, sha256_hex, shown
 from . import bundles
 from .alerts import Sender
+from .answers import Answers, Registry, written
 from .beacons import KIND as BEACON, Beacons
 from .bundles import Features
 from .config import Settings
@@ -89,6 +90,7 @@ BUNDLES = re.compile(r"/v1/(check|stamps|stamps/import|stamps/[^/]+/files)")
 TOKENS_BODY = 8 * 1024 * 1024
 SMALL_BODY = 1024 * 1024
 READ_BYTES = 4 * 1024 * 1024   # of a check's body that cost one unit of its caller's rate, whatever they hold
+CHECK_COST = 10_000_000   # and what matching it costs for one unit (matching, BOUNDS): some 0.7 s
 MAX_TICKET = 1024 * 1024   # characters of a move ticket, which names at most 500 stamps
 FIRST_MAPS_PAGE = 50   # the page size clients ask for (grantstamp.mirror.FIRST_MAPS_PAGE)
 FIRST_MAPS_BYTES = 1 << 20   # a page of first-map evidence stops before this, after its first document
@@ -109,8 +111,11 @@ MAX_DOMAINS = 100      # and those that an owner can prove. An owner's own page 
 MANY, MAX_SHOWN = 5000, 500
 # One request tells an owner of at most MAX_TOLD of its stamps, and all owners together of TOLD_IN_ALL: the strongest
 # matches first, and the first of every owner before the second of any (to_tell). Each is an alert or an event, a row
-# that is kept for months. A file can match 67,000 stamps, and a check of it wrote as many of both (0.7.8)
+# that is kept for months, and a file can match very many stamps (0.7.8)
 MAX_TOLD, TOLD_IN_ALL = 100, 2000
+# An owner hears again of a caller that goes on checking a stamp after so many seconds, or once the decision changes
+# (0.7.8)
+TELL_AGAIN = 4 * 3600
 # The bytes that a stamp takes while what decides is read, that one found takes until the answer is sent, beside what
 # matching keeps of it, that one described in the answer to an upload takes, that each file listed for it takes, by its
 # place, that each letter of a file's name does, and that each letter of a domain does
@@ -121,14 +126,25 @@ OWNER_CHANGES = ("owner.contact", "owner.terms", "owner.identity", "owner.key", 
                  "domain.verified")
 REVOKED_A_DAY = 1000   # and the tokens that an owner revokes in 24 hours
 MAX_ATTESTED = 50      # times that a stamp is attested in all. A proof shows every attestation, and each can take 4 KB
+CHANGES_FROM_ONE = 500   # and the changes of accounts that come from one address in a day, whichever they are
+WAITS_A_DAY = 20       # changes of a stamp's policy in a day that wait for other owners, whom each one tells
 CASES_A_DAY = 100      # cases that one caller opens in a day
-MAX_OPEN_CASES = 1000  # cases about one stamp that nobody has looked at yet. Its proof lists every case (0.7.8)
-# The bytes of claims and policies that an owner may add in a day. They stay for good, behind the log's entries, where a
-# withdrawal frees what the quotas count. A registration adds some 3 KB, and one with the longest texts 60 (0.7.8)
-KEPT_A_DAY = 20 << 20
+# Cases about one stamp that nobody has looked at yet. Its proof lists every case. Past them, an account on record or
+# with a verified domain can still open one (0.7.8)
+MAX_OPEN_CASES = 1000
+RECOVERIES_FROM_ONE, RECOVERIES_A_DAY = 2, 20   # requests a day to recover one account: from an address, and in all
+RECOVERY_LAPSES = 30   # days after which such a request waits no more, if nobody proved it
+# The bytes that may be added in a day to what stays for good: claims, policies and the log's entries, where a
+# withdrawal frees what the quotas count. A registration adds some 3 KB, and one with the longest texts 60 (0.7.8). What
+# it tells other owners counts as well (ALERT_BYTES). An owner adds KEPT_A_DAY, and without a verified domain
+# KEPT_UNVERIFIED. All accounts without such a domain share KEPT_STRANGERS, with new accounts and cases, and all
+# accounts together add KEPT_ALL. So the registry knows by how much its database can grow in a day
+KEPT_A_DAY, KEPT_UNVERIFIED, KEPT_STRANGERS, KEPT_ALL = 20 << 20, 5 << 20, 25 << 20, 100 << 20
+ALERT_BYTES, ACCOUNT_BYTES = 600, 1500   # that an alert for another owner, and a new account, count as
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
 PROOF_BYTES = 1 << 20
+READ_UNIT = 20_000     # bytes that a public read takes from the database for a unit of its caller's rate, besides one
 ENTRIES_A_UNIT = 100   # entries of the log that an answer lists for one unit of its caller's rate, besides one for it
 MAX_CASES = 20         # and the cases that one move opens, on the first stamps it conflicts with. Each takes statements
 MAX_REPORTED = 64   # reported signers a receipt names: a bundle with more keys is not one software release
@@ -208,6 +224,17 @@ REGISTRY_WORDS = ("identity checked", "identity verified", "identity not checked
                   "code-signing certificate")
 
 
+def commitment_takes(files: Iterable[dict[str, Any]]) -> int:
+    """The most bytes that the commitment of an upload of these files takes for a while: it is worked out a file at a
+    time and a layer at a time. Each feature of the file takes 8, and each of the layer 40 more, for its leaf's hash.
+    A file's procedures are one layer (0.7.8)."""
+    def takes(e: dict[str, Any]) -> int:
+        layers = [sum(len(lay["h"]) for lay in (e.get("recipes") or {}).values()),
+                  *(len(e[k]["h"]) for k in SIM_LAYER_NAMES if e.get(k))]
+        return 8 * sum(layers) + 40 * max(layers)
+    return max(map(takes, files), default=0)
+
+
 def looks_like_a_check(name: str) -> bool:
     low = " ".join(name.lower().split())
     return bool(CLAIMS_VERIFIED.search(name)) or any(w in low for w in REGISTRY_WORDS)
@@ -219,7 +246,7 @@ def alert_text(a: dict[str, Any]) -> str:
     if k == "match":
         return f"a {d.get('band')} match was checked for '{d.get('use')}' by caller {d.get('principal')}; decision {d.get('decision')}."
     if k == "probing":
-        return f"caller {d.get('principal')} made {d.get('near_misses_last_hour')} near-miss checks in an hour."
+        return f"caller {d.get('principal')} made {d.get('near_misses_last_hour')} near-miss checks within two hours."
     if k == "co-owner":
         return f"another owner registered this content as a co-owner ({d.get('new_stamp')})."
     if k == "prose-overlap":
@@ -298,25 +325,6 @@ def one_line(value: Any, field: str, most: int, *, required: bool = True) -> str
     return v or None
 
 
-def written(said: dict[str, Any], headers: Mapping[str, str] | None = None) -> Response:
-    """An answer, as JSON. An iterator in it is a list that comes some at a time, and each part is held only as text
-    once it came. So an answer that lists very many entries of the log takes little more than its own length (0.7.8)."""
-    def text(value: Any) -> bytes:   # as FastAPI writes an answer
-        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-    out = bytearray(b"{")
-    for name, value in said.items():
-        out += (b"," if len(out) > 1 else b"") + text(name) + b":"
-        if isinstance(value, Iterator):
-            out += b"["
-            for part in filter(None, value):
-                out += (b"" if out.endswith(b"[") else b",") + text(part)[1:-1]
-            out += b"]"
-        else:
-            out += text(value)
-    out += b"}"
-    return Response(memoryview(out), media_type="application/json", headers=dict(headers or {}))
-
-
 def place(n: int) -> int:
     """A place in the log, or a time, that a caller gave: within what every database counts."""
     return max(0, min(n, (1 << 63) - 1))
@@ -363,22 +371,27 @@ KEY_TAKEN = ("this key is already registered, was once, or waits to take over an
 
 
 class Gate:
-    """One holder at a time, in the order they came (MATCHING). A request that finds the gate held waits at most
-    ``wait`` seconds for its turn, then is told to come back, with 503 and Retry-After. Each waiter is a plain future
-    that the gate is handed to in turn, so one that leaves at its time limit never takes the gate with it, as a lock
-    acquired under a time limit can on older Pythons."""
+    """One holder at a time (MATCHING). A request that finds the gate held waits at most ``wait`` seconds for its turn,
+    then is told to come back, with 503 and Retry-After. Each waiter is a plain future that the gate is handed to in
+    turn, so one that leaves at its time limit never takes the gate with it, as a lock acquired under a time limit can
+    on older Pythons.
+
+    The addresses that requests come from take turns, and so do the callers at one address. A caller's requests come in
+    their order. So one that sends hundreds at once waits behind itself, and another's request comes after one of each
+    address at most. Routers share a line between their sources in the same way, as fair queueing (Nagle, RFC 970), and
+    Kubernetes its API server between its clients (0.7.8)."""
 
     def __init__(self, wait: float) -> None:
         self.wait = wait
         self.held = False
-        self.waiters: deque[asyncio.Future[None]] = deque()
+        self.lines: dict[str, dict[str, deque[asyncio.Future[None]]]] = {}   # by address and caller, the next first
 
-    async def enter(self) -> None:
+    async def enter(self, address: str = "", caller: str = "") -> None:
         if not self.held:
             self.held = True
             return
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self.waiters.append(turn)
+        self.lines.setdefault(address, {}).setdefault(caller, deque()).append(turn)
         try:
             await asyncio.wait({turn}, timeout=self.wait)
         except BaseException:   # the request was cancelled while it waited
@@ -392,12 +405,29 @@ class Gate:
             raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
 
     def leave(self) -> None:
-        while self.waiters:
-            turn = self.waiters.popleft()
-            if not turn.done():
-                turn.set_result(None)   # handed on: the gate stays held
-                return
-        self.held = False
+        turn = self._next()
+        if turn is None:
+            self.held = False
+        else:
+            turn.set_result(None)   # handed on: the gate stays held
+
+    def _next(self) -> asyncio.Future[None] | None:
+        """The next one that still waits. Its caller comes last now among those at its address, and that address last
+        of all."""
+        while self.lines:
+            address, callers = next(iter(self.lines.items()))
+            caller, line = next(iter(callers.items()))
+            while line and line[0].done():   # it left at its time limit
+                line.popleft()
+            turn = line.popleft() if line else None
+            del self.lines[address], callers[caller]
+            if line:
+                callers[caller] = line
+            if callers:
+                self.lines[address] = callers
+            if turn is not None:
+                return turn
+        return None
 
 
 # How long the body of a request may come before it can lose its room to another. Apache gives a body as long at first
@@ -409,7 +439,8 @@ class Body:
     """The bytes a request sends. They count in Bodies until the request is over, also when its route has let go of
     them."""
 
-    def __init__(self) -> None:
+    def __init__(self, address: str = "") -> None:
+        self.address = address    # that they come from
         self.data = bytearray()   # grown in place: a list of chunks and what joins them would hold the body twice
         self.loop = asyncio.get_running_loop()   # Bodies is only ever changed there
         self.size = 0
@@ -421,21 +452,24 @@ class Bodies:
     """The bodies of the requests at work hold at most ``most`` bytes at once (BODIES). A body takes room as its bytes
     come, never for what it says it will send: else a few requests that say much and send nothing would keep every
     large one out. For the same reason one that is still coming after BODY_SECONDS gives way, the oldest first, when
-    another needs its room."""
+    another needs its room. Those of one address hold at most ``each``, so that it leaves some to others."""
 
-    def __init__(self, most: int) -> None:
-        self.most, self.held = most, 0
+    def __init__(self, most: int, each: int = 0) -> None:
+        self.most, self.each, self.held = most, each or most, 0
+        self.by: Counter[str] = Counter()   # what each address holds of it
         self.coming: list[Body] = []   # those not all in yet, in the order they began
 
     def _late(self, but: Body | None = None) -> list[Body]:
         before = time.monotonic() - BODY_SECONDS
         return [b for b in self.coming if b.since < before and b is not but]
 
-    def begin(self, said: int) -> Body | None:
+    def begin(self, said: int, address: str = "") -> Body | None:
         """A body that says it holds this many bytes, or None when they would not fit. Then none of it is read."""
-        if self.held - sum(b.size for b in self._late()) + said > self.most:
+        late = self._late()
+        here = self.by[address] - sum(b.size for b in late if b.address == address)
+        if self.held - sum(b.size for b in late) + said > self.most or here + said > self.each:
             return None
-        body = Body()
+        body = Body(address)
         self.coming.append(body)
         return body
 
@@ -443,9 +477,9 @@ class Bodies:
         """More of a body, if there is room for it, or can be."""
         if body.gone:
             return False
-        short = self.held + len(chunk) - self.most
-        if short > 0:
-            late = self._late(but=body)
+        for here in (True, False):   # in the room of its address, and then in that of all
+            short = len(chunk) + (self.by[body.address] - self.each if here else self.held - self.most)
+            late = [b for b in self._late(but=body) if not here or b.address == body.address]
             if sum(b.size for b in late) < short:
                 return False
             for b in late:
@@ -456,6 +490,7 @@ class Bodies:
         body.data += chunk
         body.size += len(chunk)
         self.held += len(chunk)
+        self.by[body.address] += len(chunk)
         return True
 
     def whole(self, body: Body) -> None:
@@ -465,6 +500,9 @@ class Bodies:
     def end(self, body: Body) -> None:
         if body in self.coming:
             self.coming.remove(body)
+        self.by[body.address] -= body.size
+        if not self.by[body.address]:
+            del self.by[body.address]
         self.held, body.size = self.held - body.size, 0
 
 
@@ -502,7 +540,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
     if store.meta_get("log_origin") != tree.origin:   # so a map built elsewhere names this log too (0.7)
         store.meta_set("log_origin", tree.origin)
-    watch = Watch(s.process_memory)
+    watch, room = Watch(s.process_memory), s.room()
     maps = MapService(store, map_dir, s.map_limit or BUILD_LIMIT, key_generation=s.token_key_generation,
                       common_owners=s.common_owners, origin=tree.origin, need=watch.need, quotas=s.feature_quotas())
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
@@ -527,10 +565,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         yield
         await run_in_threadpool(app.state.alerts.stop)   # the web server then ends the process at once, by a signal
 
-    app = FastAPI(title=f"{brand.BRAND} registry", version=__version__, lifespan=running,
-                  description="Ownership registry and check API for AI agents. Spec: /spec",
-                  docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None,
-                  swagger_ui_oauth2_redirect_url="/v1/docs/oauth2-redirect")   # /docs/ is the website's
+    app = Registry(title=f"{brand.BRAND} registry", version=__version__, lifespan=running,
+                   description="Ownership registry and check API for AI agents. Spec: /spec",
+                   docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None,
+                   swagger_ui_oauth2_redirect_url="/v1/docs/oauth2-redirect")   # /docs/ is the website's
     # the routes use the database in a loop of their own, so that this one never waits for it (offloop.py)
     keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}))
     store.db.lock.strict = s.dev
@@ -599,8 +637,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return await call_next(request)
 
     # BODIES. The bodies of the requests at work at once hold at most this many bytes, so that many large bodies are
-    # never read at once while one request is matched (0.7.8). One body of the largest size always fits.
-    bodies = Bodies(max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024))
+    # never read at once while one request is matched (0.7.8). One body of the largest size always fits. The bodies of
+    # one address hold no more than that together.
+    bodies = Bodies(max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024), s.max_body)
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -624,6 +663,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     until = resting_until()        # asked again once all of it is in: a slow body cannot carry it past a window
                 if until is not None:
                     return resting_response(request, until)
+                # Tiles and challenges come from memory. A challenge is for a caller past its rate. A tile of entries is
+                # counted when it is read (reads)
+                if request.method == "GET" and path != "/v1/pow" and not path.startswith("/log/tile/"):
+                    if not limiter.allow(f"log:{anonymous(request).hash}", "log")[0]:
+                        return JSONResponse({"detail": over_rate("log")}, 429, headers={"Retry-After": "30"})
                 cache["work"] = (time.monotonic(), None)
                 await in_thread(sweep_if_due)
             else:
@@ -653,7 +697,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return JSONResponse({"detail": BUSY, "busy": True}, status_code=503, headers={"Retry-After": "15"})
 
         said = request.headers.get("content-length")
-        body = bodies.begin(int(said) if said and said.isdigit() else 0)
+        body = bodies.begin(int(said) if said and said.isdigit() else 0, caller_key(request))
         if body is None:
             return busy()
         request.scope[BODY] = body   # its room is given back when the request is over (limit_body)
@@ -707,6 +751,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 f'aria-label="{brand.BRAND}: {label}"><title>{brand.BRAND}: {label}</title>'
                 f'<rect width="{width}" height="20" rx="3" fill="#555"/><text x="10" y="14" fill="#fff" '
                 f'font-family="Verdana,DejaVu Sans,sans-serif" font-size="11">{label}</text></svg>')
+
+    @app.exception_handler(Short)
+    async def short(request: Request, exc: Short):
+        """The process has too little memory left for this request now (memory.py)."""
+        return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": "30"})
 
     @app.exception_handler(Resting)
     async def resting(request: Request, exc: Resting):
@@ -817,6 +866,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         lapsed = step(store.lapse_overdue_notices, "the lapse of notices") or []
         step(store.apply_due_recoveries, "the recoveries that are due")
         step(lambda: cached("purge", 3600, lambda: store.purge_old(s.retention_days)), "the purge")
+        step(lambda: cached("lapse", 3600, lambda: store.lapse_recoveries(RECOVERY_LAPSES)), "the lapse of recoveries")
+        events, told = s.check_rows()
+        if store.added["events"] > events // 20 or store.added["alerts"] > told // 20:
+            cache.pop("trim", None)   # so many since the last time that the next one cannot wait
+        if events:
+            step(lambda: cached("trim", 3600, lambda: store.trim_checks(events, told)), "the end of old events")
         step(sender.sweep, "the alerts")
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
             background(tree.push, "the push to the witnesses")
@@ -872,7 +927,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         try:
             head = store.db.one("SELECT seq, hash, ts FROM log ORDER BY seq DESC LIMIT 1")
             db = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": store.db.dialect,
-                  "bytes": store.database_bytes()}
+                  "bytes": store.database_bytes(), "bytes_limit": room or None}
             held = cached(features_key, 60, store.features_stored)   # the sweep keeps its own count
             db["features"] = held["total"]
             db["features_limit"] = s.quota_features_total or None
@@ -1020,15 +1075,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def add_agent_key(request: Request, agent_url: str, keys: list[Any], signer: str | None) -> None:
         """The key that signed a request, if its agent's directory lists it. Another key of the directory is added when
         it signs one. An agent is its origin, as the protocol says: directories at many paths of one host are one agent,
-        with one rate limit. One added before 0.7.8 keeps the address it came with."""
+        with one rate limit. One added before 0.7.8 keeps the address it came with. An account that only names the
+        address is another's (Store.agent_at)."""
+        listed: dict[str, dict[str, str]] = {}
         for jwk in keys:
             try:
-                jwk = bare_jwk(jwk)
-            except ValueError:
+                listed.setdefault(thumbprint(bare_jwk(jwk)), bare_jwk(jwk))
+            except (AttributeError, ValueError):   # no key, or no Ed25519 key
                 continue
-            if thumbprint(jwk) == signer:
-                break
-        else:
+        if signer is None or signer not in listed:
             return
         at = urlsplit(agent_url)
         origin = f"{at.scheme}://{at.netloc.rpartition('@')[2]}".lower()
@@ -1036,11 +1091,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not store.key_free(signer):
                 return
             brings_a_key(request)
-            agent = store.agent_by_url(agent_url) or store.agent_by_url(origin)
+            agent = store.agent_at([agent_url, origin], list(listed))
             if agent is None:
-                store.create_agent(origin, origin, None, jwk)
+                store.create_agent(origin, origin, None, listed[signer], directory=True)
             else:
-                store.add_key(signer, "agent", agent["id"], jwk)
+                store.add_key(signer, "agent", agent["id"], listed[signer])
+                store.showed_directory(agent["id"])
 
     def brings_a_key(request: Request) -> None:
         """Count a new account by the address it comes from: an owner's, an agent's, or a key to recover one with. Each
@@ -1050,6 +1106,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(429, f"at most {s.accounts_a_day:,} new accounts and recoveries a day come from one "
                                      "address. Try again tomorrow, or write to the registry operator",
                                 headers={"Retry-After": "3600"})
+        if s.accounts_a_day:
+            takes(ACCOUNT_BYTES, kept_by())
 
     def new_key(data: dict[str, Any], missing: str) -> tuple[dict[str, str], str, Any]:
         """The key that a request brings, and signs with: what names it, its id, and the key. Nothing else that its JWK
@@ -1098,6 +1156,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         agent_limits[p.pid] = (time.monotonic(), row.get("rate_limit") or None)
         return agent_limits[p.pid][1]
 
+    def over_rate(cls: str) -> dict[str, str]:
+        hint = f"at most {s.limits[cls]:,} a minute are answered" if cls in ("log", "change", "dispute") else \
+            "sign requests with a registered agent key for higher limits, or solve a proof-of-work challenge from " \
+            "GET /v1/pow and send it in the Grantstamp-PoW header"
+        return {"error": "rate limit exceeded", "hint": hint}
+
     def ratelimit(request: Request, p: Principal, cost: float = 1.0, cls: str | None = None, charge: bool = True,
                   read: float = 0.0) -> None:
         """charge=False: only turn away a caller that could not pay this much now. ``read``: what one that is turned
@@ -1115,21 +1179,28 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             remaining = limiter.allow(key, bucket_cls, read, cap=cap)[1]
         request.state.ratelimit_remaining = remaining
         if not ok:
-            raise HTTPException(429, detail={
-                "error": "rate limit exceeded",
-                "hint": "sign requests with a registered agent key for higher limits, or solve a proof-of-work "
-                        "challenge from GET /v1/pow and send it in the Grantstamp-PoW header",
-            }, headers={"Retry-After": "30"})
+            raise HTTPException(429, detail=over_rate(bucket_cls), headers={"Retry-After": "30"})
+
+    answers = Answers()
+
+    def reads(request: Request) -> Callable[[float], None]:
+        """A public read that can take more than a little from the database. Its caller pays one unit before it, as for
+        any read (limit_body), and then by what it turns out to take: the answer is a function that charges so many
+        bytes (0.7.8)."""
+        who = anonymous(request)
+        if request.url.path.startswith("/log/tile/"):   # not counted before
+            ratelimit(request, who, cls="log")
+        return lambda size: limiter.spend(f"log:{who.hash}", "log", size / READ_UNIT)
 
     def entries_of(request: Request, *lists: Iterator[list[dict[str, Any]]]) -> Any:
         """Lists of the log's entries, for an answer. Its caller pays for them by their number, as they are read: one
         answer can list very many, and each comes from the database (0.7.8)."""
-        who = anonymous(request)
-        ratelimit(request, who, cls="log")
+        took = reads(request)
 
         def paid(pages: Iterator[list[dict[str, Any]]]) -> Iterator[list[dict[str, Any]]]:
             for page in pages:
-                limiter.spend(f"log:{who.hash}", "log", len(page) / ENTRIES_A_UNIT)
+                took(len(page) * READ_UNIT / ENTRIES_A_UNIT)
+                watch.need(2 << 20)   # for the next one
                 yield page
         out = [paid(x) for x in lists]
         return out if len(out) > 1 else out[0]
@@ -1189,12 +1260,60 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(429, f"this changed {most:,} times in the last 24 hours. Try again tomorrow",
                                 headers={"Retry-After": "3600"})
 
+    def changes_account(request: Request, oid: str) -> None:
+        """may_change(), for an owner's account. The changes that come from one address count too, whichever accounts
+        they are of, and so does what each change leaves (0.7.8)."""
+        may_change(oid, OWNER_CHANGES)
+        if not limiter.allow(f"changes:{anonymous(request).hash}", "changes", 1, cap=CHANGES_FROM_ONE, per=86_400)[0]:
+            raise HTTPException(429, f"accounts changed {CHANGES_FROM_ONE:,} times from this address in the last day. "
+                                     "Try again tomorrow", headers={"Retry-After": "3600"})
+        keeps(oid)
+
+    def looked_full() -> bool:
+        held = store.database_bytes()
+        if held >= room:
+            logger.warning("the database takes %d bytes, and may take %d (GRANTSTAMP_DB_ROOM). The registry stores "
+                           "nothing new, and goes on answering checks", held, room)
+        return held >= room
+
+    def full() -> bool:
+        """Whether the database takes as much as it may (Settings.db_room). It is asked once a minute at most."""
+        return bool(room) and cached("full", 60, looked_full)
+
+    def needs_room() -> None:
+        if full():
+            raise HTTPException(507, detail={"error": "this registry is full",
+                                             "hint": "nothing was stored; write to the registry operator"})
+
+    def kept_by(oid: str | None = None) -> list[tuple[str, str, int]]:
+        """What counts the bytes that a request leaves for good, each with whose they are and the most in a day: an
+        owner's own count, the one that all without a verified domain share, and the one of all. An owner's own comes
+        first, so what it refuses takes nothing from the others. ``oid``: None for a new account or a case."""
+        proven = oid is not None and store.owner_verified(oid)
+        own = [(f"kept:{oid}", "this account added", KEPT_A_DAY if proven else KEPT_UNVERIFIED)] if oid else []
+        shared = [("kept:strangers", "new accounts, cases and accounts without a verified domain added",
+                   KEPT_STRANGERS)] if not proven else []
+        return [*own, *shared, ("kept:all", "all accounts together added", KEPT_ALL)]
+
+    def takes(size: int, counts: list[tuple[str, str, int]]) -> None:
+        """Count bytes that a request leaves for good, and refuse one past what may be added in a day."""
+        remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 else "")
+        for key, added, most in counts:
+            if not limiter.allow(key, "kept", size, cap=most, per=86_400)[0]:
+                raise HTTPException(429, f"{added} {most / 2**20:,.0f} MB of texts and signatures in the last day, and "
+                                         f"no more may be added. {remedy}", headers={"Retry-After": "3600"})
+
     def keeps(oid: str, *said: Any) -> None:
-        """Count what a change leaves in the database for good, and refuse one past KEPT_A_DAY."""
-        size = 1000 + sum(len(x) if isinstance(x, str) else len(json.dumps(x)) for x in said if x)
-        if not limiter.allow(f"kept:{oid}", "kept", size, cap=KEPT_A_DAY, per=86_400)[0]:
-            raise HTTPException(429, f"this account added {KEPT_A_DAY / 2**20:,.0f} MB of texts and signatures in the "
-                                     "last day, the most it may. Try again tomorrow", headers={"Retry-After": "3600"})
+        """Count what a change leaves in the database for good, and refuse one past what an owner adds in a day, or all
+        owners together (KEPT_A_DAY)."""
+        needs_room()
+        takes(1000 + sum(len(x) if isinstance(x, str) else len(json.dumps(x)) for x in said if x), kept_by(oid))
+
+    def keeps_alerts(oid: str, made: Sequence[Any]) -> None:
+        """Count the alerts that a change of this owner's wrote for others. How many is known only then, so the change
+        stands, and what comes after it may have to wait (0.7.8)."""
+        for key, _added, most in kept_by(oid) if made else ():
+            limiter.spend(key, "kept", ALERT_BYTES * len(made), cap=most, per=86_400)
 
     def claim_says(data: dict[str, Any]) -> dict[str, Any]:
         """What the claim that a client sent says, before anyone has checked it. take_claim() refuses a bad one, and a
@@ -1291,7 +1410,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not work.cancelled():
             work.exception()   # read, so that an error of a request that has gone is not reported as unread
 
-    async def in_turn(fn: Callable[[], Any]) -> Any:
+    async def in_turn(request: Request, p: Principal, fn: Callable[[], Any]) -> Any:
         """fn, in a worker thread, once it is this request's turn. The turn lasts until fn ends, even if the request
         has gone, so two are never at work at once."""
         def turn() -> tuple[BaseException | None, Any]:
@@ -1311,7 +1430,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 raise
             work.add_done_callback(_done)
             return asyncio.shield(work)
-        await match_gate.enter()
+        await match_gate.enter(anonymous(request).hash, p.hash)
         return settled(*await begin())   # held by no variable here, where an error would come to hold it (offloop)
 
     # What a request that is too large can do about it. The client sends the parts of an upload itself
@@ -1339,6 +1458,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             budget.hold(size)
         except QueryError as exc:
             raise unmatched(exc) from exc
+
+    def fits(budget: Budget, size: int) -> None:
+        """Refuse a request whose next step takes so many bytes for a while, more than are left to it, and one that the
+        process has no room for now."""
+        try:
+            budget.room(size)
+        except QueryError as exc:
+            raise unmatched(exc) from exc
+        watch.need(size)
 
     def coexist(oid: str, files: list[dict[str, Any]], policy: dict[str, Any], exclusive: bool, *,
                 budget: Budget, ignore: set[int] | None = None, refuse: bool = True,
@@ -1603,7 +1731,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     **names_total(o)}
         if refuse and any(x.why for x in others):
             raise refused(oid, files, others)
-        for i, k in conditional.items():
+        for i, k in conditional.items() if not isinstance(files, Contents) else ():   # an upload's files, to be stored
             files[i]["conditional_on"] = k
         return others
 
@@ -1705,18 +1833,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             did not sign are in dispute. The new stamp's owner is told too, as "disputed"
         """
         new = {"new_stamp": sid, "new_owner": oid}
-        pairs = [(x.owner, x.stamp, "co-owner", new) if x.via is None else
+        pairs = ((x.owner, x.stamp, "co-owner", new) if x.via is None else
                  (x.owner, x.stamp, "prose-overlap" if x.via == "prose" else "overlap",
                   {**new, "band": x.band, **({"signed_copies": x.signed_copies} if x.signed_copies else {})})
-                 for x in to_tell([*co_owners, *overlaps], lambda x: x.owner)]
-        store.create_alerts(x for x in pairs if x[:3] not in told)
-        store.create_alerts((owner, stamp, "signed-only", {**new, "files": n})
-                            for stamp, owner, n in to_tell(passed, lambda x: x[1]))
+                 for x in (*co_owners, *overlaps))
         wanted: list[tuple[str, str | None, str, dict[str, Any]]] = [
-            (o, None, "in-dispute", {**new, "files": n}) for o, n in sorted(disputed.items())]
+            *to_tell((x for x in pairs if x[:3] not in told), lambda x: x[0])]
+        wanted += [(owner, stamp, "signed-only", {**new, "files": n})
+                   for stamp, owner, n in to_tell(passed, lambda x: x[1])]
+        wanted += [(o, None, "in-dispute", {**new, "files": n}) for o, n in sorted(disputed.items())]
         if disputed:
             wanted.append((oid, sid, "disputed", {"files": sum(disputed.values()), "by": sorted(disputed)}))
-        store.create_alerts(wanted)
+        keeps_alerts(oid, store.create_alerts(wanted))
 
     def codesign_roots() -> dict[bytes, list[Any]]:
         return cached("codesign-roots", 86400, lambda: publisher_mod.trusted_roots(s.codesign_roots or None))
@@ -1811,9 +1939,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      "Reuse one, or use the standard ones")
         return new
 
-    def commitment(files: list[dict[str, Any]]) -> tuple[bytes, tuple[bytes, int]]:
+    def commitment(files: list[dict[str, Any]], budget: Budget) -> tuple[bytes, tuple[bytes, int]]:
         """What an upload commits to: a fresh seed, and the root and count of parts its log entry holds. Worked out
         before the transaction, so a big upload does not hold the database meanwhile."""
+        fits(budget, commitment_takes(files))
         seed = commit.new_seed()
         return seed, commit.root_and_parts(seed, (file_parts(e) for e in files))
 
@@ -2017,7 +2146,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/v1/log")
     def log(request: Request, after: int = 0, limit: int = 500):
-        return written({"entries": entries_of(request, store.log_range(place(after), max(0, min(limit, 5000))))})
+        return written({"entries": entries_of(request, store.log_range(place(after), max(0, min(limit, 5000))))},
+                       room=answers.room(caller_key(request)))
 
     @app.get("/v1/log/head")
     def log_head():
@@ -2051,12 +2181,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return await in_thread(take)
 
     @app.get("/v1/bitcoin/beacons")
-    def bitcoin_beacons(after: int = 0, limit: int = 20):
+    def bitcoin_beacons(request: Request, after: int = 0, limit: int = 20):
         """The log's beacons, oldest first. Each names a Bitcoin block and holds every header since the block that
         the beacon before it named. The digest of each payload is the one in the log entry."""
+        took = reads(request)
         rows = store.db.query("SELECT l.seq, l.ts, l.digest, o.payload FROM log l JOIN log_openings o ON o.seq = l.seq "
                               "WHERE l.kind = ? AND l.seq > ? ORDER BY l.seq LIMIT ?",
                               (BEACON, place(after), max(1, min(limit, 50))))
+        took(sum(len(r["payload"]) for r in rows))
         if beacons.enabled:
             beacons.chain()   # read once after a restart, so that the newest block it knows shows here
         return {"beacons": [{"seq": r["seq"], "ts": r["ts"], "digest": r["digest"], "payload": json.loads(r["payload"])}
@@ -2064,16 +2196,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "bitcoin": beacons.describe() if beacons.enabled else None}
 
     @app.get("/v1/log/commits")
-    def log_commits(after: int = 0, limit: int = 50):
+    def log_commits(request: Request, after: int = 0, limit: int = 50):
         """The entries that hold uploads' commitments, oldest first, with their payloads (0.7): each names its root,
         its count of parts and its upload's entry. A "stamp.roots" entry is its own upload. The digest of each
         payload is the one in the log entry, so a mirror keeps only exact copies, and an order proof reads them
         from mirrors."""
+        took = reads(request)
         rows = store.db.query("SELECT l.seq, l.kind, l.subject, l.digest, o.payload FROM log l "
                               "JOIN log_openings o ON o.seq = l.seq WHERE l.kind IN (?, ?) AND l.seq > ? "
                               "AND NOT (l.kind = 'stamp.roots' AND l.subject LIKE ?) "   # unlisted, before 0.7:
                               "ORDER BY l.seq LIMIT ?",
                               (*COMMIT_KINDS, place(after), "sha256:%", max(1, min(limit, 200))))
+        took(sum(200 + len(r["payload"]) for r in rows))
         # its count of parts was never public, and was not padded
         return {"commits": [{"seq": r["seq"], "kind": r["kind"], "subject": r["subject"], "digest": r["digest"],
                              "payload": json.loads(r["payload"])} for r in rows]}
@@ -2087,17 +2221,22 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         The documents are large, so a cache in front of the registry may keep each page for a day. A withdrawal
         takes a stamp's evidence out of them, so a day is how long a cache can lag behind one. Only the pages that
         clients ask for are answered: after is 0, a generation's entry or the entry before it, and limit is 1 or
-        the page size. So a cache holds a few pages for each generation, and a request cannot be made new by
-        changing a number. A page also stops before it passes FIRST_MAPS_BYTES, after its first document."""
-        if set(request.query_params) - {"after", "limit"}:
-            raise HTTPException(400, "this route takes only after and limit")
+        the page size, each written as clients write it. So a cache holds a few pages for each generation, and a
+        request cannot be made new by changing a number or how it is written. A page also stops before it passes
+        FIRST_MAPS_BYTES, after its first document."""
+        if request.url.query not in ("", f"after={after}", f"limit={limit}", f"after={after}&limit={limit}"):
+            raise HTTPException(400, "this route takes only after and limit, once each, in this order, as numbers")
         if limit not in (1, FIRST_MAPS_PAGE):
             raise HTTPException(400, f"limit is 1 or {FIRST_MAPS_PAGE}")
+        took = reads(request)
         if after != place(after) or (after and not store.map_generation_at(after, place(after + 1))):
             raise HTTPException(400, "after is 0, or the seq of a map generation's entry or of the entry before it")
-        docs = store.first_map_docs(after, limit, max_bytes=FIRST_MAPS_BYTES)
-        cache = "public, max-age=86400" if docs else "public, max-age=600"
-        return written({"first_maps": docs}, {"cache-control": cache, "access-control-allow-origin": "*"})
+        sizes = store.first_map_sizes(after, limit, max_bytes=FIRST_MAPS_BYTES)
+        took(sum(sizes.values()))
+        cache = "public, max-age=86400" if sizes else "public, max-age=600"
+        return written({"first_maps": ([{"seq": seq, "doc": store.first_map_doc(seq)}] for seq in sizes)},
+                       {"cache-control": cache, "access-control-allow-origin": "*"},
+                       answers.room(caller_key(request)))
 
     # ---------------------------------------------------------------- the tiled log (c2sp.org/tlog-tiles)
     immutable = {"cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*"}
@@ -2109,12 +2248,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                         headers={"cache-control": "public, max-age=5", "access-control-allow-origin": "*"})
 
     @app.get("/log/tile/{path:path}")
-    def log_tile(path: str):
+    def log_tile(path: str, request: Request):
         try:
             level, index, width = tlog.parse_tile_path("tile/" + path)
+            took = reads(request) if level == "entries" else None   # the others come from memory
             data = tree.bundle(index, width) if level == "entries" else tree.tile(int(level), index, width)
         except (ValueError, KeyError):
             raise HTTPException(404, "no such tile") from None
+        if took:
+            took(len(data))
         return Response(data, media_type="application/octet-stream", headers=immutable)
 
     @app.get("/v1/log/checkpoint/latest")
@@ -2292,6 +2434,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         url = one_line(data.get("url"), "url", 500, required=False)
         public = data.get("public_contact")
         public = valid_contact(public) if isinstance(public, str) and public.strip() else None
+        needs_room()
         brings_a_key(request)
         with store.db.transaction():
             owner = store.create_owner(name, contact, url, jwk)
@@ -2317,7 +2460,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         require_owner(p, oid)
         ratelimit(request, p, cls="change")
-        may_change(oid, OWNER_CHANGES)
+        changes_account(request, oid)
         version = parse_json(body).get("accept")
         if version != s.terms_version:
             raise HTTPException(400, detail={"error": "accept the current version of the Terms",
@@ -2333,7 +2476,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         require_owner(p, oid)
         ratelimit(request, p, cls="change")
-        may_change(oid, OWNER_CHANGES)
+        changes_account(request, oid)
         store.set_public_contact(oid, valid_contact(parse_json(body).get("public_contact")))
         return {"owner": store.owner_public(oid)}
 
@@ -2397,9 +2540,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "no such owner")
         if not store.key_free(kid):
             raise HTTPException(409, KEY_TAKEN)
-        if len(store.open_recoveries(oid)) >= 5:
-            raise HTTPException(429, "too many open recoveries for this owner. Write to the registry operator")
-        may_change(oid, ("owner.recovery_requested",))   # one that is cancelled makes room for another
+        # by the day and by address. Requests that wait keep no later one out, such as the owner's own (0.7.8)
+        for key, most in ((f"recovery:{oid}:{anonymous(request).hash}", RECOVERIES_FROM_ONE),
+                          (f"recovery:{oid}", RECOVERIES_A_DAY)):
+            if not limiter.allow(key, "recovery", 1, cap=most, per=86_400)[0]:
+                raise HTTPException(429, f"at most {most} requests a day to recover this account "
+                                         + ("come from one address" if most == RECOVERIES_FROM_ONE else "are taken")
+                                         + ". Try again tomorrow, or write to the registry operator",
+                                    headers={"Retry-After": "3600"})
+        needs_room()
         brings_a_key(request)
         rec = store.create_recovery(oid, kid, jwk)
         exp = now() + 900
@@ -2535,7 +2684,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return HTMLResponse(page_notice("Already used", f"This LinkedIn account is on record for owner account {held}."),
                                 status_code=409)
         ratelimit(request, anonymous(request))
-        may_change(who["o"], OWNER_CHANGES)   # the page can be sent again, for as long as it holds
+        changes_account(request, who["o"])   # the page can be sent again, for as long as it holds
         with store.db.transaction():
             store.set_identity(who["o"], "linkedin", who["s"], who["n"], who["p"], who["c"])
             if s.terms_version:
@@ -2571,7 +2720,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         require_owner(p, oid)
         ratelimit(request, p, cost=5)
-        may_change(oid, OWNER_CHANGES)
+        changes_account(request, oid)
         data = parse_json(body)
         to = str(data.get("to", "")).rstrip("/")
         sids = data.get("stamps")
@@ -2623,7 +2772,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, await request.body())
         oid = require_owner(p)
         ratelimit(request, p, cost=10)
-        return await in_turn(lambda: move_here(request, p, oid))
+        return await in_turn(request, p, lambda: move_here(request, p, oid))
 
     def move_here(request: Request, p: Principal, oid: str) -> dict[str, Any]:
         """A move, in its turn: nothing that conflicts, nor another move of the same stamp, comes in between."""
@@ -2773,7 +2922,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         disputed = disputed_files(files, oid, third)
         fair_use(oid, stamps=1, files=files)
         keeps(oid, policy, policy, description, *(x["claim"] for x in (*got["uploads"], *got["later"])))
-        seed, (root, nparts) = commitment(files)
+        seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
@@ -2834,7 +2983,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         require_owner(p, oid)
         ratelimit(request, p, cost=5)
-        may_change(oid, OWNER_CHANGES)
+        changes_account(request, oid)
         token = str(parse_json(body).get("attestation", ""))
         try:
             _h, claimed = jws_decode_unverified(token, stored=False)
@@ -2883,7 +3032,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         require_owner(p, oid)
         ratelimit(request, p, cost=10)
-        may_change(oid, OWNER_CHANGES)
+        changes_account(request, oid)
         require_reachable(oid)   # a proof can take origin from others, so its account answers for it (0.7.2)
         data = parse_json(body)
         try:
@@ -2947,13 +3096,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return doc
 
     @app.get("/v1/owners/{oid}")
-    def get_owner(oid: str):
+    def get_owner(oid: str, request: Request):
         check_id(oid)
         o = store.owner_public(oid)
         if not o:
             raise HTTPException(404, "no such owner")
+        took, stamps = reads(request), store.stamps_for_owner(oid)
+        took(100 * len(stamps))
         o["stamps"] = [{"id": d["id"], "title": d["title"], "version": d["version"], "status": d["status"]}
-                      for d in store.stamps_for_owner(oid) if d["status"] != "withdrawn" and d["listed"]]
+                      for d in stamps if d["status"] != "withdrawn" and d["listed"]]
         return o
 
     @app.post("/v1/owners/{oid}/domains")
@@ -2994,7 +3145,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "request a challenge first")
         if row["verified_at"]:
             return {"domain": domain, "verified": True, "method": row["method"]}
-        may_change(oid, OWNER_CHANGES)
+        changes_account(request, oid)
         if store.domains_proven(oid) >= MAX_DOMAINS:
             raise HTTPException(409, f"an owner can prove at most {MAX_DOMAINS} domains here")
         method = await in_thread(ver.verify, domain, row["challenge"])
@@ -3035,6 +3186,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
         store.set_webhook(oid, url, fmt)
+        sender.moved(oid)
         return {"webhook": url, "format": fmt}
 
     @app.get("/v1/alerts")
@@ -3043,7 +3195,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         oid = require_owner(p)
         since = place(since)
-        return {"alerts": store.alerts_for(oid, since), "summary": store.event_summary(oid, since)}
+        told, more = store.alerts_for(oid, since)
+        return {"alerts": told, **({"more": more} if more else {}), "summary": store.event_summary(oid, since)}
 
     # ================================================================ agents
     @app.post("/v1/agents", status_code=201)
@@ -3079,7 +3232,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, await request.body())
         oid = require_owner(p)
         ratelimit(request, p, cost=10)
-        return await in_turn(lambda: register_now(request, oid))
+        return await in_turn(request, p, lambda: register_now(request, oid))
 
     def register_now(request: Request, oid: str) -> Any:
         """A registration, in its turn."""
@@ -3132,7 +3285,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                 status_code=200)
         fair_use(oid, stamps=1, files=files)
         keeps(oid, policy, policy, said["description"], claim and claim[1])   # a policy is in the stamp and in the log
-        seed, (root, nparts) = commitment(files)
+        seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
@@ -3166,7 +3319,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, await request.body())
         own_stamp(p, sid)
         ratelimit(request, p, cost=10)
-        return await in_turn(lambda: add_now(request, p, sid))
+        return await in_turn(request, p, lambda: add_now(request, p, sid))
 
     def add_now(request: Request, p: Principal, sid: str) -> dict[str, Any]:
         """More files for a stamp, in their turn, under the policy that the stamp has by then."""
@@ -3196,7 +3349,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
         # files had come in that one (seventeenth review). Its owner was told of it then, and the registry keeps its
         # alerts for RETENTION_DAYS. But one upload tells owners of some of their stamps only, so of the others it asks
-        # whether they hold a file of this stamp's too (0.7.8)
+        # which of them held a file of this stamp's before it came (0.7.8)
         told = store.told_of(sid, {x.owner for x in (*co_owners, *overlaps)}, since=int(d["created"]))
         shares = {stamp for _owner, stamp, kind in told if kind == "co-owner"}
         shares |= store.shares_with(sid, [x.stamp for x in overlaps if x.stamp not in shares])
@@ -3211,7 +3364,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         disputed = disputed_files(files, d["owner_id"], third)
         fair_use(d["owner_id"], files=files)
         keeps(d["owner_id"], claim and claim[1])
-        seed, (root, nparts) = commitment(files)
+        seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
@@ -3239,7 +3392,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         own_stamp(p, sid)
         ratelimit(request, p, cls="change")
         may_change(sid, STAMP_CHANGES)
-        return await in_turn(lambda: change_policy(p, sid, parse_json(body)))
+        return await in_turn(request, p, lambda: change_policy(p, sid, parse_json(body)))
 
     def change_policy(p: Principal, sid: str, data: dict[str, Any]) -> Any:
         """A change of policy, in its turn: no registration of the same content comes between its search and the
@@ -3256,6 +3409,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         co_owners: list[Shared] = []
         if d["status"] == "active":  # a new policy must never disagree with anyone who shares this content
             shared = store.shared_contents(sid, d["owner_id"], int(d["files"] or 0))   # others can hold no other file
+            limiter.spend(f"change:{p.hash}", "change", len(shared) / 100)   # each is searched for (0.7.8)
             budget = Budget(cost_of(len(shared)), s.max_memory, ONLY_OPERATOR, watch.need)
             holds(budget, HELD_OWN * len(shared))
             co_owners = coexist(d["owner_id"], shared, policy, bool(d["exclusive"]), budget=budget, refuse=False)
@@ -3266,15 +3420,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # stamps change at once, so the registry never holds two policies for the same content.
             mine = {"policy": policy, "kid": claim[0] if claim else None, "token": claim[1] if claim else None,
                     "uses": uses_of(policy), "at": now()}
+            alike = {k for k, theirs in store.pending_policies(x.stamp for x in co_owners)
+                     if theirs.get("uses") == mine["uses"]}
+            waiting = [x for x in co_owners if x.stamp not in alike]
+            # one that waits is no entry in the log, so it is counted here, and tells no owner the same twice (0.7.8)
+            if waiting and not limiter.allow(f"waits:{sid}", "waits", 1, cap=WAITS_A_DAY, per=86_400)[0]:
+                raise HTTPException(429, f"{WAITS_A_DAY} changes of this policy waited for other owners in the last "
+                                         "day. Try again tomorrow", headers={"Retry-After": "3600"})
             with store.db.transaction():
                 store.set_pending_policy(sid, mine)
-                alike = {k for k, theirs in store.pending_policies(x.stamp for x in co_owners)
-                         if theirs.get("uses") == mine["uses"]}
-                waiting = [x for x in co_owners if x.stamp not in alike]
-                store.create_alerts((x.owner, x.stamp, "policy-proposed",
-                                     {"from_stamp": sid, "policy": mine["uses"],
-                                      "how": f"grantstamp policy {x.stamp} with the same choices"})
-                                    for x in to_tell(waiting, lambda x: x.owner))
+                keeps_alerts(d["owner_id"], store.propose_policy(sid, [
+                    (x.owner, x.stamp, {"from_stamp": sid, "policy": mine["uses"],
+                                        "how": f"grantstamp policy {x.stamp} with the same choices"})
+                    for x in to_tell(waiting, lambda x: x.owner)]))
                 if not waiting:
                     store.take_pending([sid, *(x.stamp for x in co_owners)])
             if waiting:
@@ -3341,7 +3499,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         own_stamp(p, sid)
         ratelimit(request, p, cls="change")
-        return await in_turn(lambda: withdraw_now(p, sid, parse_json(body)))
+        return await in_turn(request, p, lambda: withdraw_now(p, sid, parse_json(body)))
 
     def withdraw_now(p: Principal, sid: str, data: dict[str, Any]) -> dict[str, Any]:
         """In its turn, so that no upload to the stamp at the same time leaves fingerprints behind."""
@@ -3420,7 +3578,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             **({"omitted": omitted} if any(omitted.values()) else {}),
             "owner_log": owner_log,
             "former_keys": store.former_keys(d["owner_id"]),
-        }, edge.headers(request.headers))
+        }, edge.headers(request.headers), answers.room(caller_key(request)))
 
     @app.get("/v1/stamps/{sid}")
     def get_stamp(sid: str, request: Request, response: Response):
@@ -3686,7 +3844,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # and one more for every 4 MiB. The rest, by the number of its files, once they are known (0.7.8)
         paid = 1 + len(await request.body()) // READ_BYTES
         ratelimit(request, p, cost=paid)
-        return await in_turn(lambda: check_now(request, p, paid))
+        return await in_turn(request, p, lambda: check_now(request, p, paid))
 
     def check_now(request: Request, p: Principal, paid: int) -> dict[str, Any]:
         """A check, in its turn."""
@@ -3711,6 +3869,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         except QueryError as exc:
             raise unmatched(exc) from exc
         holds(budget, HELD_JUDGED * len(found) + HELD_READ * min(MANY, len(found)), len(found))
+        # a small check can take long to match, so its caller pays by that where it is more than was paid (0.7.8)
+        limiter.spend(f"{p.trust}:{p.hash}", p.trust, max(0.0, budget.cost / CHECK_COST - max(
+            paid, 1 + (n_files - 1) / 50)), cap=agent_limit(p))
         return answer(found, bundle, p, use, purpose, tokens, qd)
 
     def answer(found: list[Match], bundle: dict[str, Any], p: Principal, use: str, purpose: str | None,
@@ -3867,17 +4028,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         t = now()
         called = lru_cache(maxsize=None)(lambda oid: store.caller_id(p.hash, oid))
         others = [(m.r["stamp_id"], m.r["owner_id"], called(m.r["owner_id"]), m) for m in to_tell(
-            (m for m in matches if not (p.ptype == "owner" and p.pid == m.r["owner_id"])), lambda m: m.r["owner_id"])]
+            (m for m in matches if not (p.ptype == "owner" and p.pid == m.r["owner_id"])), lambda m: m.r["owner_id"])
+                  ] if not full() else []   # a check is answered then too, and leaves nothing
         with store.db.transaction() if others else nullcontext():   # all that this check leaves, or none of it
             store.bump("checks")
-            store.record_events((sid, oid, m.r["band"], m.r["score"], cid, p.ptype, use, m.action, qd)
-                                for sid, oid, cid, m in others)
-            high = [(oid, sid, cid) for sid, oid, cid, m in others if RANK[m.r["band"]] >= RANK["high"]]
-            misses = store.near_misses([(sid, cid) for sid, _oid, cid, m in others
-                                        if m.r["band"] in ("medium", "low")], t - 3600)
-            probed = [(oid, sid, cid) for sid, oid, cid, _m in others if misses.get(sid, 0) >= 5]
-            told_match = store.alerted(high, "match", t - 600)
-            told_probing = store.alerted(probed, "probing", t - 3600)
+            misses = store.record_events([(sid, oid, m.r["band"], m.r["score"], cid, p.ptype, use, m.action, qd)
+                                          for sid, oid, cid, m in others])
+            told_match = store.alerted(
+                [(oid, sid, f'"principal": "{cid}", "decision": "{m.action}"') for sid, oid, cid, m in others
+                 if RANK[m.r["band"]] >= RANK["high"]], "match", t - TELL_AGAIN)
+            told_probing = store.alerted([(oid, sid, f'"principal": "{cid}"') for sid, oid, cid, _m in others
+                                          if misses.get(sid, 0) >= 5], "probing", t - TELL_AGAIN)
             wanted_alerts: list[tuple[str, str | None, str, dict[str, Any]]] = []
             for sid, oid, cid, m in others:
                 match_ = RANK[m.r["band"]] >= RANK["high"] and sid not in told_match
@@ -4000,8 +4161,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         oid = require_owner(p)
         ratelimit(request, p, cls="change")
         jti = parse_json(body).get("jti")
-        if not isinstance(jti, str) or not 1 <= len(jti) <= 1000:
-            raise HTTPException(400, "jti is required, a text of at most 1000 characters")
+        if not isinstance(jti, str) or not 1 <= len(jti.encode("utf-8", "replace")) <= 1000:
+            raise HTTPException(400, "jti is required, a text of at most 1000 bytes")   # it is a key of an index
         if not store.has_stamps(oid):   # a token counts only for its issuer's stamps (0.7.8)
             raise HTTPException(409, "this account never had a stamp, so no token of its own counts")
         may_change(oid, ("token.revoked",), REVOKED_A_DAY)
@@ -4020,6 +4181,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             about += f", registered by {d['owner']['name']}"
         return HTMLResponse(dispute_form(stamp, case_policy_link, about))
 
+    def first_case(p: Principal, sid: str) -> bool:
+        """Whether a case comes from an owner who can be found, and is its first about this stamp in a day."""
+        return p.ptype == "owner" and p.pid is not None \
+            and (store.owner_verified(p.pid) or store.identity(p.pid) is not None) \
+            and limiter.allow(f"case:{p.pid}:{sid}", "cases", 1, cap=1, per=86_400)[0]
+
     @app.post("/v1/disputes", status_code=201)
     async def create_dispute(request: Request):
         body = await request.body()
@@ -4035,10 +4202,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         evidence = pieces(data.get("evidence"), "evidence")
         if not claimant or not contact or not reason or len(reason) > 4000:
             raise HTTPException(400, "claimant, contact and reason (<=4000 chars) are required")
-        if store.open_cases(sid) >= MAX_OPEN_CASES or not limiter.allow(
-                f"cases:{p.hash}", "cases", 1, cap=CASES_A_DAY, per=86_400)[0]:
-            raise HTTPException(429, "too many cases were opened about this stamp, or by you today. Write to the "
-                                     "registry operator", headers={"Retry-After": "3600"})
+        if store.open_cases(sid) >= MAX_OPEN_CASES and not first_case(p, sid):
+            raise HTTPException(429, detail={
+                "error": "too many cases about this stamp wait to be read",
+                "hint": "an owner on record here, or with a verified domain, can still open one, with a request signed "
+                        "with that account's key. Or write to the registry operator",
+                "sign": True}, headers={"Retry-After": "3600"})   # the client signs it then
+        if not limiter.allow(f"cases:{p.hash}", "cases", 1, cap=CASES_A_DAY, per=86_400)[0]:
+            raise HTTPException(429, "you opened too many cases today. Write to the registry operator",
+                                headers={"Retry-After": "3600"})
+        needs_room()
+        takes(2000 + len(reason) + sum(map(len, evidence)), kept_by())
         # The owner learns that a case exists, not who opened it: the claimant's details reach them only with a
         # notice, after a person has judged that the case has merit.
         with store.db.transaction():
@@ -4102,7 +4276,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         p = await principal(request, body)
         ratelimit(request, p)          # one signature check: cheap, and arbiters act rarely
         token = str(parse_json(body).get("statement", ""))
-        return await in_turn(lambda: apply_statement(dsp, token))
+        return await in_turn(request, p, lambda: apply_statement(dsp, token))
 
     def apply_statement(dsp: str, token: str) -> dict[str, Any]:
         """An arbiter's statement, in its turn. A decision can bring a suspended stamp back, which must not happen

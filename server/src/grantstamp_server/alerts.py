@@ -7,8 +7,9 @@ stops goes out after the next start, and of two servers on one database only one
 
 A check can find thousands of stamps and make an alert for each, and an address can take seconds to answer. So a few
 threads send them, and each owner is served by one thread at a time, in its turn, at the address that it has then. An
-owner's alerts about cases, keys and co-owners go before those about checks. An address that fails twice in a row rests
-for some minutes, and its other alerts wait in the database meanwhile.
+owner's rulings go first, then its alerts about cases, keys and co-owners, and those about checks last. An address that
+fails twice in a row rests for some minutes. Its owners' alerts wait in the database meanwhile, and are not read again
+before it is over.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any, Callable, Iterable
 from grantstamp.util import now
 
 from .db import Resting
-from .store import CHECK_ALERTS, Store
+from .store import CHECK_ALERTS, RULINGS, Store
 
 logger = logging.getLogger("grantstamp")
 
@@ -44,16 +45,17 @@ class Line:
     """An owner's alerts that wait in memory, each with the title of its stamp. And where they go, as it was read."""
 
     def __init__(self) -> None:
-        self.first: deque[tuple[Alert, str | None]] = deque()    # about cases, keys and co-owners
-        self.checks: deque[tuple[Alert, str | None]] = deque()   # and about checks, which come after them
+        # what was decided, then what others did about cases, keys and shared content, then checks (store.KIND_RANK)
+        self.parts: tuple[deque[tuple[Alert, str | None]], ...] = (deque(), deque(), deque())
         self.hook: Hook | None = None
         self.read = 0.0
 
     def add(self, alert: Alert, title: str | None) -> None:
-        (self.checks if alert["kind"] in CHECK_ALERTS else self.first).append((alert, title))
+        kind = alert["kind"]
+        self.parts[0 if kind in RULINGS else 2 if kind in CHECK_ALERTS else 1].append((alert, title))
 
     def take(self, most: int) -> dict[str, tuple[Alert, str | None]]:
-        some = [(self.first or self.checks).popleft() for _ in range(min(most, len(self.first) + len(self.checks)))]
+        some = [next(p for p in self.parts if p).popleft() for _ in range(min(most, sum(map(len, self.parts))))]
         return {alert["id"]: (alert, title) for alert, title in some}
 
 
@@ -69,6 +71,7 @@ class Sender:
         self.here: set[str] = set()        # the ids of all of them, those in a thread's hands too
         self.failed: dict[str, int] = {}   # how often in a row an address failed, whichever owner it is of
         self.rest: dict[str, float] = {}   # and until when one rests that failed too often
+        self.waiting: dict[str, str] = {}  # the owners whose alerts wait for that, and the address that each waits for
         self.owed: list[str] = []          # taken and not sent, and the database did not have them back yet
         self.threads = 0
         self.stopped = False
@@ -88,13 +91,26 @@ class Sender:
         """Bring what waits in the database: what a request left, the operator's commands made, or an earlier server."""
         self._give_back()
         self.store.pass_over_alerts()
-        self.add(self.store.undelivered_alerts(now() - OLDEST, WAITING))
+        at = time.monotonic()
+        with self.lock:
+            self.waiting = {owner: url for owner, url in self.waiting.items() if self.rest.get(url, 0.0) > at}
+            but = list(self.waiting)
+        self.add(self.store.undelivered_alerts(now() - OLDEST, WAITING, but))
+
+    def moved(self, owner: str) -> None:
+        """An owner named another address, so its alerts wait for no other."""
+        with self.lock:
+            self.waiting.pop(owner, None)
 
     def _start(self) -> None:
         """As many threads as there is work for. The caller holds the lock."""
         for _ in range(0 if self.stopped else min(THREADS - self.threads, bool(self.new) + len(self.turns))):
-            self.threads += 1
-            threading.Thread(target=self._work, name="grantstamp-alerts", daemon=True).start()
+            try:
+                threading.Thread(target=self._work, name="grantstamp-alerts", daemon=True).start()
+            except RuntimeError:   # the system gives no more threads now. The next call tries again
+                logger.warning("no thread could start to send alerts")
+                return
+            self.threads += 1   # it counts itself out, and only once it has the lock
 
     def _work(self) -> None:
         while True:
@@ -129,6 +145,7 @@ class Sender:
                 for a in going:
                     owner = a["owner_id"]
                     if self._held_back(hooks[owner]):
+                        self.waiting[owner] = hooks[owner][0]
                         continue
                     if owner not in self.lines:
                         self.lines[owner] = Line()
@@ -166,11 +183,13 @@ class Sender:
             whole = True
         finally:
             with self.lock:
-                if whole and line.hook and (line.first or line.checks) and not self._held_back(line.hook):
+                if whole and line.hook and any(line.parts) and not self._held_back(line.hook):
                     self.turns.append(owner)
                 else:   # none is left, or the others wait in the database
                     del self.lines[owner]
-                    self.here.difference_update(alert["id"] for alert, _title in (*line.first, *line.checks))
+                    self.here.difference_update(alert["id"] for part in line.parts for alert, _title in part)
+                    if any(line.parts) and line.hook and self._held_back(line.hook):
+                        self.waiting[owner] = line.hook[0]
 
     def _send(self, alert: Alert, title: str | None, hook: Hook) -> None:
         try:

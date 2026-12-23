@@ -74,7 +74,7 @@ def _site_url(value: str | None) -> str:
 LIMITS = {
     "anonymous": 30, "registered": 600, "trusted": 6000, "owner": 120, "dispute": 5,
     "change": 600,   # an owner's changes of its stamps, tokens and account: more than one client sends (0.7.8)
-    "log": 6000,     # reads of the log's entries and of proofs: one for each, and for every 100 entries (0.7.8)
+    "log": 6000,     # public reads of the database, by address: one for each, and by size for a long one (0.7.8)
 }
 
 
@@ -118,6 +118,11 @@ class Settings:
     # so throwaway accounts cannot fill the registry between them; the second covers everyone.
     quota_features_unverified_total: int = 1_000_000
     quota_features_total: int = 4_000_000
+    # The bytes that the database may take before the registry takes nothing new. The quotas count what fills it by
+    # sizes measured in the lab, and this looks at the database itself. A hosted one that is full refuses every write,
+    # and then no check is answered either. None: 225 for each feature that the registry may store, and 100 MB at least.
+    # 0: no limit (0.7.8)
+    db_room: int | None = None
     commit: str = ""
     # Accountability: an owner needs a verified identity and a public contact before stamping.
     require_identity: bool = True
@@ -182,6 +187,17 @@ class Settings:
         for name, most in LIMITS.items():
             self.limits.setdefault(name, most)
 
+    def room(self) -> int:
+        """The bytes that the database may take, or 0 for any number."""
+        if self.db_room is None:
+            return max(100_000_000, 225 * self.quota_features_total) if self.quota_features_total else 0
+        return max(0, self.db_room)
+
+    def check_rows(self) -> tuple[int, int]:
+        """The most events that the registry keeps, and alerts about checks: a fifth and a tenth of the database's room,
+        at 300 and 600 bytes a row. 0: any number (0.7.8)."""
+        return self.room() // 1500, self.room() // 6000
+
     def feature_quotas(self) -> tuple[int, int, int, int]:
         """The features that an owner without a verified domain may store, one with, all of those without, and all."""
         return (self.quota_features_unverified, self.quota_features_verified, self.quota_features_unverified_total,
@@ -218,6 +234,7 @@ class Settings:
             quota_features_verified=_int("QUOTA_FEATURES_VERIFIED", 2_000_000),
             quota_features_unverified_total=_int("QUOTA_FEATURES_UNVERIFIED_TOTAL", 1_000_000),
             quota_features_total=_int("QUOTA_FEATURES_TOTAL", 4_000_000),
+            db_room=_int("DB_ROOM", -1) if env("DB_ROOM") else None,
             commit=(env("COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or "")[:40],
             require_identity=env("REQUIRE_IDENTITY", "1") == "1",
             linkedin_client_id=env("LINKEDIN_CLIENT_ID") or "",

@@ -14,7 +14,7 @@ import secrets
 import time
 import zlib
 from array import array
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 import numpy as np
@@ -104,8 +104,9 @@ class _Values:
         self.features = features   # int64, the bits of each feature as a signed number
 
     def __iter__(self) -> Iterator[str]:
-        digits = self.features.astype(">i8").tobytes().hex()
-        return (digits[i:i + 16] for i in range(0, len(digits), 16))
+        for lo in range(0, len(self.features), 5000):
+            digits = self.features[lo:lo + 5000].astype(">i8").tobytes().hex()
+            yield from (digits[i:i + 16] for i in range(0, len(digits), 16))
 
 
 def parts_of(sha256: str, dhash: str | None, features: dict[int, Any],
@@ -125,6 +126,17 @@ def file_parts(e: dict[str, Any]) -> dict[str, "commit.Part"]:
     if e.get("recipes"):
         meta["recipe"] = {"recipes": {rid: [int(lay["s"]), len(lay["h"])] for rid, lay in sorted(e["recipes"].items())}}
     return parts_of(str(e["sha256"]), e.get("dhash"), feature_rows(e), meta)
+
+
+def fair_share(has: Iterable[int], most: int) -> int:
+    """The largest share that each may keep, so that all together keep at most so many: those who have less than it keep
+    what they have, and leave the rest to the others."""
+    some = sorted(has)
+    for i, n in enumerate(some):
+        if n * (len(some) - i) > most:
+            return most // (len(some) - i)
+        most -= n
+    return some[-1] if some else 0
 
 
 def salted_digest(payload: Any, salt: str | None) -> str:
@@ -169,6 +181,11 @@ LOG_LOCK = 0x67736C6F67   # what a process holds in Postgres while it adds to th
 LOG_PAGE = 1000           # entries of the log that are read at once, for an answer that can hold very many (0.7.8)
 WAITING_DOMAINS = 100     # domains of one owner that wait to be proven (0.7.8)
 CHECK_ALERTS = ("match", "probing")   # alerts about checks. One check can make thousands, so others go first
+# What the operator, an arbiter or a date decided about an owner's stamps or keys. These are few, and some must be
+# answered in days, so they go before all others (0.7.8)
+RULINGS = ("notice", "lapsed", "decided", "appealed", "appeal_decided", "recovery-approved", "key-replaced")
+KIND_RANK = f"CASE WHEN kind IN {RULINGS} THEN 0 WHEN kind IN {CHECK_ALERTS} THEN 2 ELSE 1 END"
+ALERTS_LISTED = 100   # of each kind, the newest, so that no kind hides another (0.7.8)
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
 
@@ -242,6 +259,7 @@ class Store:
         self._secret: bytes | None = None
         self._daily: tuple[str, bytes] | None = None
         self.domain_min_age = 90 * 86400  # seconds; set from Settings.domain_min_age_days
+        self.added: Counter[str] = Counter()   # rows that checks added to a table since trim_checks()
         self.before_upload: Callable[[], None] | None = None   # logs a beacon (beacons.py), when it is on
         self.after_append: Callable[[], None] | None = None   # told once a new entry is committed (edge.py reads it)
 
@@ -402,6 +420,22 @@ class Store:
     def caller_id(self, principal: str, owner_id: str) -> str:
         """The id an owner sees for a caller: different for every owner, and changing every day."""
         return hmac.new(self.daily_key(), f"{owner_id}|{principal}".encode(), hashlib.sha256).hexdigest()[:20]
+
+    def trim_checks(self, events: int, alerts: int) -> None:
+        """Keep at most about so many events, and alerts about checks. This history has a room of its own. Past it the
+        oldest rows go, of the owners who have most of them: each owner keeps as many as fit when all have the same
+        share. So checks of one owner's stamps, however many, cost only that owner's history (0.7.8)."""
+        for table, which, most in (("events", "TRUE", events), ("alerts", f"kind IN {CHECK_ALERTS}", alerts)):
+            self.added[table] = 0
+            has = {r["owner_id"]: int(r["n"]) for r in self.db.query(
+                f"SELECT owner_id, COUNT(*) AS n FROM {table} WHERE {which} GROUP BY owner_id")}
+            if sum(has.values()) <= most:
+                continue
+            each = fair_share(has.values(), most * 9 // 10)   # and some room for the next ones
+            for oid in [o for o, n in has.items() if n > each]:
+                self.db.execute(f"DELETE FROM {table} WHERE {which} AND owner_id = ? AND ts < COALESCE((SELECT ts FROM "
+                                f"{table} WHERE {which} AND owner_id = ? ORDER BY ts DESC LIMIT 1 OFFSET ?), 0)",
+                                (oid, oid, max(0, each - 1)))
 
     def purge_old(self, days: int) -> dict[str, int]:
         """Delete events and alerts older than the retention period, and caller keys older than two days."""
@@ -811,11 +845,14 @@ class Store:
 
     # ------------------------------------------------------------ agents
     def create_agent(self, name: str, url: str | None, contact: str | None, jwk: dict[str, Any],
-                     trust: str = "registered") -> dict[str, Any]:
+                     trust: str = "registered", directory: bool = False) -> dict[str, Any]:
+        """``directory``: its key came from the key directory at its address."""
         aid = new_id(brand.ID_AGENT)
         with self.db.transaction():
-            self.db.execute("INSERT INTO agents (id, name, url, contact, trust, created) VALUES (?, ?, ?, ?, ?, ?)",
-                            (aid, name, url, self.at_rest().seal(contact, field="contact", row=aid), trust, now()))
+            self.db.execute("INSERT INTO agents (id, name, url, contact, trust, created, directory) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (aid, name, url, self.at_rest().seal(contact, field="contact", row=aid), trust, now(),
+                             now() if directory else None))
             self.add_key(thumbprint(jwk), "agent", aid, jwk)
         return self.agent(aid)  # type: ignore[return-value]
 
@@ -823,8 +860,18 @@ class Store:
         """An agent as kept. Its contact, which stays sealed, comes opened only when asked for (operator use)."""
         return self._agent(self.db.one("SELECT * FROM agents WHERE id = ?", (aid,)), private)
 
-    def agent_by_url(self, url: str) -> dict[str, Any] | None:
-        return self._agent(self.db.one("SELECT * FROM agents WHERE url = ?", (url,)), False)
+    def agent_at(self, urls: Sequence[str], kids: Sequence[str]) -> dict[str, Any] | None:
+        """The agent whose key directory is at one of these addresses and lists these keys: one that came with its
+        directory, or that has one of the keys. An agent can name any address when it registers itself, so that alone
+        says nothing about whose it is (0.7.8)."""
+        ours, theirs = (", ".join("?" * len(x)) for x in (urls, kids))
+        return self._agent(self.db.one(
+            f"SELECT a.* FROM agents a WHERE a.url IN ({ours}) AND (a.directory IS NOT NULL OR EXISTS (SELECT 1 FROM "
+            f"keys k WHERE k.pid = a.id AND k.kid IN ({theirs}))) ORDER BY a.created, a.id LIMIT 1",
+            (*urls, *kids)), False)
+
+    def showed_directory(self, aid: str) -> None:
+        self.db.execute("UPDATE agents SET directory = ? WHERE id = ?", (now(), aid))
 
     def _agent(self, row: dict[str, Any] | None, private: bool) -> dict[str, Any] | None:
         if row:
@@ -869,6 +916,11 @@ class Store:
     def open_recoveries(self, oid: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT id, owner_id, kid, status, method, created, effective FROM recoveries WHERE status IN ('pending', 'approved')"
         return self.db.query(sql + (" AND owner_id = ?" if oid else "") + " ORDER BY created", (oid,) if oid else ())
+
+    def lapse_recoveries(self, days: int) -> None:
+        """A request to recover a key that nobody proved in so many days waits no more (0.7.8)."""
+        self.db.execute("UPDATE recoveries SET status = 'lapsed' WHERE status = 'pending' AND created < ?",
+                        (now() - days * 86400,))
 
     def approve_recovery(self, rid: str, method: str, days: int, note: str | None = None) -> dict[str, Any] | None:
         """Let a recovery take effect in ``days`` days. None, and nothing changes, if it no longer waits for that: the
@@ -1103,15 +1155,16 @@ class Store:
         r = self.db.one("SELECT owner_id FROM codesign_pins WHERE key = ?", (key,))
         return r["owner_id"] if r else None
 
-    # how many owners proved the key of row k: one read with the rows that need it
-    _HOLDERS = "(SELECT COUNT(*) FROM codesign_keys k2 WHERE k2.key = k.key)"
+    # another owner proved the key of row k too: asked with the rows that need it, and the answer stops at the first
+    _SHARED = "EXISTS (SELECT 1 FROM codesign_keys k2 WHERE k2.key = k.key AND k2.owner_id <> k.owner_id)"
 
     def codesign_keys(self, oid: str) -> list[dict[str, Any]]:
         """The code-signing keys this owner proved, oldest first, each with whether it gives origin: it does when
         no other owner proved the same key. One read."""
-        rows = self.db.query(f"SELECT k.key, k.publisher, k.issuer, k.proven_at, {self._HOLDERS} AS holders "
+        rows = self.db.query("SELECT k.key, k.publisher, k.issuer, k.proven_at, "
+                             f"CASE WHEN {self._SHARED} THEN 1 ELSE 0 END AS shared "
                              "FROM codesign_keys k WHERE k.owner_id = ? ORDER BY k.proven_at, k.key", (oid,))
-        return [{**{f: r[f] for f in ("key", "publisher", "issuer", "proven_at")}, "standing": int(r["holders"]) == 1}
+        return [{**{f: r[f] for f in ("key", "publisher", "issuer", "proven_at")}, "standing": not r["shared"]}
                 for r in rows]
 
     def codesign_keys_of(self, oids: Iterable[str]) -> dict[str, set[str]]:
@@ -1127,7 +1180,7 @@ class Store:
         some thousands."""
         ids = list(dict.fromkeys(oids))
         out: dict[str, set[str]] = {oid: set() for oid in ids}
-        for r in (self.db.in_batches(f"SELECT k.owner_id, k.key FROM codesign_keys k WHERE {self._HOLDERS} = 1 "
+        for r in (self.db.in_batches(f"SELECT k.owner_id, k.key FROM codesign_keys k WHERE NOT {self._SHARED} "
                                      "AND k.owner_id IN ({IN})", ids, size=self.db.wide) if ids else []):
             out[r["owner_id"]].add(r["key"])
         return out
@@ -1169,9 +1222,10 @@ class Store:
         return len(ids)
 
     def shared_contents(self, sid: str, oid: str, files: int) -> Contents:
-        """What a stamp of this owner's holds that other owners' files hold too, byte for byte: all that its policy
-        must agree with others' on. Most stamps share nothing. A stamp that holds the same bytes in many files has them
-        once, and one of very many ``files`` is read in parts, by its hashes (0.7.8)."""
+        """What a stamp of this owner's holds that other owners' files hold too, byte for byte, or a suspended stamp of
+        its own: all that its policy must agree with others' on, or a case. Most stamps share nothing. A stamp that
+        holds the same bytes in many files has them once, and one of very many ``files`` is read in parts, by its
+        hashes (0.7.8)."""
         parts = 1 + files // 50_000
         cuts = [f"{i * 16**4 // parts:04x}" for i in range(1, parts)]
         return Contents(self.db.query(
@@ -1179,16 +1233,18 @@ class Store:
             "MIN(f.place) AS place FROM (SELECT sha256, cond_key, size, ROW_NUMBER() OVER (ORDER BY id) - 1 AS place "
             "FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0) f WHERE f.size >= 1024 AND f.sha256 >= ? "
             "AND f.sha256 < ? GROUP BY f.sha256, f.cond_key) m WHERE EXISTS (SELECT 1 FROM files o WHERE "
-            f"o.sha256 = m.sha256 AND o.owner_id <> ? AND {_CAN_COPY.format(f='o')})", (sid, lo, hi, oid), raw=True)
+            f"o.sha256 = m.sha256 AND {_CAN_COPY.format(f='o')} AND (o.owner_id <> ? OR o.stamp_id IN (SELECT id FROM "
+            "stamps WHERE owner_id = ? AND status = 'suspended')))", (sid, lo, hi, oid, oid), raw=True)
             for lo, hi in zip(["", *cuts], [*cuts, "g"]))
 
     def shares_with(self, sid: str, others: Sequence[str]) -> set[str]:
-        """Which of these stamps hold a copy of a file of this one, where neither file is signed-only (0.7.8)."""
+        """Which of these stamps held a file of this one's, byte for byte, before that file came here, where neither
+        file is signed-only. So an upload of this stamp found them (0.7.8)."""
         plain = f"{_CAN_COPY} AND {{f}}.cond_key IS NULL"
         return {r["stamp_id"] for r in self.db.in_batches(
-            "SELECT DISTINCT o.stamp_id FROM (SELECT DISTINCT f.sha256 FROM files f WHERE f.stamp_id = ? AND "
-            f"{plain.format(f='f')}) m JOIN files o ON o.sha256 = m.sha256 WHERE {plain.format(f='o')} "
-            "AND o.stamp_id IN ({IN})", others, [sid], self.db.wide)}
+            "SELECT DISTINCT o.stamp_id FROM (SELECT f.sha256, MAX(f.id) AS last FROM files f WHERE f.stamp_id = ? AND "
+            f"{plain.format(f='f')} GROUP BY f.sha256) m JOIN files o ON o.sha256 = m.sha256 AND o.id < m.last "
+            f"WHERE {plain.format(f='o')} AND o.stamp_id IN ({{IN}})", others, [sid], self.db.wide)}
 
     def signed_only(self, shas: Sequence[str], but: str) -> Iterator[tuple[str, set[str]]]:
         """Which of these hashes each other owner registered as signed-only, with a key that the owner still holds
@@ -1444,13 +1500,16 @@ class Store:
             self._LOG_SELECT + f"WHERE {self._ABOUT} ORDER BY +l.seq LIMIT ?", (*about, LOG_PAGE)))
         if rows:
             yield rows
-        if len(rows) == LOG_PAGE:   # which others there are, in one read, and then each page by its entries
-            seqs = [r["seq"] for r in self.db.query(f"SELECT l.seq FROM log l WHERE {self._ABOUT} AND +l.seq > ? "
-                                                    "ORDER BY +l.seq", (*about, rows[-1]["seq"]))]
-            for i in range(0, len(seqs), LOG_PAGE):
+        if len(rows) == LOG_PAGE:   # where the others begin and end, in one read, and then each page by its entries
+            pages = self.db.query("SELECT MIN(seq) AS first, MAX(seq) AS last FROM (SELECT l.seq, (ROW_NUMBER() OVER "
+                                  f"(ORDER BY +l.seq) - 1) / {LOG_PAGE:d} AS page FROM log l WHERE {self._ABOUT} AND "
+                                  "+l.seq > ?) x GROUP BY page ORDER BY 1", (*about, rows[-1]["seq"]))
+            # by the entries' numbers: SQLite would take the index of the subjects, and go through all of them each time
+            of = self._ABOUT if self.db.dialect == "postgres" else self._ABOUT.replace("l.subject IN", "+l.subject IN")
+            for p in pages:
                 yield self._without_empty_salt(self.db.query(
-                    self._LOG_SELECT + "WHERE l.seq BETWEEN ? AND ? AND " + self._ABOUT + " ORDER BY l.seq",
-                    (seqs[i], seqs[min(i + LOG_PAGE, len(seqs)) - 1], *about)))
+                    self._LOG_SELECT + f"WHERE l.seq BETWEEN ? AND ? AND {of} ORDER BY l.seq",
+                    (p["first"], p["last"], *about)))
 
     def log_for(self, subject: str) -> list[dict[str, Any]]:
         """Log entries about a subject, all at once."""
@@ -1469,12 +1528,13 @@ class Store:
                              "WHERE owner_id = ? AND verified_at IS NOT NULL ORDER BY domain", (oid,))
 
     def _held(self, owners: str = "TRUE", params: Sequence[Any] = ()) -> dict[bool, int]:
-        """What the live stamps of some owners hold, in features, by whether the owner proved a domain: the features of
-        the layers and of owners' procedures, and what their files, their images' hashes and the stamps themselves
-        count as. ``owners``: a condition on owner_id."""
-        proved = "owner_id IN (SELECT owner_id FROM domains WHERE verified_at IS NOT NULL) AS proved"
+        """What the live stamps of some owners hold, in features, by whether the owner proved a domain that counts: the
+        features of the layers and of owners' procedures, and what their files, their images' hashes and the stamps
+        themselves count as. ``owners``: a condition on owner_id."""
+        proved = f"owner_id IN (SELECT owner_id FROM domains WHERE {self._COUNTS}) AS proved"
         out = {True: 0, False: 0}
         own = 0
+        params = (now() - self.domain_min_age, *params)
         for r in self.db.query(f"SELECT {proved}, COUNT(*) AS files, COUNT(dhash) AS images, COUNT(recipes) AS own, "
                                f"{FEATURE_SUM} FROM files WHERE {owners} GROUP BY 1", params):
             out[bool(r["proved"])] += int(r["n"]) + FILE_FEATURES * int(r["files"]) + IMAGE_FEATURES * int(r["images"])
@@ -1525,11 +1585,12 @@ class Store:
                                     (json.dumps(doc, sort_keys=True, separators=(",", ":")), r["map_entry"]))
             self.db.execute("DELETE FROM first_maps WHERE stamp_id = ?", (sid,))
 
-    def database_bytes(self) -> int | None:
-        if self.db.dialect != "postgres":
-            return None
-        row = self.db.one("SELECT pg_database_size(current_database()) AS n")
-        return int(row["n"]) if row else None
+    def database_bytes(self) -> int:
+        """What the database takes. SQLite uses the pages of deleted rows again, so those do not count."""
+        row = self.db.one("SELECT pg_database_size(current_database()) AS n" if self.db.dialect == "postgres" else
+                          "SELECT (page_count - freelist_count) * page_size AS n FROM pragma_page_count(), "
+                          "pragma_freelist_count(), pragma_page_size()")
+        return int(row["n"])  # type: ignore[index]
 
     def owner_verified(self, oid: str) -> bool:
         return bool(self.owners_verified([oid]))
@@ -1767,6 +1828,10 @@ class Store:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
             [(u["upload"], u["stamp_id"], map_entry, int(notice["made"]), json.dumps(u["hashes"]),
               json.dumps(u["names"]), u["packed"], u["size"]) for u in made["uploads"]])
+        # a stamp withdrawn while the map was built takes its evidence with it. A withdrawal logs before it deletes, and
+        # the entry of this map is logged already, so one of the two sees the other's rows (0.7.8)
+        self.db.execute("DELETE FROM first_maps WHERE map_entry = ? AND stamp_id IN "
+                        "(SELECT id FROM stamps WHERE status = 'withdrawn')", (map_entry,))
 
     def _bytes(self, column: str) -> str:
         """The bytes that a text or a blob takes. LENGTH counts a text's characters."""
@@ -1788,29 +1853,32 @@ class Store:
             held, here = held + int(r["n"]), here + int(r["here"])  # type: ignore[index]
         return owners, held, here
 
-    def first_map_docs(self, after: int, limit: int, max_bytes: int | None = None) -> list[dict[str, Any]]:
-        """Each map generation's entry after `after`, oldest first, with its document of first-map evidence. A
-        generation that wrote none gets an empty one, so that a mirror knows there is nothing to copy. With
-        max_bytes, the list stops before its documents pass that many bytes, but holds at least one. Only what it
-        holds is read (0.7.8)."""
+    def first_map_sizes(self, after: int, limit: int, max_bytes: int | None = None) -> dict[int, int]:
+        """Each map generation's entry after `after`, oldest first, with the bytes that its document of first-map
+        evidence takes. With max_bytes, the list stops before they pass that many, but holds at least one."""
         rows = self.db.query(
             f"SELECT l.seq, COALESCE({self._bytes('d.doc')}, 0) + (SELECT COALESCE(SUM(f.size), 0) FROM first_maps f "
             "WHERE f.map_entry = l.seq) AS size FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
             "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
-        docs: dict[int, dict[str, Any]] = {}
-        size = 0
+        sizes: dict[int, int] = {}
         for r in rows:
-            size += int(r["size"])
-            if docs and max_bytes is not None and size > max_bytes:
+            if sizes and max_bytes is not None and sum(sizes.values()) + int(r["size"]) > max_bytes:
                 break
-            docs[int(r["seq"])] = {"format": "grantstamp.first-maps/1", "map_entry": int(r["seq"]), "uploads": []}
-        for r in self.db.in_batches("SELECT map_entry, doc FROM first_map_docs WHERE map_entry IN ({IN})", list(docs)):
-            docs[int(r["map_entry"])] = json.loads(r["doc"])
-        for r in self.db.in_batches("SELECT map_entry, packed FROM first_maps WHERE packed IS NOT NULL AND map_entry "
-                                    "IN ({IN})", list(docs)):
+            sizes[int(r["seq"])] = int(r["size"])
+        return sizes
+
+    def first_map_doc(self, seq: int) -> dict[str, Any]:
+        """The document of first-map evidence that a map generation's entry has. One that wrote none gets an empty
+        document, so that a mirror knows there is nothing to copy."""
+        doc: dict[str, Any] = {"format": "grantstamp.first-maps/1", "map_entry": seq, "uploads": []}
+        row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (seq,))
+        if row:
+            doc = json.loads(row["doc"])
+        for r in self.db.binary("SELECT packed FROM first_maps WHERE packed IS NOT NULL AND map_entry = ? "
+                                "ORDER BY seq, stamp_id", (seq,)):
             for part, held in json.loads(zlib.decompress(r["packed"])).items():
-                docs[int(r["map_entry"])][part].update(held)
-        return [{"seq": seq, "doc": doc} for seq, doc in docs.items()]
+                doc[part].update(held)
+        return doc
 
     def map_generation_at(self, *seqs: int) -> bool:
         """Whether any of these log entries is a map generation's."""
@@ -1914,12 +1982,35 @@ class Store:
     # ------------------------------------------------------------ events and alerts
     # A check writes and asks for every stamp it found at once: for each by itself, a check that found a dozen took
     # over a hundred statements (0.7.8).
-    def record_events(self, found: Iterable[tuple[Any, ...]]) -> None:
+    def record_events(self, found: Sequence[tuple[Any, ...]]) -> dict[str, int]:
         """What a check found, for the owners of its stamps to see: for each stamp (its id, its owner, band, score, the
-        caller's id for that owner, what kind of caller, use, decision, the digest of what was sent)."""
+        caller's id for that owner, what kind of caller, use, decision, the digest of what was sent). Returns, for each
+        stamp found below high, how often that caller found it so in the last hour, this time included. A row that began
+        before then counts whole, so some can be nearly two hours old.
+
+        A caller that finds a stamp again within the same hour, in the same band and with the same decision, is counted
+        in the row that is there. So a check that is repeated all day leaves a row for each hour, where it left one for
+        each time (0.7.8). A row that stands for checks of several uses, or of different files, names none of them."""
+        if not found:
+            return {}
         t = now()
+        hour = t - t % 3600
+        use, qd = found[0][6], found[0][8]   # the same for all that one check finds
+        there: dict[str, Any] = {r["stamp_id"]: r for r in self._against(
+            ("stamp_id", "principal", "band", "decision"), [(x[0], x[4], x[2], x[7]) for x in found],
+            "SELECT e.stamp_id, MAX(CASE WHEN e.ts >= ? AND e.band = asked.band AND e.decision = asked.decision "
+            "THEN e.id END) AS id, SUM(CASE WHEN e.band IN ('medium', 'low') AND COALESCE(e.last, e.ts) >= ? "
+            "THEN COALESCE(e.n, 1) ELSE 0 END) AS misses FROM asked JOIN events e ON e.stamp_id = asked.stamp_id AND "
+            "e.principal = asked.principal WHERE e.ts >= ? GROUP BY e.stamp_id", (hour, t - 3600, hour - 3600))}
+        again = {sid: r["id"] for sid, r in there.items() if r["id"] is not None}
+        self.db.execute_in("UPDATE events SET n = COALESCE(n, 1) + 1, last = ?, use_ = CASE WHEN use_ = ? THEN use_ "
+                           "END, qd = CASE WHEN qd = ? THEN qd END WHERE id IN ({IN})", sorted(again.values()),
+                           [t, use, qd])
         self.db.insert("events", ("ts", "stamp_id", "owner_id", "band", "score", "principal", "ptype", "use_",
-                                  "decision", "qd"), [(t, *x) for x in found])
+                                  "decision", "qd", "n", "last"), [(t, *x, 1, t) for x in found if x[0] not in again])
+        self.added["events"] += len(found) - len(again)
+        return {x[0]: int(there[x[0]]["misses"] if x[0] in there else 0) + 1 for x in found
+                if x[2] in ("medium", "low")}
 
     def _against(self, names: Sequence[str], rows: Sequence[Sequence[str]], sql: str,
                  params: Sequence[Any] = ()) -> Iterator[dict[str, Any]]:
@@ -1936,19 +2027,11 @@ class Store:
                 given = [list(column) for column in zip(*part)]
             yield from self.db.query(f"WITH asked({', '.join(names)}) AS ({table}) {sql}", [*given, *params])
 
-    def near_misses(self, asked: Sequence[tuple[str, str]], since: int) -> dict[str, int]:
-        """For each (stamp, caller's id), how often a check of that caller found the stamp below high since then."""
-        return {r["stamp_id"]: int(r["n"]) for r in self._against(
-            ("stamp_id", "principal"), asked,
-            "SELECT e.stamp_id, COUNT(*) AS n FROM asked JOIN events e ON e.stamp_id = asked.stamp_id AND "
-            "e.principal = asked.principal WHERE e.ts >= ? AND e.band IN ('medium', 'low') GROUP BY e.stamp_id",
-            (since,))}
-
     def alerted(self, asked: Sequence[tuple[str, str, str]], kind: str, since: int) -> set[str]:
-        """The stamps among these (owner, stamp, caller's id) whose owner got an alert of this kind about that caller
-        since then. An owner's alerts are read once, however many of the owner's stamps are asked for. Read once for
+        """The stamps among these (owner, stamp, what an alert says) whose owner got an alert of this kind since then
+        that says so. An owner's alerts are read once, however many of the owner's stamps are asked for. Read once for
         each, the time grew with the square of their number (0.7.8)."""
-        said = [(o, sid, f'%"principal": "{who}"%') for o, sid, who in asked]
+        said = [(o, sid, f"%{says}%") for o, sid, says in asked]
         told = {(r["owner_id"], r["stamp_id"], r["said"]) for r in self._against(
             ("owner_id", "said"), sorted({(o, who) for o, _sid, who in said}),
             "SELECT DISTINCT a.owner_id, a.stamp_id, asked.said FROM asked JOIN alerts a ON a.owner_id = asked.owner_id "
@@ -1973,21 +2056,44 @@ class Store:
                 for o, sid, kind, detail in wanted]
         self.db.insert("alerts", ("id", "ts", "owner_id", "stamp_id", "kind", "detail"),
                        [(a["id"], t, a["owner_id"], a["stamp_id"], a["kind"], json.dumps(a["detail"])) for a in made])
+        self.added["alerts"] += sum(a["kind"] in CHECK_ALERTS for a in made)
         return made
 
-    def undelivered_alerts(self, since: int, limit: int = 200) -> list[dict[str, Any]]:
+    def propose_policy(self, sid: str, wanted: Sequence[tuple[str, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Tell the owners of some stamps that this stamp's owner asks for a policy. Only its last proposal counts, so
+        an alert about an earlier one goes, and an owner who was told the same is not told again (0.7.8)."""
+        said = {(o, s): detail for o, s, detail in wanted}
+        old, same = [], set()
+        for r in self._against(("owner_id",), sorted({(o,) for o, _s in said}),
+                               "SELECT a.id, a.owner_id, a.stamp_id, a.detail FROM asked JOIN alerts a ON "
+                               "a.owner_id = asked.owner_id WHERE a.kind = 'policy-proposed' AND a.detail LIKE ?",
+                               (f'%"from_stamp": "{sid}"%',)):
+            to = (r["owner_id"], r["stamp_id"])
+            if to in said and to not in same and json.loads(r["detail"]) == said[to]:
+                same.add(to)
+            else:
+                old.append(r["id"])
+        self.db.execute_in("DELETE FROM alerts WHERE id IN ({IN})", old)
+        return self.create_alerts((o, s, "policy-proposed", detail) for (o, s), detail in said.items()
+                                  if (o, s) not in same)
+
+    def undelivered_alerts(self, since: int, limit: int = 200, but: Sequence[str] = ()) -> list[dict[str, Any]]:
         """Alerts that no server took to send yet: the first of every owner, then the second of each, and so on, so that
-        no owner's alerts keep another's waiting. An owner's alerts about checks, of which one check can make thousands,
-        come after its others (0.7.8)."""
+        no owner's alerts keep another's waiting. Rulings come first, and alerts about checks, of which one check can
+        make thousands, last. ``but``: owners whose alerts wait for their address, and take no place here (0.7.8)."""
         if not self.meta_get("alerts_sent_v1"):  # alerts from before 0.3 were delivered when they were made
             self.db.execute("UPDATE alerts SET sent = ts WHERE sent IS NULL")
             self.meta_set("alerts_sent_v1", "1")
-        rows = self.db.query("SELECT * FROM (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY CASE WHEN "
-                             f"kind IN {CHECK_ALERTS} THEN 1 ELSE 0 END, ts, id) AS turn FROM alerts a "
-                             "WHERE sent IS NULL AND ts >= ?) x ORDER BY turn, ts, id LIMIT ?", (since, limit))
+        names: list[Any] = list(but)[:900]   # as many as every SQLite takes. The sweep asks for the others again
+        out = f"AND owner_id NOT IN ({', '.join('?' * len(names))})" if names else ""
+        if self.db.dialect == "postgres" and names:
+            out, names = "AND owner_id <> ALL(?::text[])", [list(but)]
+        rows = self.db.query(f"SELECT * FROM (SELECT a.*, {KIND_RANK} AS kind_rank, ROW_NUMBER() OVER (PARTITION BY "
+                             f"owner_id ORDER BY {KIND_RANK}, ts, id) AS turn FROM alerts a WHERE sent IS NULL AND "
+                             f"ts >= ? {out}) x ORDER BY turn, kind_rank, ts, id LIMIT ?", (since, *names, limit))
         for r in rows:
             r["detail"] = json.loads(r["detail"])
-            del r["turn"]
+            del r["turn"], r["kind_rank"]
         return rows
 
     def pass_over_alerts(self) -> None:
@@ -2003,11 +2109,13 @@ class Store:
         if not ids:
             return []
         marks = ", ".join("?" for _ in ids)
-        if self.db.dialect == "postgres":
-            rows = self.db.query(f"UPDATE alerts SET sent = ? WHERE sent IS NULL AND id IN ({marks}) RETURNING id",
-                                 (now(), *ids))
-        else:   # SQLite has one writer at a time, and RETURNING only from 3.35
-            with self.db.transaction():
+        # In a transaction, also where one statement would do. When the connection was lost, that statement ran again on
+        # a new one, found the alerts taken, and nobody sent them
+        with self.db.transaction():
+            if self.db.dialect == "postgres":
+                rows = self.db.query(f"UPDATE alerts SET sent = ? WHERE sent IS NULL AND id IN ({marks}) RETURNING id",
+                                     (now(), *ids))
+            else:   # SQLite has one writer at a time, and RETURNING only from 3.35
                 rows = self.db.query(f"SELECT id FROM alerts WHERE sent IS NULL AND id IN ({marks})", tuple(ids))
                 self.mark_alerts_sent([r["id"] for r in rows])
         mine = {r["id"] for r in rows}
@@ -2017,17 +2125,26 @@ class Store:
         """Alerts taken and not sent after all: they wait again."""
         self.db.execute_in("UPDATE alerts SET sent = NULL WHERE id IN ({IN})", ids)
 
-    def alerts_for(self, owner_id: str, since: int = 0, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM alerts WHERE owner_id = ? AND ts >= ? ORDER BY ts DESC LIMIT ?",
-                             (owner_id, since, min(limit, 1000)))
+    def alerts_for(self, owner_id: str, since: int = 0,
+                   most: int = ALERTS_LISTED) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """An owner's alerts since then, the newest first: of each kind the newest so many. So the notice of a case is
+        among them, however many checks there were. And how many more there are, by kind (0.7.8)."""
+        rows = self.db.query(
+            "SELECT * FROM (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY ts DESC, id DESC) AS turn, "
+            "COUNT(*) OVER (PARTITION BY kind) AS of_kind FROM alerts a WHERE owner_id = ? AND ts >= ?) x "
+            "WHERE turn <= ? ORDER BY ts DESC, id DESC", (owner_id, since, most))
+        more = {r["kind"]: int(r["of_kind"]) - most for r in rows if int(r["of_kind"]) > most}
         for r in rows:
             r["detail"] = json.loads(r["detail"])
-        return rows
+            del r["turn"], r["of_kind"]
+        return rows, more
 
     def event_summary(self, owner_id: str, since: int) -> list[dict[str, Any]]:
-        return self.db.query(
-            "SELECT stamp_id, band, decision, COUNT(*) AS n, MAX(ts) AS last FROM events WHERE owner_id = ? "
-            "AND ts >= ? GROUP BY stamp_id, band, decision ORDER BY last DESC", (owner_id, since))
+        rows = self.db.query(
+            "SELECT stamp_id, band, decision, SUM(COALESCE(n, 1)) AS n, MAX(COALESCE(last, ts)) AS last FROM events "
+            "WHERE owner_id = ? AND ts >= ? AND COALESCE(last, ts) >= ? GROUP BY stamp_id, band, decision "
+            "ORDER BY last DESC", (owner_id, since - 3600, since))   # a row stands for up to an hour (record_events)
+        return [{**r, "n": int(r["n"])} for r in rows]
 
     # ------------------------------------------------------------ tokens and disputes
     def revoke(self, jti: str, owner_id: str) -> None:
@@ -2179,8 +2296,8 @@ class Store:
 
     # ------------------------------------------------------------ stats
     def stats(self) -> dict[str, int]:
-        def count(sql: str) -> int:
-            row = self.db.one(sql)
+        def count(sql: str, params: Sequence[Any] = ()) -> int:
+            row = self.db.one(sql, params)
             return int(row["n"]) if row else 0
 
         return {
@@ -2191,8 +2308,8 @@ class Store:
             "agents": count("SELECT COUNT(*) AS n FROM agents"),
             "log_entries": count("SELECT COUNT(*) AS n FROM log"),
             "checks_7d": self.counter_sum("checks", 7),
-            "matched_checks_7d": int((self.db.one("SELECT COUNT(*) AS n FROM events WHERE ts >= ?",
-                                                  (now() - 7 * 86400,)) or {"n": 0})["n"]),
+            "matched_checks_7d": count("SELECT COALESCE(SUM(COALESCE(n, 1)), 0) AS n FROM events WHERE ts >= ?",
+                                       (now() - 7 * 86400,)),
         }
 
     def bump(self, name: str) -> None:

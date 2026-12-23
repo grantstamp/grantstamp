@@ -14,7 +14,7 @@ import pytest
 
 try:
     from fastapi.testclient import TestClient
-    from grantstamp_server import admin
+    from grantstamp_server import admin, answers
     from grantstamp_server import app as app_module
     from grantstamp_server import db as db_module
     from grantstamp_server import nodemap, ratelimit
@@ -25,8 +25,8 @@ try:
 except ImportError:  # pragma: no cover
     pytest.skip("grantstamp-server not installed (pip install -e ./server)", allow_module_level=True)
 
-from conftest import FakeVerifier
-from grantstamp import claims, tlog
+from conftest import FakeVerifier, sqlite_only
+from grantstamp import claims, cli, tlog
 from grantstamp.client import Client, RegistryError
 from grantstamp.crypto import generate_key, public_jwk, thumbprint
 from grantstamp.httpsig import sign_request
@@ -58,6 +58,12 @@ def _owner(w, name="Owner", **kw):
 
 def _file(i, **kw):
     return {"path": f"f{i}", "sha256": f"{i + 1:064x}", "size": 4096, "kind": "code", **kw}
+
+
+def _signed(c, path, body):
+    raw = json.dumps(body).encode()
+    return {"content": raw, "headers": {"content-type": "application/json",
+                                        **sign_request("POST", "http://testserver" + path, raw, c.key)}}
 
 
 def _upload(c, sid, files):
@@ -158,6 +164,16 @@ def test_only_an_owner_of_stamps_revokes_tokens_and_so_many_a_day(world, monkeyp
     assert _kinds(world.store).count("token.revoked") == 2
 
 
+def test_a_tokens_id_is_bounded_by_its_bytes(world):
+    """It is part of a key of the database, which holds so many bytes, and a letter can take four."""
+    c = _owner(world)
+    c.register({"files": [_file(1)]}, title="t")
+    for jti, status in (("\u4e2d" * 333, 200), ("\u4e2d" * 334, 400), ("x" * 1000, 200), ("x" * 1001, 400), ("", 400),
+                        (None, 400), (7, 400)):
+        r = world.http.post("/v1/tokens/revoke", **_signed(c, "/v1/tokens/revoke", {"jti": jti}))
+        assert r.status_code == status, (jti, r.text)
+
+
 def test_a_change_of_policy_counts_again_in_its_turn(world, monkeypatch):
     """Requests that wait for their turn had all asked before the first of them changed anything."""
     c = _owner(world)
@@ -177,14 +193,28 @@ def test_a_change_of_policy_counts_again_in_its_turn(world, monkeypatch):
 
 
 def test_recoveries_of_one_account_are_few_in_a_day(world, monkeypatch):
-    """One that its owner cancels makes room for another, and each adds an entry and an alert."""
-    monkeypatch.setattr(app_module, "CHANGES_A_DAY", 2)
+    """Each request adds an entry and an alert, so they count by the day and by address. Those that wait keep no later
+    one out, such as the owner's own (0.7.8)."""
     c = _owner(world)
-    for _ in range(2):
-        rid = Client("http://testserver", generate_key(), http=world.http).recovery_request(c.oid)["recovery"]["id"]
-        c.recovery_cancel(rid)
-    assert "changed 2 times" in _refused(
-        429, Client("http://testserver", generate_key(), http=world.http).recovery_request, c.oid)
+
+    def ask(address, oid=c.oid):
+        http = TestClient(world.app, headers={"x-forwarded-for": address})
+        return Client("http://testserver", generate_key(), http=http).recovery_request(oid)["recovery"]
+    for n in (1, 2, 3):
+        rids = [ask(f"198.51.100.{n}")["id"] for _ in range(2)]
+        assert "at most 2 requests a day" in _refused(429, ask, f"198.51.100.{n}")
+    assert ask("198.51.100.3", _owner(world, "Other").oid)["status"] == "pending"      # of another account
+    monkeypatch.setattr(app_module, "RECOVERIES_A_DAY", 7)
+    ratelimit_of(world)._buckets.pop(f"recovery:{c.oid}")
+    own = [ask(f"203.0.113.{n}")["id"] for n in range(7)][0]
+    assert "at most 7 requests a day to recover this account are taken" in _refused(429, ask, "203.0.113.9")
+    # one that nobody proved waits for a month, and the owner's list is short again
+    world.store.db.execute("UPDATE recoveries SET created = created - ? WHERE id <> ?", (31 * 86_400, own))
+    world.app.state.cache.pop("lapse", None)
+    world.app.state.sweep()
+    assert [r["id"] for r in world.store.open_recoveries(c.oid)] == [own]
+    assert world.http.get(f"/v1/recovery/{rids[0]}").json()["status"] == "lapsed"
+    assert world.store.approve_recovery(rids[0], "operator", 7) is None
 
 
 # ---------------------------------------------------------------- accounts and keys
@@ -260,12 +290,35 @@ def test_an_agent_is_its_origin_and_costs_what_an_account_does(tmp_path, monkeyp
     assert "rate limit" in _refused(429, a.check, bundle)                      # they share one rate
     assert "rate limit" in _refused(429, caller("https://other.example").check, bundle)   # 5 units for each new key
     assert len(w.store.db.query("SELECT kid FROM keys")) == 2
-    # one that 0.7.7 added under its path keeps it
-    w2 = _world(tmp_path, "second")
-    old = w2.store.create_agent("https://a.example/x", "https://a.example/x", None, public_jwk(generate_key()))
+    # one that 0.7.7 added under its path keeps it, while its directory lists the key that it had
+    w2, had = _world(tmp_path, "second"), generate_key()
+    old = w2.store.create_agent("https://a.example/x", "https://a.example/x", None, public_jwk(had))
+    keys["https://a.example/x"] = k = generate_key()
+    also = [public_jwk(had)]
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [*directory(url), *also])
+    assert Client("http://testserver", k, http=w2.http, signature_agent="https://a.example/x").check(bundle)
+    assert w2.store.key_info(thumbprint(k))["pid"] == old["id"]
+    also.clear()                                 # and from then on, whatever its directory lists
     keys["https://a.example/x"] = k = generate_key()
     assert Client("http://testserver", k, http=w2.http, signature_agent="https://a.example/x").check(bundle)
     assert w2.store.key_info(thumbprint(k))["pid"] == old["id"]
+
+
+def test_an_account_that_names_an_agents_address_is_not_that_agent(tmp_path, monkeypatch):
+    """Whoever registers an agent says its address, which nobody checks. So the agent whose key directory is there has
+    an account of its own, with a rate and a trust of its own (tenth review of 0.7.8)."""
+    w = _world(tmp_path)
+    real, other = generate_key(), generate_key()
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [public_jwk(real)])
+    for url in ("https://agent.example", "https://agent.example/dir"):
+        stranger = Client("http://testserver", other if url.endswith("e") else generate_key(), http=w.http)
+        stranger.create_agent("Some agent", url)
+    c = Client("http://testserver", real, http=w.http, signature_agent="https://agent.example/dir")
+    assert c.whoami()["kind"] == "agent"
+    pids = [w.store.key_info(thumbprint(k))["pid"] for k in (real, other)]
+    assert pids[0] != pids[1] and len(w.store.db.query("SELECT id FROM agents")) == 3
+    admin.trust_agent(w.store, pids[0])
+    assert Client("http://testserver", other, http=w.http).whoami()["class"] == "registered"
 
 
 def test_domains_that_wait_to_be_proven_make_room_for_newer_ones(world, monkeypatch):
@@ -285,6 +338,133 @@ def test_domains_that_wait_to_be_proven_make_room_for_newer_ones(world, monkeypa
     assert c.add_domain(c.oid, "d0.example")["challenge"] == first["challenge"]   # and what its DNS says still counts
 
 
+# ---------------------------------------------------------------- limits by the minute and by the day
+def test_limits_that_still_count_outlast_those_that_are_full_again(monkeypatch):
+    """The registry keeps so many callers in memory. When it makes room, it forgets those whose limit is full again.
+    The others stay, and of too many of them those that fill last."""
+    now = [1000.0]
+    monkeypatch.setattr(ratelimit.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ratelimit, "MOST", 100)
+    limiter = ratelimit.RateLimiter({"anonymous": 60, "none": 0})
+    day = {"cap": 10, "per": 86_400}
+    assert limiter.allow("day", "x", 10, **day)[0] and not limiter.allow("day", "x", 1, **day)[0]
+    assert limiter.credit("worked", "anonymous", 100, "c1") and not limiter.allow("off", "none")[0]
+    for i in range(98 + 5 * 50):                    # each from another address, 50 a second
+        now[0] += 0.02
+        assert limiter.allow(f"a{i}", "anonymous", 1)[0]
+        assert len(limiter._buckets) <= 100
+    assert not limiter.allow("day", "x", 1, **day)[0] and limiter._buckets["worked"].tokens == 160
+    assert "off" not in limiter._buckets and not limiter.allow("off", "none")[0]
+    for i in range(500):                            # as many at once, each with a minute to wait
+        assert limiter.allow(f"b{i}", "anonymous", 60)[0]
+        assert len(limiter._buckets) <= 100
+    assert not limiter.allow("day", "x", 1, **day)[0] and not limiter.allow("b499", "anonymous", 1)[0]
+    now[0] += 86_400 / 10
+    assert limiter.allow("day", "x", 1, **day)[0] and not limiter.allow("day", "x", 1, **day)[0]
+    monkeypatch.setattr(limiter, "_pow_most", 3)    # challenges that were used are kept while they could come again
+    assert all(limiter.credit("worked", "anonymous", 1, f"d{i}") for i in range(5))
+    assert not limiter.credit("worked", "anonymous", 1, "d0") and limiter._pow_most == 100_000
+    now[0] += 601
+    limiter._pow_most = 3
+    assert limiter.credit("worked", "anonymous", 1, "e") and set(limiter._used_pow) == {"e"}
+
+
+def _reads(w, monkeypatch):
+    """Every statement that the database is asked, from now on."""
+    asked = []
+    for name in ("query", "execute", "binary"):
+        real = getattr(w.store.db, name)
+        monkeypatch.setattr(w.store.db, name, lambda *a, _real=real, **k: asked.append(a[0]) or _real(*a, **k))
+    return asked
+
+
+def test_every_public_read_of_the_database_has_a_rate(world, monkeypatch):
+    """The registry asks before it reads anything, whichever route it is, one added later too. What comes from memory
+    or from a file is free, and so are the counts that the registry looks up twice a minute at most."""
+    c = _owner(world, public_contact="a@a.example")
+    names = {"oid": c.oid, "sid": c.register({"files": [_file(1)]}, title="t")["stamp"]["id"], "seq": 1, "rid": "x"}
+    names["dsp"] = c.dispute(names["sid"], "C", "c@x.example", "r")["id"]
+    names["aid"] = Client("http://testserver", generate_key(), http=world.http).create_agent("An agent")["agent"]["id"]
+    world.app.state.log_tree.sync()                      # which reads new entries once, whoever asks first
+    asked, limiter = _reads(world, monkeypatch), ratelimit_of(world)
+    key = "log:" + world.store.principal_hash("ip:testclient")
+    paths = {re.sub(r"\{(\w+)(:path)?\}", lambda m: str(names.get(m[1], m[0])), r.path) for r in world.app.routes
+             if "GET" in getattr(r, "methods", ())} - {"/v1/status", "/v1/stats"}
+    paths |= {"/log/tile/entries/000.p/2", "/log/tile/0/000.p/2"}
+    reading = set()
+    for path in paths:
+        limiter._buckets.clear(), asked.clear()
+        first = world.http.get(path, follow_redirects=False)
+        if asked:
+            reading.add(path)
+            assert key in limiter._buckets, (path, asked)
+            limiter.spend(key, "log", 2 * MANY)          # two minutes' worth, so none is left for one
+            asked.clear()
+            r = world.http.get(path, follow_redirects=False)
+            assert (r.status_code, asked) == (429, []), (path, first.status_code, asked)
+            assert r.headers["retry-after"] == "30" and "a minute are answered" in r.json()["detail"]["hint"]
+    assert len(reading) >= 20 and {"/log/checkpoint", "/log/tile/entries/000.p/2", "/v1/log/first-maps", "/v1/log",
+                                   f"/v1/stamps/{names['sid']}/proof", f"/s/{names['sid']}/badge.svg"} <= reading
+    for path in ("/v1/pow", "/log/tile/0/000.p/2", "/healthz", "/v1/status"):
+        limiter.spend(key, "log", 2 * MANY)
+        assert path not in reading and world.http.get(path).status_code == 200, path
+
+
+def test_a_client_past_its_rate_asks_for_a_challenge_and_says_why_when_there_is_none(world, monkeypatch):
+    world.settings.limits["anonymous"] = 1
+    world.settings.pow_bits = 4
+    http, asked = world.http, []
+
+    class Asks:
+        def request(self, method, url, **kw):
+            asked.append(url)
+            return http.request(method, url, **kw)
+
+        def get(self, url):
+            asked.append(url)
+            return http.get(url) if len(asked) < 5 else SimpleNamespace(status_code=503, json=dict)
+    c = Client("http://testserver", http=Asks())
+    ratelimit_of(world)._buckets.clear()
+    for _ in range(2):                                    # the second pays with work, and has 59 left
+        assert c.check({"files": [_file(1)]})["verdict"]["decision"] == "no-claim"
+    assert [url.rpartition("/")[2] for url in asked] == ["check", "check", "pow", "check"]
+    ratelimit_of(world).spend("anonymous:" + world.store.principal_hash("ip:testclient"), "anonymous", 60)
+    assert "rate limit exceeded" in _refused(429, c.check, {"files": [_file(1)]})
+    assert [url.rpartition("/")[2] for url in asked[4:]] == ["check", "pow"]
+
+
+def test_a_long_public_read_costs_by_what_it_takes(mapped, monkeypatch):
+    c = _owner(mapped)
+    sid = c.register({"files": [_file(i) for i in range(9)]}, title="t")["stamp"]["id"]
+    for i in range(20):
+        c.register({"files": [_file(100 + i)]}, title="t")
+    mapped.app.state.maps.refresh(force=True)
+    limiter = ratelimit_of(mapped)
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(monotonic=lambda: 5.0))   # nothing refills
+
+    def cost(path):
+        limiter._buckets.clear()
+        r = mapped.http.get(path)
+        assert r.status_code == 200, r.text
+        (log,) = [b for k, b in limiter._buckets.items() if k.startswith("log:")]
+        return MANY - log.tokens, len(r.content)
+    assert cost(f"/v1/stamps/{sid}")[0] == pytest.approx(1, abs=0.01)
+    monkeypatch.setattr(app_module, "READ_UNIT", 100)
+    for path in ("/v1/log/commits", "/v1/log/first-maps?after=0&limit=50", "/log/tile/entries/000.p/40",
+                 f"/v1/owners/{c.oid}"):
+        units, size = cost(path)
+        # evidence counts whole for each upload, though what two uploads have in common is sent once
+        assert 1 + size / 100 / 3 < units < 1 + size / 100 * 2.5, (path, units, size)
+    assert cost("/v1/log?limit=40")[0] == pytest.approx(1.4, abs=0.01)       # by the number of its entries
+    # a page of evidence has one address, so a cache in front of the registry keeps one copy of it
+    entry = mapped.store.db.one("SELECT seq FROM log WHERE kind = 'map.generation'")["seq"]
+    for query, status in ((f"after={entry - 1}&limit=1", 200), (f"after={entry}", 200), ("limit=50", 200),
+                          (f"limit=1&after={entry}", 400), (f"after=0{entry}", 400), (f"after=%2B{entry}", 400),
+                          (f"after={entry}&after={entry}", 400), (f"after={entry}&", 400), ("x=1", 400),
+                          ("after=1&limit=1", 400 if entry > 2 else 200)):
+        assert mapped.http.get(f"/v1/log/first-maps?{query}").status_code == status, query
+
+
 # ---------------------------------------------------------------- cases
 def test_cases_are_few_for_a_caller_and_for_a_stamp(tmp_path, monkeypatch):
     """Proof of work pays for checks. It does not pay for cases, which a person reads."""
@@ -298,14 +478,22 @@ def test_cases_are_few_for_a_caller_and_for_a_stamp(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "MAX_OPEN_CASES", 3)
     an.dispute(sid, "C", "c@x.example", "r")
     assert "too many cases" in _refused(429, an.dispute, sid, "C", "c@x.example", "r")
+    # past them an owner who can be found opens one a day all the same
+    assert "too many cases" in _refused(429, c.dispute, sid, "C", "c@x.example", "r")
+    w.store.domain_challenge(c.oid, "c.example", "k"), w.store.mark_domain_verified(c.oid, "c.example", "dns")
+    named = _owner(w, "Named")
+    w.store.set_identity(named.oid, "operator", "s", "Name", None, [])
+    for owner in (c, named):
+        assert owner.dispute(sid, "C", "c@x.example", "r")["status"] == "open"
+        assert "too many cases" in _refused(429, owner.dispute, sid, "C", "c@x.example", "r")
     monkeypatch.setattr(app_module, "CASES_A_DAY", 2)
     ratelimit_of(w)._buckets.clear()
     an.dispute(other, "C", "c@x.example", "r"), an.dispute(other, "C", "c@x.example", "r")
-    assert "by you today" in _refused(429, an.dispute, other, "C", "c@x.example", "r")
-    case = w.store.db.one("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))["id"]
-    admin.resolve_dispute(w.store, case, "rejected", "no", without_notice=True)
+    assert "you opened too many cases today" in _refused(429, an.dispute, other, "C", "c@x.example", "r")
+    for case in w.store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))[:3]:
+        admin.resolve_dispute(w.store, case["id"], "rejected", "no", without_notice=True)
     ratelimit_of(w)._buckets.clear()
-    c.dispute(sid, "C", "c@x.example", "r")                                     # one that is decided makes room
+    an.dispute(sid, "C", "c@x.example", "r")                                    # one that is decided makes room
 
 
 def test_a_stamp_with_very_many_cases_still_answers(world):
@@ -339,10 +527,119 @@ def test_a_withdrawn_stamp_takes_no_more_files(world):
 def test_what_a_day_adds_counts_whatever_adds_it(world, monkeypatch):
     c = _owner(world)
     sid = c.register({"files": [_file(1)]}, title="t")["stamp"]["id"]
-    monkeypatch.setattr(app_module, "KEPT_A_DAY", 1)
+    monkeypatch.setattr(app_module, "KEPT_UNVERIFIED", 1)
     for call in (lambda: c.set_listed(sid, False), lambda: c.set_policy(sid, {"preset": "open"}), lambda: c.attest(sid),
                  lambda: _upload(c, sid, [_file(2)]), lambda: c.register({"files": []}, title="u")):
-        assert "the most it may" in _refused(429, call)
+        assert "no more may be added" in _refused(429, call)
+
+
+def test_accounts_without_a_verified_domain_share_what_they_add_in_a_day(world, monkeypatch):
+    """What each account may add in a day is bounded, and so is what all without a verified domain add together. New
+    accounts and cases take from the same count, and all accounts together have one more."""
+    one, two, three = (_owner(world, n) for n in ("One", "Two", "Three"))
+    ratelimit_of(world)._buckets.clear()
+    monkeypatch.setattr(app_module, "KEPT_STRANGERS", 5000)
+    sid = one.register({"files": []}, title="t")["stamp"]["id"]
+    two.register({"files": []}, title="t")
+    said = _refused(429, three.register, {"files": []}, title="t")
+    assert "accounts without a verified domain added" in said and "or verify a domain" in said
+    world.settings.accounts_a_day = MANY
+    new = Client("http://testserver", generate_key(), http=world.http)
+    for call in (lambda: _owner(world, "New"), lambda: new.create_agent("An agent"),
+                 lambda: new.recovery_request(one.oid), lambda: one.dispute(sid, "C", "c@x.example", "r")):
+        ratelimit_of(world)._buckets["kept:strangers"].tokens = 1000
+        said = _refused(429, call)
+        assert "accounts without a verified domain added" in said and "or verify a domain" not in said
+    world.store.domain_challenge(three.oid, "three.example", "k")
+    world.store.mark_domain_verified(three.oid, "three.example", "dns")
+    three.register({"files": []}, title="t")
+    monkeypatch.setattr(app_module, "KEPT_A_DAY", 1)        # an owner with one has a limit of its own
+    assert "verify a domain" not in _refused(429, three.register, {"files": []}, title="u")
+    monkeypatch.setattr(app_module, "KEPT_A_DAY", 10**9)
+    ratelimit_of(world)._buckets["kept:all"].tokens = 1000
+    ratelimit_of(world)._buckets.pop(f"kept:{three.oid}")
+    assert "all accounts together added 100 MB" in _refused(429, three.register, {"files": []}, title="u")
+
+
+def test_the_accounts_of_one_address_change_only_so_often_in_a_day(world, monkeypatch):
+    """Each change of an account is an entry of the public log, which stays. Those that come from one address count
+    together, whichever accounts they are of (tenth review of 0.7.8)."""
+    monkeypatch.setattr(app_module, "CHANGES_FROM_ONE", 3)
+    one, two = _owner(world, "One"), _owner(world, "Two")
+    one.set_contact(one.oid, "a@one.example"), two.set_contact(two.oid, "a@two.example")
+    before = ratelimit_of(world)._buckets[f"kept:{two.oid}"].tokens
+    one.accept_terms(one.oid, world.settings.terms_version)
+    assert "accounts changed 3 times from this address" in _refused(429, two.set_contact, two.oid, "b@two.example")
+    assert ratelimit_of(world)._buckets[f"kept:{two.oid}"].tokens == before < app_module.KEPT_UNVERIFIED
+    two.http = TestClient(world.app, headers={"x-forwarded-for": "192.0.2.7"})
+    two.set_contact(two.oid, "b@two.example")
+
+
+def test_a_database_with_no_room_left_takes_nothing_new_and_checks_go_on(tmp_path, monkeypatch, caplog):
+    """A hosted database that is full refuses every write, and a check writes what it found. So once the database takes
+    as much as it may, the registry takes nothing new, and a check leaves nothing. What the quotas count can miss
+    something, and this looks at the database itself."""
+    w = _world(tmp_path)
+    c = _owner(w, public_contact="a@a.example")
+    sid = c.register({"files": [_file(1)]}, title="t")["stamp"]["id"]
+    size = w.store.database_bytes()
+    assert w.settings.room() == 900_000_000 and size > 50_000
+    assert [Settings(quota_features_total=n).room() for n in (0, 1000)] == [0, 100_000_000]
+    assert Settings(db_room=0).room() == 0
+    monkeypatch.setenv("GRANTSTAMP_DB_ROOM", "5000")
+    assert Settings.from_env().room() == 5000
+    full = _world(tmp_path, db_room=size)
+    c.http = full.http
+    for call in (lambda: c.register({"files": []}, title="u"), lambda: _upload(c, sid, [_file(2)]),
+                 lambda: c.set_policy(sid, {"preset": "open"}), lambda: c.set_listed(sid, False),
+                 lambda: _owner(full, "New")):
+        assert "this registry is full" in _refused(507, call)
+    agent = Client("http://testserver", generate_key(), http=full.http)
+    agent.create_agent("An agent")
+    found = agent.check({"files": [_file(1)]})
+    assert found["verdict"]["band"] == "exact" and found["matches"][0]["stamp"]["id"] == sid
+    assert _events(full) == [] and c.alerts()["alerts"] == []
+    assert full.http.get("/v1/status").json()["database"]["bytes_limit"] == size
+    assert "GRANTSTAMP_DB_ROOM" in caplog.text
+    c.withdraw(sid)                                        # what gives room back is never refused
+    monkeypatch.setattr(full.store, "database_bytes", lambda: size - 1)
+    full.app.state.cache.pop("full")                       # a minute later
+    assert c.register({"files": [_file(3)]}, title="u")["stamp"]["id"]
+
+
+def test_what_a_change_tells_others_counts_as_what_it_adds(world, monkeypatch):
+    """An upload writes an alert for each stamp of others that shares its files, and a withdrawal frees no alert. So
+    what it wrote counts, once it is known, and the account's next change may have to wait."""
+    first, second = (_owner(world, n, public_contact=f"a@{n}.example") for n in ("one", "two"))
+    for i in range(3):
+        first.register({"files": [_file(1)]}, title=f"t{i}", exclusive=False)
+    limiter, key = ratelimit_of(world), f"kept:{second.oid}"
+    left = lambda k=key: limiter._buckets[k].tokens  # noqa: E731
+    limiter._buckets.clear()
+    second.register({"files": [_file(9)]}, title="alone", exclusive=False)
+    alone = app_module.KEPT_UNVERIFIED - left()
+    before, pool = left(), left("kept:strangers")
+    sid = second.register({"files": [_file(1)]}, title="alone", exclusive=False)["stamp"]["id"]
+    told = 3 * app_module.ALERT_BYTES
+    assert before - left() == pytest.approx(alone + told, abs=50) and pool - left("kept:strangers") == \
+        pytest.approx(alone + told, abs=50)
+    before = left()
+    assert second.set_policy(sid, {"preset": "open"})["pending"]          # each of the three is asked to agree
+    assert before - left() > told
+    monkeypatch.setattr(app_module, "ALERT_BYTES", 10**7)
+    second.register({"files": [_file(1)]}, title="more", exclusive=False)
+    assert left() < 0 and "added 5 MB" in _refused(429, second.register, {"files": []}, title="then")
+    second.withdraw(sid)
+
+
+@sqlite_only
+def test_room_that_sqlite_uses_again_is_free(world):
+    c = _owner(world)
+    before = world.store.database_bytes()
+    sid = c.register({"files": [_file(i) for i in range(2000)]}, title="t")["stamp"]["id"]
+    held = world.store.database_bytes()
+    c.withdraw(sid)
+    assert held > before + 500_000 and world.store.database_bytes() < before + 200_000
 
 
 def test_a_stamp_is_attested_only_so_often(world, monkeypatch):
@@ -359,6 +656,38 @@ def test_a_stamp_is_attested_only_so_often(world, monkeypatch):
 
 
 # ---------------------------------------------------------------- answers
+def test_a_domain_that_does_not_count_yet_counts_in_no_quota(tmp_path):
+    """An owner's own quota and the pool of those without a verified domain go by the same domains: one that is new to
+    this registry counts for neither."""
+    w = _world(tmp_path, quota_features_unverified_total=1000)
+    a, b = _owner(w, "A"), _owner(w, "B")
+    for c in (a, b):
+        w.store.domain_challenge(c.oid, f"{c.oid[4:]}.example", "k")
+        w.store.mark_domain_verified(c.oid, f"{c.oid[4:]}.example", "dns")
+    a.register({"files": [_file(i) for i in range(160)]}, title="t")                      # 850
+    assert w.store.features_stored() == {"total": 850, "unverified": 0}
+    w.store.db.execute("UPDATE domains SET registered_at = ?", (int(time.time()) - 86_400,))   # bought yesterday
+    assert not w.store.owner_verified(a.oid) and w.store.features_stored() == {"total": 850, "unverified": 850}
+    assert "shared by owners without a verified domain" in _refused(
+        403, b.register, {"files": [_file(1000 + i) for i in range(30)]}, title="t")
+
+
+@sqlite_only
+def test_the_pages_of_a_long_list_are_read_by_their_entries(world, monkeypatch):
+    """SQLite took the index of the subjects for each page, and went through all of the stamp's entries each time."""
+    monkeypatch.setattr(store_module, "LOG_PAGE", 5)
+    for i in range(23):
+        world.store.log_append("owner.move", "own_x", {"n": i})
+    asked, real = [], world.store.db.query
+    monkeypatch.setattr(world.store.db, "query", lambda sql, params=(), **k: (
+        asked.append((sql, params)) or real(sql, params, **k)))
+    pages = list(world.store.log_pages("own_x"))
+    assert [e["seq"] for page in pages for e in page] == list(range(1, 24)) and [len(p) for p in pages] == [5] * 4 + [3]
+    for sql, params in asked[2:]:
+        plan = " ".join(r["detail"] for r in real("EXPLAIN QUERY PLAN " + sql, params))
+        assert "(seq>? AND seq<?)" in plan and "log_subject" not in plan, plan
+
+
 def test_a_proof_costs_its_caller_by_its_entries_and_holds_them_all(tmp_path, monkeypatch):
     """A proof lists every entry about the stamp and its owner, so its caller pays by their number, as for a page of the
     log. Both are read some at a time."""
@@ -381,7 +710,7 @@ def test_a_proof_costs_its_caller_by_its_entries_and_holds_them_all(tmp_path, mo
 def test_answers_that_come_in_parts_read_as_one(world):
     pages = [[{"x": "\u00fc\u4e2d"}], [], [{"y": [1, 2]}, {"z": None}]]
     said = {"a": 1, "log": iter(pages), "none": iter([]), "b": "]"}
-    r = app_module.written(said, {"x-test": "1"})
+    r = answers.written(said, {"x-test": "1"})
     assert json.loads(bytes(r.body)) == {"a": 1, "log": [{"x": "\u00fc\u4e2d"}, {"y": [1, 2]}, {"z": None}], "none": [],
                                          "b": "]"}
     assert r.headers["x-test"] == "1" and r.headers["content-type"] == "application/json"
@@ -417,6 +746,232 @@ def test_the_address_of_a_map_holds_a_number_that_a_file_can_have(tmp_path):
         assert w.http.get(path).status_code == 404, path[:40]
 
 
+# ---------------------------------------------------------------- what checks leave
+FEATS = {"s": 0, "h": [f"{i:016x}" for i in range(1, 21)]}
+
+
+def _events(w):
+    return w.store.db.query("SELECT stamp_id, band, decision, use_, qd, n, ts, last FROM events ORDER BY id")
+
+
+def _earlier(w, seconds):
+    """What checks and alerts left happened so much earlier."""
+    w.store.db.execute("UPDATE events SET ts = ts - ?, last = last - ?", (seconds, seconds))
+    w.store.db.execute("UPDATE alerts SET ts = ts - ?", (seconds,))
+
+
+def test_a_check_that_is_repeated_is_counted_and_leaves_a_row_for_each_hour(world, monkeypatch):
+    """A program may check a folder before each change, all day. What it finds again within an hour, in the same band
+    and with the same decision, is one row with a count."""
+    c, w = _owner(world, public_contact="a@a.example"), world
+    policy = {"default": "allow", "uses": {"train": "deny"}}
+    sid = c.register({"files": [_file(1, chunks=FEATS)]}, title="t", policy=policy)["stamp"]["id"]
+    one, two = (Client("http://testserver", None, http=w.http, solve_pow=True) for _ in range(2))
+    clock = [int(time.time()) // 3600 * 3600 + 60]   # a minute past the hour
+    for module in (store_module, app_module):
+        monkeypatch.setattr(module, "now", lambda: clock[0])
+
+    def check(caller=one, use="port", files=(1,), at=0):
+        clock[0] += at
+        return caller.check({"files": [_file(i, chunks=FEATS) for i in files]}, use=use)["verdict"]["decision"]
+    assert [check(at=600) for _ in range(5)] == ["allow"] * 5
+    (row,) = _events(w)
+    assert (row["n"], row["last"] - row["ts"], row["use_"]) == (5, 2400, "port") and row["qd"]
+    check(use="analyze")                       # the same band and decision: the same row, which names no use then
+    check(files=(1, 1))                        # nor what was sent, once that was not one thing
+    (row,) = _events(w)
+    assert (row["n"], row["use_"], row["qd"]) == (7, None, None)
+    assert check(use="train") == "ask" and [e["n"] for e in _events(w)] == [7, 1]
+    monkeypatch.setattr(w.store, "caller_id", lambda who, oid: "another")
+    check(caller=two)
+    assert [e["n"] for e in _events(w)] == [7, 1, 1]
+    monkeypatch.undo()
+    _earlier(w, 3600)                          # the next hour
+    check()
+    assert [e["n"] for e in _events(w)][:3] == [7, 1, 1] and len(_events(w)) == 4
+    # what 0.7.7 wrote stands for one check each, and the counts say how many checks there were
+    w.store.db.execute("UPDATE events SET n = NULL, last = NULL WHERE decision = 'ask'")
+    told = c.alerts()["summary"]
+    assert {(r["stamp_id"], r["band"], r["decision"]): r["n"] for r in told} == {
+        (sid, "exact", "allow"): 9, (sid, "exact", "ask"): 1}
+    assert w.store.stats()["matched_checks_7d"] == 10
+
+
+def test_a_summary_counts_the_checks_since_a_time(world):
+    c = _owner(world, public_contact="a@a.example")
+    sid = c.register({"files": [_file(1)]}, title="t")["stamp"]["id"]
+    add = lambda ts, last, n: world.store.db.insert(  # noqa: E731
+        "events", ("ts", "stamp_id", "owner_id", "band", "principal", "ptype", "use_", "decision", "n", "last"),
+        [(ts, sid, c.oid, "high", f"p{ts}", "anonymous", "port", "ask", n, last)])
+    for ts, last, n in ((1000, 1000, 1), (2000, 5000, 3), (6000, 7000, 5), (6500, None, None)):
+        add(ts, last, n)
+    seen = lambda since: [(r["n"], r["last"]) for r in world.store.event_summary(c.oid, since)]  # noqa: E731
+    assert seen(0) == [(10, 7000)] and seen(5000) == [(9, 7000)] and seen(5001) == [(6, 7000)] and seen(7001) == []
+
+
+def test_near_misses_of_the_last_hour_count_however_they_are_kept(world, monkeypatch):
+    """Five within an hour tell the owner that someone may be changing a file until it no longer matches."""
+    hour = int(time.time()) // 3600 * 3600
+    monkeypatch.setattr(store_module, "now", lambda: hour + 1200)
+    found = lambda band: [("s1", "o1", band, 0.5, "p1", "anonymous", "port", "ask", "d")]  # noqa: E731
+    assert world.store.record_events([]) == {}
+    assert [world.store.record_events(found("low")) for _ in range(3)] == [{"s1": n} for n in (1, 2, 3)]
+    assert world.store.record_events(found("medium")) == {"s1": 4}   # another band is another row, and counts
+    assert world.store.record_events(found("high")) == {}
+    assert [(e["band"], e["n"]) for e in _events(world)] == [("low", 3), ("medium", 1), ("high", 1)]
+    world.store.db.execute("UPDATE events SET ts = ?, last = ? WHERE band = 'low'", (hour - 3000, hour - 2400))
+    assert world.store.record_events(found("low")) == {"s1": 5}      # begun over an hour ago, and went on since
+    world.store.db.execute("UPDATE events SET last = ? WHERE ts = ?", (hour - 2401, hour - 3000))
+    assert world.store.record_events(found("low")) == {"s1": 3}
+
+
+def test_a_share_is_the_largest_that_fits():
+    for has, most, share in (([], 10, 0), ([3, 4], 10, 4), ([5, 5], 10, 5), ([10, 10], 10, 5), ([1, 100, 100], 21, 10),
+                             ([1, 2, 3, 50], 12, 6), ([7], 3, 3), ([1, 1, 1], 0, 0)):
+        assert store_module.fair_share(has, most) == share, (has, most)
+        assert sum(min(n, share) for n in has) <= most
+        assert sum(has) <= most or sum(min(n, share + 1) for n in has) > most
+
+
+def _history(w, owner, n, kind=None, first=1):
+    """So many checks of an owner's stamp, or alerts of one kind, a second apart."""
+    if kind is None:
+        w.store.db.insert("events", ("ts", "stamp_id", "owner_id", "band", "principal", "ptype", "use_", "decision"),
+                          [(t, "s", owner, "high", "p", "anonymous", "port", "ask") for t in range(first, first + n)])
+    else:
+        w.store.db.insert("alerts", ("id", "ts", "owner_id", "stamp_id", "kind", "detail"),
+                          [(f"alr_{owner}{kind}{t}", t, owner, "s", kind, "{}") for t in range(first, first + n)])
+
+
+def test_the_history_of_checks_has_room_that_owners_share_fairly(world, monkeypatch):
+    """Past it the oldest checks go, of the owners who have most of them. What else an owner was told stays."""
+    for owner, n in (("own_a", 500), ("own_b", 300), ("own_c", 20)):
+        _history(world, owner, n)
+        _history(world, owner, n // 10, "match")
+        _history(world, owner, n // 20, "probing", first=1000)
+        _history(world, owner, 5, "notice")
+
+    def held(table, where="TRUE"):
+        rows = world.store.db.query(f"SELECT owner_id, COUNT(*) AS n, MIN(ts) AS first FROM {table} WHERE {where} "
+                                    "GROUP BY owner_id")
+        return {r["owner_id"]: (int(r["n"]), int(r["first"])) for r in rows}
+    world.store.trim_checks(820, 123)                        # as many as there are
+    assert held("events") == {"own_a": (500, 1), "own_b": (300, 1), "own_c": (20, 1)}
+    world.store.trim_checks(200, 40)                         # 180 stay: 20 and twice 80. Of 36 alerts, 3, 16 and 16
+    assert held("events") == {"own_a": (80, 421), "own_b": (80, 221), "own_c": (20, 1)}
+    assert held("alerts", "kind <> 'notice'") == {"own_a": (16, 1009), "own_b": (16, 30), "own_c": (3, 1)} \
+        and set(held("alerts", "kind = 'notice'").values()) == {(5, 1)}
+
+
+def test_checks_past_the_room_for_their_history_push_out_the_oldest(world, monkeypatch):
+    """The registry looks once an hour, and sooner when many came. What the room is follows the database's."""
+    s = Settings(db_room=300_000_000)
+    assert s.check_rows() == (200_000, 50_000) and Settings(db_room=0).check_rows() == (0, 0)
+    c = _owner(world, public_contact="a@a.example")
+    for i in range(3):
+        c.register({"files": [_file(1)]}, title=f"t{i}")
+    monkeypatch.setattr(Settings, "check_rows", lambda self: (40, 40))
+    count, clock = lambda: len(_events(world)), [int(time.time())]
+    monkeypatch.setattr(store_module, "now", lambda: clock[0])
+
+    def check(n):
+        clock[0] += 1
+        http = TestClient(world.app, headers={"x-forwarded-for": f"198.51.100.{n}"})
+        assert http.post("/v1/check", json={"bundle": {"files": [_file(1)]}, "use": "port"}).status_code == 200
+    for n in range(20):
+        check(n)
+    assert count() == 60
+    world.app.state.sweep()
+    assert count() == 36 and sum(world.store.added.values()) == 0
+    for n in range(20, 25):
+        check(n)
+    world.app.state.sweep()                                  # many came since: it does not wait for an hour
+    assert count() == 36
+    monkeypatch.setattr(Settings, "check_rows", lambda self: (0, 0))
+    check(30)
+    world.app.state.sweep()
+    assert count() == 39
+
+
+def test_no_kind_of_alert_hides_another(world, monkeypatch, capsys):
+    """An owner's list holds the newest of each kind, and says how many more there are."""
+    c = _owner(world)
+    since = int(time.time()) - 1000
+    for kind, n in (("match", 150), ("probing", 101), ("notice", 1), ("co-owner", 100)):
+        _history(world, c.oid, n, kind, first=since)
+    got = c.alerts()
+    kinds = [a["kind"] for a in got["alerts"]]
+    assert {k: kinds.count(k) for k in kinds} == {"match": 100, "probing": 100, "notice": 1, "co-owner": 100}
+    assert got["more"] == {"match": 50, "probing": 1}
+    assert [a["ts"] for a in got["alerts"]] == sorted((a["ts"] for a in got["alerts"]), reverse=True)
+    assert min(a["ts"] for a in got["alerts"] if a["kind"] == "match") == since + 50
+    monkeypatch.setattr(cli, "client", lambda args, who=None: c)
+    cli.cmd_alerts(SimpleNamespace(hours=1, json=False))
+    said = capsys.readouterr().out
+    assert "50 earlier match alerts in this window are not listed" in said and "\n1 earlier probing alerts" in said
+    later = c.alerts(since=since + 120)
+    assert "more" not in later and {a["kind"] for a in later["alerts"]} == {"match"} and len(later["alerts"]) == 30
+
+
+def test_a_change_of_policy_that_waits_tells_each_owner_once(world, monkeypatch):
+    """Only the last proposal counts, so it takes the place of the one before. One that waits is no entry in the log,
+    so the registry counts it."""
+    one, two = (_owner(world, n, public_contact=f"a@{n}.example") for n in ("one", "two"))
+    sid, theirs, _also = (c.register({"files": [_file(1)]}, title="t", exclusive=False)["stamp"]["id"]
+                          for c in (one, two, two))
+    proposed = lambda c: [(a["id"], a["detail"]["policy"]) for a in c.alerts()["alerts"]  # noqa: E731
+                          if a["kind"] == "policy-proposed"]
+    monkeypatch.setattr(app_module, "WAITS_A_DAY", 5)
+    ask = lambda c, s, how: bool(c.set_policy(s, {"default": how}).get("pending"))  # noqa: E731
+    assert ask(one, sid, "deny")
+    first, entries = proposed(two), world.store.log_head("x")["seq"]
+    assert [(asks["train"], asks["port"]) for _id, asks in first] == [("deny", "deny")] * 2     # for each of two stamps
+    assert ask(one, sid, "deny") and proposed(two) == first                                     # not told again
+    assert ask(one, sid, "ask") and ask(one, sid, "ask")
+    second = proposed(two)
+    assert [asks["train"] for _id, asks in second] == ["ask"] * 2 and not dict(first).keys() & dict(second).keys()
+    assert ask(one, sid, "deny") and world.store.log_head("x")["seq"] == entries
+    assert "5 changes of this policy waited" in _refused(429, one.set_policy, sid, {"default": "ask"})
+    ratelimit_of(world)._buckets.pop(f"waits:{sid}")
+    assert ask(one, sid, "ask") and not ask(two, theirs, "ask")       # it waits for nobody, and both change
+    assert {world.store.stamp(x)["policy"]["default"] for x in (sid, theirs)} == {"ask"} and proposed(one) == []
+
+
+def test_a_change_of_policy_costs_by_what_its_stamp_shares(tmp_path, monkeypatch):
+    w = _world(tmp_path, limits={**LIMITS, "change": 10})
+    one, two = (_owner(w, n, public_contact=f"a@{n}.example") for n in ("one", "two"))
+    files = [_file(i) for i in range(600)]
+    sid = one.register({"files": files}, title="t", exclusive=False)["stamp"]["id"]
+    two.register({"files": files[:500]}, title="t", exclusive=False)
+    left = lambda: ratelimit_of(w)._buckets[f"change:{w.store.principal_hash('owner:' + one.oid)}"].tokens  # noqa: E731
+    one.set_policy(sid, {"default": "deny"})
+    assert left() == pytest.approx(10 - 1 - 5, abs=0.2)
+
+
+def test_an_owner_hears_again_of_a_caller_after_some_hours_or_of_another_decision(world):
+    """A program that goes on checking the same files is news once, and again some hours later."""
+    c = _owner(world, public_contact="a@a.example")
+    c.register({"files": [_file(1, chunks=FEATS)]}, title="t",
+               policy={"default": "allow", "uses": {"train": "deny"}})
+    anyone = Client("http://testserver", None, http=world.http, solve_pow=True)
+
+    def alerts():
+        # the newest first, and those of one second in any order
+        told = sorted(c.alerts()["alerts"], key=lambda a: (a["ts"], a["detail"]["use"]))
+        return [(a["detail"]["use"], a["detail"]["decision"]) for a in told]
+    check = lambda use: anyone.check({"files": [_file(1, chunks=FEATS)]}, use=use)  # noqa: E731
+    check("port"), check("port"), check("analyze")
+    assert alerts() == [("port", "allow")]
+    check("train")                                         # what it may not do is news
+    assert alerts() == [("port", "allow"), ("train", "ask")]
+    _earlier(world, app_module.TELL_AGAIN - 60)
+    check("port"), check("train")
+    assert len(alerts()) == 2
+    _earlier(world, 120)
+    check("port"), check("port")
+    assert alerts() == [("port", "allow"), ("train", "ask"), ("port", "allow")]
+
+
 # ---------------------------------------------------------------- what a refusal costs
 def test_a_check_that_is_refused_pays_for_its_reading(tmp_path, monkeypatch):
     """What a check costs to read is paid by its size before its turn. So one that is refused then, for the number of
@@ -438,6 +993,29 @@ def test_a_check_that_is_refused_pays_for_its_reading(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.headers["ratelimit-remaining"] == "2"
 
 
+def test_a_check_that_takes_long_to_match_costs_more(tmp_path, monkeypatch):
+    """A few files can match a great deal. What that takes is known only afterwards, and the caller pays for it then."""
+    w = _world(tmp_path, limits={**LIMITS, "anonymous": 30})
+    c = _owner(w, public_contact="a@a.example")
+    for i in range(3):
+        c.register({"files": [_file(1, chunks=FEATS)]}, title=f"t{i}")
+    body = {"bundle": {"files": [_file(1, chunks=FEATS)]}, "use": "port"}
+    left = lambda: ratelimit_of(w)._buckets["anonymous:" + w.store.principal_hash("ip:testclient")].tokens  # noqa: E731
+    ratelimit_of(w)._buckets.clear()
+    assert w.http.post("/v1/check", json=body).status_code == 200 and left() == pytest.approx(29, abs=0.1)
+    spent, real = [], app_module.Budget
+    monkeypatch.setattr(app_module, "Budget", lambda *a, **k: spent.append(real(*a, **k)) or spent[-1])
+    ratelimit_of(w)._buckets.clear()
+    assert w.http.post("/v1/check", json=body).status_code == 200
+    monkeypatch.setattr(app_module, "CHECK_COST", spent[0].cost / 8.5)
+    ratelimit_of(w)._buckets.clear()
+    assert w.http.post("/v1/check", json=body).status_code == 200 and left() == pytest.approx(30 - 8.5, abs=0.1)
+    # one that costs more than its caller has is answered, and the next one waits
+    monkeypatch.setattr(app_module, "CHECK_COST", spent[0].cost / 100)
+    assert w.http.post("/v1/check", json=body).status_code == 200 and left() < -70
+    assert w.http.post("/v1/check", json=body).status_code == 429
+
+
 def test_a_call_for_tokens_that_is_refused_pays_for_its_reading(tmp_path):
     w = _world(tmp_path, map_enabled=True, map_dir=str(tmp_path / "maps"), limits={**LIMITS, "anonymous": 3})
     w.app.state.maps.refresh(force=True)
@@ -453,6 +1031,11 @@ def mapped(tmp_path):
                   quota_features_verified=10_000, quota_features_unverified_total=2500, quota_features_total=12_000)
 
 
+def _documents(w, after=0, limit=50, **kw):
+    """What the registry answers with: each map generation's entry and its document."""
+    return [{"seq": seq, "doc": w.store.first_map_doc(seq)} for seq in w.store.first_map_sizes(after, limit, **kw)]
+
+
 def _evidence(w):
     """The bytes of evidence of each upload in each map, as it is served, by (stamp, map)."""
     return {(r["stamp_id"], r["map_entry"]): r["size"] for r in
@@ -461,8 +1044,9 @@ def _evidence(w):
 
 def test_the_evidence_of_maps_counts_against_its_owner(mapped, monkeypatch):
     """Each map writes evidence of the uploads of the last hours again. It counts by its bytes, beside the features that
-    the quotas count (ninth review of 0.7.8)."""
-    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", 20)     # 40 KB for an account, 50 for all without a domain
+    the quotas count (ninth review of 0.7.8). What is written again fills half of a room at most."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", 40)     # 80 KB for an account, 100 for all without a domain
+    monkeypatch.setattr(nodemap, "EVIDENCE_SMALL", 0)
     a, b = _owner(mapped, "A"), _owner(mapped, "B")
     sid = a.register({"files": [_file(i) for i in range(4)]}, title="a")["stamp"]["id"]
     maps, sizes = mapped.app.state.maps, []
@@ -475,7 +1059,7 @@ def test_the_evidence_of_maps_counts_against_its_owner(mapped, monkeypatch):
     for _ in range(4):
         maps.refresh(force=True)
     of_b = [n for (s, _m), n in _evidence(mapped).items() if s == other]
-    assert 0 < sum(of_b) < 50_000 + 8000 - sizes[-1]
+    assert len(of_b) >= 1 and sizes[-1] + sum(of_b) < 50_000 + sizes[0] + 8000   # its first, and little again
     mapped.store.domain_challenge(b.oid, "b.example", "k")
     mapped.store.mark_domain_verified(b.oid, "b.example", "dns")
     maps.refresh(force=True)
@@ -484,15 +1068,16 @@ def test_the_evidence_of_maps_counts_against_its_owner(mapped, monkeypatch):
     held = mapped.store.evidence_held()
     a.withdraw(sid)
     assert mapped.store.evidence_held()[1] == held[1] - sizes[-1] and a.oid not in mapped.store.evidence_held()[0]
-    docs = mapped.store.first_map_docs(0, 50)
-    assert docs[0]["doc"]["blobs"] == {} and docs[0]["doc"]["uploads"] and any(d["doc"].get("blobs") for d in docs)
+    docs = [d["doc"] for d in _documents(mapped)]
+    assert docs[0]["blobs"] == {} and docs[0]["uploads"] and any(d.get("blobs") for d in docs)
 
 
 @pytest.mark.parametrize("bound", ["EVIDENCE_UPLOAD", "EVIDENCE_BUILD", "EVIDENCE_TILE"])
 def test_the_evidence_of_one_map_is_bounded(mapped, monkeypatch, bound):
     """A mirror keeps the evidence of the maps of 256 entries in one file, and no reader takes one past 64 MiB."""
-    monkeypatch.setattr(nodemap, bound, 9000)
+    monkeypatch.setattr(nodemap, bound, 9000 if bound == "EVIDENCE_UPLOAD" else 12_000)
     monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    monkeypatch.setattr(nodemap, "EVIDENCE_SMALL", 0)            # the first of an upload fills three quarters
     c = _owner(mapped)
     sids = [c.register({"files": [_file(10 * k + i) for i in range(6)]}, title="t")["stamp"]["id"] for k in range(2)]
     for _ in range(2):
@@ -513,6 +1098,61 @@ def test_the_evidence_of_one_map_is_bounded(mapped, monkeypatch, bound):
     assert mapped.store.db.one("SELECT COUNT(*) AS n FROM first_maps WHERE hashes = '[]'")["n"] == 0
 
 
+def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypatch):
+    """An upload dates from its first evidence. So what repeats an upload's fills half of each room, the first of a
+    large one three quarters, and many small ones the rest."""
+    for name, size in (("TILE", 8000), ("BUILD", 4000), ("SMALL", 100), ("PER_FEATURE", 1)):
+        monkeypatch.setattr(nodemap, f"EVIDENCE_{name}", size)
+
+    def left(tile=0, held=0, by=None, oid="own_a", written=0, again=True, first=True, proven=("own_a",)):
+        store = SimpleNamespace(evidence_held=lambda: (by or {}, held, tile))
+        room = nodemap.EvidenceRoom(store, set(proven), (1000, 2000, 6000, 0))
+        if written:
+            room.take(oid, written)
+        return room.left(oid, again=True), room.left(oid)
+    assert left() == (1000, 1500)                                   # half of the owner's 2,000, and three quarters
+    assert left(oid="own_b") == (500, 750)                          # and of 1,000 without a domain
+    assert left(by={"own_a": 990}) == (100, 510) and left(by={"own_a": 1700}) == (50, 100)
+    assert left(by={"own_a": 1950}) == (-200, 50) and left(by={"own_a": 2000})[1] == 0
+    assert left(tile=5950) == (100, 100) and left(tile=6950) == (50, 100) and left(tile=7950) == (-950, 50)
+    assert left(by={"own_c": 5000}, oid="own_b") == (100, 100)      # all of those without a domain share 6,000
+    assert left(by={"own_c": 5000}) == (1000, 1500)                 # and one with a domain has its own
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", 10)        # then a build has less than an owner
+    assert left() == (4000, 3000) and left(written=2950) == (1050, 100) and left(written=3950) == (50, 50)
+
+
+def test_a_large_project_leaves_first_evidence_to_the_next_owner(mapped, monkeypatch):
+    """Its evidence is written again at each map for some hours. That must not take all of the room that 256 entries of
+    the log have, as the next owner's upload dates from its first evidence too."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_TILE", 300_000)
+    monkeypatch.setattr(nodemap, "EVIDENCE_SMALL", 5000)
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    a, b = _owner(mapped, "A"), _owner(mapped, "B")
+    large = a.register({"files": [_file(i) for i in range(380)]}, title="a")["stamp"]["id"]
+    for _ in range(6):
+        mapped.app.state.maps.refresh(force=True)
+    held = _evidence(mapped)
+    assert {sid for sid, _m in held} == {large} and 225_000 <= sum(held.values()) < 300_000, held
+    small = b.register({"files": [_file(1000)]}, title="b")["stamp"]["id"]
+    mapped.app.state.maps.refresh(force=True)
+    assert small in {sid for sid, _m in _evidence(mapped)}
+
+
+def test_a_stamp_withdrawn_while_a_map_is_built_takes_its_evidence_with_it(mapped, monkeypatch):
+    c = _owner(mapped)
+    gone, stays = (c.register({"files": [_file(i)]}, title="t")["stamp"]["id"] for i in (1, 2))
+    real = nodemap.build
+
+    def build(*a, **k):
+        notice = real(*a, **k)
+        c.withdraw(gone)                                 # after the build read it, and before its evidence is kept
+        return notice
+    monkeypatch.setattr(nodemap, "build", build)
+    mapped.app.state.maps.refresh(force=True)
+    assert {r["stamp_id"] for r in mapped.store.db.query("SELECT stamp_id FROM first_maps")} == {stays}
+    assert gone not in json.dumps(_documents(mapped))
+
+
 def test_a_page_of_evidence_reads_what_it_shows(mapped, monkeypatch):
     """It shows as many documents as fit, and reads no others."""
     monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
@@ -520,13 +1160,13 @@ def test_a_page_of_evidence_reads_what_it_shows(mapped, monkeypatch):
     c.register({"files": [_file(i) for i in range(4)]}, title="t")
     for _ in range(5):
         mapped.app.state.maps.refresh(force=True)
-    every = mapped.store.first_map_docs(0, 50)
+    every = _documents(mapped)
     size = len(json.dumps(every[0]["doc"], separators=(",", ":")))
     asked, real = [], mapped.store.db.query
     monkeypatch.setattr(mapped.store.db, "query", lambda sql, params=(), **k: (
         asked.append((sql, params)) or real(sql, params, **k)))
-    assert mapped.store.first_map_docs(0, 50, max_bytes=2 * size + 2000) == every[:2]
-    assert mapped.store.first_map_docs(0, 50, max_bytes=10) == every[:1] and len(every) == 5
+    assert _documents(mapped, max_bytes=2 * size + 2000) == every[:2]
+    assert _documents(mapped, max_bytes=10) == every[:1] and len(every) == 5
     shown = {x for sql, p in asked if "packed FROM" in sql or "doc FROM" in sql
              for y in p for x in (y if isinstance(y, list) else [y])}   # Postgres is asked with one array
     assert shown <= {d["seq"] for d in every[:2]}
@@ -536,9 +1176,9 @@ def test_a_page_of_evidence_reads_what_it_shows(mapped, monkeypatch):
     mapped.store.db.execute("UPDATE first_map_docs SET doc = ? WHERE map_entry = ?", (json.dumps(doc), entry))
     before = mapped.store.evidence_held()
     mapped.store.db.execute("UPDATE first_maps SET packed = NULL, size = NULL WHERE map_entry = ?", (entry,))
-    assert mapped.store.first_map_docs(0, 50) == every and before[1] > mapped.store.evidence_held()[1] > 4 * size
+    assert _documents(mapped) == every and before[1] > mapped.store.evidence_held()[1] > 4 * size
     c.withdraw(row["stamp_id"])
-    assert [d["doc"]["blobs"] for d in mapped.store.first_map_docs(0, 50)] == [{}] * 5
+    assert [d["doc"]["blobs"] for d in _documents(mapped)] == [{}] * 5
     first = mapped.store.db.one("SELECT doc FROM first_map_docs ORDER BY map_entry")["doc"]
     assert not re.search(r'"blobs":\s*\{"', first)
 
@@ -572,10 +1212,12 @@ class Breaks:
                 for t in self.tables}
 
 
-def test_a_request_that_fails_leaves_nothing_behind(tmp_path):
+def test_a_request_that_fails_leaves_nothing_behind(tmp_path, monkeypatch):
     """Of 35 kinds of request, 15 wrote their parts one by one. One that failed in between left an account whose key
     the log did not know, a case whose stamp's owner never heard of it, or a change that no entry of the log told of."""
     arbiter, second, late = generate_key(), generate_key(), generate_key()
+    monkeypatch.setattr(app_module, "RECOVERIES_FROM_ONE", MANY)
+    monkeypatch.setattr(app_module, "RECOVERIES_A_DAY", MANY)
     w = _world(tmp_path, arbiter_keys=json.dumps([public_jwk(arbiter), public_jwk(second)]))
     w.http = TestClient(w.app, raise_server_exceptions=False)
     w.store.undelivered_alerts(0)
