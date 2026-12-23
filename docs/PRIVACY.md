@@ -75,7 +75,7 @@ If the registry publishes a check map, mirrors copy that too. It holds keyed tok
 - the public sees stamps, owners and the transparency log
 - we see the database.
 
-**Retention:** events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.
+**Retention:** events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints, and it takes no new ones. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.
 
 **Processors and outside services:**
 

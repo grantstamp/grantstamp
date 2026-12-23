@@ -57,7 +57,7 @@ The command prints a DNS TXT record for `_grantstamp.starfall.example` and, as a
 grantstamp owner verify starfall.example
 ```
 
-The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits.
+The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits. An account can verify up to 100.
 
 The registry also records when the domain was registered and shows it. A domain registered less than 90 days ago is shown as a new domain and does not count as verified until it is older. Names handed out by hosting and free-subdomain services, such as `github.io`, are not accepted.
 
@@ -193,7 +193,7 @@ You are alerted when:
 - another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
-If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. One check, or one registration by someone else, alerts you about at most 100 of your stamps (0.7.8). Callers appear under an id that is different for each owner and changes every day.
+If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. An alert that could not be sent within two days is not sent any more, and stays in the list (0.7.8). One check, or one registration by someone else, alerts you about at most 100 of your stamps. Callers appear under an id that is different for each owner and changes every day.
 
 ## 9. Share and embed
 

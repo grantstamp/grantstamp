@@ -69,7 +69,7 @@ grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfal
 <p>The command prints a DNS TXT record for <code>_grantstamp.starfall.example</code> and, as an alternative, a small file to serve at <code>https://starfall.example/.well-known/grantstamp-verify.txt</code>. Add either one, then:</p>
 <pre><code class="language-bash">grantstamp owner verify starfall.example
 </code></pre>
-<p>The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits.</p>
+<p>The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits. An account can verify up to 100.</p>
 <p>The registry also records when the domain was registered and shows it. A domain registered less than 90 days ago is shown as a new domain and does not count as verified until it is older. Names handed out by hosting and free-subdomain services, such as <code>github.io</code>, are not accepted.</p>
 <h2 id="5-register-a-build">5. Register a build<a class="anchor" href="#5-register-a-build" title="Link to this section">#</a></h2>
 <pre><code class="language-bash">grantstamp register ./build --title &quot;Starfall Courier&quot; --version 0.9.4 \
@@ -237,7 +237,7 @@ grantstamp alerts
 <li>another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)</li>
 <li>a case about one of your stamps is opened, noticed, lapses or is decided</li>
 </ul>
-<p>If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. One check, or one registration by someone else, alerts you about at most 100 of your stamps (0.7.8). Callers appear under an id that is different for each owner and changes every day.</p>
+<p>If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. An alert that could not be sent within two days is not sent any more, and stays in the list (0.7.8). One check, or one registration by someone else, alerts you about at most 100 of your stamps. Callers appear under an id that is different for each owner and changes every day.</p>
 <h2 id="9-share-and-embed">9. Share and embed<a class="anchor" href="#9-share-and-embed" title="Link to this section">#</a></h2>
 <ul>
 <li><strong>Link and QR code.</strong> Every stamp has a page at <code>https://grantstamp.io/s/&lt;id&gt;</code>, with a QR code. <code>grantstamp qr stamp_... --out stamp.png</code> saves the code for a box, a store page or a slide. The page opens in any browser at once. Link previews and tools that run no script see it within half an hour of registering, when the website next copies the registry. An unlisted stamp's page opens in a browser only.</li>

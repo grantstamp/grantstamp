@@ -330,7 +330,8 @@
   &quot;verdict&quot;: {&quot;band&quot;: Band, &quot;decision&quot;: &quot;allow | ask | deny | none | no-claim&quot;, &quot;stamp&quot;: &quot;stamp_...&quot; | null,
               &quot;guidance&quot;: &quot;plain-language instruction for the agent&quot;, &quot;owner_text&quot;?: &quot;...&quot;},
   &quot;matches&quot;: [{&quot;band&quot;, &quot;stamp&quot;: {&quot;id&quot;,&quot;title&quot;,&quot;version&quot;,&quot;status&quot;,&quot;page&quot;,&quot;exclusive&quot;?,&quot;case&quot;?},
-               &quot;owner&quot;: {&quot;id&quot;,&quot;name&quot;,&quot;url&quot;,&quot;verified&quot;,&quot;verified_domains&quot;,&quot;domain_verified&quot;?,&quot;public_contact&quot;?,&quot;identity&quot;?},
+               &quot;owner&quot;: {&quot;id&quot;,&quot;name&quot;,&quot;url&quot;,&quot;verified&quot;,&quot;verified_domains&quot;,&quot;verified_domains_total&quot;?,&quot;domain_verified&quot;?,
+                         &quot;public_contact&quot;?,&quot;identity&quot;?},
                &quot;policy&quot;: Policy, &quot;decision&quot;: {&quot;action&quot;,&quot;via&quot;,&quot;use&quot;,...}, &quot;licenses&quot;?, &quot;confidence&quot;?, &quot;evidence&quot;?}],
   &quot;matches_total&quot;?: 0,
   &quot;receipt&quot;: &quot;compact JWS&quot;
@@ -343,6 +344,7 @@
 <li>A changed decision keeps the owner's action as <code>owner_action</code>.</li>
 <li>A match MAY carry <code>publisher_mismatch</code> and <code>matched_recipes</code>. From release 0.7.2, <code>decision.origin</code> is <code>key</code>, <code>arbiter</code> or null, a match that shows origin carries <code>origin</code> (<code>{"by":"key","keys":[...],"files":n}</code> or <code>{"by":"arbiter","files":n}</code>, where <code>files</code> counts the caller's files that show it), and <code>publisher_mismatch</code> is <code>{"keys","file_signed_by"}</code>: the keys that sign the caller's matching files and that the stamp's owner has not proven, and their publishers' names as the caller read them. Before 0.7.2 a match carried <code>publisher_match</code> and <code>publisher_proven_by</code>, and <code>publisher_mismatch</code> named publishers instead of keys.</li>
 <li><code>matches</code> holds at most six matches, including the one the verdict rests on. <code>matches_total</code> counts them all.</li>
+<li>From release 0.7.8 a registry MAY cut a long list in an answer. Then a field with the list's name and <code>_total</code> says how many there are, such as <code>verified_domains_total</code>, or <code>overlaps_total</code> in the answer to an upload.</li>
 </ul>
 <p>Registries SHOULD:</p>
 <ul>
@@ -433,7 +435,7 @@
 </table>
 <p><code>policy</code> is the digest (<code>sha256:</code> + hex of SHA-256 over canonical JSON) of the normalized policy. <code>files</code> is <code>sha256:</code> + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with <code>\n</code>. <code>n</code> is the number of files.</p>
 <p>A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose <code>iat</code> is more than 600 seconds from its clock.</p>
-<p>A registry MUST store accepted claims unchanged and return them from <code>GET /v1/stamps/{id}/proof</code>, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp. From release 0.7.8 it MAY leave out older claims of a stamp that changed very often, and older payloads behind its entries. Then it says how many, as <code>omitted</code>: <code>{"claims", "openings"}</code>. It SHOULD keep those of the registration and of attestations, which tie the stamp to its owner.</p>
+<p>A registry MUST store accepted claims unchanged and return them from <code>GET /v1/stamps/{id}/proof</code>, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp. From release 0.7.8 it MAY leave out claims of a stamp that changed very often, and payloads behind its entries. Then it says how many, as <code>omitted</code>: <code>{"claims", "openings"}</code>. It SHOULD keep those of the registration, of attestations and of uploads, and the newest of each kind. They tie the stamp to its owner, let it move, and say how it is now. It lists every log entry.</p>
 <p>The response to <code>POST /v1/stamps</code> includes <code>receipt</code>: a JWS signed by the registry (<code>typ: grantstamp-registration+jws</code>) with <code>{"iss","iat","stamp","owner","title","bundle","claim","log":{"seq","hash"}}</code>.</p>
 <h3 id="listing-and-search-added-in-release-02">Listing and search (added in release 0.2)<a class="anchor" href="#listing-and-search-added-in-release-02" title="Link to this section">#</a></h3>
 <p>A stamp is listed unless it is registered with <code>"listed": false</code>. <code>GET /v1/stamps?q=&amp;owner=&amp;before=&amp;limit=</code> returns listed, active stamps, newest first, matching every word of <code>q</code> against the title, version, kind or owner name. A full stamp id as <code>q</code> returns that stamp whether or not it is listed.</p>
@@ -474,6 +476,7 @@
 <p>Recipes, publisher signatures and the evidence they give are defined in the <a href="attestation.html">attestation protocol</a>.</p>
 <h2 id="12-discovery">12. Discovery<a class="anchor" href="#12-discovery" title="Link to this section">#</a></h2>
 <p><code>GET /.well-known/grantstamp</code> returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its <code>purpose_uses</code> object gives the scope of each purpose. From version 0.2 it may also name <code>anchors</code> (Section 14), <code>peers</code>, <code>arbiters</code> (Section 17) and <code>appeal_days</code>. From 0.7.3, <code>site_url</code> names the website that shows the registry's stamp pages, or is null when the registry serves them itself. A stamp's page is <code>&lt;site_url&gt;/s/&lt;id&gt;</code>.</p>
+<p>From 0.7.8, <code>limits_per_request</code> says what one check, upload or move may take: <code>bytes</code>, <code>files</code>, <code>cost</code> and <code>memory</code>. The last two are in units of the registry's own. A registry refuses a request past any of them with 413, and stores nothing of it. A client then sends fewer files at a time. A registry that is busy with other requests answers 503 with <code>Retry-After</code>. It has stored nothing of such a request either, so a client MAY send it again.</p>
 <p>Domain verification uses either:</p>
 <ul>
 <li>a DNS TXT record at <code>_grantstamp.&lt;domain&gt;</code> equal to <code>grantstamp-verify=&lt;owner id&gt;:&lt;key id&gt;</code></li>

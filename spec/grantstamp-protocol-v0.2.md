@@ -230,7 +230,8 @@ Registries that apply these scopes list the feature `purpose-scopes` in their de
   "verdict": {"band": Band, "decision": "allow | ask | deny | none | no-claim", "stamp": "stamp_..." | null,
               "guidance": "plain-language instruction for the agent", "owner_text"?: "..."},
   "matches": [{"band", "stamp": {"id","title","version","status","page","exclusive"?,"case"?},
-               "owner": {"id","name","url","verified","verified_domains","domain_verified"?,"public_contact"?,"identity"?},
+               "owner": {"id","name","url","verified","verified_domains","verified_domains_total"?,"domain_verified"?,
+                         "public_contact"?,"identity"?},
                "policy": Policy, "decision": {"action","via","use",...}, "licenses"?, "confidence"?, "evidence"?}],
   "matches_total"?: 0,
   "receipt": "compact JWS"
@@ -244,6 +245,7 @@ From release 0.3:
 - A changed decision keeps the owner's action as `owner_action`.
 - A match MAY carry `publisher_mismatch` and `matched_recipes`. From release 0.7.2, `decision.origin` is `key`, `arbiter` or null, a match that shows origin carries `origin` (`{"by":"key","keys":[...],"files":n}` or `{"by":"arbiter","files":n}`, where `files` counts the caller's files that show it), and `publisher_mismatch` is `{"keys","file_signed_by"}`: the keys that sign the caller's matching files and that the stamp's owner has not proven, and their publishers' names as the caller read them. Before 0.7.2 a match carried `publisher_match` and `publisher_proven_by`, and `publisher_mismatch` named publishers instead of keys.
 - `matches` holds at most six matches, including the one the verdict rests on. `matches_total` counts them all.
+- From release 0.7.8 a registry MAY cut a long list in an answer. Then a field with the list's name and `_total` says how many there are, such as `verified_domains_total`, or `overlaps_total` in the answer to an upload.
 
 Registries SHOULD:
 
@@ -326,7 +328,7 @@ An owner MAY attach a **claim** to each management request, and clients SHOULD. 
 
 A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose `iat` is more than 600 seconds from its clock.
 
-A registry MUST store accepted claims unchanged and return them from `GET /v1/stamps/{id}/proof`, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp. From release 0.7.8 it MAY leave out older claims of a stamp that changed very often, and older payloads behind its entries. Then it says how many, as `omitted`: `{"claims", "openings"}`. It SHOULD keep those of the registration and of attestations, which tie the stamp to its owner.
+A registry MUST store accepted claims unchanged and return them from `GET /v1/stamps/{id}/proof`, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp. From release 0.7.8 it MAY leave out claims of a stamp that changed very often, and payloads behind its entries. Then it says how many, as `omitted`: `{"claims", "openings"}`. It SHOULD keep those of the registration, of attestations and of uploads, and the newest of each kind. They tie the stamp to its owner, let it move, and say how it is now. It lists every log entry.
 
 The response to `POST /v1/stamps` includes `receipt`: a JWS signed by the registry (`typ: grantstamp-registration+jws`) with `{"iss","iat","stamp","owner","title","bundle","claim","log":{"seq","hash"}}`.
 
@@ -373,6 +375,8 @@ Recipes, publisher signatures and the evidence they give are defined in the [att
 ## 12. Discovery
 
 `GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose. From version 0.2 it may also name `anchors` (Section 14), `peers`, `arbiters` (Section 17) and `appeal_days`. From 0.7.3, `site_url` names the website that shows the registry's stamp pages, or is null when the registry serves them itself. A stamp's page is `<site_url>/s/<id>`.
+
+From 0.7.8, `limits_per_request` says what one check, upload or move may take: `bytes`, `files`, `cost` and `memory`. The last two are in units of the registry's own. A registry refuses a request past any of them with 413, and stores nothing of it. A client then sends fewer files at a time. A registry that is busy with other requests answers 503 with `Retry-After`. It has stored nothing of such a request either, so a client MAY send it again.
 
 Domain verification uses either:
 

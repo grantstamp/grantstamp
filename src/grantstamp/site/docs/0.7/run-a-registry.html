@@ -307,7 +307,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <li>The registry logs a new generation some minutes before witnesses cosign it. A copy or a check that finds a host one generation ahead of the log it trusts uses the generation before, which hosts keep (0.6.8).</li>
 <li><code>GRANTSTAMP_MAP_DIR</code> says where its files go. The default is a temporary folder. After a restart the registry writes the same generation again, without a new log entry, even after a beacon (0.6.9).</li>
 <li>The token key comes from the registry key and <code>GRANTSTAMP_TOKEN_KEY_GENERATION</code> (1 by default). To stop new checks from using older copies, raise that number and restart. A new generation is then built and logged under the new key.</li>
-<li>The web server builds maps that weigh up to 150,000, which takes some 130 MB of memory beside its other work. A feature weighs 1, a file and a stamp 3 each, and each 150 characters of a policy 1. Up to 0.7.7 the limit was 400,000 features, more than a server of 512 MB can build. <code>GRANTSTAMP_MAP_LIMIT</code> sets another limit, for a machine with more memory. For a bigger map still, run <code>grantstamp admin build-map</code> on such a machine.</li>
+<li>The web server builds maps that weigh up to 150,000, which takes some 140 MB of memory beside its other work. A feature weighs 1, a file 5, a stamp 3, and each 150 characters of a policy 1. Up to 0.7.7 the limit was 400,000 features, more than a server of 512 MB can build. <code>GRANTSTAMP_MAP_LIMIT</code> sets another limit, for a machine with more memory. For a bigger map still, run <code>grantstamp admin build-map</code> on such a machine.</li>
 <li>A check through hosts accepts a host's map only if it is the current one, or was made in the last 2 hours (<code>--max-age</code>).</li>
 </ul>
 <p>See <a href="mirrors-and-witnesses.html">Mirrors and witnesses</a>.</p>
@@ -451,7 +451,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_QUOTA_FEATURES_TOTAL</code></td>
 <td>4,000,000</td>
-<td>Features the whole registry may store. The default stays well inside a 1 GB database. Raise it when you have more room, and <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code> with it. <code>GET /v1/status</code> shows how much is used.</td>
+<td>Features the whole registry may store. The default stays well inside a 1 GB database. The evidence that check maps keep may take half as much room again as these quotas allow (0.7.8). Raise it when you have more room, and <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code> with it. <code>GET /v1/status</code> shows how much is used.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_DB_BUDGET_CU_HOURS</code></td>
@@ -471,7 +471,12 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_LIMIT_ANONYMOUS</code> and the other <code>LIMIT_*</code></td>
 <td>30, 600, 6,000 a minute</td>
-<td>Rate limits per caller class. <code>LIMIT_CHANGE</code>, 600 a minute, is for an owner's changes of its stamps, tokens and account (0.7.8).</td>
+<td>Rate limits per caller class. <code>LIMIT_CHANGE</code>, 600 a minute, is for an owner's changes of its stamps, tokens and account (0.7.8). <code>LIMIT_LOG</code>, 6,000 a minute, is for proofs and pages of the log: one for each, and one for every 100 entries that it lists (0.7.8).</td>
+</tr>
+<tr>
+<td><code>GRANTSTAMP_ACCOUNTS_A_DAY</code></td>
+<td>100</td>
+<td>New accounts that one address opens in a day, of owners and agents, and requests to recover one. <code>0</code> means no limit (0.7.8).</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_OPEN_REGISTRATION</code></td>
