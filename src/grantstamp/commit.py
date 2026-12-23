@@ -188,12 +188,12 @@ class Upload:
         for i, layer, hashed, meta in _parts(seed, files):
             self._parts.append((i, layer, tlog.MemoryTree(h for h, _ in hashed),
                                 {v: k for k, (_, v) in enumerate(hashed)}, meta))
-        tops = [part_leaf(i, layer, t.at().root(), len(t.leaves), meta) for i, layer, t, _, meta in self._parts]
+        tops = [part_leaf(i, layer, t.at().root(), len(t), meta) for i, layer, t, _, meta in self._parts]
         self._tree = tlog.MemoryTree(tops + pads(seed, len(tops), pad))
 
     @property
     def parts(self) -> int:
-        return len(self._tree.leaves)
+        return len(self._tree)
 
     def root(self) -> bytes:
         return self._tree.at().root()
@@ -211,7 +211,7 @@ class Upload:
                 raise OpeningError("this upload holds no such value in that file and layer")
             at, part = where[value], tree.at()
             return {"file": file, "layer": layer, "value": value, "salt": salt(self.seed, i, layer, value).hex(),
-                    "leaf": at, "n": len(tree.leaves), "path": [p.hex() for p in part.inclusion_proof(at)],
+                    "leaf": at, "n": len(tree), "path": [p.hex() for p in part.inclusion_proof(at)],
                     "part": k, "part_root": part.root().hex(), "meta": meta,
                     "part_path": [p.hex() for p in self._tree.at().inclusion_proof(k)]}
         raise OpeningError("this upload has no such file and layer")
@@ -258,7 +258,7 @@ class Paged:
 
     def pad(self, pad: bool) -> None:
         self._tree = tlog.MemoryTree(self._tops + pads(self.seed, len(self._tops), pad))
-        self.parts = len(self._tree.leaves)
+        self.parts = len(self._tree)
 
     def match(self, root_hex: str, parts: int) -> bool:
         """Whether this upload, padded or not, makes the root and count that were logged. Leaves the matching

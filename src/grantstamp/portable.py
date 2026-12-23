@@ -34,6 +34,7 @@ MOVE_SECONDS = 3600   # a ticket lasts an hour: `owner move` asks for one and us
 LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")
 UPLOAD_KINDS = ("stamp.registered", "stamp.files")
 LATER_ACTS = ("policy", "listing")   # the owner's claims that change a stamp after its uploads
+MAX_LATER = 1000                     # how many of them move with a stamp
 
 
 class MoveError(ValueError):
@@ -107,8 +108,17 @@ def build_export(client: Any, owner_id: str, *, anchors: str | None = None, bund
                               "kind": record.get("kind"), "description": record.get("description"),
                               "uploads": uploads,
                               # the owner's later changes, as they signed them: the stamp moves as it is now
-                              "claims": [c["jws"] for c in proof.get("claims", []) if c.get("act") in LATER_ACTS]})
+                              "claims": later_claims(proof.get("claims", []))})
     return out
+
+
+def later_claims(claimed: list[dict[str, Any]]) -> list[str]:
+    """The owner's policy and listing claims, in the order they were made. Of very many, the newest, with the last of
+    each kind among them: where they end is how the stamp is now (0.7.8)."""
+    later = [c for c in claimed if c.get("act") in LATER_ACTS]
+    last = {c["act"]: i for i, c in enumerate(later)}
+    kept = {*range(max(0, len(later) - MAX_LATER + len(last)), len(later)), *last.values()}
+    return [later[i]["jws"] for i in sorted(kept)]
 
 
 # ---------------------------------------------------------------- checks a destination makes
@@ -203,7 +213,7 @@ def _check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[
         out["bundles"].append(bundle)
     # the owner's later policy and listing claims, in the order they were made: where they end is the stamp now
     later = item.get("claims") or []
-    if not isinstance(later, list) or len(later) > 1000:
+    if not isinstance(later, list) or len(later) > MAX_LATER:
         raise MoveError("claims must list the owner's later policy and listing claims")
     out["later"], policy_now, listed_now = [], digest_json(out["policy"]), out["listed"]
     for token in later:

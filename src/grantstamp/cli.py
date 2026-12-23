@@ -819,10 +819,11 @@ def _needs_text(detail: dict[str, Any]) -> str:
 
 
 def _print_left_out(answer: dict[str, Any], name: str) -> None:
-    """How many stamps the registry left out of a list, when there are more than it lists (0.7.8)."""
+    """How many stamps the registry left out of a list, when there are more than it lists (0.7.8). For a stamp of many
+    uploads, the most that there can be."""
     left = (answer.get(f"{name}_total") or 0) - len(answer.get(name) or [])
     if left > 0:
-        print(f"  The registry counts {left:,} more such stamps that it does not list.\n")
+        print(f"  The registry counts up to {left:,} more such stamps that it does not list.\n")
 
 
 def _print_owners(items: list[dict[str, Any]], paths: list[str] | None = None) -> None:

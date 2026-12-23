@@ -79,6 +79,12 @@ def jwk_to_public_key(jwk: dict[str, Any]) -> Ed25519PublicKey:
     return Ed25519PublicKey.from_public_bytes(raw)
 
 
+def bare_jwk(jwk: dict[str, Any]) -> dict[str, str]:
+    """What names a public key, spelled the one way there is, without anything else that its JWK holds. A registry keeps
+    and logs no more of a key that it is given (0.7.8)."""
+    return public_jwk(jwk_to_public_key(jwk))
+
+
 def thumbprint(jwk_or_key: dict[str, Any] | Ed25519PrivateKey | Ed25519PublicKey) -> str:
     """RFC 7638 JWK thumbprint (SHA-256, base64url). Used as the key id everywhere."""
     jwk = jwk_or_key if isinstance(jwk_or_key, dict) else public_jwk(jwk_or_key)

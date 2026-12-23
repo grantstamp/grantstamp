@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -52,6 +53,10 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
     file ``start`` of the registration. Each stamp it shares, and each stamp only prose finds (0.7.5), is listed
     once, with the files of every upload that match it. The counts of files add up. A stamp that shares the
     content is a co-owner, whichever upload found it, as when one upload holds the files (seventeenth review)."""
+    # a registry that lists only the first ones says how many there are (0.7.8). One that an upload's answer left out
+    # can be among those that another's lists, so the sum is the most that are left out of both
+    left = {key: sum(max(0, (x.get(f"{key}_total") or 0) - len(x.get(key) or [])) for x in (res, more))
+            for key in ("co_owners", "overlaps")}
     for key in ("co_owners", "overlaps"):
         have = {x.get("stamp"): x for x in res.get(key) or []}
         for x in more.get(key) or []:
@@ -89,11 +94,10 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                 if isinstance(x.get("matched_idx"), list):
                     c["matched_idx"] = sorted({*(c.get("matched_idx") or []), *x["matched_idx"]})
         res["overlaps"] = kept
-    for key in ("co_owners", "overlaps"):   # a registry that lists only the first ones says how many there are (0.7.8)
-        total = max(x.get(f"{key}_total") or 0 for x in (res, more))
+    for key, n in left.items():
         res.pop(f"{key}_total", None)
-        if total > len(res.get(key) or []):
-            res[f"{key}_total"] = total
+        if n:
+            res[f"{key}_total"] = len(res.get(key) or []) + n
     for key in ("third_party", "signed_only", "in_dispute"):
         if isinstance(more.get(key), int):
             res[key] = (res.get(key) or 0) + more[key]
@@ -734,37 +738,51 @@ class Client:
                     sign=True)
             return patient(send)
 
-        first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
-        sent_parts = [first]
-        starts = [sum(len(p) for p in parts[:k]) for k in range(len(parts))]   # each upload's first file
-        res = ask(parts[0], dry_run)
-        if dry_run:
-            # the registry checks each upload on its own, so a dry run asks about every one (sixteenth review)
-            for k, part in enumerate(parts[1:], 1):
-                _merge_answers(res, ask(part, True), starts[k])
-            return res
-        sid = res["stamp"]["id"]
-        if keep:
-            keep(sid, 0, first)
-        for k, part in enumerate(parts[1:], 1):
-            sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
+        def add(part: list[dict[str, Any]], sid: str) -> dict[str, Any]:
+            body = {"files": part, "recipes": bundle.get("recipes")}
 
-            def upload(part: list[dict[str, Any]] = part) -> dict[str, Any]:
+            def send() -> dict[str, Any]:
                 claim = self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
-                                    sent=digest_json(sent_parts[-1]))
-                return self._request("POST", f"/v1/stamps/{sid}/files", {
-                    "files": part, "recipes": bundle.get("recipes"), "claim": claim}, sign=True,
-                    busy_tries=max(self.busy_tries, RATE_TRIES))
-            more = patient(upload)
+                                    sent=digest_json(body))
+                return self._request("POST", f"/v1/stamps/{sid}/files", {**body, "claim": claim}, sign=True,
+                                     busy_tries=max(self.busy_tries, RATE_TRIES))
+            return patient(send)
+
+        res: dict[str, Any] = {}
+        sent_parts: list[dict[str, Any]] = []   # each upload exactly as sent: keep them to move the stamp later
+        sid, start, waiting = None, 0, deque(parts)   # start: the place of the next upload's first file
+        while waiting:
+            part = waiting.popleft()
+            try:
+                more = ask(part, dry_run) if sid is None else add(part, sid)
+            except RegistryError as exc:
+                if exc.status != 413 or len(part) < 2:
+                    raise
+                # more than this registry takes at once, of which it stored nothing: in two uploads (0.7.8)
+                waiting.extendleft((part[len(part) // 2:], part[:len(part) // 2]))
+                continue
+            if not res:
+                res = more
+            else:
+                _merge_answers(res, more, start)
+            start += len(part)
+            if dry_run:   # the registry checks each upload on its own, so it asks about every one (sixteenth review)
+                continue
+            if sid is None:
+                sid = res["stamp"]["id"]
+                sent_parts.append({**{k: v for k, v in bundle.items() if k != "files"}, "files": part})
+            else:
+                sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
+                res["stored"]["files"] += more["stored"]["files"]
+                res["stored"]["features"] += more["stored"]["features"]
+                res["conflicts"].extend(more["conflicts"])
             if keep:
                 keep(sid, len(sent_parts) - 1, sent_parts[-1])
-            res["stored"]["files"] += more["stored"]["files"]
-            res["stored"]["features"] += more["stored"]["features"]
-            res["conflicts"].extend(more["conflicts"])
-            _merge_answers(res, more, starts[k])
-        if len(parts) > 1:
-            res["stamp"] = self.stamp(sid)
-        res["sent"] = sent_parts   # each upload exactly as sent: keep them to move the stamp later
+        if dry_run:
+            return res
+        if len(sent_parts) > 1:
+            res["stamp"] = self.stamp(sid)   # type: ignore[arg-type]
+        res["sent"] = sent_parts
         return res
 
     def set_policy(self, stamp_id: str, policy: dict[str, Any]) -> dict[str, Any]:

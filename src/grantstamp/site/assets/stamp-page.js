@@ -90,6 +90,8 @@
 
   // The page's content, inside <main>. opts: api (the registry), page (this page's address), site (the website's
   // root, ending in /), now (milliseconds, for "registered 3 days ago").
+  var SHOWN_ENTRIES = 100;   // as in the registry's own page (pages.py)
+
   function render(stamp, log, opts) {
     var api = opts.api, site = opts.site, now = opts.now || Date.now();
     var owner = stamp.owner || {};
@@ -218,12 +220,15 @@
       '<text class="stamp-text" x="100" y="127" text-anchor="middle" style="font-size:13px;letter-spacing:0.04em">' + esc(word) + "</text>\n" +
       '<text class="stamp-id" x="100" y="143" text-anchor="middle" style="font-size:10.5px">' + esc(isoDay(stamp.created)) + "</text></svg>";
 
-    var entries = log === null ? '<li><span class="name">Loading the log entries</span></li>'
-      : (log || []).map(function (e) {
-        return '<li><span class="name">' + esc(LOG_WORDS[e.kind] || e.kind) + "</span>" +
-          '<span class="state">' + esc(day(e.ts)) + "</span>" +
-          '<span class="detail">Entry ' + int(e.seq) + ", " + esc(str(e.hash).slice(0, 16)) + "...</span></li>";
-      }).join("");
+    var left = log ? log.length - SHOWN_ENTRIES : 0;   // a stamp that changed very often: the first one, and the newest
+    var listed = (left > 0 ? [log[0]].concat(log.slice(1 - SHOWN_ENTRIES)) : log || []).map(function (e) {
+      return '<li><span class="name">' + esc(LOG_WORDS[e.kind] || e.kind) + "</span>" +
+        '<span class="state">' + esc(day(e.ts)) + "</span>" +
+        '<span class="detail">Entry ' + int(e.seq) + ", " + esc(str(e.hash).slice(0, 16)) + "...</span></li>";
+    });
+    if (left > 0) listed.splice(1, 0, '<li><span class="name">' + int(left) + " more entries</span>" +
+      '<span class="detail">The raw evidence lists them all</span></li>');
+    var entries = log === null ? '<li><span class="name">Loading the log entries</span></li>' : listed.join("");
     var signed = stamp.owner_signed
       ? "The owner signed this stamp with their own key, so the registry could not have created or changed it."
       : "This stamp was registered before owner signatures existed (version 0.1). Its owner can add one " +
