@@ -108,6 +108,7 @@ The documentation is published, by version, at [grantstamp.io/docs](https://gran
 | [Protocol](spec/grantstamp-protocol-v0.2.md) and [attestation](spec/attestation.md) | The wire format, and what owners attest |
 | [Run a registry](docs/05-integrations.md) | Every service a registry needs, step by step |
 | [How the project is run](GOVERNANCE.md) and [roadmap](ROADMAP.md) | Who decides what, and where it is going |
+| [Legal notes](docs/LEGAL.md), [terms](docs/TERMS.md), [privacy](docs/PRIVACY.md) and [case policy](docs/DISPUTES.md) | How the project relates to the law, copyright notices, and requests from authorities |
 
 ## What Grantstamp is not
 

@@ -363,7 +363,7 @@ These additions keep older clients working. A registry MAY require them.
     - a LinkedIn sign-in by the member on record
     - the operator
 
-    `GET /v1/recovery/{id}` gives its status. `POST /v1/recovery/{id}/cancel`, signed by a current owner key, cancels it.
+    `GET /v1/recovery/{id}` gives its status. `POST /v1/recovery/{id}/cancel`, signed by a current owner key, cancels it. A registry MAY let one that nobody proves lapse, as Grantstamp's does after 30 days from release 0.7.8.
 
     A proven recovery takes effect after a waiting period (`effective`): the owner's keys are revoked, the new key is added, and `owner.key_replaced` is logged with `{"jwk"}`. Auditors accept a key logged in `owner.created` or `owner.key_replaced`.
 

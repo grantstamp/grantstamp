@@ -75,6 +75,7 @@ FOOTER = [
                            ("Report a vulnerability", "security.html#report")]),
     ("The small print", [("Terms", "docs/latest/terms.html"), ("Privacy", "docs/latest/privacy.html"),
                          ("Case policy", "docs/latest/case-policy.html"),
+                         ("Legal notes", "docs/latest/legal.html"),
                          ("Trademark policy", f"{REPO}/blob/main/TRADEMARK.md"),
                          ("contact@grantstamp.io", "mailto:contact@grantstamp.io")]),
 ]
@@ -124,6 +125,7 @@ DOCS = [  # grouped by what the reader came to do; the pager follows this order
     ("Policies", "terms", "Terms", "docs/TERMS.md"),
     ("Policies", "privacy", "Privacy", "docs/PRIVACY.md"),
     ("Policies", "case-policy", "Case policy", "docs/DISPUTES.md"),
+    ("Policies", "legal", "Legal notes", "docs/LEGAL.md"),
 ]
 
 

@@ -182,7 +182,7 @@ grantstamp owner webhook https://hooks.slack.com/services/... --format slack
 grantstamp alerts
 ```
 
-The registry keeps your alerts. `grantstamp alerts` lists them at any time. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.
+The registry keeps your alerts for 12 months. `grantstamp alerts` lists the newest 100 of each kind at any time, and says how many more there are. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.
 
 You are alerted when:
 
@@ -193,7 +193,7 @@ You are alerted when:
 - another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
-If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. When your address fails twice in a row, the registry waits ten minutes before it sends it more. An alert that could not be sent within two days is not sent any more, and stays in the list (0.7.8). One check, or one registration by someone else, alerts you about at most 100 of your stamps. Callers appear under an id that is different for each owner and changes every day.
+If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. The notice of a case, and what else was decided about your stamps or keys, goes before all others. When your address fails twice in a row, the registry waits ten minutes before it sends it more. An alert that could not be sent within two days is not sent any more, and stays in the list (0.7.8). One check, or one registration by someone else, alerts you about at most 100 of your stamps. You hear again of a caller that goes on checking a stamp after four hours, or at once when the decision changes (0.7.8). `grantstamp alerts` counts every check. Callers appear under an id that is different for each owner and changes every day.
 
 ## 9. Share and embed
 
@@ -264,7 +264,7 @@ grantstamp owner recover --status
 
 You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator.
 
-Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with `grantstamp owner recover --cancel <recovery>`, so a stranger who asks gains nothing while your key is in your hands.
+Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with `grantstamp owner recover --cancel <recovery>`, so a stranger who asks gains nothing while your key is in your hands. A request that nobody proves lapses after 30 days (0.7.8).
 
 ## Withdrawing
 
