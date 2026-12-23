@@ -1235,6 +1235,8 @@ def cmd_alerts(args):
                          "from yours, open a case")
         else:
             print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
+    for kind, n in (res.get("more") or {}).items():
+        print(f"{n:,} earlier {kind} alerts in this window are not listed. Those above are the newest")
     if res["summary"]:
         print("\nchecks by stamp and band:")
         for row in res["summary"]:

@@ -217,7 +217,10 @@ class Client:
                 headers.update(sign_request(method, url, raw if body is not None else None, use_key,
                                             signature_agent=self.signature_agent))
             if pow_needed:
-                headers[brand.HEADER_POW] = self._pow_header()
+                proof = self._pow_header()
+                if proof is None:
+                    break   # with the answer that asked for less
+                headers[brand.HEADER_POW] = proof
             r = self.http.request(method, url, content=raw if body is not None else None, headers=headers)
             if r.status_code == 429 and not pow_needed and not do_sign and self.solve_pow:
                 pow_needed = True
@@ -239,8 +242,12 @@ class Client:
             return r.json()
         return r.text
 
-    def _pow_header(self) -> str:
-        ch = self.http.get(self.base + "/v1/pow").json()
+    def _pow_header(self) -> str | None:
+        """A challenge of the registry's, solved. None when it gives none now, as while it rests."""
+        r = self.http.get(self.base + "/v1/pow")
+        if r.status_code != 200:
+            return None
+        ch = r.json()
         return f"{ch['challenge']}:{pow_mod.solve(ch['challenge'], int(ch['bits']))}"
 
     # ------------------------------------------------------------ public
@@ -362,8 +369,16 @@ class Client:
 
     def dispute(self, stamp_id: str, claimant: str, contact: str, reason: str,
                 evidence: list[str] | None = None) -> dict[str, Any]:
-        return self._request("POST", "/v1/disputes", {"stamp_id": stamp_id, "claimant": claimant, "contact": contact,
-                                                      "reason": reason, "evidence": evidence or []}, sign=False)
+        """Open a case. It is sent without a signature, as anyone can open one. When so many about the stamp wait that
+        the registry takes only those of owners it can find, it is sent again, signed with this client's key (0.7.8)."""
+        case = {"stamp_id": stamp_id, "claimant": claimant, "contact": contact, "reason": reason,
+                "evidence": evidence or []}
+        try:
+            return self._request("POST", "/v1/disputes", case, sign=False)
+        except RegistryError as exc:
+            if self.key is None or not isinstance(exc.detail, dict) or not exc.detail.get("sign"):
+                raise
+        return self._request("POST", "/v1/disputes", case, sign=True)
 
     def log(self, after: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         return self._request("GET", "/v1/log", params={"after": after, "limit": limit}, sign=False)["entries"]

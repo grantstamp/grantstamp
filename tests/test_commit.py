@@ -46,9 +46,29 @@ def test_an_opened_leaf_checks_against_the_logged_root():
 
 
 def test_the_lean_root_is_the_tree_root_for_every_size():
-    for n in range(1, 70):
+    for n in range(70):
         leaves = [tlog.leaf_hash(bytes([n, i])) for i in range(n)]
         assert _root(leaves) == tlog.MemoryTree(leaves).at().root()
+
+
+def test_a_root_takes_the_hashes_of_one_layer_and_not_its_values():
+    """The root of a file with very many features comes from their hashes, packed one after another. Texts and lists of
+    them would take five times as much (0.7.8)."""
+    import tracemalloc
+
+    values = [feature_value(x * 0x9E3779B97F4A7C15) for x in range(30_000)]
+    layers = {FILE: ([GAME], {}), "chunks": (values[::-1], {"s": 0, "k": 30_000}), "strings": ([], {})}
+    root_and_parts(SEED, files())   # what is loaded once comes before what is measured
+    tracemalloc.start()
+    try:
+        got = root_and_parts(SEED, [layers])
+        taken = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert got == (Upload(SEED, [layers]).root(), 8) and taken < 45 * 30_000, taken
+    assert root_and_parts(SEED, [{**layers, "chunks": (iter([*values, *values[:99]]), layers["chunks"][1])}]) == got
+    with pytest.raises(OpeningError):
+        root_and_parts(SEED, [{**layers, "chunks": ([*values, "no hex"], {"s": 0, "k": 30_000})}])
 
 
 def test_an_opening_that_was_changed_in_any_way_fails():
