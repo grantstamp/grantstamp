@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Legal notes | Grantstamp 0.7 docs</title>
+<meta name="description" content="Legal notes: Grantstamp 0.7 documentation.">
+<meta name="generator" content="scripts/build_site.py, Markdown 3.11">
+<link rel="icon" href="../../assets/favicon.svg">
+<link rel="stylesheet" href="../../assets/style.css?v=c99fdb4f85">
+<script src="../../assets/config.js?v=322ef52dd6"></script>
+<meta property="og:image" content="https://grantstamp.io/assets/og.png">
+<meta property="og:image:alt" content="The Grantstamp seal inside a guilloche rosette, with the words Agents ask first">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f3f3ef">
+<link rel="apple-touch-icon" href="../../assets/touch-icon.png">
+</head>
+<body class="page">
+<!-- chrome:header active="docs" -->
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a>
+  <nav class="primary" aria-label="Main"><details class="pop mega" name="hdr"><summary class="here">Docs<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="panel docs-menu"><div class="cols"><div class="col"><p class="grp-h">Start here</p><ul><li><a href="../../docs/0.7/index.html">Overview</a></li><li><a href="../../docs/0.7/problem.html">The problem</a></li><li><a href="../../docs/0.7/how-a-check-works.html">How a check works</a></li><li><a href="../../docs/0.7/how-trust-works.html">How trust works</a></li></ul><p class="grp-h">Protect your work</p><ul><li><a href="../../docs/0.7/owners.html">Register your first stamp</a></li><li><a href="../../docs/0.7/accountability.html">Who can stamp, and conflicts</a></li><li><a href="../../docs/0.7/origin.html">Origin before power</a></li></ul></div><div class="col"><p class="grp-h">For AI tools</p><ul><li><a href="../../docs/0.7/agents.html">Connect an AI tool</a></li><li><a href="../../docs/0.7/attestation.html">Attestation protocol</a></li></ul><p class="grp-h">Help run the network</p><ul><li><a href="../../docs/0.7/join.html">Run a mirror or a witness</a></li><li><a href="../../docs/0.7/run-a-registry.html">Run a registry</a></li></ul><p class="grp-h">Project</p><ul><li><a href="../../docs/0.7/roadmap.html">Roadmap</a></li><li><a href="../../docs/0.7/governance.html">How the project is run</a></li><li><a href="../../docs/0.7/changelog.html">Changelog</a></li></ul></div><div class="col"><p class="grp-h">Check our work</p><ul><li><a href="../../docs/0.7/verification.html">Verify a stamp yourself</a></li><li><a href="../../docs/0.7/mirrors-and-witnesses.html">Mirrors and witnesses</a></li><li><a href="../../docs/0.7/moves-anchors-arbiters.html">Moves, anchors and arbiters</a></li><li><a href="../../docs/0.7/more-than-one-registry.html">More than one registry</a></li><li><a href="../../docs/0.7/sealed-map.html">The sealed map</a></li><li><a href="../../docs/0.7/prose.html">Fingerprints for prose</a></li><li><a href="../../docs/0.7/order-proofs.html">Order proofs</a></li><li><a href="../../docs/0.7/post-quantum.html">Planning for quantum computers</a></li><li><a href="../../docs/0.7/threat-model.html">Threat model</a></li><li><a href="../../docs/0.7/solutions.html">Design decisions</a></li></ul></div><div class="col"><p class="grp-h">Reference</p><ul><li><a href="../../docs/0.7/architecture.html">Architecture</a></li><li><a href="../../docs/0.7/implementation.html">Implementation and API</a></li><li><a href="../../docs/0.7/cli.html">Command reference</a></li><li><a href="../../docs/0.7/protocol.html">Protocol specification</a></li></ul><p class="grp-h">Policies</p><ul><li><a href="../../docs/0.7/terms.html">Terms</a></li><li><a href="../../docs/0.7/privacy.html">Privacy</a></li><li><a href="../../docs/0.7/case-policy.html">Case policy</a></li><li><a href="../../docs/0.7/legal.html">Legal notes</a></li></ul></div></div><p class="all"><a href="../../docs/0.7/contents.html">All pages and their sections</a><a href="../../docs/">Documentation home</a></p></div></details><a href="../../stamps.html">Stamps</a><a href="../../status.html">Status</a><a href="../../security.html">Security</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a><a class="btn primary" href="../../check.html">Check a file</a></nav>
+  <button class="theme" type="button" data-theme-toggle aria-label="Use the dark theme" title="Dark theme"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.6a8.4 8.4 0 0 0 0 16.8z" fill="currentColor"/></svg></button>
+  <details class="menu"><summary>Menu</summary><nav aria-label="Main"><div class="grp" role="group" aria-label="Docs"><p class="grp-h" aria-hidden="true">Docs</p><a href="../../docs/0.7/index.html">Overview</a><a href="../../docs/0.7/how-a-check-works.html">How a check works</a><a href="../../docs/0.7/owners.html">Register your first stamp</a><a href="../../docs/0.7/agents.html">Connect an AI tool</a><a href="../../docs/0.7/join.html">Run a mirror or a witness</a><a href="../../docs/0.7/run-a-registry.html">Run a registry</a><a href="../../docs/0.7/contents.html">All pages</a></div><div class="grp" role="group" aria-label="More"><p class="grp-h" aria-hidden="true">More</p><a href="../../stamps.html">Stamps</a><a href="../../status.html">Status</a><a href="../../security.html">Security</a><a href="https://github.com/grantstamp/grantstamp">GitHub</a></div><a class="btn primary" href="../../check.html">Check a file</a></nav></details>
+</header>
+<!-- /chrome:header -->
+<div class="docs">
+  <nav class="docs-nav" aria-label="Documentation">
+    <details open><summary>Documentation menu</summary>
+    <!-- chrome:versions current="0.7" --><div class="versions" role="group" aria-label="Documentation versions"><span>Version</span><ul><li><a href="../0.7/legal.html" aria-current="page">0.7 (latest)</a></li><li><a href="../0.6/index.html">0.6</a></li><li><a href="../0.5/index.html">0.5</a></li><li><a href="../0.4/index.html">0.4</a></li><li><a href="../0.3/index.html">0.3</a></li><li><a href="../0.2/index.html">0.2</a></li><li><a href="../0.1/index.html">0.1</a></li></ul></div><!-- /chrome:versions -->
+    <p class="all-pages"><a href="contents.html">All pages and their sections</a></p><h2>Start here</h2><ul><li><a href="index.html" data-slug="index">Overview</a></li><li><a href="problem.html" data-slug="problem">The problem</a></li><li><a href="how-a-check-works.html" data-slug="how-a-check-works">How a check works</a></li><li><a href="how-trust-works.html" data-slug="how-trust-works">How trust works</a></li></ul><h2>Protect your work</h2><ul><li><a href="owners.html" data-slug="owners">Register your first stamp</a></li><li><a href="accountability.html" data-slug="accountability">Who can stamp, and conflicts</a></li><li><a href="origin.html" data-slug="origin">Origin before power</a></li></ul><h2>For AI tools</h2><ul><li><a href="agents.html" data-slug="agents">Connect an AI tool</a></li><li><a href="attestation.html" data-slug="attestation">Attestation protocol</a></li></ul><h2>Check our work</h2><ul><li><a href="verification.html" data-slug="verification">Verify a stamp yourself</a></li><li><a href="mirrors-and-witnesses.html" data-slug="mirrors-and-witnesses">Mirrors and witnesses</a></li><li><a href="moves-anchors-arbiters.html" data-slug="moves-anchors-arbiters">Moves, anchors and arbiters</a></li><li><a href="more-than-one-registry.html" data-slug="more-than-one-registry">More than one registry</a></li><li><a href="sealed-map.html" data-slug="sealed-map">The sealed map</a></li><li><a href="prose.html" data-slug="prose">Fingerprints for prose</a></li><li><a href="order-proofs.html" data-slug="order-proofs">Order proofs</a></li><li><a href="post-quantum.html" data-slug="post-quantum">Planning for quantum computers</a></li><li><a href="threat-model.html" data-slug="threat-model">Threat model</a></li><li><a href="solutions.html" data-slug="solutions">Design decisions</a></li></ul><h2>Help run the network</h2><ul><li><a href="join.html" data-slug="join">Run a mirror or a witness</a></li><li><a href="run-a-registry.html" data-slug="run-a-registry">Run a registry</a></li></ul><h2>Reference</h2><ul><li><a href="architecture.html" data-slug="architecture">Architecture</a></li><li><a href="implementation.html" data-slug="implementation">Implementation and API</a></li><li><a href="cli.html" data-slug="cli">Command reference</a></li><li><a href="protocol.html" data-slug="protocol">Protocol specification</a></li></ul><h2>Project</h2><ul><li><a href="roadmap.html" data-slug="roadmap">Roadmap</a></li><li><a href="governance.html" data-slug="governance">How the project is run</a></li><li><a href="changelog.html" data-slug="changelog">Changelog</a></li></ul><h2>Policies</h2><ul><li><a href="terms.html" data-slug="terms">Terms</a></li><li><a href="privacy.html" data-slug="privacy">Privacy</a></li><li><a href="case-policy.html" data-slug="case-policy">Case policy</a></li><li><a href="legal.html" data-slug="legal" aria-current="page">Legal notes</a><ul class="sections"><li><a href="#in-short">In short</a></li><li><a href="#who-answers-for-what">Who answers for what</a></li><li><a href="#what-a-stamp-is-not">What a stamp is not</a></li><li><a href="#how-the-project-relates-to-some-laws">How the project relates to some laws</a></li><li><a href="#copyright-notices">Copyright notices</a></li><li><a href="#requests-from-authorities">Requests from authorities</a></li><li><a href="#checking-the-project-itself">Checking the project itself</a></li><li><a href="#what-we-ask-of-others">What we ask of others</a></li></ul></li></ul>
+    </details>
+  </nav>
+  <details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><ol><li><a href="#in-short">In short</a></li><li><a href="#who-answers-for-what">Who answers for what</a></li><li><a href="#what-a-stamp-is-not">What a stamp is not</a></li><li><a href="#how-the-project-relates-to-some-laws">How the project relates to some laws</a><ol><li><a href="#united-states">United States</a></li><li><a href="#european-union">European Union</a></li></ol></li><li><a href="#copyright-notices">Copyright notices</a></li><li><a href="#requests-from-authorities">Requests from authorities</a></li><li><a href="#checking-the-project-itself">Checking the project itself</a></li><li><a href="#what-we-ask-of-others">What we ask of others</a></li></ol></nav></details>
+  <main id="main" class="prose">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Docs 0.7</a></li><li><a href="contents.html#policies">Policies</a></li><li><span aria-current="page">Legal notes</span></li></ol></nav>
+<!-- chrome:banner slug="legal" --><!-- /chrome:banner -->
+<h1 id="legal-notes">Legal notes<a class="anchor" href="#legal-notes" title="Link to this section">#</a></h1>
+<p><em>Version of 23 December 2026. For rights holders, authorities, courts, and anyone who audits this project. This page says how Grantstamp relates to some laws, and how to reach us about them. "We" means the project's maintainer, who also operates the hosted registry today. The page is not legal advice, and it does not claim that the project meets every rule it names.</em></p>
+<h2 id="in-short">In short<a class="anchor" href="#in-short" title="Link to this section">#</a></h2>
+<ul>
+<li>Grantstamp records what owners say about their own files, so that AI tools can ask before they act. It decides nothing about ownership or the law.</li>
+<li>The registry stores fingerprints and statements. It never receives the files.</li>
+<li>To report a copyright infringement in the registry or in the project's repository, see <a href="#copyright-notices">Copyright notices</a>.</li>
+<li>To object to a stamp, open a case. A person decides, and the side that lost can appeal once. See the <a href="case-policy.html">case policy</a>.</li>
+<li>To ask for data as an authority, see <a href="#requests-from-authorities">Requests from authorities</a>.</li>
+<li>Write to legal@grantstamp.io.</li>
+</ul>
+<h2 id="who-answers-for-what">Who answers for what<a class="anchor" href="#who-answers-for-what" title="Link to this section">#</a></h2>
+<table tabindex="0">
+<thead>
+<tr>
+<th>Part</th>
+<th>What it is</th>
+<th>Who answers for it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The code</td>
+<td>Open-source software and a protocol</td>
+<td>The project, maintained by Souvik Das</td>
+</tr>
+<tr>
+<td>The hosted registry</td>
+<td>A prototype service at registry.grantstamp.io</td>
+<td>Its operator, today the maintainer</td>
+</tr>
+<tr>
+<td>Any other registry</td>
+<td>The same software, run by someone else</td>
+<td>Whoever runs it</td>
+</tr>
+</tbody>
+</table>
+<p>The <a href="terms.html">Terms</a> and the <a href="privacy.html">privacy notice</a> cover the hosted registry only.</p>
+<p>The registry answers a check with what the owner stated. It blocks nothing itself, and it takes nothing down. Whoever runs a tool decides whether the tool follows the answer.</p>
+<h2 id="what-a-stamp-is-not">What a stamp is not<a class="anchor" href="#what-a-stamp-is-not" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Not a copyright registration.</strong> No office has examined it. In the United States, the owner of a US work generally needs a registration, or the refusal of one, before suing over it (17 U.S.C. 411(a)).</li>
+<li><strong>Not proof of ownership.</strong> It shows that an account signed a claim over these fingerprints, and that the public log held the claim by a certain time.</li>
+<li><strong>Not a qualified time stamp.</strong> EU law presumes the date of a qualified electronic time stamp to be right (Regulation (EU) No 910/2014, Article 41). Grantstamp's dates come from no qualified provider. They rest on a public log, its witnesses and Bitcoin, which anyone can check.</li>
+<li><strong>Not a lock.</strong> It does not control access to a work, and it does not stop a copy.</li>
+<li><strong>Not a takedown notice.</strong> Nothing is removed anywhere because a stamp exists.</li>
+<li><strong>Not a finding.</strong> A match says that files are alike. It does not say that anyone infringed.</li>
+</ul>
+<h2 id="how-the-project-relates-to-some-laws">How the project relates to some laws<a class="anchor" href="#how-the-project-relates-to-some-laws" title="Link to this section">#</a></h2>
+<h3 id="united-states">United States<a class="anchor" href="#united-states" title="Link to this section">#</a></h3>
+<ul>
+<li><strong>Copyright notices (17 U.S.C. 512, part of the DMCA).</strong> The registry stores texts that owners send: titles, descriptions, policies and fingerprint procedures. Such a text could infringe someone's copyright, and so could a file in the project's repository. We take notices about both, as described below.</li>
+<li><strong>Circumvention (17 U.S.C. 1201).</strong> The software reads files that the person who runs it can already open. It breaks no encryption and no copy protection.</li>
+<li><strong>Copyright management information (17 U.S.C. 1202).</strong> That section protects information such as an owner's name, terms of use, and numbers that refer to them. An owner can put a stamp's number into a file, or ship a signed manifest with it. Whether that counts is for a court to say. The software has no command that removes it.</li>
+</ul>
+<h3 id="european-union">European Union<a class="anchor" href="#european-union" title="Link to this section">#</a></h3>
+<ul>
+<li><strong>Text and data mining (Directive (EU) 2019/790, Article 4).</strong> Anyone may mine works they can lawfully access, unless the owner reserved that right in an appropriate way. For works online, the directive names machine-readable means. A Grantstamp policy can refuse training, and a tool can read it. We do not say that a policy alone is a valid reservation. In December 2026, what counts as machine-readable is a question before the EU's Court of Justice. Owners of works online should also use the means that crawlers read, such as robots.txt.</li>
+<li><strong>AI Act (Regulation (EU) 2024/1689, Article 53(1)(c)).</strong> Providers of general-purpose AI models must have a policy to respect EU copyright law, and to find and follow such reservations. That duty is theirs. Checking the registry is free. It is on no official list of ways to opt out.</li>
+<li><strong>Personal data (GDPR, Regulation (EU) 2016/679).</strong> The <a href="privacy.html">privacy notice</a> says what the registry holds, for how long, and how to get, correct or delete it. Entries of the public log are never deleted. An entry holds its kind, an id, a time and a digest, and no name or text.</li>
+</ul>
+<p>Other countries have rules of their own. This page does not cover them.</p>
+<h2 id="copyright-notices">Copyright notices<a class="anchor" href="#copyright-notices" title="Link to this section">#</a></h2>
+<p>Send a notice to legal@grantstamp.io. It should hold what 17 U.S.C. 512(c)(3) asks for:</p>
+<ol>
+<li>the signature of the copyright owner, or of someone who may act for the owner. A typed name is enough for us</li>
+<li>the work that you say is infringed</li>
+<li>the material, and where it is: a link, a stamp's id, or a file's path in the repository</li>
+<li>your address, phone number and email address</li>
+<li>a statement that you believe in good faith that neither the owner, the owner's agent nor the law allows this use</li>
+<li>a statement that the notice is accurate and, under penalty of perjury, that you may act for the owner.</li>
+</ol>
+<p><strong>What we do.</strong> We confirm a notice within 3 business days. When it is complete, we act on it promptly, and tell the person who supplied the material. That can mean taking down a text or a file, suspending a stamp, or deleting its fingerprints. The public log keeps its entry, which holds a digest and not the material. We cannot delete copies that others made of the public record.</p>
+<p><strong>If your material was taken down by mistake,</strong> send a counter-notice to the same address. It needs:</p>
+<ol>
+<li>your signature</li>
+<li>what was taken down, and where it was</li>
+<li>a statement, under penalty of perjury, that you believe in good faith that this was a mistake, or that the material was misidentified</li>
+<li>your name, address and phone number</li>
+<li>a statement that you accept the US federal court for your address, or for ours if you live outside the United States, and legal papers from the sender of the notice.</li>
+</ol>
+<p>We pass it on to the sender. We restore the material after 10 to 14 business days, unless the sender tells us of a court action (17 U.S.C. 512(g)).</p>
+<p>Someone who knowingly misstates facts in either notice can be liable for damages (17 U.S.C. 512(f)). We suspend the accounts of owners who infringe repeatedly.</p>
+<p>A notice about the project's code can also go to GitHub, which hosts it.</p>
+<p><strong>Did someone stamp your work?</strong> Open a case instead. The registry holds no copy of the work that could be removed. A case needs no lawyer, and a person reads it.</p>
+<h2 id="requests-from-authorities">Requests from authorities<a class="anchor" href="#requests-from-authorities" title="Link to this section">#</a></h2>
+<p><strong>Much is public, and needs no request:</strong></p>
+<ul>
+<li>the log of every registration, change and decision</li>
+<li>each listed stamp, with its policy and signed claims</li>
+<li>the names that owners chose, and their public contacts</li>
+<li>the outcome of cases.</li>
+</ul>
+<p><a href="verification.html">Verify a stamp yourself</a> shows how to check these without trusting us.</p>
+<p><strong>The hosted registry also holds,</strong> sealed in its database: private contacts, webhook addresses, identity records, and the names and contacts given in cases. For up to 12 months it keeps events about matches, with caller ids that change every day.</p>
+<p><strong>It does not hold</strong> files, file names, or the IP addresses of people who check. Its hosting and cache providers see network traffic. The privacy notice names them.</p>
+<p>Send a request to legal@grantstamp.io. Name the authority, the law it relies on, the exact record, such as a stamp's or an owner's id, the period, and a contact that we can verify. We check every request, and give no more than the law requires. We tell the person concerned when the law allows it.</p>
+<h2 id="checking-the-project-itself">Checking the project itself<a class="anchor" href="#checking-the-project-itself" title="Link to this section">#</a></h2>
+<ul>
+<li>The registry shows the version and the commit that it runs at <a href="https://registry.grantstamp.io/healthz">https://registry.grantstamp.io/healthz</a>. The code of that commit is in the <a href="https://github.com/grantstamp/grantstamp">repository</a>.</li>
+<li>The <a href="threat-model.html">threat model</a> states what the design does not protect against. The <a href="https://github.com/grantstamp/grantstamp/blob/main/SECURITY.md">security policy</a> says how to report a problem.</li>
+<li><a href="governance.html">How the project is run</a> says who decides what, which powers the operator has, and that each use of them is logged.</li>
+<li>The <a href="changelog.html">changelog</a> lists what each release changed, its mistakes included.</li>
+<li>The licences are in <a href="https://github.com/grantstamp/grantstamp/blob/main/NOTICE">NOTICE</a>: AGPL-3.0 for the server, CC BY 4.0 for the protocol text, Apache-2.0 for the rest. No licence covers the name and the seal. See the <a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">trademark policy</a>.</li>
+</ul>
+<h2 id="what-we-ask-of-others">What we ask of others<a class="anchor" href="#what-we-ask-of-others" title="Link to this section">#</a></h2>
+<ul>
+<li><strong>Owners:</strong> stamp only what you own or may act for. A stamp does not replace a copyright registration, a contract or a court.</li>
+<li><strong>People who run AI tools:</strong> an answer is what an owner stated, not a ruling. No match is not permission.</li>
+<li><strong>Developers of AI models:</strong> read what owners state about training. Your duties under copyright law and the AI Act stay yours.</li>
+<li><strong>Operators of other registries:</strong> publish your own terms, privacy notice and contact for notices. Your country's rules for online services apply to you, and the project cannot take them on for you.</li>
+</ul>
+<nav class="pager" aria-label="Previous and next page"><a class="prev" href="case-policy.html"><span>Previous</span>Case policy</a></nav>
+    <p class="docs-foot"><a href="https://github.com/grantstamp/grantstamp/blob/main/docs/LEGAL.md">Source of this page on GitHub</a>. Documentation for Grantstamp 0.7, licensed CC BY 4.0.</p>
+  </main>
+</div>
+<!-- chrome:footer -->
+<footer>
+  <div class="engrave" aria-hidden="true"></div>
+  <div class="wrap">
+    <div class="foot"><div class="foot-brand"><a class="logo" href="../.././" aria-label="Grantstamp home"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="21" fill="none" stroke="currentColor" stroke-width="2"/><path d="M40.5 23.5A12 12 0 1 0 44 32H33" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Grantstamp</span></a><p>An open registry that AI tools check before they touch a file. Owners say what they allow.</p></div><nav class="foot-cols" aria-label="Site"><div><h2>Use it</h2><ul><li><a href="../../check.html">Check a file</a></li><li><a href="../../stamps.html">Search stamps</a></li><li><a href="../../docs/latest/owners.html">Stamp your build</a></li><li><a href="../../docs/latest/agents.html">Connect an AI tool</a></li><li><a href="../../status.html">Status</a></li></ul></div><div><h2>Build with it</h2><ul><li><a href="../../docs/">Documentation</a></li><li><a href="../../docs/latest/protocol.html">Protocol</a></li><li><a href="https://registry.grantstamp.io/v1/docs">API reference</a></li><li><a href="https://github.com/grantstamp/grantstamp">Source on GitHub</a></li><li><a href="https://pypi.org/project/grantstamp/">grantstamp on PyPI</a></li><li><a href="../../docs/latest/changelog.html">Changelog</a></li></ul></div><div><h2>Check it yourself</h2><ul><li><a href="../../security.html">Security</a></li><li><a href="../../docs/latest/verification.html">How verification works</a></li><li><a href="https://github.com/grantstamp/grantstamp/tree/main/witness">Public log witness</a></li><li><a href="https://doi.org/10.5281/zenodo.24640292">Archived release (DOI)</a></li><li><a href="../../security.html#report">Report a vulnerability</a></li></ul></div><div><h2>The small print</h2><ul><li><a href="../../docs/latest/terms.html">Terms</a></li><li><a href="../../docs/latest/privacy.html">Privacy</a></li><li><a href="../../docs/latest/case-policy.html">Case policy</a></li><li><a href="../../docs/latest/legal.html">Legal notes</a></li><li><a href="https://github.com/grantstamp/grantstamp/blob/main/TRADEMARK.md">Trademark policy</a></li><li><a href="mailto:contact@grantstamp.io">contact@grantstamp.io</a></li></ul></div></nav></div>
+    <section class="gift" id="support" aria-labelledby="support-title"><div class="gift-text"><h2 id="support-title">Support my work</h2><p>I build Grantstamp on my own, alongside my studies. Your donation helps me keep studying and keep making useful things for everyone online. Grantstamp stays free either way.</p><p class="gift-check">The same addresses are in the <a href="https://github.com/grantstamp/grantstamp#support-my-work">README on GitHub</a>, so you can check them before you send anything.</p></div><ul><li><a class="qr" href="../../assets/gift-bitcoin.svg"><img src="../../assets/gift-bitcoin.svg" width="80" height="80" alt="QR code for the Bitcoin address"></a><span><b>Bitcoin</b><code>bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn</code><button type="button" data-copy="bc1qnkgc43jrvkkryreg0lwc67cvtmh2hqsjngygdn" aria-label="Copy address for Bitcoin">Copy address</button></span></li><li><a class="qr" href="../../assets/gift-ethereum.svg"><img src="../../assets/gift-ethereum.svg" width="80" height="80" alt="QR code for the Ethereum address"></a><span><b>Ethereum</b><code>0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8</code><button type="button" data-copy="0xdC232BcBE2D353B4FC9520B267f43B51471aD7F8" aria-label="Copy address for Ethereum">Copy address</button></span></li></ul></section>
+    <div class="legal"><p>© 2026 The Grantstamp Authors. Grantstamp™ is an open-source project, not tied to any company. Client under Apache-2.0, registry server under AGPL-3.0, protocol under CC BY 4.0.</p><p class="build" data-build>registry and site versions load here</p></div>
+  </div>
+</footer>
+<script src="../../assets/site.js?v=53a1eec2c7" defer></script>
+<!-- /chrome:footer -->
+<script src="../../assets/docs.js?v=de203711ad" defer></script>
+</body>
+</html>
