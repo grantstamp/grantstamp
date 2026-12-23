@@ -844,6 +844,26 @@ def test_a_claim_that_comes_now_must_read_as_every_document_does(registry, owner
         assert e.value.status == 400, name
 
 
+def test_a_claim_in_a_record_that_does_not_read_is_a_problem_of_that_record(registry, owner, builds, tmp_path):
+    """Whatever a host serves in a record, or a check of it raises, is said of that record. It ends nothing else."""
+    from grantstamp.crypto import SignatureError
+
+    sid = register(owner, builds)["id"]
+    mirror.pull(source(registry), tmp_path / "m", policy_of(registry), registry="http://testserver")
+    rec = json.loads((tmp_path / "m" / "records" / f"{sid}.json").read_text())
+    entries = [{k: e[k] for k in mirror.LEAF_FIELDS} for e in make_client(registry).log()]
+    assert mirror.tie_problems(sid, rec, entries) == []
+    for odd in ("not.a.token", "e30.e30", 7, None):
+        bad = json.loads(json.dumps(rec))
+        bad["proof"]["claims"][0]["jws"] = odd
+        assert "a claim cannot be read" in mirror.tie_problems(sid, bad, entries), odd
+
+    def refuses(*_a):
+        raise SignatureError("malformed token")
+    said = mirror._problems(refuses, sid, rec, entries)
+    assert said == ["the record cannot be read: SignatureError: malformed token"]
+
+
 def test_a_statement_that_no_longer_reads_keeps_no_other_stamp_from_moving(registry, owner):
     """A claim that is damaged in the database counts as one that says nothing. The owner's other stamps move."""
     c, store = owner["client"], registry["app"].state.store

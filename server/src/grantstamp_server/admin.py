@@ -22,6 +22,18 @@ def open_store(db_url: str, registry_key_pem: str | None = None) -> Store:
     return Store(Database(db_url), registry_key_pem, make_key=False)
 
 
+def _in_one_step(change: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """A change that reads and writes in one transaction, so all of it happens or none. A change of a case holds the
+    case. Otherwise an owner's answer could be overwritten by a decision made without it, or the other way round
+    (0.7.8)."""
+    @wraps(change)
+    def run(store: Store, *args: Any, **kw: Any) -> dict[str, Any]:
+        with store.db.transaction():
+            return change(store, *args, **kw)
+    return run
+
+
+@_in_one_step
 def verify_domain(store: Store, owner_id: str, domain: str, note: str = "manual") -> dict[str, Any]:
     if not store.owner(owner_id):
         raise SystemExit(f"no such owner {owner_id}")
@@ -119,16 +131,6 @@ def _cause(case_id: str, signed: tuple[str, str] | None) -> dict[str, Any]:
 
 UNSIGNED = ("this registry lists arbiters, so notices and decisions must be signed by one of them: "
             "use grantstamp arbiter notice or grantstamp arbiter decide")
-
-
-def _in_one_step(change: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """A change of a case that reads the case and writes its change in one transaction, with the case held. Otherwise
-    an owner's answer could be overwritten by a decision made without it, or the other way round (0.7.8)."""
-    @wraps(change)
-    def run(store: Store, *args: Any, **kw: Any) -> dict[str, Any]:
-        with store.db.transaction():
-            return change(store, *args, **kw)
-    return run
 
 
 @_in_one_step
@@ -245,6 +247,7 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
     return {**out, "note": note} if note else out
 
 
+@_in_one_step
 def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]:
     """A suspended owner cannot register or change stamps, and their stamps leave search. Their stamps keep
     matching until each is suspended with `stamp-status`."""
@@ -369,7 +372,7 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
                          "the registry then builds and logs a new generation of the map under the new key.")
     maps = MapService(store, Path(out or settings.map_dir or Path(tempfile.gettempdir()) / "grantstamp-map-admin"),
                       limit=ADMIN_BUILD_LIMIT, key_generation=getattr(settings, "token_key_generation", 1),
-                      common_owners=getattr(settings, "common_owners", 3))
+                      common_owners=getattr(settings, "common_owners", 3), quotas=settings.feature_quotas())
     from grantstamp import maptokens
     logged = store.db.one("SELECT subject FROM log WHERE kind = ? ORDER BY seq DESC LIMIT 1", (maptokens.LOG_KIND,))
     if logged and logged["subject"] != maps.key.key_id():   # a map no token answer of the web service would match
@@ -482,6 +485,7 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
     }
 
 
+@_in_one_step
 def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str | None = None,
                contact: str | None = None) -> dict[str, Any]:
     """Correct an owner's chosen name, website or private contact, for example on a correction request.
@@ -513,6 +517,7 @@ def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str
     return store.owner_public(owner_id) or {}
 
 
+@_in_one_step
 def withdraw_key(store: Store, oid: str, key: str, note: str) -> dict[str, Any]:
     """Forget that an owner proved a code-signing key (0.7.2): how the operator settles a key that two accounts
     proved, so that it shows origin for the account that holds it. The log records the operator's note."""

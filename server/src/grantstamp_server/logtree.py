@@ -63,8 +63,7 @@ class LogTree:
         self.policy.log_urls = {self.origin: self.public_url + "/log"}
         self.mirrors = [m.strip().rstrip("/") for m in (mirrors or "").replace(";", ",").split(",") if m.strip()]
         self._lock = threading.Lock()
-        self._tree = tlog.MemoryTree()
-        self._entries: list[bytes] = []
+        self._tree = tlog.MemoryTree()   # the hashes alone. The entries are in the database (0.7.8)
         self._pushed: dict[str, tuple[int, float]] = {}   # witness name -> (size pushed, when)
         self._pushing = threading.Lock()
         self.push_client: httpx.Client | None = None       # tests put a fake network here
@@ -74,15 +73,13 @@ class LogTree:
         """Load entries appended since the last call. Returns the tree size."""
         with self._lock:
             while True:
-                rows = self.store.log_entries(after=len(self._entries), limit=5000)
+                rows = self.store.log_entries(after=len(self._tree), limit=5000)
                 if not rows:
-                    return len(self._entries)
+                    return len(self._tree)
                 for r in rows:
-                    if r["seq"] != len(self._entries) + 1:
+                    if r["seq"] != len(self._tree) + 1:
                         raise RuntimeError(f"log sequence gap at {r['seq']}")
-                    data = leaf_bytes(r)
-                    self._entries.append(data)
-                    self._tree.append(tlog.leaf_hash(data))
+                    self._tree.append(tlog.leaf_hash(leaf_bytes(r)))
 
     def size(self) -> int:
         return self.sync()
@@ -90,7 +87,7 @@ class LogTree:
     def root(self, size: int) -> bytes:
         # loaded entries never change, so only a size beyond them needs the database. Before 0.6.9 every root
         # read the database: serving the checkpoint took one read for each cosignature kept, 96 by then
-        if size > len(self._tree.leaves):
+        if size > len(self._tree):
             self.sync()
         return self._tree.at(size).root()
 
@@ -101,18 +98,21 @@ class LogTree:
     def signed(self, size: int | None = None) -> str:
         return note.sign_note(self.checkpoint(size).text, self.signer)
 
+    def _holds(self, entries: int) -> int:
+        """The tree's size, once it holds so many entries, if there are as many. One that holds them reads nothing."""
+        return len(self._tree) if entries <= len(self._tree) else self.sync()
+
     def tile(self, level: int, index: int, width: int) -> bytes:
-        n = self.sync()
+        n = self._holds((index * tlog.TILE_WIDTH + width) << (level * tlog.TILE_HEIGHT))
         if width > tlog.tile_width(level, index, n):
             raise KeyError("no such tile")
         return self._tree.tile(level, index, ((index * tlog.TILE_WIDTH + width) << (level * tlog.TILE_HEIGHT)))
 
     def bundle(self, index: int, width: int) -> bytes:
-        n = self.sync()
         start = index * tlog.TILE_WIDTH
-        if width > tlog.tile_width(0, index, n):
+        if width > tlog.tile_width(0, index, self._holds(start + width)):
             raise KeyError("no such bundle")
-        return tlog.encode_bundle(self._entries[start:start + width])
+        return tlog.encode_bundle([leaf_bytes(r) for r in self.store.log_entries(after=start, limit=width)])
 
     def inclusion(self, seq: int, size: int | None = None) -> dict[str, Any]:
         n = self.sync() if size is None else size

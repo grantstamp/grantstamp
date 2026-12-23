@@ -90,8 +90,8 @@ def test_a_check_takes_as_many_statements_for_many_stamps_as_for_two(tmp_path):
     first = [w.statements(lambda: check(ks)) for ks in (range(2), range(2, 12))]
     again = [w.statements(lambda: check(ks)) for ks in (range(2), range(2, 12))]
     assert first[0] == first[1] < 30 and again[0] == again[1] < first[0], (first, again)
-    alerts = w.app.state.store.db.query("SELECT stamp_id, sent FROM alerts WHERE kind = 'match'")
-    assert len(alerts) == len({a["stamp_id"] for a in alerts}) == 13 and all(a["sent"] for a in alerts)
+    alerts = w.app.state.store.db.query("SELECT stamp_id FROM alerts WHERE kind = 'match'")
+    assert len(alerts) == len({a["stamp_id"] for a in alerts}) == 13
     assert w.app.state.store.db.one("SELECT COUNT(*) AS n FROM events")["n"] == 25
 
 

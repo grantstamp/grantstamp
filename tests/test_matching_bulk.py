@@ -128,7 +128,13 @@ def _world(seed: int, tmp_path, large: bool = False):
             e["signed_by"] = {"key": rng.choice(keys)}
         query.append(e)
     bundle = {"files": query, **({"signers": "read"} if rng.random() < 0.5 else {})}
-    kw = {"common_owners": rng.choice((2, 3, 3)), "statuses": rng.choice((("active", "conflict"), ("active", "suspended"))),
+    alone: dict[str, set[str]] = {}   # which owner holds each key alone, if any
+    for k in keys:
+        if rng.random() < 0.8:
+            alone.setdefault(rng.choice(owners), set()).add(k)
+    kw = {"alone": lambda _owners: alone,
+          "common_owners": rng.choice((2, 3, 3)),
+          "statuses": rng.choice((("active", "conflict"), ("active", "suspended"))),
           "without": rng.choice(((), (), ("prose",))),
           "exclude_owner": rng.choice((None, None, rng.choice(owners))),
           "copies": True if large else rng.choice((False, True))}
@@ -277,25 +283,77 @@ def test_bulk_grading_gives_the_pairwise_answer_in_the_smallest_steps(tmp_path, 
         want = match_pairwise(store, bundle, **kw)
         assert json.dumps(_answer(store, bundle, **kw)) == json.dumps(want), (seed, kw)
         store.db.close()
-        disputed += sum(len(r["disputes"]) > 1 for r in want)
+        disputed += sum(r["contested"] for r in want)
     assert sum(again) > 100 // FEWER and disputed > 4 // FEWER
     assert len(forgot) > n + 60 // FEWER or kept == 1_000_000
 
 
+def test_two_keys_for_a_file_say_what_all_that_dispute_it_do(tmp_path):
+    """Any number of owners can register the bytes of a file as signed-only, with any number of keys. Matching keeps
+    two for each file (matching._Req.rivals). Here each stamp holds one file, whose bytes up to eight owners registered
+    so, the stamp's own owner among them, with one to three keys each, that they hold alone or not. A copy with no
+    signature, or signed with any of the keys, is in dispute exactly when someone else's key says so."""
+    rng, disputed, few = random.Random(8), 0, 0
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    owners = [store.create_owner(f"o{i}", None, None, public_jwk(generate_key()))["id"] for i in range(9)]
+    keys = {o: [f"{100 * i + k:064x}" for k in range(3)] for i, o in enumerate(owners)}
+    alone = {o: set(rng.sample(ks, rng.randrange(4))) for o, ks in keys.items()}   # some of them, or none
+    said: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    for n in range(60):
+        sha, who = f"{n + 1:064x}", rng.choice(owners)
+        entry = {"sha256": sha, "size": 5000, "kind": "code"}
+        by = [(o, k) for o in rng.sample(owners, rng.randrange(9)) for k in rng.sample(keys[o], rng.randrange(1, 4))]
+        for o, k in by:
+            sid = store.create_stamp(o, "signed", "1", None, None, {"default": "ask"})
+            store.add_files(sid, o, [{**entry, "conditional_on": k}] * rng.choice((1, 1, 2)))
+        sid = store.create_stamp(who, "s", "1", None, None, {"default": "ask"})
+        store.add_files(sid, who, [entry])
+        said[sid] = who, by
+        for signer in (None, "f" * 64, *rng.sample([k for ks in keys.values() for k in ks], 4), *{k for _o, k in by}):
+            got = {r["stamp_id"]: r["contested"] for r in matching.match(store, {"files": [
+                {**entry, **({"signed_by": {"key": signer}} if signer else {})}]}, common_owners=20,
+                alone=lambda _owners: alone)}
+            want = any(o != who and k in alone[o] and k != signer for o, k in by)
+            assert got[sid] == want, (n, signer)
+            disputed, few = disputed + want, few + (not want)
+    assert disputed > 100 and few > 50
+    # and all of them in one check, some of whose files are signed
+    files = [{"sha256": f"{n + 1:064x}", "size": 5000, "kind": "code",
+              **({"signed_by": {"key": rng.choice([k for ks in keys.values() for k in ks])}} if n % 2 else {})}
+             for n in range(60)]
+    signed = {sid: f.get("signed_by", {}).get("key") for (sid, _x), f in zip(said.items(), files)}
+    got = {r["stamp_id"]: r["contested"] for r in matching.match(store, {"files": files}, common_owners=20,
+                                                                 alone=lambda _owners: alone)}
+    for sid, (who, by) in said.items():
+        assert got[sid] == any(o != who and k in alone[o] and k != signed[sid] for o, k in by)
+
+
+def test_of_two_procedures_that_share_as_much_the_later_is_named(tmp_path):
+    """A pair counts by its best procedure. The best one so far is kept with its share rounded, and the next takes its
+    place when its own, not rounded yet, is above that. So of two that both share a third, the later one is named."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    oid = store.create_owner("o", None, None, public_jwk(generate_key()))["id"]
+    rids, feats = ["sha256:" + c * 64 for c in "12"], [_hex(i + 1) for i in range(40)]
+    store.add_files(store.create_stamp(oid, "s", "1", None, None, {"default": "ask"}), oid, [
+        {"sha256": f"{1:064x}", "size": 500, "kind": "code", "recipes": {r: {"s": 0, "h": feats[:24]} for r in rids}}])
+    for order in (rids, rids[::-1]):
+        bundle = {"files": [{"sha256": "f" * 64, "size": 500, "kind": "code",
+                             "recipes": {r: {"s": 0, "h": feats[16:40]} for r in order}}]}
+        want = match_pairwise(store, bundle)
+        assert json.dumps(_answer(store, bundle)) == json.dumps(want)
+        assert want[0]["evidence"]["recipes"] == [order[-1]] and want[0]["evidence"]["layers"] == {"recipe": 0.3333}
+
+
 def test_a_search_of_some_files_names_their_places_in_the_request(tmp_path):
-    """A search that is given the places of its files names those, in its evidence and its disputes (0.7.8)."""
-    moved = 0
+    """A search that is given the places of its files names those, in its evidence (0.7.8)."""
     for seed in range(60 // FEWER):
         store, bundle, kw = _world(seed * 13 + 33_000, tmp_path, large=seed % 2 == 1)
         plain = _answer(store, bundle, **kw)
         at = sorted(random.Random(seed).sample(range(100_000), len(bundle["files"])))
-        want = [{**r, "disputes": {at[q]: who for q, who in r["disputes"].items()},
-                 "evidence": {k: [at[q] for q in v] if k.endswith("_idx") else v for k, v in r["evidence"].items()}}
-                for r in plain]
+        want = [{**r, "evidence": {k: [at[q] for q in v] if k.endswith("_idx") else v
+                                   for k, v in r["evidence"].items()}} for r in plain]
         assert json.dumps(_answer(store, bundle, places=at, **kw)) == json.dumps(want), seed
         store.db.close()
-        moved += sum(bool(r["disputes"]) for r in want)
-    assert moved > 5 // FEWER
 
 
 def test_a_registrants_live_stamps_are_left_out_and_still_hold_what_they_hold(tmp_path):

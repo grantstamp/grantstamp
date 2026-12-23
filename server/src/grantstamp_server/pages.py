@@ -161,7 +161,11 @@ def _domain_line(d: dict[str, Any]) -> str:
     return f"{_e(d['domain'])} <small>{_e(age)}</small>"
 
 
-def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]] | None = None) -> str:
+SHOWN_ENTRIES = 100   # entries of the log that a stamp's page lists: the first, and the newest (0.7.8)
+
+
+def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]] | None = None, left: int = 0) -> str:
+    """``left``: how many entries after the first one ``log`` leaves out."""
     owner = stamp.get("owner") or {}
     sid = _e(stamp.get("id"))
     url = f"{_e(public_url)}/s/{sid}"
@@ -284,10 +288,16 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
 <text class="stamp-text" x="100" y="127" text-anchor="middle" style="font-size:13px;letter-spacing:0.04em">{_e(word)}</text>
 <text class="stamp-id" x="100" y="143" text-anchor="middle" style="font-size:10.5px">{_e((iso(stamp.get("created")) or "")[:10])}</text></svg>"""
 
-    entries = "".join(
-        f'<li><span class="name">{_e(LOG_WORDS.get(e["kind"], e["kind"]))}</span>'
-        f'<span class="state">{_e(_day(e["ts"]))}</span>'
-        f'<span class="detail">Entry {int(e["seq"])}, {_e(str(e["hash"])[:16])}...</span></li>' for e in (log or []))
+    log = log or []
+    if len(log) > SHOWN_ENTRIES:
+        log, left = [log[0], *log[1 - SHOWN_ENTRIES:]], left + len(log) - SHOWN_ENTRIES
+    listed = [f'<li><span class="name">{_e(LOG_WORDS.get(e["kind"], e["kind"]))}</span>'
+              f'<span class="state">{_e(_day(e["ts"]))}</span>'
+              f'<span class="detail">Entry {int(e["seq"])}, {_e(str(e["hash"])[:16])}...</span></li>' for e in log]
+    if left:
+        listed.insert(1, f'<li><span class="name">{int(left)} more entries</span>'
+                         '<span class="detail">The raw evidence lists them all</span></li>')
+    entries = "".join(listed)
     signed = ("The owner signed this stamp with their own key, so the registry could not have created or changed it."
               if stamp.get("owner_signed") else
               "This stamp was registered before owner signatures existed (version 0.1). Its owner can add one "

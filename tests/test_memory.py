@@ -2,16 +2,18 @@
 # Copyright 2026 The Grantstamp Authors
 """The memory that the server's process has, as a second line behind what each request counts (0.7.8, memory.py). A
 request that finds too little of it left is told to come again, and the process stays up."""
+import json
 import os
 
 import pytest
 
 from conftest import make_client
+from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key
 
 try:
     from fastapi.testclient import TestClient
-    from grantstamp_server import matching, memory
+    from grantstamp_server import bundles, matching, memory
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -96,6 +98,23 @@ def test_a_request_that_finds_too_little_memory_left_is_told_to_come_again(tmp_p
     monkeypatch.setattr(memory, "used", real)
     assert app.state.store.db.one("SELECT COUNT(*) AS n FROM events")["n"] == events
     assert _post(http).json()["verdict"]["stamp"] == sid
+
+
+def test_the_look_before_a_body_is_parsed_asks_for_what_the_parse_takes(tmp_path, monkeypatch):
+    """It asked for nothing, and so found room for a body that took it all. A change of policy looks as well."""
+    app, http, c = _registry(tmp_path, process_memory=1 << 40)
+    sid = c.register({"files": [FILE]}, title="t", version="1")["stamp"]["id"]
+    asked, real = [], app.state.watch.need
+    monkeypatch.setattr(app.state.watch, "need", lambda size=0: asked.append(size) or real(size))
+    body = json.dumps({"use": "analyze", "bundle": {"files": [FILE]}, "note": ["x"] * 50_000}).encode()
+    assert http.post("/v1/check", content=body).status_code == 200
+    lists = json.dumps(FILE["chunks"]["h"]).encode()
+    assert asked[0] == 0 and asked[1] >= bundles.weigh(body.replace(lists, b"[]"))[0] > 5 << 20
+    monkeypatch.setattr(matching.Budget, "LOOK", -1.0)
+    monkeypatch.setattr(memory, "used", lambda: 1 << 41)
+    with pytest.raises(RegistryError) as e:
+        c.set_policy(sid, {"default": "allow"})
+    assert e.value.status == 503 and "too little memory left" in e.value.detail
 
 
 def test_matching_looks_at_the_process_now_and_then_and_says_what_a_step_takes(monkeypatch):

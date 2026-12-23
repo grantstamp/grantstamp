@@ -5,6 +5,7 @@ registry, some 57 ms, so a request that asked it once for each stamp, file or to
 here counts the statements that a request takes for a few and for many."""
 
 import json
+import threading
 
 import pytest
 
@@ -50,14 +51,14 @@ def reg(tmp_path):
 
 
 def _count(monkeypatch, run):
-    """What run() gives, and how many statements it took."""
+    """What run() gives, and how many statements it took. Those of the threads that send alerts come when they come."""
     n = [0]
     with monkeypatch.context() as m:
         for name in ("_raw_execute", "executemany", "_found"):
             real = getattr(Database, name)
 
             def one(*a, _r=real, **k):
-                n[0] += 1
+                n[0] += threading.current_thread().name != "grantstamp-alerts"
                 return _r(*a, **k)
             m.setattr(Database, name, one)
         return run(), n[0]

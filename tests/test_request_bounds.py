@@ -4,8 +4,10 @@
 is refused before any group is graded. So is the memory that what it finds may take, as it finds it. The registry's
 operator sets both. No feature is refused for being common: its files are read in pages."""
 
+import hashlib
 import json
 import sqlite3
+import time
 
 import numpy as np
 import pytest
@@ -151,8 +153,8 @@ def test_a_very_common_feature_takes_few_reads_and_each_row_counts_once(tmp_path
     assert reads.count("page") == 7   # six pages of ten rows, and one that finds no more
 
 
-# Bytes, as measured in the lab (matching.HELD_STAMP, HELD_DISPUTE and HELD_LIST)
-STAMP, DISPUTE, LIST = 600, 220, 300
+# Bytes, as measured in the lab (matching.HELD_STAMP, HELD_LIST and HELD_FILE)
+STAMP, LIST, FILE = 600, 300, 64
 
 
 def _spent(monkeypatch, run):
@@ -169,8 +171,8 @@ def _spent(monkeypatch, run):
 
 def _files_read(n: int, stamps: int, own: int = 0) -> list[int]:
     """What counts for n files that a request finds and reads, of so many stamps, with so many procedures of owners.
-    Each takes 30 bytes while they are found, 5 of them until the rows that name them are done, and 60 from then on."""
-    return [n * 30, -n * 25, n * 60, stamps * STAMP, *([own * 24] if own else []), -n * 5]
+    Each takes 30 bytes while they are found, 5 of them until the rows that name them are done, and 64 from then on."""
+    return [n * 30, -n * 25, n * FILE, stamps * STAMP, *([own * 24] if own else []), -n * 5]
 
 
 def _held(monkeypatch, run):
@@ -359,35 +361,49 @@ def test_a_table_counts_in_the_memory_of_a_request(tmp_path, monkeypatch):
 
 def test_disputes_count_in_the_memory_of_a_request(tmp_path, monkeypatch):
     """Three stamps hold two files, which another owner registered as signed-only with one key, and one of them with a
-    second key too, and a file that no one else has. Each hash that has such a twin is asked for once, however many
-    files have it, some hashes at a time: asked for again for each stamp, a check against 200 releases took over a
-    minute (matcher review of 0.7.8)."""
+    second key too, and a file that no one else has. Contents that have such a twin are asked for once each, however
+    many files have them, some at a time: asked for again for each stamp, a check against 200 releases took over a
+    minute (matcher review of 0.7.8). What is kept of all of it is two keys for each registered file."""
     files = [{"sha256": f"{i:064x}", "size": 5000, "kind": "code"} for i in (1, 2)]
     signed = [{**files[0], "conditional_on": "a" * 64}, {**files[1], "conditional_on": "a" * 64},
               {**files[1], "conditional_on": "b" * 64}]
     alone = {"sha256": f"{3:064x}", "size": 5000, "kind": "code"}
     store = _world(tmp_path, [[*files, alone]] * 3 + [signed])
-    monkeypatch.setattr(Database, "wide", 1)
-    asked = []
-    real = store.db.in_batches_iter
-    monkeypatch.setattr(store.db, "in_batches_iter", lambda sql, values, *a, **k: (
-        asked.extend(values) if sql == matching.TWINS else None) or real(sql, values, *a, **k))
+    monkeypatch.setattr(Database, "many", 1)
+    asked, holders = [], []
+    real = store.db.grouped
+    monkeypatch.setattr(store.db, "grouped", lambda sql, column, ids, **k: (
+        asked.append(len(ids)) if sql == matching.TWINS else None) or real(sql, column, ids, **k))
+    other = store.db.one("SELECT id FROM owners WHERE name = 'p'")["id"]
+
+    def held_alone(owners):
+        holders.append(owners)
+        return {other: {"b" * 64}}
+    check = {"files": [*files, alone]}
     (got, _most, each), costs = _spent(monkeypatch, lambda: _held(
-        monkeypatch, lambda: matching.match(store, {"files": [*files, alone]})))
-    # asking for two hashes, three rows in two reads, and a question for each checked file and claim: one owner's key
-    # disputes three pairs, and two keys three others
-    assert costs.count(2 * matching.ASK_COST) == 1 and costs[-15:].count(matching.GRADE_COST * 2) == 3
-    assert costs[-15:].count(matching.GRADE_COST * 3) == 3 and costs.count(2 * matching.READ_COST) >= 1
-    assert asked == [f["sha256"] for f in files]
-    assert [{q: [k[0] for _o, k in who] for q, who in r["disputes"].items()} for r in got] == [
-        {0: ["a"], 1: ["a", "b"]}] * 3
-    # the two hashes, as their files are read. Three rows of an owner and a key, those of one hash together, and a claim
-    # for each stamp and set of them. Then what the answer keeps: 12 bytes for each stamp's two files, and each of the
-    # two sets once
-    assert each.count(STAMP + DISPUTE) == 1 and each.count(DISPUTE) == 1
-    at = each.index(6 * DISPUTE)
-    assert each[at - 2:at] == [2 * DISPUTE, 4 * DISPUTE]
-    assert sorted(each[at + 1:at + 9]) == sorted([*[12] * 6, 2 * DISPUTE, 3 * DISPUTE])
+        monkeypatch, lambda: matching.match(store, check, alone=held_alone)))
+    assert [r["contested"] for r in got] == [True] * 3 and asked == [2] and holders == [{other}]
+    # asking for two contents, and three rows, each an owner and a key that say one of them
+    assert costs.count(2 * matching.ASK_COST) == 1
+    assert costs.count(matching.HOLDERS_COST + matching.READ_COST) == 3
+    # two keys for each of the twelve files, and eight bytes for each of the three rows until they are gone through,
+    # besides what a search that asks for no disputes counts
+    at = next(i for i in range(len(each)) if each[i:i + 5] == [12 * 8, 8, 8, 8, -3 * 8])
+    plain = _held(monkeypatch, lambda: matching.match(store, check))[2]
+    assert each[:at] + each[at + 5:] == plain
+    rooms, room = [], Budget.room
+    with monkeypatch.context() as m:
+        m.setattr(Budget, "room", lambda self, size: rooms.append(size) or room(self, size))
+        matching.match(store, check, alone=held_alone)
+    assert 60 * 3 in rooms   # what putting them in order takes for a while
+    # a search for conflicts does not ask, also not for each file, and one where no key is held alone finds no dispute
+    asked.clear()
+    said, read = [], store.db.in_batches_iter
+    monkeypatch.setattr(store.db, "in_batches_iter", lambda sql, *a, **k: said.append(sql) or read(sql, *a, **k))
+    assert not any(r["contested"] for r in matching.match(store, check)) and not asked
+    files_read = [sql for sql in said if "AS twin" in sql]
+    assert files_read and not any("t.cond_key" in sql for sql in files_read)
+    assert not any(r["contested"] for r in matching.match(store, check, alone=lambda _owners: {}))
 
 
 def test_a_file_that_shares_too_little_to_match_is_not_read(tmp_path, monkeypatch):
@@ -408,6 +424,44 @@ def test_a_file_that_shares_too_little_to_match_is_not_read(tmp_path, monkeypatc
     assert read == [[2, 4, 8]]
     monkeypatch.setattr(matching, "LEAST", dict.fromkeys(matching.LEAST, 1))
     assert matching.match(store, checked) == got and len(read[1]) > 3
+
+
+@pytest.mark.parametrize("shape", ["many groups", "many files", "files in dispute"])
+def test_the_memory_that_a_search_takes_follows_what_it_counts(tmp_path, monkeypatch, shape):
+    """The steps of a search have sizes of their own, and all else counts (matching.py BOUNDS). With the steps made
+    small, whatever nobody counts shows. The last step sorted all that the groups had found at once, in three times the
+    memory that counted, and only a check of 3,300 files that each match 2,048 stamps showed it (0.7.8)."""
+    import tracemalloc
+
+    for name, size in (("ROW_BUDGET", 2000), ("GROUP_COST", 4000), ("GRADE_PAIRS", 1000), ("READ_ROWS", 2000),
+                       ("HOLDERS_KEPT", 5000)):
+        monkeypatch.setattr(matching, name, size)
+    for name in ("wide", "many"):   # and what one statement asks for, which is more on Postgres
+        monkeypatch.setattr(Database, name, 900)
+    n = 400 if shape == "many groups" else 12_000   # the registered files: each in its own stamp, or all in one
+    feats = [[f"{(g + 1) << 40 | i:016x}" for i in range(4)] for g in range(n // 1024 + 1)]   # each 1,024 share four
+    files = [{"sha256": f"{i + 1:064x}", "size": 5000, "kind": "code", "chunks": {"s": 0, "h": feats[i // 1024]}}
+             for i in range(n)]
+    signed = [{"sha256": f["sha256"], "size": 5000, "kind": "pe", "conditional_on": "a" * 64} for f in files]
+    store = _world(tmp_path, [[f] for f in files] if shape == "many groups" else
+                   [files, signed] if shape == "files in dispute" else [files])
+    other = store.db.one("SELECT id FROM owners WHERE name = 'p'")["id"]
+    check = {"files": [{"sha256": f"{1 << 90 | i:064x}", "size": 5000, "kind": "code",
+                        "chunks": {"s": 0, "h": sum(feats, [])}} for i in range(500 if shape == "many groups" else 1)]}
+
+    def search():
+        return matching.match(store, check, budget=Budget(cost=10**12, held=10**12),
+                              alone=lambda _owners: {other: {"a" * 64}})
+    got, most, _each = _held(monkeypatch, search)   # what is loaded once comes before what is measured
+    assert len(got) == (n if shape == "many groups" else 1) and got[0]["contested"] == (shape == "files in dispute")
+    del got
+    tracemalloc.start()
+    try:
+        search()
+        taken = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert most > 2_000_000 and taken < 1.25 * most + 1_000_000, (most, taken)
 
 
 @pytest.mark.parametrize("sliced", [1, 60])
@@ -435,10 +489,11 @@ def test_what_a_step_takes_for_a_while_must_fit_too(tmp_path, monkeypatch, slice
 def test_a_request_of_one_file_fits_whatever_the_default_quotas_let_others_register():
     """The quotas count what a registry holds in features, and a file and a stamp as some too. So they bound what one
     checked file can meet, whichever way the registry is full: of files that share just enough features with it, of
-    images near it, or of stamps with one such file each. A check of it stays below both bounds, and so does an upload,
-    whose two searches can both find a stamp. Run in the lab (22 Dec), a check that 65,000 stamps matched took 10 s and
-    181 MB, and one of an image near 440,000 others 6 s and 210 MB. A larger quota, or a size that grows, must not end
-    that unnoticed (matcher review of 0.7.8)."""
+    images near it, or of stamps with one such file each. Others can have registered each of those files as signed-only
+    too, any number of times. A check of it stays below both bounds, and so does an upload, whose two searches can both
+    find a stamp. Run in the lab (22 Dec), a check that 65,000 stamps matched took 10 s and 181 MB, and one of an image
+    near 440,000 others 6 s and 210 MB. A larger quota, or a size that grows, must not end that unnoticed (matcher
+    reviews of 0.7.8)."""
     from grantstamp_server.store import FILE_FEATURES, IMAGE_FEATURES, STAMP_FEATURES
 
     most, m = Settings().quota_features_total, matching
@@ -453,6 +508,9 @@ def test_a_request_of_one_file_fits_whatever_the_default_quotas_let_others_regis
         "files": (FILE_FEATURES + least, file_cost, file_held),
         "images": (FILE_FEATURES + IMAGE_FEATURES, 4 * row + m.IMAGE_COST + file_cost,
                    m.HELD_PLACED + m.HELD_FILE + m.HELD_IMAGE + 17),
+        # a file and one signed-only copy of its bytes, and what one more such copy takes. A row for each owner and key
+        "files in dispute": (2 * FILE_FEATURES + least, file_cost + m.ASK_COST + m.READ_COST, file_held + 8 + 60),
+        "signed-only copies": (FILE_FEATURES, m.READ_COST, 60),
         "stamps checked": (STAMP_FEATURES + FILE_FEATURES + least, stamp_cost + file_cost, stamp_held + file_held),
         # an upload whose file shares prose too: the second search finds them again
         "stamps uploaded": (STAMP_FEATURES + FILE_FEATURES + least + m.LEAST["prose"],
@@ -474,54 +532,67 @@ def test_a_stamp_found_only_by_its_marker_counts_in_the_answer(tmp_path):
         matching.match(store, bundle, budget=Budget(held=3 * (LIST + STAMP) - 1))
 
 
-def test_files_in_dispute_count_in_the_memory_of_a_request(tmp_path):
-    """A signed-only file with the bytes of a stamp's file disputes every copy of them that another file is."""
+def test_files_in_dispute_take_no_memory_that_stays(tmp_path):
+    """A signed-only file with the bytes of a stamp's file disputes every copy of them that another file is. Whether
+    a stamp is in dispute is one answer, however many files say so."""
     store = _store(tmp_path)
     other = store.create_owner("p", None, None, public_jwk(generate_key()))["id"]
     sid = store.create_stamp(other, "signed", "1", None, None, {"default": "ask"})
     store.add_files(sid, other, [{"sha256": f"{1:064x}", "size": 500, "kind": "code", "conditional_on": "k" * 64}])
-    few, many = Budget(), Budget()
-    assert all(r["disputes"] for r in matching.match(store, _checked(1), budget=few))
-    got = matching.match(store, _checked(9), budget=many)
-    assert len(got[0]["disputes"]) == 9
-    assert many.held - few.held == 8 * (12 + 3)
+    for alone, disputed in (({other: {"k" * 64}}, True), ({other: {"j" * 64}}, False), ({}, False)):
+        few, many = Budget(), Budget()
+        for n, budget in ((1, few), (9, many)):
+            got = matching.match(store, _checked(n), budget=budget, alone=lambda _owners: alone)
+            assert [r["contested"] for r in got] == [disputed]
+        assert many.held - few.held == 8 * 3   # the eight files more that match
 
 
 @pytest.mark.parametrize("sha", ["ab" * 31 + "00", "ab" * 30 + "0000", "00" * 31 + "01", "00" * 32])
 def test_a_dispute_is_found_whatever_a_hash_ends_with(tmp_path, sha):
-    """The matcher keeps a file's hash as 32 bytes, and an array drops zero bytes at the end of each."""
     store = _store(tmp_path)
     owners = [store.create_owner(n, None, None, public_jwk(generate_key()))["id"] for n in "pq"]
     for o, only in zip(owners, ({}, {"conditional_on": "k" * 64})):
         store.add_files(store.create_stamp(o, "s", "1", None, None, {"default": "ask"}), o, [
             {"sha256": sha, "size": 500, "kind": "code", "strings": {"s": 0, "h": sorted(FEATS + OTHER)}, **only}])
     got = matching.match(store, {"files": [{"sha256": "f" * 64, "size": 500, "kind": "code",
-                                            "strings": {"s": 0, "h": sorted(FEATS + OTHER)}}]})
-    assert [(r["owner_id"], r["disputes"]) for r in got] == [(owners[0], {0: [(owners[1], "k" * 64)]})]
+                                            "strings": {"s": 0, "h": sorted(FEATS + OTHER)}}]},
+                         alone=lambda _owners: {owners[1]: {"k" * 64}})
+    assert [(r["owner_id"], r["contested"]) for r in got] == [(owners[0], True)]
 
 
 def test_a_dispute_is_read_once_for_each_owner_and_key(tmp_path):
     """Many files can be registered as signed-only with the same bytes. An owner and a key say the same for all."""
     store = _store(tmp_path)
     other = store.create_owner("p", None, None, public_jwk(generate_key()))["id"]
+    ids: list[int] = []
     for k in range(3):
         sid = store.create_stamp(other, f"signed {k}", "1", None, None, {"default": "ask"})
         store.add_files(sid, other, [{"sha256": f"{1:064x}", "size": 500, "kind": "code", "conditional_on": key * 64}
-                                     for key in "aab"])
-    rows = store.db.in_batches(matching.TWINS, [f"{1:064x}"])
-    assert sorted(r["cond_key"][0] for r in rows) == ["a", "b"]
-    got = matching.match(store, _checked(1))
-    assert got[0]["disputes"] == {0: [(other, "a" * 64), (other, "b" * 64)]}
+                                     for key in "aab"], ids)
+    rows = [(r["cond_key"][0], got.tolist()) for r, got in store.db.grouped(matching.TWINS, "f.id", np.array(ids[:1]),
+                                                                            once=True)]
+    assert sorted(rows) == [("a", ids[:1]), ("b", ids[:1])]
+    assert matching.match(store, _checked(1), alone=lambda _owners: {other: {"b" * 64}})[0]["contested"]
 
 
 def test_a_file_that_a_map_and_a_twin_dispute_is_disputed_by_both(tmp_path):
-    """A check map names the key that disputes a file, beside the signed-only files that it holds itself."""
+    """A check map names the key that disputes a file, beside the signed-only files that it holds itself. A copy that
+    one of the two keys signed is still disputed by the other."""
     store = _store(tmp_path)
     other = store.create_owner("p", None, None, public_jwk(generate_key()))["id"]
     store.add_files(store.create_stamp(other, "signed", "1", None, None, {"default": "ask"}), other, [
         {"sha256": f"{1:064x}", "size": 500, "kind": "code", "conditional_on": "a" * 64}])
-    store.db.execute("UPDATE files SET dispute_key = ? WHERE cond_key IS NULL", ("b" * 64,))
-    assert matching.match(store, _checked(1))[0]["disputes"] == {0: [(None, "b" * 64), (other, "a" * 64)]}
+    sid = store.db.one("SELECT stamp_id FROM files WHERE cond_key IS NULL")["stamp_id"]
+
+    def contested(signer: str | None, alone: dict) -> bool:
+        entry = {**_checked(1)["files"][0], **({"signed_by": {"key": signer * 64}} if signer else {})}
+        got = matching.match(store, {"files": [entry]}, alone=lambda _owners: alone)
+        return next(r["contested"] for r in got if r["stamp_id"] == sid)
+    holds = {other: {"a" * 64}}
+    for named, want in ((None, [True, False, True]), ("b", [True, True, True]), ("a", [True, False, True])):
+        store.db.execute("UPDATE files SET dispute_key = ? WHERE cond_key IS NULL", (named and named * 64,))
+        assert [contested(s, holds) for s in (None, "a", "b")] == want, named
+    assert [contested(s, {}) for s in (None, "a", "b")] == [True, False, True]   # the map's word alone
 
 
 def test_texts_that_are_no_hash_match_nothing_and_stay_apart(tmp_path):
@@ -653,8 +724,8 @@ def test_the_registry_states_its_limits_on_one_request(tmp_path):
 
 
 def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path, monkeypatch):
-    """Through the registry, with its operator's settings: the check and the upload get a 400 that says what to do,
-    and the upload stores nothing."""
+    """Through the registry, with its operator's settings: the check and the upload get a 413 that says what to do, and
+    the upload stores nothing."""
     http, first, second = _registry(tmp_path)
     files = [{"path": "a", "kind": "code", "size": 500, "sha256": f"{1:064x}", "chunks": {"s": 0, "h": FEATS}}]
     first.register({"files": files}, title="first", version="1")
@@ -668,23 +739,24 @@ def test_the_registry_refuses_a_check_or_an_upload_past_its_bound(tmp_path, monk
         first.check(twice)
     document = weighed[-1][0]   # what it takes to parse it, more in Python 3.10
     # by what it costs, by what it finds beside its own document, and by its document alone
-    for limit, most, status, says in (("max_cost", enough, 400, "costs more than"),
-                                      ("max_memory", document, 400, "takes more than 0 MB"),
-                                      ("max_memory", document - 1, 413, "besides its features")):
+    for limit, most, says in (("max_cost", enough, "costs more than"),
+                              ("max_memory", document, "takes more than 0 MB"),
+                              ("max_memory", document - 1, "besides its features")):
         with monkeypatch.context() as m:
             m.setattr(http.app.state.settings, limit, most)
             with pytest.raises(RegistryError) as e:
                 first.check(twice)
-            assert e.value.status == status and says in str(e.value.detail), e.value.detail
+            assert e.value.status == 413 and says in str(e.value.detail), e.value.detail
             assert "Check fewer files at a time" in str(e.value.detail)
     monkeypatch.setattr(http.app.state.settings, "max_cost", enough - 1)
     with pytest.raises(RegistryError, match="costs more than"):
         first.check({"files": twice["files"][:1]})
     monkeypatch.setattr(http.app.state.settings, "max_cost", enough)
     assert first.check({"files": twice["files"][:1]})["verdict"]["stamp"]
+    monkeypatch.setattr(http.app.state.settings, "max_cost", enough // 2)
     with pytest.raises(RegistryError) as e:
         second.register(twice, title="second", version="1")
-    assert e.value.status == 400 and "Send fewer files in one upload" in str(e.value.detail)
+    assert e.value.status == 413 and "Send fewer files in one upload" in str(e.value.detail)
     assert http.app.state.store.db.query("SELECT COUNT(*) AS n FROM files")[0]["n"] == 1
 
 
@@ -710,7 +782,7 @@ def test_an_uploads_two_searches_share_one_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "max_cost", total - 1)
     with pytest.raises(RegistryError) as e:
         second.register(copy, title="second", version="1", exclusive=False, dry_run=True)
-    assert e.value.status == 400 and "Send fewer files in one upload" in str(e.value.detail)
+    assert e.value.status == 413 and "Send fewer files in one upload" in str(e.value.detail)
 
 
 def test_a_policy_change_past_the_bound_says_who_can_raise_it(tmp_path, monkeypatch):
@@ -858,20 +930,29 @@ def test_what_an_uploads_answer_lists_counts_in_the_memory_of_a_request(tmp_path
     http, first, second = _registry(tmp_path)
     for k in range(3):
         first.register({"files": _same(30, 5000)}, title="t", version=str(k))
+    http.app.state.store.db.execute(
+        "INSERT INTO domains (owner_id, domain, challenge, method, created, verified_at) "
+        "SELECT id, 'first.example', 'x', 'dns', 1, 1 FROM owners WHERE name = 'first'")
     refuse = lambda: pytest.raises(RegistryError, second.register, {"files": _same(30, 5000)}, title="u",  # noqa: E731
                                    dry_run=True)
     e, most, each = _held(monkeypatch, refuse)
     assert e.value.status == 409 and len(e.value.detail["existing"]) == 3
     # what each stamp takes until the answer is sent, and while it is read. Then what the answer says of each, and the
     # names of the first twenty files, in each of its lists of names
-    assert each.count(3 * (250 + 8000)) == 1 and each.count(9000 + 80 * 30) == 3
+    assert each.count(3 * (250 + 3000)) == 1 and each.count(9000 + 80 * 30) == 3
     assert each.count(8 * sum(len(f"f{i}") for i in range(20))) == 3 * 2
+    assert each.count(3 * len("first.example")) == 3   # and its owner's domain
     settings = http.app.state.settings
     monkeypatch.setattr(settings, "max_memory", most)
     assert refuse().value.status == 409
     monkeypatch.setattr(settings, "max_memory", most - 1)
-    e = refuse()
-    assert e.value.status == 400 and "Send fewer files in one upload" in str(e.value.detail)
+    sent, real = [], second._request
+    monkeypatch.setattr(second, "_request", lambda method, path, body=None, **k: sent.append(body) or real(
+        method, path, body, **k))
+    assert refuse().value.status == 409   # in two uploads, as the client then sends them
+    with pytest.raises(RegistryError) as e:
+        real("POST", "/v1/stamps", next(b for b in sent if b), sign=True)
+    assert e.value.status == 413 and "Send fewer files in one upload" in str(e.value.detail)
 
 
 def test_policies_that_wait_are_read_a_hundred_at_a_time(tmp_path, monkeypatch):
@@ -902,9 +983,8 @@ def test_an_answer_takes_the_stamps_some_at_a_time(tmp_path, monkeypatch):
     store.update_policies({sids[6]: normalize_policy({"default": "deny"})})   # the strictest one is found last
     asker, seen = Client("http://testserver", generate_key(), http=http, solve_pow=True), []
     asker.create_owner("asker", "a@asker.example", "https://asker.example")
-    for some in (1000, 3, 1):
-        monkeypatch.setattr(app_module, "SOME", some)
-        monkeypatch.setattr(app_module.some_of, "__defaults__", (some,))
+    for some in (5000, 3, 1):
+        monkeypatch.setattr(app_module, "MANY", some)
         for table in ("events", "alerts"):
             store.db.execute(f"DELETE FROM {table}")
         for _ in range(2):   # the second time, each owner was told within ten minutes
@@ -968,6 +1048,13 @@ def test_an_upload_lists_the_first_stamps_and_tells_every_owner(tmp_path, monkey
         (sids[0], False), (sids[1], False), (sids[4], True)]
     refusal = jws_decode_unverified(e.value.detail["refusal"])[1]
     assert [x["stamp"] for x in refusal["earlier"]] == [sids[4]] and "earlier_total" not in refusal
+    http.app.state.store.update_policies({s: normalize_policy({"default": "deny"}) for s in sids})
+    with pytest.raises(RegistryError) as e:
+        second.register({"files": [*_same(1, 5000), {"path": "x", "sha256": "e" * 64, "size": 7}]}, title="v",
+                        version="1", exclusive=False)
+    refusal = jws_decode_unverified(e.value.detail["refusal"])[1]
+    assert [x["stamp"] for x in refusal["earlier"]] == sids[:2] and refusal["earlier_total"] == 5
+    http.app.state.store.update_policies({s: normalize_policy({}) for s in sids})
     # stamps that match with no file a copy are another kind
     near = {"files": [{**_same(1, 5000)[0], "sha256": "d" * 64}]}
     said = second.register(near, title="w", version="1", dry_run=True)
@@ -998,10 +1085,467 @@ def test_a_request_tells_an_owner_of_some_of_its_stamps(tmp_path, monkeypatch):
     assert len(waits["waiting_for"]) == 5 and told("policy-proposed") == {*sids[:2], *theirs}
 
 
-def test_a_policy_change_counts_the_stamps_own_files(tmp_path, monkeypatch):
-    http, first, _second = _registry(tmp_path)
-    sid = first.register({"files": _same(5, 5000)}, title="t", version="1", exclusive=False)["stamp"]["id"]
-    monkeypatch.setattr(http.app.state.settings, "max_memory", 5 * app_module.HELD_OWN - 1)
+def test_the_first_of_every_owner_is_told_before_the_second_of_any(monkeypatch):
+    """One request tells an owner of a hundred stamps at most, and all owners of 2,000. A check can find 67,000 stamps
+    of many owners, and wrote an event and an alert for each, which are kept for months (matcher review of 0.7.8)."""
+    monkeypatch.setattr(app_module, "MAX_TOLD", 3)
+    found = [(o, i) for i, o in enumerate("aaaabaaccb")]
+    for most, places in ((100, [0, 1, 2, 4, 7, 8, 9]), (6, [0, 1, 4, 7, 8, 9]), (5, [0, 1, 4, 7, 8]), (3, [0, 4, 7]),
+                         (2, [0, 4])):
+        monkeypatch.setattr(app_module, "TOLD_IN_ALL", most)
+        assert [i for _o, i in app_module.to_tell(iter(found), lambda x: x[0])] == places, most
+
+
+def test_an_answer_about_many_stamps_takes_few_statements(tmp_path, monkeypatch):
+    """The hosted registry's database is a round trip of some 57 ms away. A check read the stamps it found a thousand
+    at a time, their owners again each time, and then asked for the alerts that it had just written (matcher review of
+    0.7.8). Now a check and an upload take as many statements for sixty stamps as for thirty."""
+    counts = []
+    for n in (30, 60):
+        (tmp_path / str(n)).mkdir()
+        http, _first, second = _registry(tmp_path / str(n))
+        store, asked = http.app.state.store, []
+        oid = store.db.one("SELECT id FROM owners WHERE name = 'first'")["id"]
+        for k in range(n):
+            sid = store.create_stamp(oid, f"t{k}", "1", None, None, normalize_policy({}), exclusive=False)
+            store.add_files(sid, oid, _same(1, 5000))
+        anyone = Client("http://testserver", generate_key(), http=http, solve_pow=True)
+        anyone.create_owner("anyone", "a@anyone.example", "https://anyone.example")
+        real = store.db._raw_execute
+        monkeypatch.setattr(store.db, "_raw_execute",
+                            lambda sql, *a, _r=real, _s=asked, **k: _s.append(sql) or _r(sql, *a, **k))
+        for run in (lambda: anyone.check({"files": _same(1, 5000)}),
+                    lambda: second.register({"files": _same(1, 5000)}, title="u", version="1", exclusive=False)):
+            asked.clear()
+            run()
+            http.app.state.alerts.idle(10)
+            counts.append(sum("alerts" not in sql or "INSERT" in sql for sql in asked))
+    assert counts[0] == counts[2] and counts[1] == counts[3], counts
+
+
+def _later_answer(monkeypatch, client, files, **kw):
+    """What the registry says about the second of two uploads of these files, one each."""
+    answers, real = [], client._request
+    with monkeypatch.context() as m:
+        m.setattr("grantstamp.client.UPLOAD_MAX_FILES", 1)
+        m.setattr(client, "_request", lambda method, path, *a, **k: answers.append(
+            (path, json.loads(json.dumps(got := real(method, path, *a, **k))))) or got)
+        client.register({"files": files}, version="1", exclusive=False, **kw)
+    return next(got for path, got in answers if path.endswith("/files"))
+
+
+def test_a_co_owner_that_a_marker_found_stays_one_in_a_later_upload(tmp_path, monkeypatch):
+    """A file that carries a stamp's marker makes a co-owner, though the two stamps hold no file in common. What the
+    earlier upload told its owner says so."""
+    _http, first, second = _registry(tmp_path)
+    near = {"kind": "code", "size": 5000, "chunks": {"s": 0, "h": FEATS}}
+    sid = first.register({"files": [{**near, "path": "n", "sha256": f"{900:064x}"}]}, title="t", version="1",
+                         exclusive=False)["stamp"]["id"]
+    later = _later_answer(monkeypatch, second, [{**near, "path": "k", "sha256": f"{901:064x}", "markers": [sid]},
+                                                {**near, "path": "m", "sha256": f"{902:064x}"}], title="u")
+    assert [x["stamp"] for x in later["co_owners"]] == [sid] and later["overlaps"] == []
+
+
+def test_a_later_upload_knows_the_co_owners_that_an_earlier_one_told_nothing(tmp_path, monkeypatch):
+    """A stamp that shares a file with an earlier upload is a co-owner in the answer about a later one, as if both had
+    come in one. The registry read that from the alerts, and one upload now tells an owner of some stamps only, so the
+    others came back as stamps that are merely similar (matcher review of 0.7.8)."""
+    monkeypatch.setattr(app_module, "MAX_TOLD", 2)
+    http, first, second = _registry(tmp_path)
+    shared = {"path": "s", "kind": "code", "size": 5000, "sha256": f"{1:064x}"}
+    near = {"kind": "code", "size": 5000, "chunks": {"s": 0, "h": FEATS}}
+    sids = [first.register({"files": [shared, {**near, "path": "n", "sha256": f"{900 + k:064x}"}]}, title=f"t{k}",
+                           version="1", exclusive=False)["stamp"]["id"] for k in range(5)]
+    only = first.register({"files": [{**near, "path": "n", "sha256": f"{990:064x}"}]}, title="near", version="1",
+                          exclusive=False)["stamp"]["id"]
+    later = _later_answer(monkeypatch, second, [shared, {**near, "path": "m", "sha256": f"{999:064x}"}], title="u")
+    assert [x["stamp"] for x in later["co_owners"]] == sids and all("via" not in x for x in later["co_owners"])
+    assert [(x["stamp"], x["via"]) for x in later["overlaps"]] == [(only, "similar")]
+    rows = http.app.state.store.db.query("SELECT stamp_id, kind FROM alerts WHERE kind IN ('co-owner', 'overlap')")
+    assert sorted((r["stamp_id"], r["kind"]) for r in rows) == sorted([(s, "co-owner") for s in sids[:2]])
+
+
+def test_a_stamp_shares_with_others_only_what_can_be_a_copy(tmp_path):
+    """Files under 1 KiB, third-party files and signed-only ones make no one a co-owner. A content that many files of a
+    stamp hold is looked up once."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    a, b = (store.create_owner(n, None, None, public_jwk(generate_key()))["id"] for n in "ab")
+    whole = {"sha256": "ab" * 32, "size": 5000, "kind": "code"}
+    odd = {"small": {**whole, "size": 1023}, "third": {**whole, "third_party": True},
+           "signed": {**whole, "conditional_on": "c" * 64}, "other": {**whole, "sha256": "cd" * 32}}
+
+    def stamp(owner, *files):
+        sid = store.create_stamp(owner, "s", "1", None, None, {"default": "ask"})
+        store.add_files(sid, owner, list(files))
+        return sid
+    mine, theirs = stamp(a, *[whole] * 5), {name: stamp(b, f) for name, f in odd.items()}
+    copy = stamp(b, whole, whole)
+    assert store.shares_with(mine, [*theirs.values(), copy, "stamp_none"]) == {copy}
+    assert store.shares_with(mine, []) == set()
+    for name, f in odd.items():
+        assert store.shares_with(stamp(a, f), [copy]) == set(), name
+
+
+def test_the_contents_a_stamp_shares_come_once_each_in_its_own_order(tmp_path):
+    """What a change of policy searches with: the stamp's contents that other owners hold too. A stamp of 100,000
+    copies of one file made its owner's change of policy take 40 seconds, and one of 210,000 files could never change
+    it (matcher review of 0.7.8)."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    a, b = (store.create_owner(n, None, None, public_jwk(generate_key()))["id"] for n in "ab")
+
+    def file(n, **more):
+        return {"sha256": hashlib.sha256(b"%d" % n).hexdigest(), "size": 5000 + n, "kind": "code", **more}
+    key, small = {"conditional_on": "c" * 64}, {"size": 1000}
+    sid = store.create_stamp(a, "s", "1", None, None, {"default": "ask"})
+    store.add_files(sid, a, [file(9), file(1), file(9), file(2, **key), file(3), file(2), file(4, **small), file(5),
+                             file(6, third_party=True), file(7), file(1, size=2000)])
+    other = store.create_stamp(b, "s", "1", None, None, {"default": "ask"})
+    store.add_files(other, b, [file(n) for n in (1, 2, 4, 6, 9)] + [file(5, **small), file(7, third_party=True)])
+    own = store.create_stamp(a, "s", "2", None, None, {"default": "ask"})
+    store.add_files(own, a, [file(3)])   # the owner's own other stamp, which is no one else's
+    signed = {k: {"key": "c" * 64} for k in ("signed_by", "signed_reported")}
+    want = [{"sha256": f["sha256"], "size": f["size"], **(signed if "conditional_on" in f else {})}
+            for f in (file(9), file(1), file(2, **key), file(2))]
+    for files in (0, 20_000, 500_000):   # in one part, in two, in many
+        got = store.shared_contents(sid, a, files)
+        assert list(got) == want == got[:] and len(got) == 4 and got[1:3] == want[1:3] and got[-1] == want[-1]
+        assert got.place.tolist() == [0, 1, 3, 5]
+        assert got.digest() == bundles.digest({"files": want})
+    assert list(store.shared_contents(sid, b, 1))[0] == want[0]   # as if it were the other's: then all are shared
+    none = store.shared_contents(own, a, 1)
+    assert len(none) == 0 and not none and none.digest() == bundles.digest({"files": []})
+
+
+def test_a_policy_change_searches_with_what_the_stamp_shares(tmp_path, monkeypatch):
+    """The contents that a change of policy asks about count in its memory, and files that no one else holds take none.
+    A change that is refused names the stamps that share them, and signs what it asked about."""
+    http, first, second = _registry(tmp_path)
+    own = [{"path": f"own{i}", "kind": "code", "size": 5000, "sha256": f"{700 + i:064x}"} for i in range(9)]
+    many = own[:2] + _same(5, 5000) + [{**f, "path": f"{f['path']}b"} for f in _same(3, 5000)] + own[2:]
+    sid = first.register({"files": many}, title="t", version="1", exclusive=False)["stamp"]["id"]
+    searched, real = [], app_module.match
+    monkeypatch.setattr(app_module, "match", lambda store, bundle, **k: searched.append(
+        [f["sha256"] for f in bundle["files"]]) or real(store, bundle, **k))
+    settings = http.app.state.settings
+    monkeypatch.setattr(settings, "max_memory", 0)
+    assert first.set_policy(sid, {"preset": "standard"})["stamp"] and not searched   # no one shares anything with it
+    monkeypatch.setattr(settings, "max_memory", 128 << 20)
+    theirs = second.register({"files": _same(5, 5000)}, title="u", version="1", exclusive=False,
+                             policy={"preset": "standard"})["stamp"]["id"]
+    searched.clear()
+    monkeypatch.setattr(settings, "max_memory", 5 * app_module.HELD_OWN - 1)
     with pytest.raises(RegistryError) as e:
         first.set_policy(sid, {"preset": "open"})
     assert e.value.status == 400 and "Only the registry's operator can raise this limit" in str(e.value.detail)
+    monkeypatch.setattr(settings, "max_memory", 128 << 20)
+    waits = first.set_policy(sid, {"preset": "open"})
+    assert searched == [[f["sha256"] for f in _same(5)]] and [x["stamp"] for x in waits["waiting_for"]] == [theirs]
+    http.app.state.store.db.execute("UPDATE stamps SET exclusive = 1 WHERE id = ?", (theirs,))
+    with pytest.raises(RegistryError) as e:
+        first.set_policy(sid, {"preset": "open"})
+    (x,), refusal = e.value.detail["existing"], jws_decode_unverified(e.value.detail["refusal"])[1]
+    assert x["stamp"] == theirs and x["matched_idx"] == x["copy_idx"] == [2, 3, 4, 5, 6]
+    assert x["matched_files"] == [f"file {i}" for i in range(3, 8)]   # by its place in the stamp, each content once
+    assert refusal["files_digest"] == "sha256:" + bundles.digest(
+        {"files": [{"sha256": f["sha256"], "size": 5000} for f in _same(5)]})
+
+
+def test_a_signed_only_content_is_counted_for_each_owner_who_holds_its_key_alone(tmp_path, monkeypatch):
+    """How many of a newcomer's files another owner disputes: each file once for an owner, whatever keys that owner
+    registered it with, and only for a key that the owner still holds alone. Few contents are read at a time."""
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    me, a, b, c = (store.create_owner(n, None, None, public_jwk(generate_key()))["id"] for n in "mabc")
+    for owner, key in ((a, "1"), (a, "2"), (b, "3"), (b, "4"), (c, "4"), (me, "5")):
+        store.add_codesign_key(owner, key * 64, "P", None)
+    for owner, key, contents in ((a, "1", "xy"), (a, "2", "yz"), (b, "3", "x"), (b, "4", "z"), (c, "9", "x"),
+                                 (me, "5", "x")):
+        sid = store.create_stamp(owner, "s", "1", None, None, {"default": "ask"})
+        store.add_files(sid, owner, [{"sha256": hashlib.sha256(x.encode()).hexdigest(), "size": 5, "kind": "pe",
+                                      "conditional_on": key * 64} for x in contents] * 2)
+    shas = {hashlib.sha256(x.encode()).hexdigest(): x for x in "wxyz"}
+    read, real = [], store.db.in_batches_iter
+    monkeypatch.setattr(store.db, "in_batches_iter", lambda sql, values, *a, **k: (
+        read.append(len(values)) if "f.sha256, f.owner_id" in sql else None) or real(sql, values, *a, **k))
+    said: dict[str, str] = {}
+    for owner, those in store.signed_only(sorted(shas), me):
+        said[owner] = "".join(sorted([*said.get(owner, ""), *(shas[x] for x in those)]))
+    assert said == {a: "xyz", b: "x"} and read   # b's other key is c's too, and c never proved the one it named
+    read.clear()
+    assert list(store.signed_only([hashlib.sha256(b"w").hexdigest()], me)) == [] and not read   # one statement says so
+    assert list(store.signed_only([], me)) == []
+
+
+def test_an_answer_about_a_stamp_lists_the_first_of_its_owners_domains(tmp_path, monkeypatch):
+    """One DNS record can prove every name under a domain. Each stamp in an answer repeated all that its owner proved,
+    so an upload of one file could be answered with 200 MB (matcher review of 0.7.8)."""
+    monkeypatch.setattr(app_module, "NAMES_SHOWN", 3)
+    http, first, second = _registry(tmp_path)
+    sid = _others(http, first, 1)[0]
+    store = http.app.state.store
+    oid = store.db.one("SELECT owner_id FROM stamps WHERE id = ?", (sid,))["owner_id"]
+    store.db.execute("DELETE FROM domains WHERE owner_id = ?", (oid,))
+    now = int(time.time())
+
+    def owner_in_answers():
+        check = second.check({"files": _same(1, 5000)})["matches"][0]["owner"]
+        with pytest.raises(RegistryError) as e:
+            second.register({"files": _same(1, 5000)}, title="u", dry_run=True)
+        listed = e.value.detail["existing"][0]["owner"]
+        assert listed["verified_domains"] == check["verified_domains"]
+        assert listed.get("verified_domains_total") == check.get("verified_domains_total")
+        return check
+    # the oldest three are too new to count, so what is listed starts after them
+    for i in range(8):
+        store.db.execute("INSERT INTO domains (owner_id, domain, challenge, method, created, verified_at, "
+                         "registered_at) VALUES (?, ?, 'x', 'dns', 1, ?, ?)",
+                         (oid, f"d{i}.example", 100 + i, now if i < 3 else 5))
+    said = owner_in_answers()
+    assert said["verified_domains"] == ["d3.example", "d4.example", "d5.example"] and said["domain_verified"]
+    assert said["verified_domains_total"] == 5
+    whole = http.get(f"/v1/owners/{oid}").json()
+    assert whole["verified_domains"] == [f"d{i}.example" for i in range(3, 8)] and len(whole["domains"]) == 8
+    assert "verified_domains_total" not in whole
+    store.db.execute("DELETE FROM domains WHERE domain IN ('d3.example', 'd4.example')")
+    said = owner_in_answers()
+    assert said["verified_domains"] == [f"d{i}.example" for i in (5, 6, 7)] and "verified_domains_total" not in said
+    store.db.execute("DELETE FROM domains WHERE registered_at = 5")
+    said = owner_in_answers()
+    assert said["verified_domains"] == [] and said["domain_verified"] is False
+
+
+def test_an_owner_proves_a_hundred_domains_at_most(tmp_path, monkeypatch):
+    http, first, _second = _registry(tmp_path)
+    monkeypatch.setattr(app_module, "MAX_DOMAINS", 2)
+    monkeypatch.setattr(FakeVerifier, "verify", lambda self, domain, challenge: "dns")
+    store = http.app.state.store
+    oid = store.db.one("SELECT id FROM owners WHERE name = 'first'")["id"]
+    for name in ("one.example", "two.example"):
+        first.add_domain(oid, name)
+        first.verify_domain(oid, name)
+    first.add_domain(oid, "three.example")
+    with pytest.raises(RegistryError) as e:
+        first.verify_domain(oid, "three.example")
+    assert e.value.status == 409 and "at most 2 domains" in str(e.value.detail)
+    assert first.verify_domain(oid, "two.example")["verified"]   # one that is proven stays so
+    assert store.domains_proven(oid) == 2 and store.owners_verified([oid, "owner_none"]) == {oid}
+
+
+def test_the_client_sends_a_part_in_two_when_it_is_more_than_the_registry_takes(tmp_path, monkeypatch):
+    """A registry answers 413 to an upload that costs more than one request may, or is larger than it takes. It stored
+    nothing, so the client sends the files in two uploads instead, and the one half in two again. It said to send fewer
+    files, and nobody could: the client sent 2,000 at a time (matcher review of 0.7.8)."""
+    http, first, second = _registry(tmp_path, limits={"owner": 10**6})
+    files = [{"path": f"g{i}", "kind": "code", "size": 5000, "sha256": f"{i + 1:064x}"} for i in range(7)]
+    for k in range(3):   # each upload below finds the three
+        first.register({"files": files}, title=f"t{k}", version="1", exclusive=False)
+    whole = second.register({"files": files}, title="u", version="1", exclusive=False, dry_run=True)
+    settings, store = http.app.state.settings, http.app.state.store
+    one = Budget()
+    matching.match(store, {"files": files[:2]}, budget=one, statuses=("active", "suspended"), without=("prose",))
+    monkeypatch.setattr(settings, "max_cost", one.cost + 3 * matching.ANSWER_COST)   # for two of them at a time
+    sent, real = [], second._request
+
+    def request(method, path, body=None, **k):
+        got = body and (body.get("bundle") or body).get("files")
+        try:
+            answer = real(method, path, body, **k)
+        except RegistryError as exc:
+            sent.append((len(got), exc.status))
+            raise
+        if got:
+            sent.append((len(got), 200))
+        return answer
+    monkeypatch.setattr(second, "_request", request)
+    kept = []
+    said = second.register({"files": files}, title="u", version="1", exclusive=False, dry_run=True)
+    assert said == whole and max(n for n, status in sent if status == 200) <= 2
+    assert sum(n for n, status in sent if status == 200) == 7 and (7, 413) in sent
+    sent.clear()
+    done = second.register({"files": files}, title="u", version="1", exclusive=False,
+                           keep=lambda sid, i, upload: kept.append((sid, i, [f["path"] for f in upload["files"]])))
+    sid = done["stamp"]["id"]
+    assert done["stored"]["files"] == done["stamp"]["files"] == 7 and done["co_owners"] == whole["co_owners"]
+    assert [i for _sid, i, _paths in kept] == list(range(len(kept))) and {x[0] for x in kept} == {sid}
+    assert [p for _sid, _i, paths in kept for p in paths] == [f"#{i}" for i in range(7)]   # in order, each once
+    assert [u["files"] for u in done["sent"]] == [[{**f, "path": f"#{i}"} for i, f in enumerate(files)][
+        int(paths[0][1:]):int(paths[-1][1:]) + 1] for _sid, _i, paths in kept]
+    assert store.db.one("SELECT COUNT(*) AS n FROM log WHERE kind IN ('stamp.registered', 'stamp.files') "
+                        "AND subject = ?", (sid,))["n"] == len(kept)
+    monkeypatch.setattr(settings, "max_cost", 1)   # one file alone is not taken: that is said
+    for dry in (True, False):
+        with pytest.raises(RegistryError) as e:
+            second.register({"files": files}, title="v", version="1", exclusive=False, dry_run=dry)
+        assert e.value.status == 413 and "Send fewer files" in str(e.value.detail) and sent[-1] == (1, 413)
+
+
+def test_a_search_for_many_files_adds_up_and_names_each_by_its_place(tmp_path, monkeypatch):
+    """A moved stamp's files are searched some thousands at a time (match_all), without copying them all."""
+    monkeypatch.setattr(app_module, "MAX_QUERY_FILES", 2)
+    http, first, second = _registry(tmp_path)
+    strings = [sorted(f"{(k + 1) << 40 | i:016x}" for i in range(12)) for k in range(5)]
+    first.register({"files": [{"path": f"a{k}", "kind": "code", "size": 5000, "sha256": f"{k + 1:064x}",
+                               "strings": {"s": 0, "h": h}} for k, h in enumerate(strings)]}, title="t", version="1")
+    mine = [{"path": f"b{k}", "kind": "code", "size": 5000, "sha256": f"{k + 101:064x}", "strings": {"s": 0, "h": h}}
+            for k, h in enumerate(strings)]
+    said = second.register({"files": mine}, title="u", version="1", dry_run=True)
+    assert [(x["band"], x["matched_idx"]) for x in said["overlaps"]] == [("high", [0, 1, 2, 3, 4])]   # three at medium
+    same = [{**f, "sha256": f"{7:064x}"} for f in mine]   # one content, five times: it corroborates nothing
+    assert second.register({"files": same}, title="u", version="1", dry_run=True)["overlaps"] == []
+
+
+def test_a_move_or_a_policy_change_may_cost_as_much_for_each_part_of_its_files(tmp_path, monkeypatch):
+    """Its files came in several uploads, each with a bound of its own, and the last part counts as a whole one."""
+    monkeypatch.setattr(app_module, "MAX_QUERY_FILES", 2)
+    http, first, second = _registry(tmp_path)
+    for c in (first, second):
+        sid = c.register({"files": _same(5, 5000)}, title="t", version="1", exclusive=False)["stamp"]["id"]
+    seen, real = [], app_module.match
+    monkeypatch.setattr(app_module, "match", lambda *a, budget, **k: seen.append(budget.max_cost) or real(
+        *a, budget=budget, **k))
+    second.set_policy(sid, {"preset": "open"})
+    assert seen == [3 * http.app.state.settings.max_cost] * 3
+
+
+def test_lists_of_files_are_as_long_as_those_that_are_shown_allow(tmp_path, monkeypatch):
+    """The places that an answer lists are shared out among the stamps that it describes, not among all it counts."""
+    http, first, second = _registry(tmp_path)
+    for k in range(5):
+        first.register({"files": _same(30, 5000)}, title="t", version=str(k), exclusive=False)
+    monkeypatch.setattr(app_module, "MAX_LISTED", 100)
+    monkeypatch.setattr(app_module, "MAX_SHOWN", 1)   # of each of four kinds at most
+    said = second.register({"files": _same(30, 5000)}, title="u", version="1", exclusive=False, dry_run=True)
+    assert said["co_owners_total"] == 5 and [len(x["matched_idx"]) for x in said["co_owners"]] == [25]
+
+
+def test_a_stamp_that_came_back_while_an_upload_was_matched_counts(tmp_path, monkeypatch):
+    """The registry's operator decides a case in another process. A stamp that was suspended when the search found it,
+    and is active when its record is read, holds its content again (0.7.8)."""
+    http, first, second = _registry(tmp_path)
+    sid = first.register({"files": _same(1, 5000)}, title="t", version="1")["stamp"]["id"]
+    store, real = http.app.state.store, app_module.match
+    for back, refused in ((False, False), (True, True)):
+        store.db.execute("UPDATE stamps SET status = 'suspended' WHERE id = ?", (sid,))
+
+        def match(*a, **k):
+            got = real(*a, **k)
+            if back:
+                store.db.execute("UPDATE stamps SET status = 'active' WHERE id = ?", (sid,))
+            return got
+        monkeypatch.setattr(app_module, "match", match)
+        if refused:
+            with pytest.raises(RegistryError) as e:
+                second.register({"files": _same(1, 5000)}, title="u", dry_run=True)
+            assert e.value.status == 409 and [x["stamp"] for x in e.value.detail["existing"]] == [sid]
+        else:   # no case holds it, so it holds nothing
+            assert second.register({"files": _same(1, 5000)}, title="u", dry_run=True)["co_owners"] == []
+
+
+def test_a_stamp_that_several_parts_find_is_as_strong_as_its_strongest_part(tmp_path, monkeypatch):
+    """A moved stamp's files are searched in parts. A marker or a strong file in a later part counts as in the first,
+    and what the parts give is counted while it is added up."""
+    http, first, second = _registry(tmp_path)
+    sid = first.register({"files": _same(1, 5000)}, title="t", version="1")["stamp"]["id"]
+    weak = {"path": "w", "kind": "code", "size": 5000, "chunks": {"s": 0, "h": sorted([*FEATS[:4], *OTHER])}}
+    strong = {**weak, "chunks": {"s": 0, "h": FEATS}}
+
+    def ask(*files):
+        return second.register({"files": [{**f, "sha256": f"{800 + i:064x}"} for i, f in enumerate(files)]}, title="u",
+                               dry_run=True)
+    assert ask(weak, weak)["overlaps"] == []
+    monkeypatch.setattr(app_module, "MAX_QUERY_FILES", 2)
+    said, _most, each = _held(monkeypatch, lambda: ask(weak, weak, strong))
+    assert [(x["band"], x["matched_idx"]) for x in said["overlaps"]] == [("high", [0, 1, 2])]
+    assert app_module.HELD_LISTED in each
+    with monkeypatch.context() as m:   # two files, of which only the later is strong, corroborate nothing
+        m.setattr(app_module, "MAX_QUERY_FILES", 1)
+        assert [(x["band"], x["matched_idx"]) for x in ask(weak, strong)["overlaps"]] == [("high", [0, 1])]
+    with pytest.raises(RegistryError) as e:   # the marker refuses, whichever part it comes in
+        ask(weak, weak, {**weak, "markers": [sid]})
+    assert e.value.status == 409 and e.value.detail["existing"][0]["marker_idx"] == [2]
+
+
+def test_an_owner_whose_stamps_signed_copies_pass_is_told_of_some_of_them(tmp_path, monkeypatch):
+    http, first, second = _registry(tmp_path)
+    copy = {"path": "a.exe", "kind": "pe", "size": 5000, "sha256": f"{1:064x}"}
+    for k in range(3):
+        first.register({"files": [copy]}, title="t", version=str(k), exclusive=False)
+    store, key = http.app.state.store, "c" * 64
+    oid = store.db.one("SELECT id FROM owners WHERE name = 'second'")["id"]
+    store.add_codesign_key(oid, key, "Second", None)
+    monkeypatch.setattr(app_module, "MAX_TOLD", 2)
+    said = second.register({"files": [{**copy, "signed_by": {"key": key, "publisher": "Second"}}]}, title="u")
+    assert said["signed_only"] == 1 and said["co_owners"] == []
+    assert sum(a["kind"] == "signed-only" for a in first.alerts()["alerts"]) == 2
+
+
+def test_a_file_an_image_and_a_stamp_count_as_so_many_features():
+    """They take room in the database too. The bounds on one request hold for a registry as full as the quotas allow."""
+    from grantstamp_server import store as store_module
+
+    assert (store_module.FILE_FEATURES, store_module.IMAGE_FEATURES, store_module.STAMP_FEATURES) == (5, 4, 50)
+    layer, image = {"s": 0, "h": FEATS}, "0123456789abcdef"
+    for more, features in (({}, 0), ({"dhash": image}, 4), ({"chunks": layer, "winnow": layer}, 20),
+                           ({"recipes": {"sha256:" + "1" * 64: layer}, "dhash": image}, 14)):
+        assert store_module.counted([{"sha256": "a" * 64, **more}] * 3) == 3 * (5 + features)
+
+
+@pytest.mark.parametrize("apart,found", [(10, True), (11, False)])
+def test_images_match_within_ten_bits(tmp_path, apart, found):
+    """In the three bands that differ. The fourth is the same, which is how the registry finds the image."""
+    base = 0x0123456789ABCDEF
+    flips = [16, 18, 20, 22, 32, 34, 36, 38, 48, 50, 52][:apart]
+    store = _world(tmp_path, [[{"sha256": f"{1:064x}", "size": 500, "kind": "image", "dhash": f"{base:016x}"}]])
+    got = matching.match(store, {"files": [{"sha256": "f" * 64, "size": 500, "kind": "image",
+                                            "dhash": f"{base ^ sum(1 << i for i in flips):016x}"}]})
+    assert [(r["band"], r["evidence"]["layers"]) for r in got] == ([("medium", {"dhash_bits": 10})] if found else [])
+
+
+@pytest.mark.parametrize("flat,near", [((1 << 60) - 1, (1 << 58) - 1), (0b1111, 0b111111)])
+def test_a_flat_image_that_an_older_release_stored_matches_nothing(tmp_path, flat, near):
+    """A registration leaves the hash of a flat image out since 0.7.7. One stored before stays, with its bands, and
+    matching passes over it, whether its bits are nearly all set or nearly all clear."""
+    from grantstamp.fingerprint.image import bands
+    from grantstamp_server.store import LAYER_IDS
+
+    check = {"files": [{"sha256": "f" * 64, "size": 500, "kind": "image", "dhash": f"{near:016x}"}]}
+    for hashed, found in ((near, 1), (flat, 0)):
+        (tmp_path / str(found)).mkdir()
+        store = _world(tmp_path / str(found), [[{"sha256": f"{1:064x}", "size": 500, "kind": "image"}]])
+        store.db.execute("UPDATE files SET dhash = ?", (f"{hashed:016x}",))
+        store.db.executemany("INSERT INTO feats (layer, h, file_id) VALUES (?, ?, 1)",
+                             [(LAYER_IDS["dhash"], b) for b in bands(f"{hashed:016x}")])
+        assert len(matching.match(store, check)) == found
+
+
+def test_an_owners_procedures_are_gone_through_some_features_at_a_time(tmp_path, monkeypatch):
+    """One file can carry 64 procedures of 262,144 features each. The lists they come in hold ROW_BUDGET of them, or one
+    procedure, which counts as 16 more, and the answer is the same."""
+    rids = ["sha256:" + c * 64 for c in "123456"]
+    entry = {"size": 500, "kind": "code", "recipes": {rid: {"s": 0, "h": FEATS} for rid in rids}}
+    store = _world(tmp_path, [[{**entry, "sha256": f"{1:064x}"}]])
+    real, lists = matching._entries, []
+    monkeypatch.setattr(matching, "_entries", lambda *a: (lists.append([len(x[3]) for x in some]) or some
+                                                          for some in real(*a)))
+    answers = []
+    for most, sizes in ((40, [2, 2, 2]), (9, [1] * 6), (1000, [6])):
+        monkeypatch.setattr(matching, "ROW_BUDGET", most)
+        lists.clear()
+        answers.append(matching.match(store, {"files": [{**entry, "sha256": "f" * 64}]}))
+        assert [len(x) for x in lists[:len(sizes)]] == sizes and len(lists) % len(sizes) == 0
+    assert answers[0] == answers[1] == answers[2] and answers[0][0]["evidence"]["recipes"] == [rids[0]]
+
+
+def test_putting_a_groups_pairs_together_must_fit(tmp_path, monkeypatch):
+    """The pairs that several layers find are joined and put in order, at sixteen bytes each for a while."""
+    store, rooms, room = _store(tmp_path, stamps=30), [], Budget.room
+    monkeypatch.setattr(Budget, "room", lambda self, size: rooms.append(size) or room(self, size))
+    assert len(matching.match(store, _checked(2))) == 30
+    assert 16 * 60 in rooms
+
+
+def test_a_stamp_that_a_marker_names_costs_the_asking(tmp_path, monkeypatch):
+    store = _store(tmp_path, stamps=3)
+    named = [r["id"] for r in store.db.query("SELECT id FROM stamps")]
+    _got, each = _spent(monkeypatch, lambda: matching.match(store, {"files": [
+        {"sha256": "f" * 64, "size": 10, "kind": "code", "markers": [*named, "stamp_none"]}]}))
+    assert each == [4 * matching.ASK_COST, 3 * matching.STAMP_COST]

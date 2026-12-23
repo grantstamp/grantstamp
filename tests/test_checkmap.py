@@ -471,7 +471,8 @@ def test_a_registrys_operator_sets_how_large_a_map_its_server_builds(tmp_path):
 def test_a_maps_weight_counts_files_stamps_and_policies_besides_features(reg):
     """Files of a kilobyte or more get an entry each, and no quota counts them. A map of 150,000 files without a feature
     took 414 MB, where the limit saw none (0.7.8)."""
-    from grantstamp_server.nodemap import FILE_WEIGHT, POLICY_CHARS, STAMP_WEIGHT, MapService, map_weight
+    from grantstamp_server.nodemap import (FEATURE_BYTES, FILE_WEIGHT, POLICY_CHARS, STAMP_WEIGHT, MapService,
+                                           map_weight)
 
     c = make_client(reg, generate_key())
     oid = c.create_owner("Weigh")["owner"]["id"]
@@ -485,7 +486,7 @@ def test_a_maps_weight_counts_files_stamps_and_policies_besides_features(reg):
     assert map_weight(store.db) == weight and chars // POLICY_CHARS >= 10
     asked = []
     MapService(store, reg["tmp"] / "fits", limit=weight, need=asked.append).refresh(force=True)
-    assert max(asked) == 900 * weight
+    assert asked[0] == FEATURE_BYTES * weight   # before anything is read
     with pytest.raises(RuntimeError, match=f"as much as {weight} features do, more than {weight - 1}, "):
         MapService(store, reg["tmp"] / "not", limit=weight - 1).refresh(force=True)
     c.withdraw(sid)

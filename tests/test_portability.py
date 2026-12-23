@@ -23,6 +23,7 @@ from grantstamp.util import canonical_json, digest_json, now, sha256_hex
 
 try:
     from grantstamp_server import admin
+    from grantstamp_server import app as app_module
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -435,7 +436,7 @@ def test_a_moved_stamp_that_only_prose_finds_is_stored_and_its_owner_told(pair):
     assert not b["store"].db.query("SELECT id FROM disputes WHERE stamp_id = ?", (local,))
 
 
-def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conflicts(pair):
+def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conflicts(pair, monkeypatch):
     from grantstamp_server.matching import MAX_QUERY_FILES
 
     a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
@@ -454,9 +455,13 @@ def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conf
     item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
     assert len(item["uploads"]) >= 2
     at_b, _ = owner_at(b, key)
+    may_cost, real = [], app_module.match
+    monkeypatch.setattr(app_module, "match", lambda *a, budget, **k: may_cost.append(budget.max_cost) or real(
+        *a, budget=budget, **k))
     with pytest.raises(RegistryError) as e:              # the matching file is in the second part
         at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
     assert e.value.status == 409 and e.value.detail["existing"][0]["stamp"] == local
+    assert may_cost == [2 * b["settings"].max_cost] * 2  # as much for each part of its files (0.7.8)
 
 
 def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, monkeypatch):
@@ -563,6 +568,69 @@ def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):
         at_dest.import_stamp(lone["url"], at_lone.move_ticket(oid, dest["url"], [sid])["ticket"], item)
     reason = dest["store"].dispute(e.value.detail["cases"][0])["reason"]
     assert "no witness had cosigned" in reason and "unknown time" not in reason
+
+
+def _as_0_7_7_took_them(monkeypatch, c):
+    """The client signs claims that hold a text with a NUL, and a registry takes them, as 0.7.7 did."""
+    from grantstamp.util import b64url
+
+    def odd(act, **fields):
+        header = {"alg": "EdDSA", "kid": thumbprint(c.key), "typ": claims.CLAIM_TYP}
+        body = {"act": act, **fields, "iat": now(), "note": "a\0b"}
+        said = ".".join(b64url(json.dumps(x, separators=(",", ":")).encode()) for x in (header, body))
+        return f"{said}.{b64url(c.key.sign(said.encode()))}"
+    monkeypatch.setattr(c, "_claim", odd)
+    real = claims.verify
+    monkeypatch.setattr(claims, "verify", lambda *a, **k: real(*a, **{**k, "stored": True}))
+    return real
+
+
+def test_a_stamp_whose_claims_0_7_7_took_still_moves_and_passes_an_audit(pair, builds, monkeypatch):
+    """From 0.7.8 a signed statement holds no text with a NUL. Those that a registry took before stay readable, for a
+    move and an audit (0.7.8)."""
+    a, b = pair["a"], pair["b"]
+    key, bundles = generate_key(), pair["tmp"] / "bundles"
+    at_a, oid_a = owner_at(a, key)
+    real = _as_0_7_7_took_them(monkeypatch, at_a)
+    sid = register_and_keep(at_a, game_folder(pair["tmp"], builds), bundles, title="Courier")
+    at_a.set_policy(sid, {"preset": "open"})
+    monkeypatch.setattr(claims, "verify", real)
+    with pytest.raises(RegistryError) as e:                        # none is taken any more
+        at_a.set_listed(sid, False)
+    assert e.value.status == 400 and "claim rejected" in str(e.value.detail)
+    cosign(pair, a)
+    assert at_a.audit([sid], check_dns=False)["stamps"][0]["problems"] == []
+    at_b, oid_b = owner_at(b, key)
+    doc = portable.build_export(at_a, oid_a, bundles=bundles)
+    ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    moved = at_b.import_stamp(a["url"], ticket, doc["stamps"][0])["stamp"]
+    assert moved["policy"] == at_a.stamp(sid)["policy"] and at_b.audit([moved["id"]], check_dns=False)["ok"]
+
+
+def test_of_very_many_changes_the_newest_move_with_the_last_of_each_kind(monkeypatch):
+    """A destination takes 1,000 later claims at most. Where they end is how the stamp is now."""
+    listing = [{"act": "listing", "jws": f"l{i}"} for i in range(2)]
+    many = [{"act": "policy", "jws": f"p{i}"} for i in range(1500)]
+    rest = [{"act": act, "jws": act} for act in ("register", "files", "attest", "withdraw")]
+    got = portable.later_claims([*rest, *listing, *many])
+    assert got == ["l1", *(f"p{i}" for i in range(502, 1500))] and len(got) == 999
+    assert portable.later_claims([*rest, *listing, *many[:3]]) == ["l0", "l1", "p0", "p1", "p2"]
+    assert portable.later_claims([*many, *listing])[-3:] == ["p1499", "l0", "l1"] and portable.later_claims(rest) == []
+
+
+def test_what_a_move_adds_counts_in_the_day(pair, builds, monkeypatch):
+    a, b = pair["a"], pair["b"]
+    key, bundles = generate_key(), pair["tmp"] / "bundles"
+    at_a, oid_a = owner_at(a, key)
+    sid = register_and_keep(at_a, game_folder(pair["tmp"], builds), bundles, title="Courier")
+    cosign(pair, a)
+    at_b, oid_b = owner_at(b, key)
+    doc = portable.build_export(at_a, oid_a, bundles=bundles)
+    ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    monkeypatch.setattr(app_module, "KEPT_A_DAY", 1)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], ticket, doc["stamps"][0])
+    assert e.value.status == 429 and at_b.owner_stamps(oid_b)["stamps"] == []
 
 
 def test_two_peers_for_one_log_are_refused(pair):

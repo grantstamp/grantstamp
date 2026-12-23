@@ -116,6 +116,7 @@ def test_only_a_tokens_issuer_can_revoke_it_and_no_one_can_stand_in_the_way(regi
     jti = __import__("grantstamp.tokens", fromlist=["peek"]).peek(token)["jti"]
     mallory = make_client(registry, generate_key())
     mallory.create_owner("Mallory", "m@mallory.example", "https://mallory.example")
+    mallory.register({"files": []}, title="Hers", policy=STANDARD)
     anyone = make_client(registry)
     mallory.revoke(jti)                                                   # someone else's revocation counts for nothing
     assert anyone.verify_token(token, game)["valid"] is True
@@ -573,14 +574,17 @@ def test_a_stamp_and_an_account_change_at_most_so_often_a_day(registry, owner, b
         with pytest.raises(RegistryError) as e:
             call()
         assert e.value.status == 429 and "changed 3 times in the last 24 hours" in str(e.value.detail)
+    store = registry["app"].state.store
+    before = store.logged_since(owner["id"], app_module.OWNER_CHANGES, 0)   # its domain, for one, was proven today
+    monkeypatch.setattr(app_module, "CHANGES_A_DAY", before + 3)
     for i in range(3):
         c.set_contact(owner["id"], f"legal{i}@starfall.example")
     with pytest.raises(RegistryError) as e:
         c.set_contact(owner["id"], "legal@starfall.example")
     assert e.value.status == 429 and len(make_client(registry).log()) == entries + 3
+    monkeypatch.setattr(app_module, "CHANGES_A_DAY", 3)
     c.set_policy(other, {"preset": "open"})           # another stamp has changes of its own
     c.withdraw(sid)                                   # and whoever has none left can still withdraw
-    store = registry["app"].state.store
     assert store.logged_since(other, app_module.STAMP_CHANGES, 0) == 1
     assert store.logged_since(sid, app_module.STAMP_CHANGES, app_module.now() + 1) == 0   # so a day later it may again
 

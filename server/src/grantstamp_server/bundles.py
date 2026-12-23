@@ -193,25 +193,28 @@ def weigh(text: bytes | bytearray) -> tuple[int, int]:
 
 
 def _parsed(text: bytes | bytearray, most: int, hook: Callable[[dict[str, Any]], Any] | None = None,
-            remedy: str = "") -> tuple[Any, int]:
+            remedy: str = "", need: Callable[[int], None] | None = None) -> tuple[Any, int]:
     """The document, if it may be parsed, and the most memory that it takes (VALUES). ``remedy``: what its sender can do
-    if it may not."""
+    if it may not. ``need``: called with the memory that the parse can take, before it."""
     parsing, held = weigh(text)
     if parsing > most:
         raise TooMuch(f"the request's JSON could take more than {most / 2**20:,.0f} MB of memory besides its features, "
                       "the most it may here" + (f". {remedy}. Features count too in a list written with upper-case "
                                                 "letters, or with other spaces than one after each comma" if remedy
                                                 else ""))
+    if need is not None:
+        need(parsing)
     doc = json.loads(text.decode("utf-8") or "{}", object_hook=hook)
     if ODD_ESCAPE.search(text) and holds_odd_text(doc):   # UTF-8 itself holds neither, but an escape can
         raise OddText("the request holds a text that is not Unicode, or a NUL")
     return doc, held
 
 
-def loads(body: bytes | bytearray, most: int = MAX_MEMORY, remedy: str = "") -> tuple[Any, int]:
+def loads(body: bytes | bytearray, most: int = MAX_MEMORY, remedy: str = "",
+          need: Callable[[int], None] | None = None) -> tuple[Any, int]:
     """The document that json.loads(body.decode()) gives, but with a Features for each list of features under "h", and
     the most memory that it takes besides those. The same errors come from it, and a TooMuch for one that could take
-    more than ``most`` bytes, which says what its sender can do (``remedy``)."""
+    more than ``most`` bytes, which says what its sender can do (``remedy``). ``need``: as in _parsed()."""
     token = secrets.token_hex(16)   # names a list lifted out. Made for this call, so no body can hold it
     lifted: list[Features] = []
     parts: list[bytes] = []
@@ -247,7 +250,7 @@ def loads(body: bytes | bytearray, most: int = MAX_MEMORY, remedy: str = "") -> 
             if got is not None:
                 d["h"] = got
         return d
-    return _parsed(body, most, seen, remedy)
+    return _parsed(body, most, seen, remedy, need)
 
 
 def plain(body: bytes | bytearray, most: int = PLAIN_MEMORY) -> Any:

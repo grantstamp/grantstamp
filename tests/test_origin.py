@@ -452,6 +452,10 @@ def test_an_account_proves_at_most_as_many_keys_as_a_map_carries(reg, tmp_path, 
         reg["store"].add_codesign_key(aid, format(i, "064x"), "Some Studio", None)
     with pytest.raises(RegistryError) as err:
         prove(a, aid, key, cert, ca)
+    assert err.value.status == 429                          # an account changes at most 100 times a day (0.7.8)
+    reg["store"].db.execute("UPDATE log SET ts = ts - 86500")
+    with pytest.raises(RegistryError) as err:
+        prove(a, aid, key, cert, ca)
     assert err.value.status == 409
     a.withdraw_codesign_key(aid, format(0, "064x"))
     assert prove(a, aid, key, cert, ca)["standing"] is True

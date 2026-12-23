@@ -51,6 +51,11 @@ class RateLimiter:
                 return True, int(b.tokens)
             return False, int(b.tokens)
 
+    def spend(self, key: str, cls: str, cost: float) -> None:
+        """Charge what an answer turned out to cost, once it is known. A caller can come to owe some."""
+        with self._lock:
+            self._bucket(key, cls).tokens -= cost
+
     def credit(self, key: str, cls: str, amount: float, challenge_id: str) -> bool:
         """Add tokens once per solved challenge. Returns False if the challenge was used."""
         with self._lock:

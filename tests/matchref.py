@@ -18,7 +18,7 @@ from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import i64_to_u64, u64_to_i64
 from grantstamp_server import matching as M
 from grantstamp_server.matching import (
-    HOLDING, PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _score, first_holders, informative, parse_query,
+    HOLDING, PROSE_KINDS, RANK, SIM_LAYERS, _score, first_holders, informative, parse_query,
 )
 from grantstamp_server.store import LAYER_COLUMNS, LAYER_IDS, Store
 
@@ -64,7 +64,7 @@ def _corroborated(ev: dict[str, Any]) -> bool:
 
 def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
-          without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
+          without: tuple[str, ...] = (), copies: bool = False, alone: Any = None) -> list[dict[str, Any]]:
     """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
@@ -386,10 +386,10 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                     "high_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["high"]})[:M.MAX_QUERY_FILES]}
                    if copies else {}),
             },
-            # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The
-            # caller counts a dispute only while that owner holds the key alone. Never shown to callers.
-            "disputes": {q: sorted(disputes[(sid, q)], key=_by_owner_and_key) for q in sorted(strong_q)
-                         if disputes.get((sid, q))},
+            # whether a strong file is in dispute: through 0.7.7 matching gave the owners and keys of the signed-only
+            # files that dispute each, and its caller counted a dispute only while that owner held the key alone
+            "contested": alone is not None and any(o is None or k in alone({o}).get(o, ()) for q in strong_q
+                                                   for o, k in disputes.get((sid, q), ())),
         })
     results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results

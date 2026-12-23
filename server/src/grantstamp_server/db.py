@@ -400,6 +400,8 @@ COLUMNS = [
     ("files", "dispute_key", "TEXT"),      # in a client's store from a check map only: the key disputing it (0.7.2)
     ("files", "prose_s", "INTEGER"),       # the prose layer's sampling rate and feature count (0.7.5)
     ("files", "prose_k", "INTEGER"),
+    ("first_maps", "packed", "BYTEA"),     # the evidence itself, compressed. Before, the generation's document held it
+    ("first_maps", "size", "BIGINT"),      # and the bytes that it takes as it is served (0.7.8)
 ]
 
 # What to do once, when a column is first added: (table, column) -> statement.
@@ -580,8 +582,10 @@ class Database:
                         self._raw_execute(ON_ADD[(table, column)], ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS disputes_stamp ON disputes (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
+            self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_entry ON first_maps (map_entry)", ())
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
             # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
             self._raw_execute("CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) "
@@ -877,13 +881,14 @@ class Database:
             second.append(np.array([r[1] for r in some], dtype=np.int64))
         return None if most is not None and n > most else (np.concatenate(first), np.concatenate(second))
 
-    def grouped(self, sql: str, column: str, ids: Any) -> Iterator[tuple[dict[str, Any], Any]]:
+    def grouped(self, sql: str, column: str, ids: Any, once: bool = False) -> Iterator[tuple[dict[str, Any], Any]]:
         """The rows of a statement that groups the rows of these ids, each with the ids of its group as an int64 array.
-        In ``sql``, {IDS} stands for those of ``column`` in a group, and IN ({IN}) for the ones asked for. Many rows
-        that say the same come as one, with 8 bytes for each id on Postgres (0.7.8)."""
-        pg = self.dialect == "postgres"
-        sql = sql.replace("{IDS}", f"string_agg(int8send({column}), ''::bytea) AS ids" if pg
-                          else f"group_concat({column}) AS ids")
+        In ``sql``, {IDS} stands for those of ``column`` in a group, and IN ({IN}) for the ones asked for. ``once``:
+        each id once in a group, however many of its rows have it. Many rows that say the same come as one, with 8
+        bytes for each id on Postgres (0.7.8)."""
+        pg, distinct = self.dialect == "postgres", "DISTINCT " if once else ""
+        sql = sql.replace("{IDS}", f"string_agg({distinct}int8send({column}), ''::bytea) AS ids" if pg
+                          else f"group_concat({distinct}{column}) AS ids")
         for i in range(0, len(ids), self.many):
             part = ids[i:i + self.many]
             if pg:

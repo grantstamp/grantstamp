@@ -20,7 +20,7 @@ except ImportError:  # pragma: no cover
     pytest.skip("grantstamp-server not installed (pip install -e ./server)", allow_module_level=True)
 
 from grantstamp.client import Client, RegistryError
-from grantstamp import note
+from grantstamp import note, util
 from grantstamp.crypto import SignatureError, b64url, generate_key, jws_decode_unverified, jws_open, public_jwk
 from grantstamp.httpsig import sign_request
 from grantstamp.tokens import issue_license, peek
@@ -257,6 +257,18 @@ def test_a_part_of_a_token_is_utf8():
         parts = b64url(raw) + "." + b64url(b"{}")
         with pytest.raises(SignatureError, match="malformed token"):
             jws_open(f"{parts}.{b64url(key.sign(parts.encode()))}")
+
+
+def test_a_number_too_large_to_hold_is_no_number():
+    """Python reads 1e999 as infinity, which no digest takes. A fraction may come where statements that were taken
+    before are read."""
+    assert util.loads("[0.5, 1e3]", fractions=True) == [0.5, 1000.0]
+    for text in ("1e999", "-1e999", "NaN", "Infinity"):
+        with pytest.raises(ValueError):
+            util.loads(text, fractions=True)
+    for text in ("0.5", "1e3"):
+        with pytest.raises(ValueError):
+            util.loads(text)
 
 
 def test_a_text_that_only_looks_odd_is_a_text():

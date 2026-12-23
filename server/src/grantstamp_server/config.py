@@ -71,6 +71,13 @@ def _site_url(value: str | None) -> str:
     return v
 
 
+LIMITS = {
+    "anonymous": 30, "registered": 600, "trusted": 6000, "owner": 120, "dispute": 5,
+    "change": 600,   # an owner's changes of its stamps, tokens and account: more than one client sends (0.7.8)
+    "log": 6000,     # reads of the log's entries and of proofs: one for each, and for every 100 entries (0.7.8)
+}
+
+
 @dataclass
 class Settings:
     db_url: str = "sqlite:///./grantstamp.db"
@@ -78,10 +85,7 @@ class Settings:
     dev: bool = False
     trust_proxy: bool = True
     registry_key_pem: str | None = None
-    limits: dict[str, int] = field(default_factory=lambda: {
-        "anonymous": 30, "registered": 600, "trusted": 6000, "owner": 120, "dispute": 5,
-        "change": 600,   # an owner's changes of its stamps, tokens and account: more than one client sends (0.7.8)
-    })
+    limits: dict[str, int] = field(default_factory=dict)   # a minute, for each kind of caller or request (LIMITS)
     pow_bits: int = 20
     pow_credit: int = 60
     max_body: int = 64 * 1024 * 1024
@@ -99,6 +103,7 @@ class Settings:
     body_budget: int = 0
     common_owners: int = 3
     open_registration: bool = True
+    accounts_a_day: int = 100   # new accounts, and keys to recover one with, from one address. 0: no limit (0.7.8)
     # Which request header carries the caller's address. Empty: use X-Forwarded-For,
     # counting ``proxy_hops`` entries from the right (the ones your own proxies added).
     ip_header: str = ""
@@ -173,6 +178,15 @@ class Settings:
     cloudflare_purge_token: str = ""
     cloudflare_hosts: str = ""   # the names the cache serves the registry under. Empty = the public URL's host
 
+    def __post_init__(self) -> None:
+        for name, most in LIMITS.items():
+            self.limits.setdefault(name, most)
+
+    def feature_quotas(self) -> tuple[int, int, int, int]:
+        """The features that an owner without a verified domain may store, one with, all of those without, and all."""
+        return (self.quota_features_unverified, self.quota_features_verified, self.quota_features_unverified_total,
+                self.quota_features_total)
+
     @classmethod
     def from_env(cls) -> "Settings":
         db = env("DB") or os.environ.get("DATABASE_URL") or "sqlite:///./grantstamp.db"
@@ -193,6 +207,7 @@ class Settings:
             body_budget=max(0, _int("BODY_BUDGET", 0)),
             common_owners=_int("COMMON_OWNERS", 3),
             open_registration=env("OPEN_REGISTRATION", "1") == "1",
+            accounts_a_day=max(0, _int("ACCOUNTS_A_DAY", 100)),
             # Render puts every service behind Cloudflare, which sets CF-Connecting-IP itself;
             # Render only appends to X-Forwarded-For, so a caller can forge its first entry.
             ip_header=(env("IP_HEADER") or ("cf-connecting-ip" if os.environ.get("RENDER") else "")).lower(),

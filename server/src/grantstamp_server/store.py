@@ -9,15 +9,20 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
+import zlib
+from array import array
+from collections import defaultdict
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 import numpy as np
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from grantstamp import brand, commit
-from grantstamp.crypto import generate_key, jwk_to_public_key, jws_sign, private_key_from_pem, private_key_to_pem, public_jwk, thumbprint
+from grantstamp import brand, commit, tlog
+from grantstamp.crypto import (bare_jwk, generate_key, jwk_to_public_key, jws_sign, private_key_from_pem,
+                               private_key_to_pem, public_jwk, thumbprint)
 from grantstamp.fingerprint.image import bands as dhash_bands
 from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import canonical_json, digest_json, i64_to_u64, iso, new_id, now, sha256_hex
@@ -160,13 +165,60 @@ def counted(files: list[dict[str, Any]]) -> int:
 
 
 LOG_GENESIS = "0" * 64
+LOG_LOCK = 0x67736C6F67   # what a process holds in Postgres while it adds to the log (0.7.8)
+LOG_PAGE = 1000           # entries of the log that are read at once, for an answer that can hold very many (0.7.8)
+WAITING_DOMAINS = 100     # domains of one owner that wait to be proven (0.7.8)
+CHECK_ALERTS = ("match", "probing")   # alerts about checks. One check can make thousands, so others go first
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
+
+
+# A file whose bytes can be a copy of another's: of 1 KiB or more (matching.MIN_EXACT_BYTES), and no third-party file
+_CAN_COPY = "{f}.size >= 1024 AND COALESCE({f}.third_party, 0) = 0"
 
 
 class NoRegistryKey(RuntimeError):
     """The database holds no registry key, and none was given."""
 
+
+class Contents(Sequence[dict[str, Any]]):
+    """Contents that a stamp and other owners' files hold, each once, in the order that the stamp got them. Each reads
+    as an upload holds a file: a hash, a size, and for a signed-only file its key. ``place``: where each stands first
+    among the stamp's files, third-party files left out. A stamp can hold hundreds of thousands, and they take some 60
+    bytes each here, where the file as a dict takes 500 (0.7.8)."""
+
+    def __init__(self, batches: Iterable[Sequence[Any]]) -> None:
+        sha, size, key, place = bytearray(), array("q"), array("i"), array("q")
+        keys: dict[str, int] = {}
+        for rows in batches:
+            rows = [r for r in rows if re.fullmatch("[0-9a-f]{64}", r["sha256"])]   # other text is a copy of nothing
+            sha += bytes.fromhex("".join(r["sha256"] for r in rows))
+            size.extend(int(r["size"]) for r in rows)
+            key.extend(keys.setdefault(r["cond_key"], len(keys)) if r["cond_key"] else -1 for r in rows)
+            place.extend(int(r["place"]) for r in rows)
+        o = np.argsort(np.array(place, dtype=np.int64))
+        self.sha, self.size, self.key = np.frombuffer(sha, dtype="V32")[o], np.array(size)[o], np.array(key)[o]
+        self.place = np.array(place, dtype=np.int64)[o]
+        self.keys = [{"key": k} for k in keys]   # one object for each, however many files it signed
+
+    def __len__(self) -> int:
+        return len(self.sha)
+
+    def __getitem__(self, i: Any) -> Any:
+        if isinstance(i, slice):
+            return [self[x] for x in range(*i.indices(len(self)))]
+        f = {"sha256": self.sha[i].tobytes().hex(), "size": int(self.size[i])}
+        if self.key[i] >= 0:
+            f["signed_by"] = f["signed_reported"] = self.keys[self.key[i]]
+        return f
+
+    def digest(self) -> str:
+        """grantstamp.util.digest_json() of {"files": these}, some at a time."""
+        h = hashlib.sha256(b'{"files":[')
+        for i in range(0, len(self), 5000):
+            h.update((b"," if i else b"") + canonical_json(self[i:i + 5000])[1:-1])
+        h.update(b"]}")
+        return h.hexdigest()
 
 
 def _parts(ids: list[str], size: int = 500) -> list[list[str]]:
@@ -367,7 +419,7 @@ class Store:
     def add_key(self, kid: str, ptype: str, pid: str, jwk: dict[str, Any]) -> None:
         self.db.execute(
             "INSERT INTO keys (kid, ptype, pid, jwk, created) VALUES (?, ?, ?, ?, ?)",
-            (kid, ptype, pid, json.dumps(jwk), now()),
+            (kid, ptype, pid, json.dumps(bare_jwk(jwk)), now()),
         )
 
     def key_free(self, kid: str) -> bool:
@@ -403,7 +455,9 @@ class Store:
         return self.log_append_all([(kind, subject, payload)])[0]
 
     def log_append_all(self, new: Sequence[tuple[str, str, Any]]) -> list[dict[str, Any]]:
-        """An entry for each kind, subject and payload, in this order, with as many statements for many as for one."""
+        """An entry for each kind, subject and payload, in this order, with as many statements for many as for one. Each
+        entry names the one before it. So where two processes share a database, as while a new version starts or an
+        operator's command runs, one waits for what the other logs to be committed (0.7.8)."""
         if self.before_upload is not None and any(kind in UPLOAD_KINDS for kind, _s, _p in new):
             self.before_upload()
         named = [subject for _k, subject, _p in new if subject.startswith(brand.ID_STAMP + "_")]
@@ -412,6 +466,8 @@ class Store:
         entries: list[dict[str, Any]] = []
         salts, openings = [], []
         with self.db.transaction():
+            if self.db.dialect == "postgres":   # SQLite has one writer at a time
+                self.db.query("SELECT pg_advisory_xact_lock(?)", (LOG_LOCK,))
             last = self.db.one("SELECT seq, hash FROM log ORDER BY seq DESC LIMIT 1") or {"seq": 0, "hash": LOG_GENESIS}
             t = now()
             for kind, subject, payload in new:
@@ -461,6 +517,16 @@ class Store:
         return self._without_empty_salt(self.db.query(self._LOG_SELECT + "WHERE l.seq > ? ORDER BY l.seq LIMIT ?",
                                                       (after, min(limit, 5000))))
 
+    def log_range(self, after: int, limit: int) -> Iterator[list[dict[str, Any]]]:
+        """log_entries(), LOG_PAGE at a time."""
+        while limit > 0:
+            some = min(limit, LOG_PAGE)
+            rows = self.log_entries(after, some)
+            yield rows
+            if len(rows) < some:
+                return
+            after, limit = rows[-1]["seq"], limit - some
+
     def log_head(self, public_url: str) -> dict[str, Any]:
         last = self.db.one("SELECT seq, hash, ts FROM log ORDER BY seq DESC LIMIT 1")
         head = {"registry": public_url, "seq": last["seq"] if last else 0,
@@ -469,12 +535,12 @@ class Store:
 
     # ------------------------------------------------------------ owners and domains
     def create_owner(self, name: str, contact: str | None, url: str | None, jwk: dict[str, Any]) -> dict[str, Any]:
-        oid = new_id(brand.ID_OWNER)
+        oid, jwk = new_id(brand.ID_OWNER), bare_jwk(jwk)
         with self.db.transaction():
             self.db.execute("INSERT INTO owners (id, name, contact, url, created) VALUES (?, ?, ?, ?, ?)",
                             (oid, name, self.at_rest().seal(contact, field="contact", row=oid), url, now()))
             self.add_key(thumbprint(jwk), "owner", oid, jwk)
-        self.log_append("owner.created", oid, {"name": name, "jwk": jwk})
+            self.log_append("owner.created", oid, {"name": name, "jwk": jwk})
         return self.owner(oid)  # type: ignore[return-value]
 
     def owner_row(self, oid: str) -> dict[str, Any] | None:
@@ -505,21 +571,28 @@ class Store:
         return {**o, "keys": [{"kid": k["kid"], "jwk": k["jwk"]} for k in self.keys_for(oid)],
                 "codesign_keys": self.codesign_keys(oid)}
 
-    def owners_public(self, oids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    def owners_public(self, oids: Iterable[str], names: int | None = None) -> dict[str, dict[str, Any]]:
         """owner_public() for many owners, without their keys, in three reads for every 500 or so. An owner that does
-        not exist is left out. A check or an upload names each stamp's owner so, not one by one (0.7.8)."""
+        not exist is left out. A check or an upload names each stamp's owner so, not one by one (0.7.8). ``names``: how
+        many of an owner's domains to name at most, of those that count, with their total when there are more."""
         rows = self.db.in_batches("SELECT id, name, url, status, created, public_contact, terms FROM owners "
                                   "WHERE id IN ({IN})", list(dict.fromkeys(oids)))
         ids = [o["id"] for o in rows]
-        domains, idents = self.verified_domains_of(ids), self.identities_of(ids)
+        idents = self.identities_of(ids)
+        proven: dict[str, dict[str, Any]] = {}
+        if names is None:
+            for oid, these in self.verified_domains_of(ids).items():
+                proven[oid] = {"domains": these, "verified_domains": [d["domain"] for d in these if not d["new"]]}
+        else:
+            for oid, (first, total) in self._first_domains(ids, names).items():
+                proven[oid] = {"verified_domains": first,
+                               **({"verified_domains_total": total} if total > len(first) else {})}
         out = {}
         for o in rows:
-            settled = [d["domain"] for d in domains[o["id"]] if not d["new"]]
             out[o["id"]] = {
                 "id": o["id"], "name": o["name"], "url": o["url"], "status": o["status"], "created": o["created"],
-                "domains": domains[o["id"]],
-                "verified_domains": settled,
-                "verified": bool(settled),
+                **proven[o["id"]],
+                "verified": bool(proven[o["id"]]["verified_domains"]),
                 "identity": self.identity_from(idents[o["id"]]),
                 "public_contact": o["public_contact"],
                 "terms": o["terms"],
@@ -580,11 +653,36 @@ class Store:
         when = now() if at is None else at
         for part in _parts(ids):
             for d in self.db.query("SELECT owner_id, domain, method, verified_at, registered_at FROM domains "
-                                   f"WHERE owner_id IN ({_marks(part)}) AND verified_at IS NOT NULL ORDER BY verified_at",
-                                   tuple(part)):
+                                   f"WHERE owner_id IN ({_marks(part)}) AND verified_at IS NOT NULL "
+                                   "ORDER BY verified_at, domain", tuple(part)):
                 d["new"] = d["registered_at"] is not None and d["registered_at"] > when - self.domain_min_age
                 out[d.pop("owner_id")].append(d)
         return out
+
+    def _first_domains(self, oids: list[str], most: int) -> dict[str, tuple[list[str], int]]:
+        """The first of each owner's domains that count, oldest first, and how many there are (0.7.8)."""
+        out: dict[str, tuple[list[str], int]] = {oid: ([], 0) for oid in oids}
+        for r in self.db.in_batches(
+                "SELECT owner_id, domain, total FROM (SELECT owner_id, domain, ROW_NUMBER() OVER (PARTITION BY "
+                "owner_id ORDER BY verified_at, domain) AS turn, COUNT(*) OVER (PARTITION BY owner_id) AS total "
+                f"FROM domains WHERE {self._COUNTS} AND owner_id IN ({{IN}})) x WHERE turn <= {int(most)} "
+                "ORDER BY turn", oids, [now() - self.domain_min_age]):
+            out[r["owner_id"]] = out[r["owner_id"]][0] + [r["domain"]], int(r["total"])
+        return out
+
+    # a domain that was proven, and was not registered too recently to count
+    _COUNTS = "verified_at IS NOT NULL AND (registered_at IS NULL OR registered_at <= ?)"
+
+    def owners_verified(self, oids: Iterable[str]) -> set[str]:
+        """Which of these owners proved a domain that counts (0.7.8)."""
+        return {r["owner_id"] for r in self.db.in_batches(
+            f"SELECT DISTINCT owner_id FROM domains WHERE {self._COUNTS} AND owner_id IN ({{IN}})", list(oids),
+            [now() - self.domain_min_age], self.db.wide)}
+
+    def domains_proven(self, oid: str) -> int:
+        """How many domains an owner has proven."""
+        row = self.db.one("SELECT COUNT(*) AS n FROM domains WHERE owner_id = ? AND verified_at IS NOT NULL", (oid,))
+        return int(row["n"]) if row else 0
 
     def identity(self, oid: str) -> dict[str, Any] | None:
         """Who stands behind an owner account, as published: what was checked, and a name only where the
@@ -632,8 +730,12 @@ class Store:
         return len(rows)
 
     def accept_terms(self, oid: str, version: str) -> None:
-        self.db.execute("UPDATE owners SET terms = ?, terms_at = ? WHERE id = ?", (version, now(), oid))
-        self.log_append("owner.terms", oid, {"version": version})
+        """The owner accepts these Terms. Accepted already, nothing changes and nothing is logged again (0.7.8)."""
+        with self.db.transaction():
+            if self.db.one("SELECT 1 AS x FROM owners WHERE id = ? AND terms = ?", (oid, version)):
+                return
+            self.db.execute("UPDATE owners SET terms = ?, terms_at = ? WHERE id = ?", (version, now(), oid))
+            self.log_append("owner.terms", oid, {"version": version})
 
     def identity_holder(self, provider: str, subject: str) -> str | None:
         """The owner account a verified person already stands behind, if any."""
@@ -649,6 +751,10 @@ class Store:
 
     def set_identity(self, oid: str, provider: str, subject: str, name: str, profile_url: str | None,
                      categories: list[str], note: str | None = None, expires: int | None = None) -> None:
+        level = identity_level(provider, categories)
+        logged: dict[str, Any] = {"provider": provider, "level": level}
+        if level in PUBLIC_NAME_LEVELS:  # names from LinkedIn are not written to the public log, even hashed
+            logged["name"] = name
         with self.db.transaction():
             self.db.execute("DELETE FROM identities WHERE owner_id = ? AND provider = ?", (oid, provider))
             seal, row = self.at_rest(), f"{oid}:{provider}"
@@ -658,15 +764,19 @@ class Store:
                 (oid, provider, seal.index(subject, field=provider), seal.seal(name, field="name", row=row) or "",
                  seal.seal(profile_url, field="profile_url", row=row), json.dumps(sorted(categories)),
                  seal.seal(note, field="note", row=row), now(), expires))
-            level = identity_level(provider, categories)
-            logged: dict[str, Any] = {"provider": provider, "level": level}
-            if level in PUBLIC_NAME_LEVELS:  # names from LinkedIn are not written to the public log, even hashed
-                logged["name"] = name
-            self.log_append("owner.identity", oid, logged)
+            # said already, by the last such entry, which can still be opened: the same again needs no other (0.7.8)
+            last = self.db.one("SELECT l.digest, s.salt FROM log l JOIN log_salts s ON s.seq = l.seq WHERE "
+                               "l.subject = ? AND l.kind = 'owner.identity' ORDER BY l.seq DESC LIMIT 1", (oid,))
+            if last is None or salted_digest(logged, last["salt"]) != last["digest"]:
+                self.log_append("owner.identity", oid, logged)
 
     def set_public_contact(self, oid: str, contact: str) -> None:
-        self.db.execute("UPDATE owners SET public_contact = ? WHERE id = ?", (contact, oid))
-        self.log_append("owner.contact", oid, {"public_contact": contact})
+        """A new contact. The same one changes nothing, and is not logged again (0.7.8)."""
+        with self.db.transaction():
+            if self.db.one("SELECT 1 AS x FROM owners WHERE id = ? AND public_contact = ?", (oid, contact)):
+                return
+            self.db.execute("UPDATE owners SET public_contact = ? WHERE id = ?", (contact, oid))
+            self.log_append("owner.contact", oid, {"public_contact": contact})
 
     def set_webhook(self, oid: str, url: str | None, fmt: str) -> None:
         self.db.execute("UPDATE owners SET webhook_url = ?, webhook_format = ? WHERE id = ?",
@@ -677,17 +787,23 @@ class Store:
         if row:
             return row
         challenge = f"grantstamp-verify={oid}:{kid}"
-        self.db.execute("INSERT INTO domains (owner_id, domain, challenge, created) VALUES (?, ?, ?, ?)",
-                        (oid, domain, challenge, now()))
+        with self.db.transaction():
+            self.db.execute("INSERT INTO domains (owner_id, domain, challenge, created) VALUES (?, ?, ?, ?)",
+                            (oid, domain, challenge, now()))
+            # of those that wait to be proven, the newest stay. Asked for again, an older one gets the same challenge
+            self.db.execute("DELETE FROM domains WHERE owner_id = ? AND verified_at IS NULL AND domain <> ? AND domain "
+                            "NOT IN (SELECT domain FROM domains WHERE owner_id = ? AND verified_at IS NULL "
+                            "ORDER BY created DESC, domain LIMIT ?)", (oid, domain, oid, WAITING_DOMAINS))
         return self.db.one("SELECT * FROM domains WHERE owner_id = ? AND domain = ?", (oid, domain))  # type: ignore
 
     def mark_domain_verified(self, oid: str, domain: str, method: str, registered_at: int | None = None) -> None:
-        self.db.execute("UPDATE domains SET verified_at = ?, method = ?, registered_at = ? "
-                        "WHERE owner_id = ? AND domain = ?", (now(), method, registered_at, oid, domain))
         logged: dict[str, Any] = {"domain": domain, "method": method}
         if registered_at is not None:
             logged["registered"] = registered_at
-        self.log_append("domain.verified", oid, logged)
+        with self.db.transaction():
+            self.db.execute("UPDATE domains SET verified_at = ?, method = ?, registered_at = ? "
+                            "WHERE owner_id = ? AND domain = ?", (now(), method, registered_at, oid, domain))
+            self.log_append("domain.verified", oid, logged)
 
     def domain_owners(self, domain: str) -> list[str]:
         rows = self.db.query("SELECT owner_id FROM domains WHERE domain = ? AND verified_at IS NOT NULL", (domain,))
@@ -721,10 +837,11 @@ class Store:
     # ------------------------------------------------------------ lost-key recovery
     def create_recovery(self, oid: str, kid: str, jwk: dict[str, Any]) -> dict[str, Any]:
         rid = new_id("rcv")
-        self.db.execute("INSERT INTO recoveries (id, owner_id, kid, jwk, status, created) VALUES (?, ?, ?, ?, ?, ?)",
-                        (rid, oid, kid, json.dumps(jwk), "pending", now()))
-        self.log_append("owner.recovery_requested", oid, {"recovery": rid, "kid": kid})
-        self.create_alert(oid, None, "recovery-requested", {"recovery": rid, "kid": kid})
+        with self.db.transaction():
+            self.db.execute("INSERT INTO recoveries (id, owner_id, kid, jwk, status, created) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", (rid, oid, kid, json.dumps(bare_jwk(jwk)), "pending", now()))
+            self.log_append("owner.recovery_requested", oid, {"recovery": rid, "kid": kid})
+            self.create_alert(oid, None, "recovery-requested", {"recovery": rid, "kid": kid})
         return self.recovery(rid)  # type: ignore[return-value]
 
     def recovery(self, rid: str, *, hold: bool = False) -> dict[str, Any] | None:
@@ -795,23 +912,25 @@ class Store:
         if self.db.one("SELECT 1 AS x FROM keys WHERE kid = ?", (rec["kid"],)):   # it has its own account
             self.cancel_recovery(rid, "registry: the new key was registered for an account of its own")
             return False
-        old = [k["kid"] for k in self.keys_for(oid)]
+        old, jwk = [k["kid"] for k in self.keys_for(oid)], bare_jwk(rec["jwk"])   # one from before 0.7.8 may hold more
         self.db.execute("UPDATE keys SET revoked = ? WHERE pid = ? AND revoked IS NULL", (now(), oid))
-        self.add_key(rec["kid"], "owner", oid, rec["jwk"])
+        self.add_key(rec["kid"], "owner", oid, jwk)
         self.db.execute("UPDATE recoveries SET status = 'done' WHERE id = ?", (rid,))
         self.db.execute("UPDATE recoveries SET status = 'cancelled', note = 'superseded' WHERE owner_id = ? "
                         "AND status IN ('pending', 'approved') AND id <> ?", (oid, rid))
-        self.log_append("owner.key_replaced", oid, {"jwk": rec["jwk"]})
+        self.log_append("owner.key_replaced", oid, {"jwk": jwk})
         self.create_alert(oid, None, "key-replaced", {"recovery": rid, "new_kid": rec["kid"], "old": old})
         return True
 
     def set_agent_limit(self, aid: str, per_minute: int | None) -> None:
-        self.db.execute("UPDATE agents SET rate_limit = ? WHERE id = ?", (per_minute or None, aid))
-        self.log_append("agent.limit", aid, {"per_minute": per_minute or None})
+        with self.db.transaction():
+            self.db.execute("UPDATE agents SET rate_limit = ? WHERE id = ?", (per_minute or None, aid))
+            self.log_append("agent.limit", aid, {"per_minute": per_minute or None})
 
     def set_agent_trust(self, aid: str, trust: str) -> None:
-        self.db.execute("UPDATE agents SET trust = ? WHERE id = ?", (trust, aid))
-        self.log_append("agent.trust", aid, {"trust": trust})
+        with self.db.transaction():
+            self.db.execute("UPDATE agents SET trust = ? WHERE id = ?", (trust, aid))
+            self.log_append("agent.trust", aid, {"trust": trust})
 
     # ------------------------------------------------------------ stamps and files
     def create_stamp(self, owner_id: str, title: str, version: str | None, kind: str | None,
@@ -839,10 +958,10 @@ class Store:
             self.db.query("SELECT id FROM stamps WHERE id = ? FOR UPDATE", (sid,))
 
     def stamps_of(self, sids: Iterable[str], whole: bool = False) -> dict[str, dict[str, Any]]:
-        """What an answer says of each of many stamps, in one read for every 300. One that does not exist is left out.
-        A policy can take 25 KB, most of it an owner's own texts. So a policy here has only what it decides, and the
-        texts come too when ``whole``, for the few stamps that an answer describes. Policies alike are one. A hosted
-        Postgres, whose plan counts what it sends, leaves the texts out of a long policy itself (0.7.8)."""
+        """What an answer says of each of many stamps, in one read for some thousands. One that does not exist is left
+        out. A policy can take 25 KB, most of it an owner's own texts. So a policy here has only what it decides, and
+        the texts come too when ``whole``, for the few stamps that an answer describes. Policies alike are one. A
+        hosted Postgres, whose plan counts what it sends, leaves the texts out of a long policy itself (0.7.8)."""
         out: dict[str, dict[str, Any]] = {}
         policies: dict[str, dict[str, Any]] = {}   # by their text
         decides = ("default", "uses", "accept_purposes")
@@ -851,7 +970,8 @@ class Store:
             ", ".join(f"'{k}', p -> '{k}'" for k in decides) +
             "))::text FROM (SELECT policy::json AS p OFFSET 0) AS x) END AS policy")
         ask = f"SELECT id, owner_id, status, created, exclusive, title, version, {policy_of} FROM stamps WHERE id IN "
-        for rows in self.db.in_batches_iter(ask + "({IN})", list(dict.fromkeys(sids)), size=300):
+        for rows in self.db.in_batches_iter(ask + "({IN})", list(dict.fromkeys(sids)),
+                                            size=300 if whole or self.db.dialect != "postgres" else self.db.wide):
             for r in rows:
                 policy = json.loads(r["policy"])
                 if not whole:
@@ -872,6 +992,10 @@ class Store:
                                             "AND id IN ({IN})", list(dict.fromkeys(sids)), size=100):
             for r in rows:
                 yield r["id"], json.loads(r["pending_policy"])
+
+    def has_stamps(self, oid: str) -> bool:
+        """Whether an owner has a stamp, withdrawn ones included."""
+        return self.db.one("SELECT 1 AS x FROM stamps WHERE owner_id = ? LIMIT 1", (oid,)) is not None
 
     def stamps_for_owner(self, oid: str) -> list[dict[str, Any]]:
         """The owner's stamps, oldest first, as a list of them says each. An owner can have thousands, and a policy can
@@ -991,19 +1115,20 @@ class Store:
                 for r in rows]
 
     def codesign_keys_of(self, oids: Iterable[str]) -> dict[str, set[str]]:
-        """Every key each of these owners proved, whoever else proved it, in one read for every 900 owners (0.7.8)."""
+        """Every key each of these owners proved, whoever else proved it, in one read for some thousands (0.7.8)."""
         out: dict[str, set[str]] = {oid: set() for oid in oids}
-        for r in self.db.in_batches("SELECT owner_id, key FROM codesign_keys WHERE owner_id IN ({IN})", list(out)):
+        for r in self.db.in_batches("SELECT owner_id, key FROM codesign_keys WHERE owner_id IN ({IN})", list(out),
+                                    size=self.db.wide):
             out[r["owner_id"]].add(r["key"])
         return out
 
     def codesign_standing(self, oids: Iterable[str]) -> dict[str, set[str]]:
         """For each owner, the keys they proved that no other owner proved: the keys that give origin. One read for
-        every 900 owners."""
+        some thousands."""
         ids = list(dict.fromkeys(oids))
         out: dict[str, set[str]] = {oid: set() for oid in ids}
         for r in (self.db.in_batches(f"SELECT k.owner_id, k.key FROM codesign_keys k WHERE {self._HOLDERS} = 1 "
-                                     "AND k.owner_id IN ({IN})", ids) if ids else []):
+                                     "AND k.owner_id IN ({IN})", ids, size=self.db.wide) if ids else []):
             out[r["owner_id"]].add(r["key"])
         return out
 
@@ -1043,23 +1168,46 @@ class Store:
         self.db.execute_in("UPDATE files SET origin = ? WHERE id IN ({IN})", ids, [statement])
         return len(ids)
 
-    def claimed_files(self, sid: str) -> Iterator[dict[str, Any]]:
-        """The stamp's files that are not third-party files, as an upload would hold them: a hash, a size, and for a
-        signed-only file its key. Read some thousands at a time, since a stamp can hold very many (0.7.8)."""
-        signed: dict[str, dict[str, Any]] = {}   # one object for each key, however many files it signed
-        at = 0
-        while True:
-            rows = self.db.query("SELECT id, sha256, size, cond_key FROM files WHERE stamp_id = ? AND "
-                                 "COALESCE(third_party, 0) = 0 AND id > ? ORDER BY id LIMIT 5000", (sid, at))
+    def shared_contents(self, sid: str, oid: str, files: int) -> Contents:
+        """What a stamp of this owner's holds that other owners' files hold too, byte for byte: all that its policy
+        must agree with others' on. Most stamps share nothing. A stamp that holds the same bytes in many files has them
+        once, and one of very many ``files`` is read in parts, by its hashes (0.7.8)."""
+        parts = 1 + files // 50_000
+        cuts = [f"{i * 16**4 // parts:04x}" for i in range(1, parts)]
+        return Contents(self.db.query(
+            "SELECT m.sha256, m.cond_key, m.size, m.place FROM (SELECT f.sha256, f.cond_key, MAX(f.size) AS size, "
+            "MIN(f.place) AS place FROM (SELECT sha256, cond_key, size, ROW_NUMBER() OVER (ORDER BY id) - 1 AS place "
+            "FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0) f WHERE f.size >= 1024 AND f.sha256 >= ? "
+            "AND f.sha256 < ? GROUP BY f.sha256, f.cond_key) m WHERE EXISTS (SELECT 1 FROM files o WHERE "
+            f"o.sha256 = m.sha256 AND o.owner_id <> ? AND {_CAN_COPY.format(f='o')})", (sid, lo, hi, oid), raw=True)
+            for lo, hi in zip(["", *cuts], [*cuts, "g"]))
+
+    def shares_with(self, sid: str, others: Sequence[str]) -> set[str]:
+        """Which of these stamps hold a copy of a file of this one, where neither file is signed-only (0.7.8)."""
+        plain = f"{_CAN_COPY} AND {{f}}.cond_key IS NULL"
+        return {r["stamp_id"] for r in self.db.in_batches(
+            "SELECT DISTINCT o.stamp_id FROM (SELECT DISTINCT f.sha256 FROM files f WHERE f.stamp_id = ? AND "
+            f"{plain.format(f='f')}) m JOIN files o ON o.sha256 = m.sha256 WHERE {plain.format(f='o')} "
+            "AND o.stamp_id IN ({IN})", others, [sid], self.db.wide)}
+
+    def signed_only(self, shas: Sequence[str], but: str) -> Iterator[tuple[str, set[str]]]:
+        """Which of these hashes each other owner registered as signed-only, with a key that the owner still holds
+        alone. Each hash comes once for an owner, some at a time. Few files are, and one statement finds that none is
+        (0.7.8)."""
+        twins = ("FROM files f JOIN stamps s ON s.id = f.stamp_id WHERE f.cond_key IS NOT NULL AND "
+                 "COALESCE(f.third_party, 0) = 0 AND s.status IN ('active', 'conflict') AND f.owner_id <> ? "
+                 "AND f.sha256 IN ({IN})")
+        who = {(r["owner_id"], r["cond_key"]) for r in self.db.in_batches(
+            f"SELECT DISTINCT f.owner_id, f.cond_key {twins}", shas, [but], self.db.wide)}
+        standing = self.codesign_standing({o for o, _k in who})
+        who = {(o, k) for o, k in who if k in standing[o]}
+        for rows in self.db.in_batches_iter(f"SELECT DISTINCT f.sha256, f.owner_id, f.cond_key {twins}", shas, [but],
+                                            max(1, min(self.db.wide, 100_000 // len(who)))) if who else ():
+            theirs: dict[str, set[str]] = defaultdict(set)
             for r in rows:
-                key = r["cond_key"]
-                f = {"sha256": r["sha256"], "size": r["size"]}
-                if key:
-                    f["signed_by"] = f["signed_reported"] = signed.setdefault(key, {"key": key})
-                yield f
-            if len(rows) < 5000:
-                return
-            at = rows[-1]["id"]
+                if (r["owner_id"], r["cond_key"]) in who:
+                    theirs[r["owner_id"]].add(r["sha256"])
+            yield from theirs.items()
 
     def claimed_shas(self, sid: str, shas: list[str]) -> set[str]:
         """Which of these exact hashes the stamp claims: its files that are not third-party files."""
@@ -1085,14 +1233,12 @@ class Store:
         return self.cases_for([sid])[sid]
 
     def cases_for(self, sids: Iterable[str]) -> dict[str, dict[str, Any] | None]:
-        """case_for_stamp() for many stamps, in one read for every 500."""
-        ids = list(dict.fromkeys(sids))
-        found: dict[str, list[dict[str, Any]]] = {sid: [] for sid in ids}
-        for part in _parts(ids):
-            for r in self.db.query("SELECT stamp_id, id, status, respond_by, notice_at, resolved, appeal FROM disputes "
-                                   f"WHERE stamp_id IN ({_marks(part)}) "
-                                   "AND status IN ('noticed', 'answered', 'appealed', 'upheld', 'lapsed')", tuple(part)):
-                found[r["stamp_id"]].append(r)
+        """case_for_stamp() for many stamps, in one read for some thousands."""
+        found: dict[str, list[dict[str, Any]]] = {sid: [] for sid in sids}
+        for r in self.db.in_batches("SELECT stamp_id, id, status, respond_by, notice_at, resolved, appeal FROM "
+                                    "disputes WHERE stamp_id IN ({IN}) AND status IN ('noticed', 'answered', "
+                                    "'appealed', 'upheld', 'lapsed')", list(found), size=self.db.wide):
+            found[r["stamp_id"]].append(r)
 
         def newest(rows: list[dict[str, Any]], when: str) -> dict[str, Any] | None:   # ties settled by id
             return max(rows, key=lambda r: (r[when] is not None, r[when] or 0, r["id"]), default=None)
@@ -1218,28 +1364,40 @@ class Store:
     def claims_for(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
 
+    def _most_needed(self, kind: str, place: str, text: str, first: tuple[str, str, str]) -> str:
+        """Two columns for the rows of a stamp: how many there are (n), and how many bytes a row's text takes with those
+        of the rows needed more (upto). A mirror, an audit and a move read them from a proof, and none of them can do
+        without the registration, the attestations and the newest row of each kind, which says how the stamp is now.
+        Next come the uploads, which a move takes along, and then the others, the newest first (0.7.8)."""
+        need = (f"CASE WHEN {kind} IN ('{first[0]}', '{first[1]}') OR newest = 1 THEN 0 "
+                f"WHEN {kind} = '{first[2]}' THEN 1 ELSE 2 END")
+        return (f"COUNT(*) OVER () AS n, SUM({self._bytes(text)}) OVER (ORDER BY {need}, {place} DESC "
+                "ROWS UNBOUNDED PRECEDING) AS upto")
+
+    def times_claimed(self, sid: str, act: str) -> int:
+        row = self.db.one("SELECT COUNT(*) AS n FROM claims WHERE stamp_id = ? AND act = ?", (sid, act))
+        return int(row["n"])  # type: ignore[index]
+
     def newest_claims(self, sid: str, most: int) -> tuple[list[dict[str, Any]], int]:
-        """What the owner signed about a stamp, oldest first, and how many claims there are: the ones that tie the stamp
-        to its owner in the log, a registration's and attestations', then the newest, as many as ``most`` characters
-        hold."""
+        """What the owner signed about a stamp, oldest first, as much as ``most`` bytes hold of what is needed most, and
+        how many claims there are."""
+        needed = self._most_needed("act", "id", "jws", ("register", "attest", "files"))
         rows = self.db.query(
-            "SELECT act, kid, jws, ts, n FROM (SELECT id, act, kid, jws, ts, COUNT(*) OVER () AS n, SUM(LENGTH(jws)) "
-            "OVER (ORDER BY CASE act WHEN 'register' THEN 0 WHEN 'attest' THEN 1 ELSE 2 END, id DESC "
-            "ROWS UNBOUNDED PRECEDING) AS size FROM claims WHERE stamp_id = ?) x WHERE size <= ? ORDER BY id",
-            (sid, most))
+            f"SELECT act, kid, jws, ts, n FROM (SELECT x.*, {needed} FROM (SELECT id, act, kid, jws, ts, "
+            "ROW_NUMBER() OVER (PARTITION BY act ORDER BY id DESC) AS newest FROM claims WHERE stamp_id = ?) x) y "
+            "WHERE upto <= ? ORDER BY id", (sid, most))
         total = int(rows[0]["n"]) if rows else 0
         return [{k: r[k] for k in ("act", "kid", "jws", "ts")} for r in rows], total
 
     def newest_openings(self, sid: str, most: int) -> tuple[dict[str, Any], int]:
-        """The payloads behind the log entries about a stamp and its cases, by entry, and how many there are: those of
-        its registration and of attestations, then the newest, as many as ``most`` characters hold."""
+        """The payloads behind the log entries about a stamp, by entry, as many as ``most`` bytes hold of what is needed
+        most, and how many there are."""
+        needed = self._most_needed("kind", "seq", "payload", ("stamp.registered", "stamp.attested", "stamp.files"))
         rows = self.db.query(
-            "WITH mine AS (SELECT seq, kind FROM log WHERE subject IN (?, ?) UNION ALL "
-            "SELECT l.seq, l.kind FROM disputes d JOIN log l ON l.subject = d.id WHERE d.stamp_id = ?) "
-            "SELECT seq, payload, n FROM (SELECT o.seq, o.payload, COUNT(*) OVER () AS n, SUM(LENGTH(o.payload)) OVER "
-            "(ORDER BY CASE m.kind WHEN 'stamp.registered' THEN 0 WHEN 'stamp.attested' THEN 1 ELSE 2 END, o.seq DESC "
-            "ROWS UNBOUNDED PRECEDING) AS size FROM mine m JOIN log_openings o ON o.seq = m.seq) x "
-            "WHERE size <= ? ORDER BY seq", (sid, private_subject(sid), sid, most))
+            f"SELECT seq, payload, n FROM (SELECT x.*, {needed} FROM (SELECT o.seq, l.kind, o.payload, "
+            "ROW_NUMBER() OVER (PARTITION BY l.kind ORDER BY o.seq DESC) AS newest FROM log l JOIN log_openings o "
+            "ON o.seq = l.seq WHERE l.subject IN (?, ?)) x) y WHERE upto <= ? ORDER BY seq",
+            (sid, private_subject(sid), most))
         return {str(r["seq"]): json.loads(r["payload"]) for r in rows}, int(rows[0]["n"]) if rows else 0
 
     def logged_since(self, subject: str, kinds: Sequence[str], since: int) -> int:
@@ -1274,13 +1432,37 @@ class Store:
             rows += [(e["seq"], canonical_json(c).decode()) for c in may if digest_json(c) == e["digest"]][:1]
         self.db.insert("log_openings", ("seq", "payload"), rows, "ON CONFLICT (seq) DO NOTHING")
 
+    # which entries are about a subject: for a stamp, those of cases about it too. Its values: about()
+    _ABOUT = ("l.subject IN (SELECT CAST(? AS TEXT) UNION ALL SELECT CAST(? AS TEXT) UNION ALL "
+              "SELECT id FROM disputes WHERE stamp_id = ?)")
+
+    def log_pages(self, subject: str) -> Iterator[list[dict[str, Any]]]:
+        """Log entries about a subject, LOG_PAGE at a time. The plus signs keep a database from reading the whole log in
+        order, to find the few of one subject."""
+        about = (subject, private_subject(subject), subject)
+        rows = self._without_empty_salt(self.db.query(
+            self._LOG_SELECT + f"WHERE {self._ABOUT} ORDER BY +l.seq LIMIT ?", (*about, LOG_PAGE)))
+        if rows:
+            yield rows
+        if len(rows) == LOG_PAGE:   # which others there are, in one read, and then each page by its entries
+            seqs = [r["seq"] for r in self.db.query(f"SELECT l.seq FROM log l WHERE {self._ABOUT} AND +l.seq > ? "
+                                                    "ORDER BY +l.seq", (*about, rows[-1]["seq"]))]
+            for i in range(0, len(seqs), LOG_PAGE):
+                yield self._without_empty_salt(self.db.query(
+                    self._LOG_SELECT + "WHERE l.seq BETWEEN ? AND ? AND " + self._ABOUT + " ORDER BY l.seq",
+                    (seqs[i], seqs[min(i + LOG_PAGE, len(seqs)) - 1], *about)))
+
     def log_for(self, subject: str) -> list[dict[str, Any]]:
-        """Log entries about a subject; for a stamp, also the entries of cases about it."""
-        cases = [r["id"] for r in self.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (subject,))]
-        subjects = [subject, private_subject(subject), *cases]
-        marks = ",".join("?" for _ in subjects)
-        return self._without_empty_salt(self.db.query(self._LOG_SELECT + f"WHERE l.subject IN ({marks}) ORDER BY l.seq",
-                                                      tuple(subjects)))
+        """Log entries about a subject, all at once."""
+        return [e for page in self.log_pages(subject) for e in page]
+
+    def log_ends(self, subject: str, most: int) -> tuple[list[dict[str, Any]], int]:
+        """The first entry about a subject and its newest, ``most`` in all, and how many are between them."""
+        rows = self.db.query(
+            "SELECT * FROM (SELECT l.*, ROW_NUMBER() OVER (ORDER BY +l.seq) AS place, COUNT(*) OVER () AS n FROM log l "
+            f"WHERE {self._ABOUT}) x WHERE place = 1 OR place > n - ? ORDER BY seq",
+            (subject, private_subject(subject), subject, most - 1))
+        return rows, int(rows[0]["n"]) - len(rows) if rows else 0
 
     def owner_domains(self, oid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT domain, method, challenge, verified_at FROM domains "
@@ -1330,8 +1512,10 @@ class Store:
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now
-            # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds it
-            for r in self.db.query("SELECT map_entry, names FROM first_maps WHERE stamp_id = ?", (sid,)):
+            # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds
+            # it. What was written before 0.7.8 is in the documents of its generations, with that of other stamps
+            for r in self.db.query("SELECT map_entry, names FROM first_maps WHERE stamp_id = ? AND packed IS NULL "
+                                   "AND names <> '[]'", (sid,)):
                 row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (r["map_entry"],))
                 if row:
                     doc = json.loads(row["doc"])
@@ -1348,9 +1532,7 @@ class Store:
         return int(row["n"]) if row else None
 
     def owner_verified(self, oid: str) -> bool:
-        return self.db.one("SELECT 1 AS x FROM domains WHERE owner_id = ? AND verified_at IS NOT NULL "
-                           "AND (registered_at IS NULL OR registered_at <= ?) LIMIT 1",
-                           (oid, now() - self.domain_min_age)) is not None
+        return bool(self.owners_verified([oid]))
 
     def take_pending(self, sids: list[str]) -> None:
         """Give each of these stamps the policy its owner asked for, with what the owner signed, in this order. In a
@@ -1384,10 +1566,11 @@ class Store:
         """``cause`` names the case and the arbiter's statement behind the change, when there is one. It is
         kept with the stamp too, so that a case restores only a stamp that a case suspended."""
         kept = cause or {"by": "registry"}   # never empty from 0.6.0 on: an empty cause means "before 0.6.0"
-        self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
-                        "status_cause = ? WHERE id = ?",
-                        (status, conflict_with, now(), json.dumps(kept, sort_keys=True), sid))
-        self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
+        with self.db.transaction():
+            self.db.execute("UPDATE stamps SET status = ?, conflict_with = COALESCE(?, conflict_with), updated = ?, "
+                            "status_cause = ? WHERE id = ?",
+                            (status, conflict_with, now(), json.dumps(kept, sort_keys=True), sid))
+            self.log_append("stamp.status", sid, {"status": status, "conflict_with": conflict_with, **(cause or {})})
 
     def infer_status_causes(self) -> int:
         """Stamps suspended before 0.6.0 kept no cause. Where a case still keeps such a stamp suspended (upheld
@@ -1573,32 +1756,61 @@ class Store:
 
     def keep_first_maps(self, map_entry: int, notice: dict[str, Any], made: dict[str, Any]) -> None:
         """A generation's first-map evidence, in the transaction that logs it: one document, and one row for each
-        upload it covers, each in one statement however many there are."""
+        upload it covers, with its evidence packed, each in one statement however many there are."""
         doc = {"format": "grantstamp.first-maps/1", "map_entry": map_entry, "uploads": sorted(made["commits"])}
-        if made["blobs"]:
-            doc.update(notice=notice, index=made["index"], blobs=made["blobs"], bundles=made.get("bundles") or {})
+        if made["commits"]:
+            doc.update(notice=notice, index=made["index"], blobs={}, bundles={})
         self.db.execute("INSERT INTO first_map_docs (map_entry, doc) VALUES (?, ?) ON CONFLICT (map_entry) DO NOTHING",
                         (map_entry, json.dumps(doc, sort_keys=True, separators=(",", ":"))))
         self.db.executemany(
-            "INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names) VALUES (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
-            [(u["upload"], u["stamp_id"], map_entry, int(notice["made"]), json.dumps(u["hashes"]), json.dumps(u["names"]))
-             for u in made["uploads"]])
+            "INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names, packed, size) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
+            [(u["upload"], u["stamp_id"], map_entry, int(notice["made"]), json.dumps(u["hashes"]),
+              json.dumps(u["names"]), u["packed"], u["size"]) for u in made["uploads"]])
+
+    def _bytes(self, column: str) -> str:
+        """The bytes that a text or a blob takes. LENGTH counts a text's characters."""
+        return f"OCTET_LENGTH({column})" if self.db.dialect == "postgres" else f"LENGTH(CAST({column} AS BLOB))"
+
+    def evidence_held(self) -> tuple[dict[str, int], int, int]:
+        """How many bytes of first-map evidence are kept, as they are served: each owner's, all, and those of the maps
+        whose entries share a file of a mirror with the next one. That which older versions kept counts in the last
+        two alone (0.7.8)."""
+        owners = {r["owner_id"]: int(r["n"]) for r in self.db.query(
+            "SELECT s.owner_id, SUM(f.size) AS n FROM first_maps f JOIN stamps s ON s.id = f.stamp_id "
+            "WHERE f.size > 0 GROUP BY s.owner_id")}
+        last = self.db.one("SELECT COALESCE(MAX(seq), 0) AS n FROM log")
+        before = int(last["n"]) // tlog.TILE_WIDTH * tlog.TILE_WIDTH  # type: ignore[index]
+        held, here = 0, 0
+        for table, size in (("first_maps", "size"), ("first_map_docs", self._bytes("doc"))):
+            r = self.db.one(f"SELECT COALESCE(SUM({size}), 0) AS n, COALESCE(SUM(CASE WHEN map_entry > ? THEN {size} "
+                            f"ELSE 0 END), 0) AS here FROM {table}", (before,))
+            held, here = held + int(r["n"]), here + int(r["here"])  # type: ignore[index]
+        return owners, held, here
 
     def first_map_docs(self, after: int, limit: int, max_bytes: int | None = None) -> list[dict[str, Any]]:
         """Each map generation's entry after `after`, oldest first, with its document of first-map evidence. A
         generation that wrote none gets an empty one, so that a mirror knows there is nothing to copy. With
-        max_bytes, the list stops before its documents pass that many bytes, but holds at least one."""
-        rows = self.db.query("SELECT l.seq, d.doc FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
-                             "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
-        out, size = [], 0
+        max_bytes, the list stops before its documents pass that many bytes, but holds at least one. Only what it
+        holds is read (0.7.8)."""
+        rows = self.db.query(
+            f"SELECT l.seq, COALESCE({self._bytes('d.doc')}, 0) + (SELECT COALESCE(SUM(f.size), 0) FROM first_maps f "
+            "WHERE f.map_entry = l.seq) AS size FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
+            "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
+        docs: dict[int, dict[str, Any]] = {}
+        size = 0
         for r in rows:
-            size += len(r["doc"] or "")
-            if out and max_bytes is not None and size > max_bytes:
+            size += int(r["size"])
+            if docs and max_bytes is not None and size > max_bytes:
                 break
-            out.append({"seq": int(r["seq"]), "doc": json.loads(r["doc"]) if r["doc"] else
-                        {"format": "grantstamp.first-maps/1", "map_entry": int(r["seq"]), "uploads": []}})
-        return out
+            docs[int(r["seq"])] = {"format": "grantstamp.first-maps/1", "map_entry": int(r["seq"]), "uploads": []}
+        for r in self.db.in_batches("SELECT map_entry, doc FROM first_map_docs WHERE map_entry IN ({IN})", list(docs)):
+            docs[int(r["map_entry"])] = json.loads(r["doc"])
+        for r in self.db.in_batches("SELECT map_entry, packed FROM first_maps WHERE packed IS NOT NULL AND map_entry "
+                                    "IN ({IN})", list(docs)):
+            for part, held in json.loads(zlib.decompress(r["packed"])).items():
+                docs[int(r["map_entry"])][part].update(held)
+        return [{"seq": seq, "doc": doc} for seq, doc in docs.items()]
 
     def map_generation_at(self, *seqs: int) -> bool:
         """Whether any of these log entries is a map generation's."""
@@ -1711,12 +1923,18 @@ class Store:
 
     def _against(self, names: Sequence[str], rows: Sequence[Sequence[str]], sql: str,
                  params: Sequence[Any] = ()) -> Iterator[dict[str, Any]]:
-        """The rows of a query that joins ``asked``, a table of these rows of text, 200 at a time."""
-        one = f"({', '.join('?' * len(names))})"
-        for i in range(0, len(rows), 200):
-            part = rows[i:i + 200]
-            yield from self.db.query(f"WITH asked({', '.join(names)}) AS (VALUES {', '.join([one] * len(part))}) {sql}",
-                                     [*(x for r in part for x in r), *params])
+        """The rows of a query that joins ``asked``, a table of these rows of text: some thousands at a time on
+        Postgres, each column as one array, and 200 on SQLite."""
+        pg = self.db.dialect == "postgres"
+        size, one = self.db.wide if pg else 200, f"({', '.join('?' * len(names))})"
+        for i in range(0, len(rows), size):
+            part = rows[i:i + size]
+            table = f"VALUES {', '.join([one] * len(part))}"
+            given: list[Any] = [x for r in part for x in r]
+            if pg:
+                table = f"SELECT * FROM unnest({', '.join(['?::text[]'] * len(names))})"
+                given = [list(column) for column in zip(*part)]
+            yield from self.db.query(f"WITH asked({', '.join(names)}) AS ({table}) {sql}", [*given, *params])
 
     def near_misses(self, asked: Sequence[tuple[str, str]], since: int) -> dict[str, int]:
         """For each (stamp, caller's id), how often a check of that caller found the stamp below high since then."""
@@ -1737,14 +1955,13 @@ class Store:
             "WHERE a.kind = ? AND a.ts >= ? AND a.detail LIKE asked.said", (kind, since))}
         return {x[1] for x in said if x in told}
 
-    def told_of(self, new_stamp: str, asked: Sequence[tuple[str, str, str]]) -> set[tuple[str, str, str]]:
-        """Which of these (owner, stamp, kind of alert) were told of ``new_stamp`` already. Each owner's alerts are read
-        once, as in alerted()."""
-        told = {(r["owner_id"], r["stamp_id"], r["kind"]) for r in self._against(
-            ("owner_id",), sorted({(o,) for o, _sid, _kind in asked}),
+    def told_of(self, new_stamp: str, owners: Iterable[str], since: int) -> set[tuple[str, str, str]]:
+        """What these owners were told of ``new_stamp``, made at ``since``: the owner, the stamp of theirs and the kind
+        of alert. Each owner's alerts from then on are read once (0.7.8)."""
+        return {(r["owner_id"], r["stamp_id"], r["kind"]) for r in self._against(
+            ("owner_id",), sorted((o,) for o in owners),
             "SELECT DISTINCT a.owner_id, a.stamp_id, a.kind FROM asked JOIN alerts a ON a.owner_id = asked.owner_id "
-            "WHERE a.detail LIKE ?", (f'%"new_stamp": "{new_stamp}"%',))}
-        return told.intersection(asked)
+            "WHERE a.ts >= ? AND a.detail LIKE ?", (since - 3600, f'%"new_stamp": "{new_stamp}"%'))}
 
     def create_alert(self, owner_id: str, stamp_id: str | None, kind: str, detail: dict[str, Any]) -> dict[str, Any]:
         return self.create_alerts([(owner_id, stamp_id, kind, detail)])[0]
@@ -1766,7 +1983,7 @@ class Store:
             self.db.execute("UPDATE alerts SET sent = ts WHERE sent IS NULL")
             self.meta_set("alerts_sent_v1", "1")
         rows = self.db.query("SELECT * FROM (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY CASE WHEN "
-                             "kind IN ('match', 'probing') THEN 1 ELSE 0 END, ts, id) AS turn FROM alerts a "
+                             f"kind IN {CHECK_ALERTS} THEN 1 ELSE 0 END, ts, id) AS turn FROM alerts a "
                              "WHERE sent IS NULL AND ts >= ?) x ORDER BY turn, ts, id LIMIT ?", (since, limit))
         for r in rows:
             r["detail"] = json.loads(r["detail"])
@@ -1816,10 +2033,14 @@ class Store:
     def revoke(self, jti: str, owner_id: str) -> None:
         """An owner revokes a token they issued. The row is kept under the owner and the token's id together, so
         another owner's revocation of the same id neither counts nor stands in the way (0.6.10). Before, any
-        owner could revoke any token, and could keep its issuer from revoking it."""
-        self.db.execute("INSERT INTO revocations (jti, owner_id, ts) VALUES (?, ?, ?) ON CONFLICT (jti) DO NOTHING",
-                        (f"{owner_id}:{jti}", owner_id, now()))
-        self.log_append("token.revoked", owner_id, {"jti": jti})
+        owner could revoke any token, and could keep its issuer from revoking it. Revoked already, nothing changes and
+        nothing is logged again (0.7.8)."""
+        with self.db.transaction():
+            if self.is_revoked(jti, owner_id):
+                return
+            self.db.execute("INSERT INTO revocations (jti, owner_id, ts) VALUES (?, ?, ?) ON CONFLICT (jti) DO NOTHING",
+                            (f"{owner_id}:{jti}", owner_id, now()))
+            self.log_append("token.revoked", owner_id, {"jti": jti})
 
     def is_revoked(self, jti: str, issuer: str | None) -> bool:
         """Whether the token's own issuer revoked it. Rows from before 0.6.10 hold the id alone."""
@@ -1831,13 +2052,19 @@ class Store:
     def create_dispute(self, stamp_id: str, claimant: str, contact: str, reason: str,
                        evidence: list[str]) -> dict[str, Any]:
         did = new_id(brand.ID_DISPUTE)
-        self.db.execute(
-            "INSERT INTO disputes (id, stamp_id, claimant, contact, reason, evidence, status, created) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
-            (did, stamp_id, self.at_rest().seal(claimant, field="claimant", row=did),
-             self.at_rest().seal(contact, field="contact", row=did), reason, json.dumps(evidence), now()))
-        self.log_append("dispute.opened", did, {"stamp": stamp_id})  # the claimant is not in the public log
+        with self.db.transaction():
+            self.db.execute(
+                "INSERT INTO disputes (id, stamp_id, claimant, contact, reason, evidence, status, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
+                (did, stamp_id, self.at_rest().seal(claimant, field="claimant", row=did),
+                 self.at_rest().seal(contact, field="contact", row=did), reason, json.dumps(evidence), now()))
+            self.log_append("dispute.opened", did, {"stamp": stamp_id})  # the claimant is not in the public log
         return self.dispute(did)  # type: ignore[return-value]
+
+    def open_cases(self, sid: str) -> int:
+        """How many cases about a stamp nobody has looked at yet."""
+        row = self.db.one("SELECT COUNT(*) AS n FROM disputes WHERE stamp_id = ? AND status = 'open'", (sid,))
+        return int(row["n"])  # type: ignore[index]
 
     def dispute(self, did: str, *, hold: bool = False) -> dict[str, Any] | None:
         """A case, with the claimant's name and contact opened: for the operator, and for the stamp's owner once
