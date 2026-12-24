@@ -94,7 +94,7 @@ def test_a_request_that_finds_too_little_memory_left_is_told_to_come_again(tmp_p
             return 1 << 41 if len(asked) > short_from else real()
         return say
     monkeypatch.setattr(matching.Budget, "LOOK", -1.0)   # asks at every step
-    for short_from in (0, 1, 6):
+    for short_from in (0, 2, 7):   # as it comes, at its parse, in matching: its turn looks once as it begins (Since)
         asked.clear()
         monkeypatch.setattr(memory, "used", used(short_from))
         r = _post(http)
@@ -428,19 +428,21 @@ def test_a_process_is_stuck_when_it_keeps_too_much_to_give_what_it_refused(monke
 def test_a_refusal_counts_all_that_the_process_took_for_its_request(monkeypatch):
     """What a caller can count missed much of what a request holds: its features, and the arrays of matching. So a
     process that kept memory said 200 while it refused a large check for good (eighteenth review). In its turn, a
-    request holds at least what the process took since it began (BEFORE)."""
-    has = [60 << 20]
+    request holds at least what the process took since it began, less what the bodies of others took meanwhile."""
+    has, others = [60 << 20], [0]
     monkeypatch.setattr(memory, "used", lambda: has[0])
     watch = memory.Watch(512 << 20)
     assert not watch.stuck()                                # begun at 60 MB
-    has[0] = 460 << 20                                      # 400 MB kept, and 60 taken by the request since
-    token = memory.BEFORE.set(400 << 20)
+    has[0] = 440 << 20                                      # 400 MB kept, and the request's body of 40
+    token = memory.BEFORE.set(memory.Since(40 << 20, lambda: others[0]))
     try:
+        has[0] += 20 << 20                                  # its features, and the like
+        others[0], has[0] = 30 << 20, has[0] + (30 << 20)   # and other bodies that came meanwhile
         with pytest.raises(memory.Short):
             watch.need(50 << 20, held=40 << 20)             # its caller counted 40 MB of it
     finally:
         memory.BEFORE.reset(token)
-    assert watch.refused == 110 << 20                       # not 90
+    assert watch.refused == 110 << 20                       # 60 + 50: not 90, and not 140
     has[0] = 400 << 20                                      # at rest, the request gone
     assert watch.stuck()                                    # 400 + 110 + 64 is more than 512: start it again
 
@@ -461,5 +463,78 @@ def test_a_refusal_at_a_requests_arrival_counts_what_it_may_need_in_all(monkeypa
     has[0] = 200 << 20                                      # and one that keeps too much for a small one
     with pytest.raises(memory.Short):
         watch.need(held=small, whole=memory.WHOLE * small)
-    assert watch.refused == 3 << 20 and watch.stuck()
+    assert watch.refused == small and watch.stuck()          # it counts what it held and asked
 
+
+def test_a_refusal_beside_another_request_asks_a_process_at_rest_for_what_it_held(monkeypatch):
+    """Counted as all that it may need, a check refused as it came beside another asked the process at rest for three
+    times its body. A small host then failed its health check for good, while checks of that size were served
+    (eighteenth review)."""
+    has = [100 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(320 << 20)
+    assert not watch.stuck()                                # begun at 100 MB
+    has[0] = 300 << 20                                      # another check at work
+    with pytest.raises(memory.Short):
+        watch.need(held=41 << 20, whole=memory.WHOLE * (41 << 20))
+    assert watch.refused == 41 << 20                        # a new process could give it all: it counts
+    has[0] = 140 << 20                                      # at rest
+    assert not watch.stuck()                                # 140 + 41 + 64: it can, so no new start
+
+
+def test_the_health_check_asks_without_what_the_requests_at_work_hold(monkeypatch):
+    """Beside a large check at work, a refusal asked for room that the check held, so a small host failed its health
+    check under honest load, and the platform stopped sending it requests (eighteenth review)."""
+    has, held = [100 << 20], [0]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(320 << 20)
+    watch.bodies = lambda: held[0]
+    assert not watch.stuck()                                # begun at 100 MB
+    has[0] = 140 << 20                                      # what honest checks left
+    has[0], held[0] = has[0] + (40 << 20), 40 << 20         # a body of 40 MB comes
+    watch.working = memory.Since(40 << 20, lambda: 0)       # its turn: 140 MB for all else
+    held[0] = 0                                             # its body taken in
+    has[0] += 120 << 20                                     # and all that it makes of it
+    with pytest.raises(memory.Short):
+        watch.need(held=41 << 20, whole=memory.WHOLE * (41 << 20))   # another check comes meanwhile
+    assert watch.refused == 41 << 20
+    assert not watch.stuck()                                # 140 + 41 + 64, not 300 + 41 + 64
+    has[0], held[0] = 300 << 20, 160 << 20                  # no turn now, but bodies that wait
+    watch.working = None
+    assert not watch.stuck()
+    has[0], held[0] = 290 << 20, 0                          # kept, with nothing at work: start it again
+    watch.refused = 41 << 20
+    assert watch.stuck()
+
+
+
+def test_a_check_in_its_turn_counts_from_what_the_process_had_without_its_body(tmp_path, monkeypatch):
+    """BEFORE is set as its turn begins, at what the process had less the body, so that the body counts as what the
+    request holds (eighteenth review)."""
+    from grantstamp_server import app as app_module
+    app, http, c = _registry(tmp_path)
+    seen = []
+    real = app_module.match
+    monkeypatch.setattr(memory, "used", lambda: 900 << 20)
+    monkeypatch.setattr(app_module, "match", lambda *a, **k: seen.append(memory.BEFORE.get()) or real(*a, **k))
+    body = json.dumps({"use": "analyze", "bundle": {"files": [FILE]}}).encode()
+    assert http.post("/v1/check", content=body, headers={"content-type": "application/json"}).status_code == 200
+    assert len(seen) == 1 and isinstance(seen[0], memory.Since)
+    assert len(body) <= (900 << 20) - seen[0].base <= 2 * len(body) + 4096   # its body, with its spare room
+    assert memory.BEFORE.get() is None and app.state.watch.working is None   # in its turn alone
+
+
+def test_a_check_as_it_comes_and_the_map_are_asked_of_the_watch_as_they_should(tmp_path, monkeypatch):
+    """As a check comes, the watch is asked with its body as what it holds and three times that as what it may need
+    in all. The map, the registry's own work, never counts for the health check."""
+    app, http, c = _registry(tmp_path, map_enabled=True, map_dir=str(tmp_path / "maps"))
+    c.register({"files": [FILE]}, title="t", version="1")
+    watch, asked = app.state.watch, []
+    real = watch.need
+    monkeypatch.setattr(watch, "need", lambda size=0, **kw: asked.append((size, kw)) or real(size, **kw))
+    body = json.dumps({"use": "analyze", "bundle": {"files": [FILE]}}).encode()
+    assert http.post("/v1/check", content=body, headers={"content-type": "application/json"}).status_code == 200
+    assert asked[0] == (0, {"held": len(body), "whole": memory.WHOLE * len(body)})
+    asked.clear()
+    app.state.maps.refresh(force=True)
+    assert asked and all(kw.get("keep") is False for _size, kw in asked)

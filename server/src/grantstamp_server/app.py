@@ -20,7 +20,9 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
 from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass
@@ -56,14 +58,14 @@ from .answers import Answers, Registry, written
 from .beacons import KIND as BEACON, Beacons
 from .bundles import Features
 from .config import Settings
-from .db import FOR_MANY, FREE_LOOP, NETWORK, SHARE, Database, Resting
+from .db import BEGAN, FOR_MANY, FREE_LOOP, NETWORK, SHARE, Database, Resting
 from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (BUILD_LIMIT, EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT,
                       MapService, TokenKey, blinded_for, epoch_of, price, tokens_for)
 from .matching import (ANSWER_COST, BANDS, MAX_QUERY_FILES, RANK, Budget, Match, QueryError, TooMuch, as_lists,
                        files_but, files_in, joined, manifest_stamp_of, markers_of, match)
-from .memory import BEFORE, WHOLE, Short, Watch, hand_back, used
+from .memory import BEFORE, WHOLE, Short, Since, Watch, hand_back
 from .net import LinkedIn, Verifier, check_url, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .offloop import (BODY, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, out_there,
                       settled)
@@ -503,6 +505,44 @@ class Gate:
         return got[0]
 
 
+class Slots(Gate):
+    """As many holders at once as ``slots``, and the others in the lines of Gate, the networks in turn (0.7.8)."""
+
+    def __init__(self, slots: int) -> None:
+        super().__init__(None)
+        self.slots, self.busy = slots, 0
+
+    async def enter(self, *key: str) -> None:
+        if self.busy < self.slots:
+            self.busy += 1
+            self.held = True
+            return
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._line(key, make=True).append(turn)
+        try:
+            await asyncio.wait({turn})
+        except BaseException:   # the request was cancelled while it waited
+            if turn.done() and not turn.cancelled():
+                self.leave()     # it had been handed a place: hand it on
+            else:
+                turn.cancel()
+            raise
+
+    def _hand(self) -> None:
+        turn = self._next()
+        if turn is None:
+            self.busy -= 1
+            self.held = self.busy > 0
+        else:
+            turn.set_result(None)   # handed on: as many hold it as before
+
+
+# How many def routes take a thread at once: the 40 that the answers' loop has (anyio's default), now handed out by
+# network (offloop.THREADS). With fewer, those let in shared the connection alike and ended together, so one that
+# came after them waited for all of them (eighteenth review)
+ANSWERS = 40
+
+
 # How long the body of a request may come before it can lose its room to another. Apache gives a body as long at first
 # (mod_reqtimeout, body=20) and then cuts it off. Here it goes on for as long as no other request needs the room.
 BODY_SECONDS = 20.0
@@ -647,14 +687,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     at_work = AtWork(lambda request: [net for net, _times in reversed(counted_by(caller_key(request)))], AT_WORK,
                      AT_WORK_BUSY)
     class OneAtATime:
-        """One request at a time at work in the lookups' loop, the networks in turn, then their /56s and /64s, as for
-        matching. A route there uses the database in that loop, which waits for it. So one that took turns with others
-        there would wait for each of theirs at each of its steps. Now one is at work there alone, as the database has
-        one connection anyway, and not while it waits for a worker thread (offloop.TURNS). The turn is handed on once
-        those that came meanwhile are in line (Gate)."""
+        """Requests let in by ``gate``, the networks in turn, then their /56s and /64s, as for matching. Into the
+        lookups' loop, one at a time: a route there uses the database in that loop, which waits for it. So one that
+        took turns with others there would wait for each of theirs at each of its steps. Now one is at work there
+        alone, as the database has one connection anyway, and not while it waits for a worker thread (offloop.TURNS).
+        That turn is handed on once those that came meanwhile are in line (Gate, later). And into the threads of the
+        def routes, ANSWERS at once (Slots)."""
 
-        def __init__(self) -> None:
-            self.turn = Gate(None, later=True)
+        def __init__(self, gate: Gate) -> None:
+            self.turn = gate
 
         async def enter(self, request: Request) -> None:
             nets = [net for net, _times in reversed(counted_by(caller_key(request)))]
@@ -662,11 +703,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
         def leave(self, request: Request) -> None:
             self.turn.leave()
-    one_at_a_time = OneAtATime()
+    one_at_a_time = OneAtATime(Gate(None, later=True))
+    # ANSWERS of the def routes at once take a thread, the networks in turn, as the connection is handed on
+    admitted = OneAtATime(Slots(ANSWERS))
 
     keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}), at_work=at_work, inside=one_at_a_time,
-                                     free=FREE)
-    app.state.one_at_a_time = one_at_a_time
+                                     free=FREE, admit=admitted)
+    app.state.one_at_a_time, app.state.admitted = one_at_a_time, admitted
     app.state.at_work = at_work
     store.db.lock.strict = s.dev
     started = now()
@@ -737,6 +780,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # never read at once while one request is matched (0.7.8). One body of the largest size always fits. The bodies of
     # one address hold no more than that together.
     bodies = Bodies(max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024), s.max_body)
+    watch.bodies = lambda: bodies.held   # read in other threads too: a number
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -748,6 +792,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
         scope, network = db_scope.set({"address": caller_key(request)}), NETWORK.set(threading.get_ident())
         share = SHARE.set(counted_by(caller_key(request))[-1][0])   # its turn for the connection (db.ConnectionLock)
+        began = BEGAN.set(time.monotonic())
         public = False
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
@@ -769,7 +814,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     if not limiter.allow(f"log:{anonymous(request).hash}", "log")[0]:
                         return JSONResponse({"detail": over_rate("log")}, 429, headers={"Retry-After": "30"})
                 cache["work"] = (time.monotonic(), None)
-                await in_thread(sweep_if_due)
+                await swept()
             else:
                 # outside the gate only the token service takes a body: anything else answers without reading one
                 if request.method == "POST" and request.url.path == "/v1/tokens":
@@ -777,7 +822,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     if refused is not None:
                         return refused
                 if not app.state.database_sleeps and request.url.path != "/healthz":
-                    await in_thread(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
+                    await swept()   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
             if public and not hasattr(request.state, "reads"):   # it pays by its size, if its route did not count that
                 long = int(response.headers.get("content-length") or 0) / READ_UNIT - 1
@@ -789,6 +834,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             db_scope.reset(scope)
             NETWORK.reset(network)
             SHARE.reset(share)
+            BEGAN.reset(began)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
             response.headers["ratelimit-remaining"] = str(remaining)
@@ -933,6 +979,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             FOR_MANY.discard(me)
             db_scope.reset(scope)
             sweep_lock.release()
+
+    # The sweep's thread. Asked of every request in a worker thread, as they are handed out by network, it made a
+    # request wait for a thread for no sweep at all (eighteenth review): now only one that finds it due waits for it
+    sweep_thread = ThreadPoolExecutor(1, thread_name_prefix="grantstamp-sweep")
+    weakref.finalize(app, sweep_thread.shutdown, wait=False)
+
+    async def swept() -> None:
+        """The sweep, if it is due and none runs: in its own thread, for the request that found it so."""
+        hit = cache.get("sweep")
+        if (hit and time.monotonic() - hit[0] < 60) or sweep_lock.locked():
+            return
+        await asyncio.get_running_loop().run_in_executor(sweep_thread, contextvars.copy_context().run, sweep_if_due)
 
     def background(work, what: str) -> threading.Thread:
         """Work the sweep leaves running after the request. If the registry rests before it is done, it stops,
@@ -1582,6 +1640,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # that decides who conflicts with whom changes between a search and what is written after it. The database has one
     # connection, so two at once would not be done any sooner.
     match_gate = Gate(s.match_wait)
+    # The thread of the request in its turn. It waited for one of the routes' loop, which are handed out in the order
+    # that they are asked for, behind the work of other requests, and held the turn meanwhile (eighteenth review)
+    matching_thread = ThreadPoolExecutor(1, thread_name_prefix="grantstamp-matching")
+    weakref.finalize(app, matching_thread.shutdown, wait=False)
 
     def _done(work: asyncio.Future[Any]) -> None:
         match_gate.leave()
@@ -1594,19 +1656,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         def turn() -> tuple[BaseException | None, Any]:
             me = threading.get_ident()
             FOR_MANY.add(me)   # the requests of every network wait for this one (db.FOR_MANY)
-            BEFORE.set(used() - sent)   # in this call's context alone: what the process takes from now on is its own
+            body = request.scope.get(BODY)
+            since = Since(sys.getsizeof(body.data) if body is not None and body.size else sent,
+                          lambda: bodies.held - (body.size if body is not None else 0))
+            BEFORE.set(since)   # in this call's context alone
+            watch.working = since
             try:
                 error, got = caught(fn)
                 if isinstance(error, Short):   # not this request's fault alone, so it may come again
                     error = HTTPException(503, str(error), headers={"Retry-After": "30"})
                 return error, got
             finally:
+                watch.working = None
                 FOR_MANY.discard(me)
                 hand_back()
 
         def begin() -> asyncio.Future[tuple[BaseException | None, Any]]:
-            try:
-                work = asyncio.ensure_future(run_in_threadpool(turn))
+            try:   # in a thread of its own: in the loop's pool it waited behind others' work, holding the turn
+                work = asyncio.get_running_loop().run_in_executor(matching_thread, contextvars.copy_context().run,
+                                                                  turn)
             except BaseException:
                 match_gate.leave()
                 raise

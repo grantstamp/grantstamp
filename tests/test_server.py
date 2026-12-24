@@ -458,7 +458,8 @@ def test_with_sqlite_every_request_but_a_health_check_sweeps(registry, monkeypat
 
 
 def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
-    """The sweep reads the database and counts stamps. On the event loop it would hold up every other request."""
+    """The sweep reads the database and counts stamps. On the event loop it would hold up every other request. It has
+    a thread of its own, so the request that finds it due waits for no other's work (0.7.8)."""
     import threading
     app, http = registry["app"], registry["http"]
     where = []
@@ -466,7 +467,9 @@ def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
                         lambda: where.append(threading.current_thread().name) or [])
     app.state.cache.pop("sweep", None)
     http.get("/v1/log/head")
-    assert len(where) == 1 and where[0].startswith("AnyIO worker thread")
+    assert len(where) == 1 and where[0].startswith("grantstamp-sweep")
+    http.get("/v1/log/head")
+    assert len(where) == 1   # not due again for a minute
 
 
 def test_an_owners_page_reads_no_policy(registry, owner, monkeypatch):

@@ -10,6 +10,8 @@ a pool (and Postgres) when traffic grows.
 from __future__ import annotations
 
 import contextvars
+import heapq
+import itertools
 import logging
 import re
 import sqlite3
@@ -35,6 +37,8 @@ NETWORK: contextvars.ContextVar[int | None] = contextvars.ContextVar("network", 
 # The network that a use of the connection is for: those that wait for it take turns by it (ConnectionLock). The app
 # sets it for each request, the widest network of its sender. Work of the registry's own has "" (0.7.8)
 SHARE: contextvars.ContextVar[str] = contextvars.ContextVar("share", default="")
+# When the request began, so that of one network's uses that wait the oldest request's come first (ConnectionLock)
+BEGAN: contextvars.ContextVar[float] = contextvars.ContextVar("began", default=0.0)
 # The thread of the routes' loop, while a route runs there that takes no turn in it, as it never waits for the
 # database in that loop (offloop.py, FREE). A use there is an error in the tests, as on the network's loop (0.7.8)
 FREE_LOOP: contextvars.ContextVar[int | None] = contextvars.ContextVar("free_loop", default=None)
@@ -42,8 +46,9 @@ FREE_LOOP: contextvars.ContextVar[int | None] = contextvars.ContextVar("free_loo
 
 # The threads whose uses of the connection stand for a line of many networks: the lookups' loop, the worker of the
 # request in matching's turn, and the sweep, which the request that finds it due waits for (offloop, app.in_turn,
-# app.sweep_if_due). Each of their uses waits for one other at most. With a line of their own among the networks, all
-# the networks that waited for them shared one network's turns (eighteenth review)
+# app.sweep_if_due). They have every other use, in the order they come, so one waits for at most one use of the
+# networks for each of them. With a line of their own among the networks, all the networks that waited for them
+# shared one network's turns (eighteenth review)
 FOR_MANY: set[int] = set()
 
 
@@ -53,15 +58,20 @@ class ConnectionLock:
     is an error, so that no new route can bring the wait back. In production it is served, and said once in the log.
 
     Uses that wait for it take turns by the network of their request (SHARE), as matching does (app.Gate), so that
-    one network's many uses leave each other network its turns (sixteenth review of 0.7.8). A use of a thread in
-    FOR_MANY comes after one other at most, and the networks then have every other turn. The one that lets it go hands
-    it on, so none can take it again before those that wait. The thread that holds it may take it again."""
+    one network's many uses leave each other network its turns (sixteenth review of 0.7.8). The threads in FOR_MANY
+    have every other turn, and the networks the rest. Of one network's, the use of the request that began first comes
+    first (BEGAN). Taken in the order they came, uses of requests that began together shared it alike, so all of them
+    ended together, and none let another in meanwhile: an honest lookup beside 32 waited 42 seconds (eighteenth
+    review). The one that lets it go hands it on, so none can take it again before those that wait. The thread that
+    holds it may take it again."""
 
     def __init__(self) -> None:
         self._mutex = threading.Lock()
         self._holder: int | None = None   # the thread that holds it, and how many times
         self._depth = 0
-        self._lines: dict[str, deque[tuple[threading.Event, int]]] = {}   # by network, the next first
+        self._lines: dict[str, list[tuple[float, int, threading.Event, int]]] = {}   # by network: when its request
+        # began, the order it came, and the waiter, a heap
+        self._seq = itertools.count()
         self._many: deque[tuple[threading.Event, int]] = deque()   # of the threads in FOR_MANY
         self._many_last = False   # the last that it was handed to was one of those
         self.strict = False
@@ -90,15 +100,18 @@ class ConnectionLock:
             if me in FOR_MANY:
                 self._many.append((turn, me))
             else:
-                self._lines.setdefault(SHARE.get(), deque()).append((turn, me))
+                heapq.heappush(self._lines.setdefault(SHARE.get(), []), (BEGAN.get(), next(self._seq), turn, me))
         try:
             turn.wait()
         except BaseException:   # it stops waiting: if it was handed the lock meanwhile, it hands it on
             with self._mutex:
                 if self._holder != me:
-                    for line in (self._many, *self._lines.values()):
-                        if (turn, me) in line:
-                            line.remove((turn, me))
+                    if (turn, me) in self._many:
+                        self._many.remove((turn, me))
+                    for line in self._lines.values():
+                        for waiter in [w for w in line if w[2] is turn]:
+                            line.remove(waiter)
+                            heapq.heapify(line)
                     self._lines = {k: v for k, v in self._lines.items() if v}
                     raise
             self.__exit__()
@@ -116,7 +129,7 @@ class ConnectionLock:
             elif self._lines:
                 share = next(iter(self._lines))   # the network that waited longest since its last turn
                 line = self._lines.pop(share)
-                turn, who = line.popleft()
+                _began, _n, turn, who = heapq.heappop(line)   # its request that began first
                 if line:
                     self._lines[share] = line   # its next one comes after one of each other network
                 self._many_last = False

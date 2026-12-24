@@ -31,6 +31,12 @@ theirs at each of its steps. Its turn lasts while it runs there, and not while i
 while one waited for an agent's key directory, which may take ten seconds, it would hold up every other lookup, and
 one whose fetch led back to the registry would wait for itself.
 
+THREADS. The worker threads of a loop were handed out in the order that they were asked for, in front of the
+connection's fair lock, and the work of the request in matching's turn waited for one, holding the turn (eighteenth
+review). Now the networks of the requests take turns for threads too: in_thread() uses WORK_THREADS threads, and the def
+routes take as many of the answers' loop as the app lets in at once (keep_routes_off_the_network_loop, admit).
+Matching's turn has a thread of its own (app.py).
+
 OUTSIDE. Some work waits on another server: an agent's key directory, a domain's records, the address of a webhook.
 It has a few threads of its own, OUTSIDE_THREADS, apart from those of the rest, and the networks of the requests take
 turns there (out_there).
@@ -56,7 +62,6 @@ from typing import Any, Callable, Coroutine, Sequence
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from starlette.concurrency import run_in_threadpool
 
 from .db import FOR_MANY, FREE_LOOP, SHARE
 
@@ -102,17 +107,23 @@ class Turn:
     def __init__(self, inside: Any, request: Request) -> None:
         self.inside, self.request = inside, request
         self.held = False
+        self.gone = False   # its sender has left: if it has not begun, it never does
         self.first: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any] | None] | None = None   # while it waits for
         # its first turn: its loop and its task
 
     async def take(self, first: bool = False) -> None:
         if first:
+            if self.gone:   # it left while the loop was at work for another, before this one began
+                raise asyncio.CancelledError
             self.first = (asyncio.get_running_loop(), asyncio.current_task())
         try:
             await self.inside.enter(self.request)
         finally:
             self.first = None
         self.held = True
+        if first and self.gone:   # it left as its turn came
+            self.let_go()
+            raise asyncio.CancelledError
 
     def let_go(self) -> None:
         if self.held:
@@ -121,7 +132,10 @@ class Turn:
 
     def sender_left(self) -> None:
         """Called from the network's loop: a request whose sender has left goes out of line, if it still waits for
-        its first turn. Once at work, it ends its work, as one that waits for a thread could not be stopped there."""
+        its first turn, or has not begun, as while the loop is at work for another. Then it noticed nothing, and
+        such a lookup was still answered once the loop was free (eighteenth review). Once at work, it ends its work,
+        as one that waits for a thread could not be stopped there."""
+        self.gone = True
         first = self.first
         if first is not None:
             first[0].call_soon_threadsafe(self._out, first[1])
@@ -133,30 +147,18 @@ class Turn:
 
 TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar("grantstamp.turn", default=None)
 
-
-async def in_thread(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
-    """What ``fn`` gives, called in a worker thread, whose errors hold nothing of the request (ERRORS). A request in
-    the lookups' loop lets its turn go meanwhile, and waits for it again after (TURNS)."""
-    turn = TURN.get()
-    if turn is None or not turn.held:
-        return settled(*await run_in_threadpool(caught, fn, *args, **kw))
-    turn.let_go()
-    got = [await run_in_threadpool(caught, fn, *args, **kw)]
-    await turn.take()
-    return settled(*got.pop())   # held by no variable here, where an error would come to hold it
+WORK_THREADS = 16      # the work of requests in worker threads, which mostly waits for the database (THREADS)
+OUTSIDE_THREADS = 8    # an agent's first request, a domain's proof and a new webhook are seldom many at once
 
 
-OUTSIDE_THREADS = 8   # an agent's first request, a domain's proof and a new webhook are seldom many at once
+class Threads:
+    """Worker threads, the networks of the requests in turn, by SHARE (THREADS, OUTSIDE). As many as ``threads`` work
+    at once. One is started for work that comes while fewer do, and it ends once no work waits. Threads that stayed
+    and waited were woken one for each piece of work, so a burst that came before the first woke went to fewer threads
+    than it could have. ``name``: of its threads."""
 
-
-class Outside:
-    """Threads for work that waits on another server, the networks of the requests in turn (OUTSIDE). As many as
-    ``threads`` work at once. One is started for work that comes while fewer do, and it ends once no work waits.
-    Threads that stayed and waited were woken one for each piece of work, so a burst that came before the first woke
-    went to fewer threads than it could have."""
-
-    def __init__(self, threads: int) -> None:
-        self.threads = threads
+    def __init__(self, threads: int, name: str = "grantstamp-work") -> None:
+        self.threads, self.name = threads, name
         self._lock = threading.Lock()
         self._lines: dict[str, deque[tuple[Any, ...]]] = {}   # by network, the next first
         self._workers = 0
@@ -164,11 +166,22 @@ class Outside:
     def run(self, share: str, fn: Callable[..., Any], args: tuple[Any, ...], kw: dict[str, Any]) -> Future[Any]:
         """A future of what caught() gives for ``fn``, called in the turn of the network ``share``."""
         done: Future[Any] = Future()
+        item = (contextvars.copy_context(), fn, args, kw, done)
         with self._lock:
-            self._lines.setdefault(share, deque()).append((contextvars.copy_context(), fn, args, kw, done))
+            line = self._lines.setdefault(share, deque())
+            line.append(item)
             if self._workers < self.threads:
-                self._workers += 1
-                threading.Thread(target=self._work, name="grantstamp-outside", daemon=True).start()
+                try:
+                    threading.Thread(target=self._work, name=self.name, daemon=True).start()
+                except RuntimeError as exc:   # no thread can start, as at a limit of processes
+                    if not self._workers:     # and none at work takes it: it ends here, else it would wait for good
+                        line.remove(item)
+                        if not line:
+                            del self._lines[share]
+                        done.set_running_or_notify_cancel()
+                        done.set_result((RuntimeError(str(exc)), None))
+                else:
+                    self._workers += 1   # counted only once it began, under the lock that it takes first
         return done
 
     def _next(self) -> tuple[Any, ...] | None:
@@ -195,19 +208,29 @@ class Outside:
             del context, fn, args, kw, done   # nothing of the request stays with the thread
 
 
-OUTSIDE = Outside(OUTSIDE_THREADS)
+WORK, OUTSIDE = Threads(WORK_THREADS), Threads(OUTSIDE_THREADS, "grantstamp-outside")
+
+
+async def in_thread(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
+    """What ``fn`` gives, called in one of WORK's threads (THREADS), whose errors hold nothing of the request
+    (ERRORS). A request in the lookups' loop lets its turn go meanwhile, and waits for it again after (TURNS)."""
+    return await _in(WORK, fn, args, kw)
 
 
 async def out_there(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
     """As in_thread(), in one of the threads for work that waits on another server (OUTSIDE)."""
+    return await _in(OUTSIDE, fn, args, kw)
+
+
+async def _in(threads: Threads, fn: Callable[..., Any], args: tuple[Any, ...], kw: dict[str, Any]) -> Any:
     turn = TURN.get()
     held = turn is not None and turn.held
     if held:
         turn.let_go()   # type: ignore[union-attr]
-    got = [await asyncio.wrap_future(OUTSIDE.run(SHARE.get(), fn, args, kw))]
+    got = [await asyncio.wrap_future(threads.run(SHARE.get(), fn, args, kw))]
     if held:
         await turn.take()   # type: ignore[union-attr]
-    return settled(*got.pop())
+    return settled(*got.pop())   # held by no variable here, where an error would come to hold it
 
 
 class RoutesLoop:
@@ -313,8 +336,8 @@ class AtWork:
 
 
 def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work: AtWork | None = None,
-                                     inside: Any = None,
-                                     free: frozenset[str] = frozenset()) -> None:
+                                     inside: Any = None, free: frozenset[str] = frozenset(),
+                                     admit: Any = None) -> None:
     """Every route that ``app`` is given from now on runs in the routes' loop if it is ``async def``, and is called from
     the answers' loop if it is ``def`` (ANSWERS). Not so those of the paths in ``stay``, which must answer whatever else
     happens and use no database. ``at_work`` counts those that it moves, and turns away those past its shares.
@@ -323,7 +346,8 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work
     (db.FREE_LOOP). The other ``async def`` routes run in the lookups' loop, one at a time, in turn (TURNS).
     ``inside``: what lets them in, as Turn says. It must hand the turn on only once those that are ready to run there
     have come into line (app.Gate). Handed on at once, the next was chosen before they came, and they began in the
-    order they came, each to its end."""
+    order they came, each to its end. ``admit``: what lets a ``def`` route take a thread (THREADS), with ``await
+    admit.enter(request)`` and ``admit.leave(request)``, in the answers' loop."""
     routes, lookups = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-lookups", many=True)
     answers = RoutesLoop("grantstamp-answers")
     for each in (routes, lookups, answers):
@@ -344,6 +368,16 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work
                         FREE_LOOP.set(threading.get_ident())   # in this task's context alone
                     if turn is not None:
                         await turn.take(first=True)
+                    if loop is answers and admit is not None:
+                        request.state.in_line = True   # so it is taken out of line if its sender leaves
+                        try:
+                            await admit.enter(request)
+                        finally:
+                            request.state.in_line = False
+                        try:
+                            return await handler(request)
+                        finally:
+                            admit.leave(request)
                     return await handler(request)
                 except HTTPException as exc:
                     if isinstance(exc.detail, str):

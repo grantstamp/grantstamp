@@ -371,6 +371,34 @@ def test_the_connection_is_handed_on_by_network_as_the_turn_is():
     assert order == ["a1", "b1", "c1", "a2", "a3", "a4"] and lock._holder is None and not lock._lines
 
 
+def test_of_one_networks_uses_of_the_connection_the_oldest_requests_come_first():
+    """Taken in the order they came, the uses of requests that began together shared the connection alike, so all of
+    them ended together, and none let another in meanwhile (eighteenth review)."""
+    from grantstamp_server.db import BEGAN, SHARE, ConnectionLock
+    lock, order, ready = ConnectionLock(), [], threading.Semaphore(0)
+
+    def use(share, began, name):
+        SHARE.set(share)
+        BEGAN.set(began)
+        ready.release()
+        with lock:
+            order.append(name)
+    with lock:
+        threads = []
+        for share, began, name in [("a", 3.0, "a3"), ("a", 1.0, "a1"), ("b", 9.0, "b9"), ("a", 2.0, "a2")]:
+            t = threading.Thread(target=contextvars.Context().run, args=(use, share, began, name))
+            t.start()
+            threads.append(t)
+            ready.acquire()
+            for _ in range(200):                            # until it waits
+                if sum(map(len, lock._lines.values())) == len(threads):
+                    break
+                time.sleep(0.005)
+    for t in threads:
+        t.join(5)
+    assert order == ["a1", "b9", "a2", "a3"] and not lock._lines   # the networks in turn, and in each the oldest
+
+
 def test_a_use_of_the_connection_that_stands_for_many_networks_waits_for_one_other_at_most():
     """The lookups' loop and the worker of the request in matching's turn each stand for a line of many networks. With
     a line of their own among the networks, all those shared one network's turns (eighteenth review)."""
@@ -587,8 +615,8 @@ def test_work_that_waits_on_another_server_has_threads_of_its_own(tmp_path, monk
 
 def test_work_that_waits_on_another_server_takes_turns_by_network():
     """As many at once as it has threads, the networks in turn, and none whose request has gone."""
-    from grantstamp_server.offloop import Outside
-    outside, started, gates, at_once, lock = Outside(2), [], {}, [], threading.Lock()
+    from grantstamp_server.offloop import Threads
+    outside, started, gates, at_once, lock = Threads(2), [], {}, [], threading.Lock()
 
     def wait(name):
         with lock:
@@ -613,14 +641,128 @@ def test_work_that_waits_on_another_server_takes_turns_by_network():
 def test_a_burst_of_work_that_waits_on_another_server_has_as_many_threads_as_it_may():
     """Threads that stayed and waited were woken one for each piece of work, so a burst that came before the first
     woke went to the threads that waited, however few. Six first requests of an agent then waited for each other."""
-    from grantstamp_server.offloop import Outside
-    outside, met = Outside(4), threading.Barrier(4)
+    from grantstamp_server.offloop import Threads
+    outside, met = Threads(4), threading.Barrier(4)
     assert outside.run("a", lambda: 1, (), {}).result(5) == (None, 1)       # one thread was at work before
     time.sleep(0.1)
     burst = [outside.run("a", met.wait, (5,), {}) for _ in range(4)]
     assert all(f.result(10)[0] is None for f in burst)                    # all four at once
     time.sleep(0.1)
     assert outside._workers == 0 and not outside._lines                   # and none stays once no work waits
+
+
+def test_the_work_of_a_check_in_its_turn_waits_for_no_other_thread(tmp_path, monkeypatch):
+    """The work of the request in matching's turn took a thread of the routes' loop, handed out in the order asked
+    for. So it waited behind the work of every other request there, holding the turn (eighteenth review)."""
+    from grantstamp_server.db import SHARE
+    from grantstamp_server.offloop import WORK_THREADS
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    store, permits, events = app.state.store, threading.Semaphore(0), []
+    real_info, real_match = store.key_info, app_module.match
+
+    def key_info(kid):                                    # a read that waits, as for the connection
+        events.append(("read", SHARE.get()))
+        assert permits.acquire(timeout=30)
+        return real_info(kid)
+
+    def match(*a, **k):
+        events.append(("check works", SHARE.get()))
+        return real_match(*a, **k)
+    monkeypatch.setattr(store, "key_info", key_info)
+    monkeypatch.setattr(app_module, "match", match)
+
+    async def run():
+        async with _client(app) as c:
+            crowd = [asyncio.ensure_future(c.get("/v1/whoami", headers={
+                **sign_request("GET", "http://testserver/v1/whoami", None, generate_key()),
+                "x-forwarded-for": f"198.51.100.{i + 1}"})) for i in range(50)]
+            for _ in range(1000):
+                if len(events) >= WORK_THREADS:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)
+            check = asyncio.ensure_future(c.post("/v1/check", content=_check(), headers=ELSEWHERE))
+            for _ in range(500):
+                if any(e[0] == "check works" for e in events):
+                    break
+                await asyncio.sleep(0.01)
+            assert any(e[0] == "check works" for e in events)   # with no thread of the others' let go
+            for _ in range(60):
+                permits.release()
+            assert (await check).status_code == 200
+            assert {(await x).status_code for x in crowd} == {401}
+    asyncio.run(run())
+
+
+def test_a_def_lookup_comes_after_one_of_each_other_networks(tmp_path, monkeypatch):
+    """A def route took a thread of the answers' loop, handed out in the order asked for, so it waited for every def
+    route that came before it (eighteenth review). ANSWERS of them at once take a thread, the networks in turn."""
+    from grantstamp_server.db import SHARE
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    with TestClient(app) as http:
+        c = Client("http://testserver", generate_key(), http=http)
+        c.create_owner("O", "o@x.example", "https://o.example")
+        sid = c.register({"files": FILES}, title="t", version="1")["stamp"]["id"]
+    store, permits, events = app.state.store, threading.Semaphore(0), []
+    real = store.stamp_public
+
+    def stamp_public(*a, **k):
+        events.append(SHARE.get())
+        assert permits.acquire(timeout=30)
+        return real(*a, **k)
+    monkeypatch.setattr(store, "stamp_public", stamp_public)
+    out = {}
+
+    async def run():
+        async with _client(app) as c:
+            crowd = [asyncio.ensure_future(c.get(f"/v1/stamps/{sid}",
+                                                 headers={"x-forwarded-for": f"198.51.100.{i % 4 + 1}"}))
+                     for i in range(50)]
+            for _ in range(1000):
+                if len(events) >= app_module.ANSWERS:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)
+            out["at once"] = len(events)
+            mine = asyncio.ensure_future(c.get(f"/v1/stamps/{sid}", headers={"x-forwarded-for": "203.0.113.7"}))
+            await asyncio.sleep(0.2)
+            for n in range(60):
+                if "203.0.113.7" in events:
+                    break
+                permits.release()
+                await asyncio.sleep(0.05)
+            out["let go before mine"] = n
+            for _ in range(60):
+                permits.release()
+            assert (await mine).status_code == 200
+            assert {(await x).status_code for x in crowd} == {200}
+    asyncio.run(run())
+    assert out["at once"] == app_module.ANSWERS and out["let go before mine"] <= 5, out   # one of each other
+    # network's four, then its own: in the order asked for, the eighteen that waited before it
+
+
+def test_work_that_waits_on_another_server_ends_when_no_thread_can_start(monkeypatch):
+    """A thread counted before it began kept its count for good when it could not begin, and its work waited in line
+    for good (eighteenth review)."""
+    from grantstamp_server import offloop
+    real, fails = threading.Thread, [2]
+
+    class Thread(real):
+        def start(self):
+            if fails[0]:
+                fails[0] -= 1
+                raise RuntimeError("can't start new thread")
+            super().start()
+    monkeypatch.setattr(offloop.threading, "Thread", Thread)
+    outside = offloop.Threads(2)
+    for _ in range(2):
+        error, got = outside.run("a", lambda: 1, (), {}).result(5)
+        assert isinstance(error, RuntimeError) and got is None and outside._workers == 0 and not outside._lines
+    assert outside.run("a", lambda: 1, (), {}).result(5) == (None, 1)   # once one can start again
 
 
 def test_a_lookup_comes_after_one_of_each_other_network_whatever_a_crowd_sends(tmp_path, monkeypatch):
@@ -1699,3 +1841,280 @@ def test_a_check_too_large_for_the_registry_says_what_to_do():
     with pytest.raises(RegistryError) as e:
         c.check({"files": FILES})
     assert e.value.status == 413 and "Check part of it at a time" in e.value.detail
+
+
+def _tiny_app():
+    """An app whose async routes go to the lookups' loop, one at a time, by the x-net header."""
+    from fastapi import FastAPI
+
+    from grantstamp_server import offloop
+
+    class Inside:
+        turn = app_module.Gate(None, later=True)
+
+        async def enter(self, request):
+            await self.turn.enter(request.headers["x-net"])
+
+        def leave(self, request):
+            self.turn.leave()
+    app = FastAPI()
+    offloop.keep_routes_off_the_network_loop(app, stay=frozenset(), inside=Inside())
+    return app
+
+
+async def _asgi(app, path, net, left=None):
+    """A GET through the app itself, whose sender leaves once ``left`` is set. Its status, or None."""
+    sent, first = [], [True]
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "headers": [(b"host", b"testserver"), (b"x-net", net.encode())], "client": ("127.0.0.1", 1),
+             "server": ("testserver", 80)}
+
+    async def receive():
+        if first[0]:
+            first[0] = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await (left.wait() if left is not None else asyncio.Event().wait())
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+    await app(scope, receive, send)
+    return next((m["status"] for m in sent if m["type"] == "http.response.start"), None)
+
+
+def test_a_lookup_whose_sender_left_while_the_loop_was_at_work_for_another_never_begins():
+    """It had not begun, so it noticed nothing, and it was still answered once the loop was free (eighteenth
+    review)."""
+    app, order = _tiny_app(), []
+
+    @app.get("/busy")
+    async def busy():
+        time.sleep(1.0)                                   # the loop at work, as while it waits for the database
+        order.append("busy")
+        return {}
+
+    @app.get("/look")
+    async def look():
+        order.append("looked")
+        return {}
+
+    async def run():
+        left = asyncio.Event()
+        first = asyncio.ensure_future(_asgi(app, "/busy", "a"))
+        await asyncio.sleep(0.2)
+        other = asyncio.ensure_future(_asgi(app, "/look", "b", left))
+        await asyncio.sleep(0.2)
+        left.set()                                        # its sender leaves meanwhile
+        assert await other == 400 and await first == 200
+    asyncio.run(run())
+    assert order == ["busy"]
+
+
+def test_work_that_waits_on_another_server_takes_the_lookups_turn_again_after():
+    """As in_thread() does: one request at a time is still at work in the loop."""
+    from grantstamp_server import offloop
+    app, order, waiting, go = _tiny_app(), [], threading.Event(), threading.Event()
+
+    @app.get("/outside")
+    async def outside():
+        def wait():
+            waiting.set()
+            assert go.wait(20)
+        await offloop.out_there(wait)
+        order.append("back")
+        return {}
+
+    @app.get("/hold")
+    async def hold():
+        order.append("hold+")
+        go.set()
+        await asyncio.sleep(0.3)                          # not in a thread: the turn stays with this one
+        order.append("hold-")
+        return {}
+
+    async def run():
+        async with _client(app) as c:
+            first = asyncio.ensure_future(c.get("/outside", headers={"x-net": "a"}))
+            await _until(waiting)
+            assert (await c.get("/hold", headers={"x-net": "b"})).status_code == 200
+            assert (await first).status_code == 200
+    asyncio.run(run())
+    assert order == ["hold+", "hold-", "back"]
+
+
+def test_work_that_waits_on_another_server_takes_turns_by_the_network_of_its_request(tmp_path, monkeypatch):
+    from grantstamp_server import offloop
+    shares, key = [], generate_key()
+    real = offloop.OUTSIDE
+
+    class Seen(offloop.Threads):
+        def run(self, share, fn, args, kw):
+            shares.append(share)
+            return real.run(share, fn, args, kw)
+    monkeypatch.setattr(offloop, "OUTSIDE", Seen(1))
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [public_jwk(key)])
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    with TestClient(app, headers={"x-forwarded-for": "198.51.100.61"}) as http:
+        Client("http://testserver", key, http=http, signature_agent="https://agent.example").whoami()
+    assert shares == ["198.51.100.61"]
+
+
+def test_a_sender_that_leaves_once_its_lookup_is_at_work_stops_nothing():
+    """The task named as waiting may have its turn by the time the network's word comes."""
+    import types
+
+    from grantstamp_server.offloop import Turn
+    gate = app_module.Gate(None, later=True)
+    inside = types.SimpleNamespace(enter=lambda r: gate.enter(r), leave=lambda r: gate.leave())
+
+    async def run():
+        turn = Turn(inside, "a")
+        await turn.take(first=True)
+        me = asyncio.current_task()
+        turn._out(me)                                     # as if told while it waited
+        await asyncio.sleep(0.01)
+        assert turn.held and not me.cancelled()
+        turn.let_go()
+    asyncio.run(run())
+
+
+def test_a_route_that_takes_no_turn_and_uses_the_database_in_its_loop_fails_in_the_tests(tmp_path, monkeypatch):
+    """Else a route in FREE could keep every check waiting for the database, and no test would tell (eighteenth
+    review)."""
+    monkeypatch.setattr(app_module, "FREE", app_module.FREE | {"GET /v1/test-reads"})
+    app = _app(tmp_path)
+
+    @app.get("/v1/test-reads")
+    async def reads():
+        return {"x": app.state.store.db.one("SELECT 1 AS x")["x"]}
+    with TestClient(app) as http:
+        with pytest.raises(RuntimeError, match="takes no turn used the database"):
+            http.get("/v1/test-reads")
+
+
+def test_the_threads_are_as_many_as_the_docs_say():
+    from grantstamp_server import offloop
+    assert (offloop.OUTSIDE.threads, offloop.OUTSIDE_THREADS) == (8, 8)    # docs/04: eight threads of its own
+    assert offloop.WORK.threads == offloop.WORK_THREADS == 16 and app_module.ANSWERS == 40
+
+
+def test_the_lookups_loop_matchings_turn_and_the_sweep_stand_for_many_networks(tmp_path, monkeypatch):
+    """Their uses of the connection take every other turn (db.FOR_MANY). With a line of their own among the networks,
+    all the networks that waited for them shared one network's turns (eighteenth review)."""
+    from grantstamp_server.db import FOR_MANY
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    store, seen = app.state.store, {}
+
+    def mark(name, real):
+        return lambda *a, **k: seen.setdefault(name, threading.get_ident() in FOR_MANY) and False or real(*a, **k)
+    monkeypatch.setattr(store, "search_stamps", mark("lookup", store.search_stamps))
+    monkeypatch.setattr(app_module, "match", mark("check", app_module.match))
+    monkeypatch.setattr(store, "lapse_overdue_notices", mark("sweep", store.lapse_overdue_notices))
+    with TestClient(app) as http:
+        app.state.cache.pop("sweep", None)
+        assert http.get("/v1/stamps", params={"q": "x"}).status_code == 200
+        assert http.post("/v1/check", content=_check(), headers={"content-type": "application/json"}).status_code \
+            == 200
+    assert seen == {"lookup": True, "check": True, "sweep": True}
+
+
+def test_the_lookups_turn_goes_by_each_part_of_a_network_and_waits_without_a_limit(tmp_path):
+    """An IPv6 customer holds a /56 or a /48, so its /56s take turns within it (fourteenth review). A lookup waits
+    for its turn however long the one at work takes."""
+    from starlette.requests import Request
+    app = _app(tmp_path)
+    inside = app.state.one_at_a_time
+
+    def request(address):
+        return Request({"type": "http", "method": "GET", "path": "/", "query_string": b"", "scheme": "http",
+                        "headers": [(b"x-forwarded-for", address.encode())], "client": ("127.0.0.1", 1),
+                        "server": ("testserver", 80)})
+    order = []
+
+    async def use(address, name, hold=0.0):
+        await inside.enter(request(address))
+        try:
+            order.append(name)
+            await asyncio.sleep(hold)
+        finally:
+            inside.leave(request(address))
+
+    async def run():
+        first = asyncio.ensure_future(use("2001:db8:7:100::1", "a1", hold=1.5))   # longer than a limit would allow
+        await asyncio.sleep(0.05)
+        rest = [asyncio.ensure_future(use(address, name)) for address, name in [
+            ("2001:db8:7:100::2", "a2"), ("2001:db8:7:100::3", "a3"), ("2001:db8:7:200::1", "b1")]]
+        await asyncio.gather(first, *rest)
+    asyncio.run(run())
+    assert order == ["a1", "a2", "b1", "a3"]              # the other /56 after one of the first one's
+
+
+def test_whoami_and_the_token_service_answer_in_the_loop_of_matching(tmp_path, monkeypatch):
+    """They read no database there, so the lookups' loop keeps neither waiting."""
+    app = _map_app(tmp_path)
+    app.state.maps.refresh(force=True)
+    where = []
+
+    class Limits(dict):
+        def get(self, *a):
+            where.append(("whoami", threading.current_thread().name))
+            return super().get(*a)
+    app.state.settings.limits = Limits(app.state.settings.limits)
+    real = app.state.maps.held
+    monkeypatch.setattr(app.state.maps, "held", lambda: where.append(("tokens", threading.current_thread().name))
+                        or real())
+    with TestClient(app) as http:
+        assert http.get("/v1/whoami").status_code == 200
+        assert http.post("/v1/tokens", json={"strings": ["%016x" % 1]}).status_code == 200
+    assert ("whoami", "grantstamp-routes") in where and ("tokens", "grantstamp-routes") in where
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_a_use_that_stops_waiting_for_the_connection_leaves_the_line_or_hands_it_on(monkeypatch):
+    """One that stops while it waits goes out of line, and one that was handed it as it stopped hands it on: else
+    the connection stayed with a thread that had gone."""
+    from grantstamp_server.db import SHARE, ConnectionLock
+    real, plan = threading.Event, {}
+
+    class Event(real):
+        def wait(self, timeout=None):
+            how = plan.get(threading.current_thread().name)
+            if how == "now":
+                raise _Stop
+            got = super().wait(timeout)
+            if how == "after":
+                raise _Stop
+            return got
+    monkeypatch.setattr(threading, "Event", Event)
+    for how in ("now", "after"):
+        lock, order, stopped = ConnectionLock(), [], []
+
+        def use(name, share):
+            SHARE.set(share)
+            try:
+                with lock:
+                    order.append(name)
+            except _Stop:
+                stopped.append(name)
+        plan.clear()
+        plan["w1"] = how
+        with lock:
+            threads = [threading.Thread(target=contextvars.Context().run, args=(use, name, name), name=name,
+                                        daemon=True) for name in ("w1", "w2")]   # a lock that stays held ends no test
+            for t in threads:
+                t.start()
+                for _ in range(200):
+                    if sum(map(len, lock._lines.values())) + len(stopped) == threads.index(t) + 1:
+                        break
+                    time.sleep(0.005)
+        for t in threads:
+            t.join(5)
+        assert stopped == ["w1"] and order == ["w2"] and lock._holder is None and not lock._lines, how

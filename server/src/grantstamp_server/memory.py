@@ -27,14 +27,32 @@ STATM = Path("/proc/self/statm")
 LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
 
 
-# What the process had before the request at work in this thread took anything (app.in_turn): what it has more is
-# that request's, its body, its features and all that it made of them. What a caller can count missed much of it, so
-# a process that kept memory said 200 while it refused a check for good (eighteenth review)
-BEFORE: contextvars.ContextVar[int | None] = contextvars.ContextVar("grantstamp.before", default=None)
+# What the process had for all else when the request at work in this thread began its turn (app.in_turn, Since).
+# What a caller can count missed much of what a request holds, its features and the arrays of matching, so a process
+# that kept memory said 200 while it refused a check for good (eighteenth review)
+BEFORE: contextvars.ContextVar[Since | None] = contextvars.ContextVar("grantstamp.before", default=None)
 
 # What a request may take in all, for each byte of its body: its document, its features and its matching. Measured: a
 # check of 40 MiB took 2.6 times as much at its peak (eighteenth review)
 WHOLE = 3
+
+
+class Since:
+    """What the process had for all else as a request's turn began. ``mine``: the bytes that its body takes, with their
+    spare room. ``others``: what the bodies of other requests hold, as they come and go. What the process has more
+    later is the request's, less what those bodies took meanwhile: counted with it, a refusal asked a small host for
+    more than it could give at rest, and it failed its health check for good (eighteenth review)."""
+
+    def __init__(self, mine: int, others: Callable[[], int]) -> None:
+        self.others, self.at = others, others()
+        self.base = used() - mine
+
+    def held(self, has: int) -> int:
+        return has - self.base - (self.others() - self.at)
+
+    def rest(self) -> int:
+        """What the process had as the turn began, less all bodies then."""
+        return self.base - self.at
 
 
 class Short(Exception):
@@ -98,14 +116,17 @@ class Watch:
         self.most = most or allowed()
         self.refused = 0     # the most that a request asked for and it could not give, since it last could
         self.start = 0       # the least that the process had when stuck() was asked, as once it had begun
+        self.working: Since | None = None   # the request in matching's turn (app.in_turn)
+        self.bodies: Callable[[], int] = lambda: 0   # what the bodies of requests hold now (app.Bodies)
 
     def need(self, size: int = 0, keep: bool = True, held: int = 0, whole: int = 0) -> None:
         """Raise Short unless the process can take so many bytes more, and keep RESERVE free. ``keep``: whether a
         refusal counts for stuck(), as it does for a request, and not for the registry's own work, as a map.
         ``held``: what the request holds already, which a process that has just begun would have to give it too
-        (seventeenth review), and at least what the process took since BEFORE. ``whole``: what the request may need in
-        all, where its caller can tell no more. A refusal counts as all that, and only where such a process could give
-        it: else a request too large for the host would start it again and again (eighteenth review)."""
+        (seventeenth review), and at least what BEFORE says. ``whole``: what the request may need in all, where its
+        caller can tell no more. A refusal counts what the request held and asked, and only where such a process could
+        give it all: else a request too large for the host would start it again and again. Counted as all, a refusal
+        asked a process at rest for more than the request needed (eighteenth review)."""
         if not self.most or used() + size + RESERVE <= self.most:
             return
         hand_back()   # what is free, but still counts as the process's
@@ -113,24 +134,31 @@ class Watch:
         if has + size + RESERVE > self.most:
             before = BEFORE.get()
             if before is not None:
-                held = max(held, has - before)
-            counts = max(held + size, whole)
-            if keep and (self.start or has) + counts + RESERVE <= self.most:
-                self.refused = max(self.refused, counts)
+                held = max(held, before.held(has))
+            if keep and (self.start or has) + max(held + size, whole) + RESERVE <= self.most:
+                self.refused = max(self.refused, held + size)
             raise Short(f"this server has too little memory left for this now: its process may have "
                         f"{self.most / 2**20:,.0f} MB. Try again in a minute, or with fewer files at a time")
+
+    def rest(self, has: int) -> int:
+        """What the process would have without what its requests hold now: their bodies, and all that the request in
+        matching's turn took. Asked with that, a health check beside a large check at work failed under honest load,
+        and a small host stopped taking requests (eighteenth review)."""
+        working = self.working
+        return working.rest() if working is not None else has - self.bodies()
 
     def stuck(self) -> bool:
         """Whether the process keeps too much to give a request what it could not give it, and a process that has
         just begun could (need): for more, a new start would not help, and a request too large for the host would
-        start it again and again (app.py, memory_stuck). Once it can, that is forgotten."""
+        start it again and again (app.py, memory_stuck). It is asked without what the requests at work hold (rest).
+        Once it can, that is forgotten."""
         if not self.most:
             return False
         has = used()   # asked by the health check, often, and first once the app has begun (at rest, most times)
         self.start = min(self.start, has) if self.start else has
-        try:
-            self.need(self.refused, keep=False)
-        except Short:
-            return True
+        if self.rest(has) + self.refused + RESERVE > self.most:
+            hand_back()   # what is free, but still counts as the process's
+            if self.rest(used()) + self.refused + RESERVE > self.most:
+                return True
         self.refused = 0
         return False
