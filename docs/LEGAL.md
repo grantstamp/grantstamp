@@ -59,7 +59,7 @@ Send a notice to legal@grantstamp.io. It should hold what 17 U.S.C. 512(c)(3) as
 5. a statement that you believe in good faith that neither the owner, the owner's agent nor the law allows this use
 6. a statement that the notice is accurate and, under penalty of perjury, that you may act for the owner.
 
-**What we do.** We confirm a notice within 3 business days. When it is complete, we act on it promptly, and tell the person who supplied the material. That can mean taking down a text or a file, suspending a stamp, or deleting its fingerprints. The public log keeps its entry, which holds a digest and not the material. A stamp's proof also shows the title and the policy that its owner registered, and no command removes those. We cannot delete copies that others made of the public record.
+**What we do.** We confirm a notice within 3 business days. When it is complete, we act on it promptly, and tell the person who supplied the material. That can mean taking down a text or a file, suspending a stamp, or deleting its fingerprints. The public log keeps its entry, which holds a digest and not the material. A stamp's proof also shows its title, version and policies, as its owner signed them, and no command removes those. We cannot delete copies that others made of the public record.
 
 **If your material was taken down by mistake,** send a counter-notice to the same address. It needs:
 
