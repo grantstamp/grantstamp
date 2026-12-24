@@ -828,8 +828,15 @@ class Client:
                 keep(sid, len(sent_parts) - 1, sent_parts[-1])
         if dry_run:
             return res
-        if len(sent_parts) > 1:
-            res["stamp"] = self.stamp(sid)   # type: ignore[arg-type]
+        for tries in range(GONE_TRIES + 1) if len(sent_parts) > 1 else ():
+            try:   # the stamp with all its files. Where that cannot be read, its uploads are in all the same
+                res["stamp"] = self.stamp(sid)   # type: ignore[arg-type]
+                break
+            except (RegistryError, httpx.TransportError) as exc:
+                if not _lost(exc) or tries == GONE_TRIES:
+                    res["stamp_unread"] = True   # as the first upload's answer had it (fourteenth review)
+                    break
+                self.sleep(GONE_WAIT)
         res["sent"] = sent_parts
         return res
 

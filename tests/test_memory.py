@@ -114,7 +114,8 @@ def test_the_look_before_a_body_is_parsed_asks_for_what_the_parse_takes(tmp_path
     body = json.dumps({"use": "analyze", "bundle": {"files": [FILE]}, "note": ["x"] * 50_000}).encode()
     assert http.post("/v1/check", content=body).status_code == 200
     lists = json.dumps(FILE["chunks"]["h"]).encode()
-    assert asked[0] == 0 and asked[1] >= bundles.weigh(body.replace(lists, b"[]"))[0] > 5 << 20
+    # a look before it waits for its turn, one in its turn, and then one for what the parse takes
+    assert asked[0] == 0 and max(asked) >= bundles.weigh(body.replace(lists, b"[]"))[0] > 5 << 20
     monkeypatch.setattr(matching.Budget, "LOOK", -1.0)
     monkeypatch.setattr(memory, "used", lambda: 1 << 41)
     with pytest.raises(RegistryError) as e:

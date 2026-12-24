@@ -625,7 +625,8 @@ def test_an_ipv6_customer_counts_as_one_address_in_what_stays_for_good(tmp_path,
     for i in range(3):   # three /64s of one /56
         at(f"2001:db8:0:{i}::1").create_owner(f"A{i}")
     said = _refused(429, at("2001:db8:0:9::1").create_owner, "B")
-    assert "at most 3 new accounts and recoveries a day come from one address, and 12 from one IPv6 /48" in said
+    assert "at most 3 new accounts and recoveries a day come from one address or IPv6 /56, and 12 from one IPv6 /48" \
+        in said
     for i in range(9):   # other /56s of the same /48, up to four times as many in all
         at(f"2001:db8:0:{(i + 1) << 8:x}::1").create_owner(f"C{i}")
     _refused(429, at("2001:db8:0:ff00::1").create_owner, "D")
@@ -666,6 +667,34 @@ def test_the_last_half_of_what_many_share_is_for_those_who_add_little(world, mon
     few.create_owner("Few")
     few.register({"files": []}, title="t")
     assert ratelimit_of(world)._buckets[f"kept:{ACCOUNTS}"].tokens < left - 1000
+
+
+def test_no_limit_on_accounts_is_no_limit_on_what_they_share(world):
+    """GRANTSTAMP_ACCOUNTS_A_DAY=0 turns off what new accounts add together too, as docs/05 says (a change that the
+    fourteenth review made went unseen)."""
+    limiter = ratelimit_of(world)
+    limiter.spend(f"kept:{NEW}", "kept", 10**9, cap=app_module.KEPT_SHARED[NEW], per=86_400)
+    _owner(world, "Unlimited")
+    assert limiter._buckets[f"kept:{NEW}"].tokens < 0
+
+
+def test_the_last_half_of_what_new_accounts_share_is_for_addresses_that_opened_few(tmp_path, monkeypatch):
+    """An address that opened 68 accounts still added less than 100 KB, so 44 addresses used up what new accounts share
+    in a day (fourteenth review). The last half of it is for addresses that opened fewer than five that day."""
+    w = _world(tmp_path, accounts_a_day=100)
+    monkeypatch.setattr(app_module, "KEPT_LITTLE", 10**9)       # bytes decide nothing here
+    monkeypatch.setitem(app_module.KEPT_SHARED, NEW, 30_000)    # twenty accounts
+
+    def at(address):
+        return Client("http://testserver", generate_key(), http=TestClient(w.app, headers={
+            "x-forwarded-for": address}))
+    for i in range(10):                                          # five of few, and five in the first half
+        at("192.0.2.1").create_owner(f"A{i}")
+    assert "what is left is for addresses that added less" in _refused(429, at("192.0.2.1").create_owner, "A")
+    for i in range(5):
+        at("192.0.2.2").create_owner(f"B{i}")
+    assert "what is left is for" in _refused(429, at("192.0.2.2").create_owner, "B")
+    at("192.0.2.3").create_owner("C")
 
 
 def test_a_case_counts_by_the_bytes_that_it_takes(world):
@@ -1503,6 +1532,61 @@ def test_a_drop_takes_what_0_7_7_wrote_whole(mapped, monkeypatch):
     assert store.first_map_doc(m) == {"format": "grantstamp.first-maps/1", "map_entry": m, "uploads": []}
 
 
+def test_a_withdrawal_of_what_0_7_7_wrote_counts_it_in_its_file_too(mapped, monkeypatch):
+    """0.7.7's rows have no size, so a withdrawal kept them, as covering their hashes, and their blobs left the count of
+    the mirror's file (fourteenth review). They leave their document, and count in their row as this release's do."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    store, c = mapped.store, _owner(mapped)
+    sid = c.register({"files": [_file(i) for i in range(2)]}, title="t")["stamp"]["id"]
+    mapped.app.state.maps.refresh(force=True)
+    (m,) = {r["map_entry"] for r in store.db.query("SELECT map_entry FROM first_maps")}
+    doc = store.first_map_doc(m)                               # as 0.7.7 kept it: the blobs in the document
+    store.db.execute("UPDATE first_map_docs SET doc = ?, packed = NULL, size = NULL, unproven = NULL WHERE map_entry "
+                     "= ?", (json.dumps(doc, sort_keys=True, separators=(",", ":")), m))
+    store.db.execute("UPDATE first_maps SET packed = NULL, size = NULL WHERE map_entry = ?", (m,))
+    store.db.execute("INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names) VALUES (?, ?, ?, ?, ?, ?)",
+                     (10**6, sid, m, 1, '["ff"]', '["not in the document"]'))   # one whose blobs went before
+    held = store.evidence_held()
+    c.withdraw(sid)
+    after = store.evidence_held()
+    assert not store.first_map_doc(m)["blobs"] and not store.evidence_hashes([sid])
+    assert abs(after[2] - held[2]) < 50 and abs(after[1] - held[1]) < 50   # moved from the document to the rows
+    while store.log_head("x")["seq"] % 256:                    # once the file is past, it goes as any evidence does
+        store.log_append("owner.move", c.oid, {})
+    store.drop_evidence([1] * 4, int(time.time()) + 100)
+    assert not store.db.query("SELECT 1 AS x FROM first_maps")
+
+
+def test_the_bundles_brought_by_owners_without_a_domain_are_let_go_only_as_far_as_their_pool_needs(mapped, monkeypatch):
+    """A drop counts the bundles that owners without a domain brought in their pool, also when nothing else is past
+    half, and lets go of them only up to the map that the pool's cut reaches. Bundles that an owner with a domain
+    brought are none of theirs (changes that the fourteenth review made went unseen)."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    store, maps = mapped.store, mapped.app.state.maps
+    a, b = _owner(mapped, "A"), _owner(mapped, "B")
+    store.domain_challenge(b.oid, "b.example", "k")
+    store.mark_domain_verified(b.oid, "b.example", "dns")
+    b.register({"files": [_file(100 + i) for i in range(2)]}, title="b")
+    maps.refresh(force=True)
+    assert {int(r["unproven"] or 0) for r in store.db.query("SELECT unproven FROM first_map_docs")} == {0}
+    for k in range(2):                                         # two maps, each with bundles of its own
+        a.register({"files": [_file(10 * k + i) for i in range(2)]}, title=f"a{k}")
+        maps.refresh(force=True)
+    docs = {int(r["map_entry"]): int(r["unproven"] or 0) for r in store.db.query(
+        "SELECT map_entry, unproven FROM first_map_docs WHERE unproven > 0")}
+    assert len(docs) == 2
+    m1, m2 = sorted(docs)
+    store.db.execute("UPDATE first_maps SET size = 0")        # nothing of the owners' own: the bundles alone
+    while store.log_head("x")["seq"] % 256:
+        store.log_append("owner.move", a.oid, {})
+    every, room = 1 << 62, -(-8 * docs[m2] // 3)   # past half with both, and three eighths left with the second
+    assert docs[m1] + docs[m2] > room // 2
+    store.drop_evidence([every, every, room, every], int(time.time()) + 100)
+    after = {int(r["map_entry"]): int(r["unproven"] or 0) for r in store.db.query(
+        "SELECT map_entry, unproven FROM first_map_docs")}
+    assert after.get(m1, 0) == 0 and after[m2] == docs[m2]   # down to three eighths of the pool, and no further
+
+
 def test_a_domain_too_new_to_count_counts_as_none_in_a_drop(mapped, monkeypatch):
     """A domain counts once it is some months old, in quotas and in what evidence owners with one keep. So in a drop,
     an owner whose domain is newer is one of those without a domain (a change that the thirteenth review made went
@@ -1594,17 +1678,29 @@ def test_withdrawals_and_drops_of_evidence_take_one_lock_first(mapped, monkeypat
 def test_a_new_agent_is_answered_as_anonymous_when_no_account_can_be_added(tmp_path, monkeypatch):
     """A new agent's first signed request adds its key, which counts in what new accounts share in a day. Once that was
     spent, its checks were refused (thirteenth review). They are answered as an unsigned check is, and the key is not
-    kept."""
-    w = _world(tmp_path, accounts_a_day=MANY)
-    key = generate_key()
-    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [public_jwk(key)])
+    kept. It is tried again some minutes later, not at each request."""
+    w = _world(tmp_path, accounts_a_day=MANY, limits={**LIMITS, "anonymous": 20})
+    key, fetched = generate_key(), []
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: fetched.append(url) or [public_jwk(key)])
     limiter = ratelimit_of(w)
     limiter.spend(f"kept:{NEW}", "kept", 10**9, cap=app_module.KEPT_SHARED[NEW], per=86_400)
     agent = Client("http://testserver", key, http=w.http, signature_agent="https://agent.example")
     assert agent.check({"files": [_file(1)]})["access"] == "anonymous"
     assert not w.store.db.query("SELECT kid FROM keys")
+    # its next checks are an unsigned caller's: each of them was a new agent's again, and paid for that (fourteenth)
+    assert all(agent.check({"files": [_file(1)]})["access"] == "anonymous" for _ in range(6)) and len(fetched) == 1
     limiter._buckets.pop(f"kept:{NEW}")
-    assert agent.check({"files": [_file(1)]})["access"] == "registered"
+    monkeypatch.setattr(app_module, "NO_ROOM_TTL", 0)          # its key is tried again after a while
+    assert agent.check({"files": [_file(1)]})["access"] == "registered" and len(fetched) == 2
+    # and what is refused for the pool counts in no address's accounts (fourteenth review)
+    w = _world(tmp_path, "second", accounts_a_day=2)
+    limiter = ratelimit_of(w)
+    limiter.spend(f"kept:{NEW}", "kept", 10**9, cap=app_module.KEPT_SHARED[NEW], per=86_400)
+    for _ in range(3):
+        _refused(429, _owner, w, "Refused")
+    limiter._buckets.pop(f"kept:{NEW}")
+    _owner(w, "One"), _owner(w, "Two")
+    assert "2 new accounts and recoveries a day" in _refused(429, _owner, w, "Three")
 
 
 def test_a_stamp_withdrawn_while_a_map_is_built_takes_its_evidence_with_it(mapped, monkeypatch):
@@ -1709,6 +1805,17 @@ def test_a_database_that_lacks_nothing_is_opened_without_a_lock(world, monkeypat
     db.execute("DROP INDEX alerts_unsent")
     db.migrate()
     assert len(tries) == 2 and not db._lacks()
+    # a column counts as much as a table (a change that the fourteenth review made went unseen)
+    if db.dialect == "sqlite":
+        db.execute("ALTER TABLE first_map_docs DROP COLUMN unproven")
+        assert db._lacks()
+        db.migrate()
+        assert "unproven" in db._columns("first_map_docs") and not db._lacks()
+    if db.dialect == "postgres":   # where the migration waits ten seconds at most for a lock
+        ran.clear()
+        db.execute("DROP INDEX alerts_unsent")
+        db.migrate()
+        assert "SET LOCAL lock_timeout = '10s'" in ran
 
 
 class Broken(Exception):

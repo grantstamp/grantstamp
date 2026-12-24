@@ -264,6 +264,129 @@ def test_a_request_waits_for_its_turn_however_long_the_others_take():
     asyncio.run(run())
 
 
+def test_networks_take_turns_from_the_widest_down():
+    """The turn counted each IPv6 /64 as an address of its own, so one customer's /48 took a place for each of its
+    /64s in every round (fourteenth review). A key names the networks from the widest down, and each level takes
+    turns."""
+    async def run():
+        gate, came = app_module.Gate(wait=30), []
+        await gate.enter("x", "x", "x", "x")
+
+        async def ask(*key):
+            await gate.enter(*key)
+            came.append(key[-1])
+        for i in range(6):                                         # one /48, two /56s, three /64s in each
+            asyncio.ensure_future(ask("big48", f"56-{i % 2}", f"64-{i}", f"b{i}"))
+            await asyncio.sleep(0)
+        for name in ("one", "two"):                                # and two others, each its own network
+            asyncio.ensure_future(ask(name, name, name, name))
+            await asyncio.sleep(0)
+        for _ in range(8):
+            gate.leave()
+            for _ in range(3):
+                await asyncio.sleep(0)
+        assert came == ["b0", "one", "two", "b1", "b2", "b3", "b4", "b5"]
+    asyncio.run(run())
+
+
+def test_the_registry_gives_the_turn_by_network(tmp_path, monkeypatch):
+    """Through the registry: three /64s of one IPv6 /48 and an IPv4 address each send a check while the turn is held.
+    The address's comes after one of the /48's, not after all three (fourteenth review)."""
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    order, real = [], app_module.match
+    held = Held(real=lambda store, bundle, *a, **k: order.append(bundle["files"][0]["path"]) or real(store, bundle, *a,
+                                                                                                         **k))
+    monkeypatch.setattr(app_module, "match", held)
+
+    def check(path, address):
+        body = json.dumps({"bundle": {"files": [{**FILES[0], "path": path}]}, "use": "analyze"}).encode()
+        return c.post("/v1/check", content=body, headers={"x-forwarded-for": address})
+
+    async def run():
+        async with _client(app) as client:
+            nonlocal c
+            c = client
+            first = asyncio.ensure_future(check("first", "198.51.100.1"))
+            await _until(held.started)
+            asked = []
+            for path, address in (("v6-1", "2001:db8:5:1::1"), ("v6-2", "2001:db8:5:2::1"), ("v6-3", "2001:db8:5:3::1"),
+                                  ("v4", "192.0.2.77")):
+                asked.append(asyncio.ensure_future(check(path, address)))
+                await asyncio.sleep(0.1)
+            held.go.set()
+            assert [(await x).status_code for x in (first, *asked)] == [200] * 5
+    c = None
+    asyncio.run(run())
+    assert order == ["first", "v6-1", "v4", "v6-2", "v6-3"]
+
+
+def test_none_joins_the_line_when_the_server_has_too_little_memory(tmp_path, monkeypatch):
+    """Those that wait hold memory too (fourteenth review)."""
+    app = _app(tmp_path)
+    held = Held()
+    monkeypatch.setattr(app_module, "match", held)
+
+    def short(size=0):
+        raise app_module.Short("this server has too little memory left for this now")
+
+    async def run():
+        async with _client(app) as c:
+            first = asyncio.ensure_future(c.post("/v1/check", content=_check()))
+            await _until(held.started)
+            monkeypatch.setattr(app.state.watch, "need", short)
+            other = await asyncio.wait_for(c.post("/v1/check", content=_check(), headers=ELSEWHERE), 5)
+            assert other.status_code == 503 and "too little memory" in other.text and not first.done()
+            monkeypatch.undo()
+            held.go.set()
+            assert (await first).status_code == 200
+    asyncio.run(run())
+
+
+def test_a_request_whose_sender_has_left_goes_out_of_line(tmp_path, monkeypatch):
+    """It kept its place, took its turn and was worked on for nobody, and its caller's next try waited behind it
+    (fourteenth review). The network's loop hears that the sender left, and the request is taken out of line."""
+    app = _app(tmp_path, match_wait=1)
+    matched, real = [], app_module.match
+    held = Held(real=lambda *a, **k: matched.append(1) or real(*a, **k))
+    monkeypatch.setattr(app_module, "match", held)
+
+    async def run():
+        async with _client(app) as c:
+            first = asyncio.ensure_future(c.post("/v1/check", content=_check(), headers=ELSEWHERE))
+            await _until(held.started)
+            body, went = _check(), asyncio.Event()
+            sent = [{"type": "http.request", "body": body, "more_body": False}]
+
+            async def receive():   # its body, then nothing until its sender leaves
+                if sent:
+                    return sent.pop()
+                await went.wait()
+                return {"type": "http.disconnect"}
+            answers = []
+
+            async def send(message):
+                answers.append(message)
+            scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                     "scheme": "http", "path": "/v1/check", "raw_path": b"/v1/check", "query_string": b"",
+                     "root_path": "", "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
+                                                  (b"content-length", str(len(body)).encode())],
+                     "client": ("203.0.113.9", 1234), "server": ("testserver", 80)}
+            left = asyncio.ensure_future(app(scope, receive, send))
+            await asyncio.sleep(0.3)
+            went.set()                                           # it leaves while it waits for its turn
+            await asyncio.wait_for(left, 10)
+            assert answers and answers[0]["status"] == 400
+            held.go.set()
+            assert (await first).status_code == 200
+            assert (await c.post("/v1/check", content=_check(), headers={"x-forwarded-for": "203.0.113.9"})
+                    ).status_code == 200
+            assert len(matched) == 2                             # it was never matched
+
+    asyncio.run(run())
+
+
 def test_a_check_waits_for_one_of_each_address_not_for_all_that_one_sends(tmp_path, monkeypatch):
     app = _app(tmp_path, match_wait=30)
     order, held = [], Held()

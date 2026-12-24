@@ -665,7 +665,7 @@ def _load_policy(args) -> dict[str, Any]:
 def cmd_register(args):
     import httpx
 
-    from .client import UNSENT
+    from .client import UNSENT, _lost
     from .fingerprint import REF_CAP, Options, fingerprint, summarize
     from .fingerprint.bundle import DEFAULT_EXCLUDES
 
@@ -781,7 +781,7 @@ def cmd_register(args):
                         + ("refused the rest." if isinstance(exc, RegistryError) else "could not be reached for the "
                            "rest."))
             print(f"{said} To take it back, run `grantstamp withdraw {sid}`.\n", file=sys.stderr)
-        elif not isinstance(exc, (RegistryError, *UNSENT)) and not args.dry_run:
+        elif not args.dry_run and not isinstance(exc, UNSENT) and _lost(exc):   # a gateway's error too (fourteenth)
             print("The registry may have stored the stamp before its answer was lost. `grantstamp owner show` lists "
                   "your stamps.\n", file=sys.stderr)
         if not isinstance(exc, RegistryError):
@@ -803,6 +803,9 @@ def cmd_register(args):
     if res.get("repeated"):
         print(f"note: the registry had stored {res['repeated']} of the uploads when their answers were lost. Their "
               "files are in the stamp, and their features are not counted above.")
+    if res.get("stamp_unread"):
+        print(f"note: the stamp could not be read back after its last upload. `grantstamp show {stamp['id']}` gives "
+              "its state.")
     print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
     if res.get("receipt"):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")

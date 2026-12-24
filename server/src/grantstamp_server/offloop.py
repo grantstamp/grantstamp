@@ -118,6 +118,16 @@ class RoutesLoop:
             runs[0].call_soon_threadsafe(runs[1].set)
 
 
+async def _left(request: Request) -> None:
+    """Return once the request's sender has left, as the network's loop hears of it. The body is all in by then, so
+    nothing else reads from the request. If that cannot be told, never (fourteenth review)."""
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+    except Exception:  # noqa: BLE001
+        await asyncio.Event().wait()
+
+
 def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str]) -> None:
     """Every route that ``app`` is given from now on runs in the routes' loop if it is ``async def``, and is called from
     the answers' loop if it is ``def`` (ANSWERS). Not so those of the paths in ``stay``, which must answer whatever else
@@ -146,7 +156,20 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str]) -> None
                 # every request that uses the database, and a route that does not reads none
                 held = request.scope.get(BODY)
                 request._body = held.data if held is not None else b""
-                return await loop.run(answered(request))
+                work = asyncio.ensure_future(loop.run(answered(request)))
+                gone = asyncio.ensure_future(_left(request))
+                try:
+                    await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+                    while not work.done():   # its sender has left. Only one that waits for its turn stops for that
+                        if getattr(request.state, "in_line", False):
+                            work.cancel()
+                        await asyncio.wait({work}, timeout=1)
+                finally:
+                    gone.cancel()
+                try:
+                    return work.result() if not work.cancelled() else Response(status_code=400)
+                finally:   # an error that is raised here holds this frame, which then holds neither task (ERRORS)
+                    del work, gone
             return run_there
 
     app.router.route_class = Route

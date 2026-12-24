@@ -1437,9 +1437,10 @@ class Store:
         t = now()
         self.db.insert("claims", ("stamp_id", "act", "kid", "jws", "ts"), [(*c, t) for c in new])
 
-    def files_claims(self, sid: str) -> list[str]:
-        """What the owner signed for each later upload of a stamp, one for each."""
-        return [r["jws"] for r in self.db.query("SELECT jws FROM claims WHERE stamp_id = ? AND act = 'files'", (sid,))]
+    def files_claims(self, sid: str, most: int) -> list[str]:
+        """What the owner signed for the newest later uploads of a stamp, one for each, at most ``most``."""
+        return [r["jws"] for r in self.db.query("SELECT jws FROM claims WHERE stamp_id = ? AND act = 'files' ORDER BY "
+                                                "id DESC LIMIT ?", (sid, most))]
 
     def claims_for(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
@@ -1603,23 +1604,30 @@ class Store:
             self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now
             # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds
             # it. What was written before 0.7.8 is in the documents of its generations, with that of other stamps
-            for r in self.db.query("SELECT map_entry, names FROM first_maps WHERE stamp_id = ? AND packed IS NULL "
-                                   "AND names <> '[]' AND hashes <> '[]'", (sid,)):
-                row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (r["map_entry"],))
-                if row:
-                    doc = json.loads(row["doc"])
-                    for name in json.loads(r["names"]):
-                        (doc.get("blobs") or {}).pop(name, None)
-                    self.db.execute("UPDATE first_map_docs SET doc = ? WHERE map_entry = ?",
-                                    (json.dumps(doc, sort_keys=True, separators=(",", ":")), r["map_entry"]))
             # A mirror keeps what it copied. So what was served of a map whose file in a mirror can still grow goes on
             # counting in that file's room, as in an owner's and everyone's, until drop_evidence() lets it go as it
-            # lets any go. Nothing of it is served, and it covers no hash (thirteenth review, 0.7.8)
+            # lets any go. Nothing of it is served, and it covers no hash (thirteenth review, 0.7.8). What 0.7.7 wrote
+            # leaves its document, and counts in its row from then on (fourteenth review)
             before = self._tile_begins()[0]
+            for r in self.db.query("SELECT seq, map_entry, names FROM first_maps WHERE stamp_id = ? AND packed IS NULL "
+                                   "AND names <> '[]' AND hashes <> '[]'", (sid,)):
+                row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (r["map_entry"],))
+                taken = 0
+                if row:
+                    doc = json.loads(row["doc"])
+                    blobs = doc.get("blobs") or {}
+                    for name in json.loads(r["names"]):
+                        if name in blobs:   # as the document held it, with a comma
+                            taken += len(json.dumps({name: blobs.pop(name)}, separators=(",", ":"))) - 1
+                    self.db.execute("UPDATE first_map_docs SET doc = ? WHERE map_entry = ?",
+                                    (json.dumps(doc, sort_keys=True, separators=(",", ":")), r["map_entry"]))
+                if taken and int(r["map_entry"]) > before:
+                    self.db.execute("UPDATE first_maps SET size = ? WHERE seq = ? AND stamp_id = ? AND map_entry = ?",
+                                    (taken, r["seq"], sid, r["map_entry"]))
             self.db.execute("UPDATE first_maps SET packed = NULL, hashes = '[]' WHERE stamp_id = ? AND map_entry > ? "
-                            "AND size > 0", (sid, before))
-            self.db.execute("DELETE FROM first_maps WHERE stamp_id = ? AND NOT (map_entry > ? AND size > 0)",
-                            (sid, before))
+                            "AND COALESCE(size, 0) > 0", (sid, before))
+            self.db.execute("DELETE FROM first_maps WHERE stamp_id = ? AND NOT (map_entry > ? AND COALESCE(size, 0) "
+                            "> 0)", (sid, before))
 
     def database_bytes(self) -> int:
         """What the database takes. SQLite uses the pages of deleted rows again, so those do not count."""

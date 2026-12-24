@@ -157,6 +157,9 @@ KEPT_LITTLE = 100 << 10
 # or 65,536 addresses, and 44 of its /64s could take what new accounts share in a day (thirteenth review, 0.7.8)
 WIDER = ((56, 1), (48, 4))
 ALERT_BYTES, ACCOUNT_BYTES = 600, 1500   # that an alert for another owner, and a new account, count as
+NO_ROOM_TTL = 600   # seconds for which a new agent's key that no account could hold is not tried again (0.7.8)
+REPEATS_SEEN = 8    # a stamp's newest uploads, of which one sent again is found ("uploads-once", 0.7.8)
+FEW_ACCOUNTS = 5    # new accounts that an address opens in a day and is still one that adds little (0.7.8)
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
 PROOF_BYTES = 1 << 20
@@ -404,28 +407,36 @@ class Gate:
     """One holder at a time (MATCHING). Each waiter is a plain future that the gate is handed to in turn, so one that
     leaves at its time limit never takes the gate with it, as a lock acquired under a time limit can on older Pythons.
 
-    The addresses that requests come from take turns, and so do the callers at one address. A caller's requests come in
-    their order. So one that sends hundreds at once waits behind itself, and another's request comes after one of each
-    address at most. Routers share a line between their sources in the same way, as fair queueing (Nagle, RFC 970), and
-    Kubernetes its API server between its clients (0.7.8). So a request waits for its turn, however long the others'
-    take. Only one that comes while another of its caller's waits or works is told to come back, with 503 and
-    Retry-After, once it has waited ``wait`` seconds. When every request waited at most that long, twenty addresses
-    that each kept one in line could keep all others out, as each one's turn came after theirs (thirteenth review)."""
+    The networks that requests come from take turns, and within each the smaller networks in it, then the callers
+    there: a request's key names them from the widest down. A caller's requests come in their order. So one that sends
+    hundreds at once waits behind itself, and another's request comes after one of each network at most. Routers share
+    a line between their sources in the same way, as fair queueing (Nagle, RFC 970), and Kubernetes its API server
+    between its clients (0.7.8). An IPv6 customer holds a /48 or a /56, so its /64s share one place (fourteenth
+    review). A request waits for its turn, however long the others' take. Only one that comes while another of its
+    caller's waits or works is told to come back, with 503 and Retry-After, once it has waited ``wait`` seconds. When
+    every request waited at most that long, twenty addresses that each kept one in line kept all others out
+    (thirteenth review). One whose sender has left goes out of line, as its turn would be lost."""
 
     def __init__(self, wait: float) -> None:
         self.wait = wait
         self.held = False
-        self.holder: tuple[str, str] | None = None   # the address and caller of the request at work
-        self.lines: dict[str, dict[str, deque[asyncio.Future[None]]]] = {}   # by address and caller, the next first
+        self.holder: tuple[str, ...] | None = None   # the key of the request at work
+        self.lines: dict[str, Any] = {}   # by each part of a key in turn, the next first, and the waiters at the end
 
-    async def enter(self, address: str = "", caller: str = "") -> None:
+    def _line(self, key: tuple[str, ...], make: bool = False) -> deque[asyncio.Future[None]]:
+        node: Any = self.lines
+        for part in key[:-1]:
+            node = node.setdefault(part, {}) if make else node.get(part, {})
+        return node.setdefault(key[-1], deque()) if make else node.get(key[-1], deque())
+
+    async def enter(self, *key: str) -> None:
+        """Wait for the turn. A request whose sender leaves is cancelled while it waits (offloop)."""
         if not self.held:
-            self.held, self.holder = True, (address, caller)
+            self.held, self.holder = True, key
             return
-        behind = self.holder == (address, caller) or any(
-            not t.done() for t in self.lines.get(address, {}).get(caller, ()))
+        behind = self.holder == key or any(not t.done() for t in self._line(key))
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self.lines.setdefault(address, {}).setdefault(caller, deque()).append(turn)
+        self._line(key, make=True).append(turn)
         try:
             await asyncio.wait({turn}, timeout=self.wait if behind else None)
         except BaseException:   # the request was cancelled while it waited
@@ -445,24 +456,28 @@ class Gate:
         else:
             turn.set_result(None)   # handed on: the gate stays held
 
-    def _next(self) -> asyncio.Future[None] | None:
-        """The next one that still waits. Its caller comes last now among those at its address, and that address last
-        of all."""
-        while self.lines:
-            address, callers = next(iter(self.lines.items()))
-            caller, line = next(iter(callers.items()))
-            while line and line[0].done():   # it left at its time limit
-                line.popleft()
-            turn = line.popleft() if line else None
-            del self.lines[address], callers[caller]
-            if line:
-                callers[caller] = line
-            if callers:
-                self.lines[address] = callers
-            if turn is not None:
-                self.holder = (address, caller)
-                return turn
+    def _take(self, node: dict[str, Any], key: tuple[str, ...]) -> tuple[asyncio.Future[None], tuple[str, ...]] | None:
+        """The next one that still waits below ``node``, and its key. What it came by comes last now, at each level."""
+        for part in list(node):
+            below = node.pop(part)
+            if isinstance(below, deque):
+                while below and below[0].done():   # it left at its time limit, or its sender went
+                    below.popleft()
+                got = (below.popleft(), (*key, part)) if below else None
+            else:
+                got = self._take(below, (*key, part))
+            if below:
+                node[part] = below
+            if got is not None:
+                return got
         return None
+
+    def _next(self) -> asyncio.Future[None] | None:
+        got = self._take(self.lines, ())
+        if got is None:
+            return None
+        self.holder = got[1]
+        return got[0]
 
 
 # How long the body of a request may come before it can lose its room to another. Apache gives a body as long at first
@@ -1061,6 +1076,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # Signed callers of the token service, by key id: when their key was last read, the key, and who they are.
     token_callers: dict[str, tuple[float, Any, Principal]] = {}
     TOKEN_CALLER_TTL = 600
+    # The keys of new agents that no new account could hold, by key id: when that was (NO_ROOM_TTL, 0.7.8)
+    no_room: dict[str, tuple[float]] = {}
     app.state.token_callers, app.state.agent_limits = token_callers, agent_limits
 
     async def token_caller(request: Request, body: bytes) -> Principal:
@@ -1106,18 +1123,26 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if "unknown key" not in str(exc.detail) or not agent_hdr:
                 raise
         agent_url = agent_hdr.strip().strip('"')
+        kid = getattr(request.state, "unknown_key", None)
+        hit = no_room.get(kid) if kid else None
+        if hit and time.monotonic() - hit[0] < NO_ROOM_TTL:
+            return anonymous(request)   # as below, with no new fetch of its directory and nothing more to pay
         ratelimit(request, anonymous(request), cost=5)   # as a new agent that registers itself (0.7.8)
         try:   # in a worker thread, with a deadline, so a slow agent holds up nothing else
             keys = await in_thread(fetch_key_directory, agent_url, dev=s.dev)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
         try:
-            await in_thread(add_agent_key, request, agent_url, keys, getattr(request.state, "unknown_key", None))
+            await in_thread(add_agent_key, request, agent_url, keys, kid)
         except HTTPException as exc:
             if exc.status_code != 429:
                 raise
             # no more new accounts today, from this address or from all: the request is answered as an unsigned one
-            # would be, and its key is not kept. A check is never refused for that (thirteenth review, 0.7.8)
+            # would be, and its key is not kept. A check is never refused for that (thirteenth review, 0.7.8). The key
+            # is tried again after NO_ROOM_TTL, so its next requests do not each pay for a new agent (fourteenth)
+            if kid:
+                _make_room(no_room, NO_ROOM_TTL)
+                no_room[kid] = (time.monotonic(),)
             return anonymous(request)
         return await in_thread(signed_principal, request, body)
 
@@ -1154,15 +1179,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         stays for good, and an owner's is in the public log (0.7.8). An IPv6 /64 counts in its /56 and /48 too."""
         if not s.accounts_a_day:
             return
-        counts = [(f"accounts:{store.principal_hash('ip:' + net)}", s.accounts_a_day * times)
+        counts = [(f"accounts:{store.principal_hash('ip:' + net)}", s.accounts_a_day * times, times)
                   for net, times in counted_by(caller_key(request))]
-        if not all(limiter.allow(key, "accounts", 1, cap=most, per=86_400, charge=False)[0] for key, most in counts):
+        if not all(limiter.allow(key, "accounts", 1, cap=most, per=86_400, charge=False)[0] for key, most, _ in counts):
             raise HTTPException(429, f"at most {s.accounts_a_day:,} new accounts and recoveries a day come from one "
-                                     f"address, and {s.accounts_a_day * WIDER[-1][1]:,} from one IPv6 /48. Try again "
-                                     "tomorrow, or write to the registry operator", headers={"Retry-After": "3600"})
-        for key, most in counts:
+                                     f"address or IPv6 /56, and {s.accounts_a_day * WIDER[-1][1]:,} from one IPv6 /48. "
+                                     "Try again tomorrow, or write to the registry operator",
+                                headers={"Retry-After": "3600"})
+        # the last half of what new accounts share is for addresses that opened few that day, so that it takes
+        # hundreds of them to use it up, not 44 (fourteenth review)
+        few = all(limiter.allow(key, "accounts", 1, cap=most, per=86_400, leave=most - FEW_ACCOUNTS * times,
+                                charge=False)[0] for key, most, times in counts)
+        takes(ACCOUNT_BYTES, kept_by(None, NEWCOMERS), few)   # first: one it refuses counts for no address
+        for key, most, _ in counts:
             limiter.allow(key, "accounts", 1, cap=most, per=86_400)
-        takes(ACCOUNT_BYTES, kept_by(None, NEWCOMERS))
 
     def new_key(data: dict[str, Any], missing: str) -> tuple[dict[str, str], str, Any]:
         """The key that a request brings, and signs with: what names it, its id, and the key. Nothing else that its JWK
@@ -1349,10 +1379,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         shared = [] if proven else [(part, part, KEPT_SHARED[part])]
         return [*own, *shared, ("all", "all accounts together", KEPT_ALL)]
 
-    def takes(size: int, counts: list[tuple[str, str, int]]) -> None:
+    def takes(size: int, counts: list[tuple[str, str, int]], few: bool = True) -> None:
         """Count bytes that a request leaves for good, and refuse one past what may be added in a day. The last half of
-        what many share is for addresses that add little (KEPT_LITTLE), and whose wider networks add little too."""
-        little = True
+        what many share is for addresses that add little (KEPT_LITTLE), and whose wider networks add little too.
+        ``few``: whether the request is also one of few of its kind from there that day, as brings_a_key() asks."""
+        little = few
         for net, times in counted_by((db_scope.get() or {}).get("address", "")):
             who = store.principal_hash("ip:" + net)
             little = limiter.allow(f"little:{who}", "kept", size, cap=KEPT_LITTLE * times, per=86_400)[0] and little
@@ -1501,7 +1532,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 raise
             work.add_done_callback(_done)
             return asyncio.shield(work)
-        await match_gate.enter(anonymous(request).hash, p.hash)
+        try:
+            watch.need()   # those that wait hold memory too, so none waits where too little would stay free
+        except Short as exc:
+            raise HTTPException(503, str(exc), headers={"Retry-After": "30"}) from exc
+        nets = [store.principal_hash("ip:" + net) for net, _times in reversed(counted_by(caller_key(request)))]
+        request.state.in_line = True   # so it is taken out of line if its sender leaves (offloop)
+        try:
+            await match_gate.enter(*(nets * 3 if len(nets) == 1 else nets), p.hash)
+        finally:
+            request.state.in_line = False
         return settled(*await begin())   # held by no variable here, where an error would come to hold it (offloop)
 
     # What a request that is too large can do about it. The client sends the parts of an upload itself
@@ -3421,12 +3461,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if "sent" in claim_says(data):
             expect["sent"] = sent
         claim = take_claim(data, d["owner_id"], "files", expect)
-        if "sent" in expect and any(said_in(j).get("sent") == sent for j in store.files_claims(sid)):
-            # sent again, as after a connection that was lost on the way: it is in the stamp already, and is not stored
-            # twice. So a client may send it again then ("uploads-once", thirteenth review, 0.7.8)
+
+        def repeated() -> dict[str, Any] | None:
+            """Sent again, as after a connection that was lost on the way: it is in the stamp already, and is not
+            stored twice. So a client may send it again then ("uploads-once", 0.7.8). It comes right after the one
+            it repeats, so only the stamp's newest uploads are read (fourteenth review)."""
+            if "sent" not in expect or not any(said_in(j).get("sent") == sent
+                                               for j in store.files_claims(sid, REPEATS_SEEN)):
+                return None
             return {"stored": {"files": len(files), "features": 0}, "repeated": True, "conflicts": [], "third_party": 0,
                     "signed_by_others": [], "in_dispute": 0, "signed_only": 0, **shown_of("co_owners", []),
                     **shown_of("overlaps", [])}
+        if (again := repeated()) is not None:
+            return again
         require_stamper(d["owner_id"])
         third = third_party(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
@@ -3457,6 +3504,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         keeps(d["owner_id"], claim and claim[1])
         seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
+            store.hold_stamp(sid)   # another process's upload of it at once comes before or after this one
+            if (again := repeated()) is not None:
+                return again
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
             ids: list[int] = []
