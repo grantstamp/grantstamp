@@ -16,6 +16,7 @@ import sqlite3
 import struct
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -31,28 +32,71 @@ logger = logging.getLogger("grantstamp")
 # The thread of the event loop that answers the network, set by the app for each request. The routes' loop and the
 # worker threads see it too, but run in other threads.
 NETWORK: contextvars.ContextVar[int | None] = contextvars.ContextVar("network", default=None)
+# The network that a use of the connection is for: those that wait for it take turns by it (ConnectionLock). The app
+# sets it for each request, the widest network of its sender. Work of the registry's own has "" (0.7.8)
+SHARE: contextvars.ContextVar[str] = contextvars.ContextVar("share", default="")
 
 
 class ConnectionLock:
     """The lock of the one connection. An upload's transaction can hold it for many seconds, so the event loop that
     answers the network must never wait for it (offloop.py). ``strict``: in development and in the tests, a use there
-    is an error, so that no new route can bring the wait back. In production it is served, and said once in the log."""
+    is an error, so that no new route can bring the wait back. In production it is served, and said once in the log.
+
+    Uses that wait for it take turns by the network of their request (SHARE), as matching does (app.Gate), so that
+    one network's many uses leave each other network its turns (sixteenth review of 0.7.8). The one that lets it go
+    hands it on, so none can take it again before those that wait. The thread that holds it may take it again."""
 
     def __init__(self) -> None:
-        self._lock = threading.RLock()
+        self._mutex = threading.Lock()
+        self._holder: int | None = None   # the thread that holds it, and how many times
+        self._depth = 0
+        self._lines: dict[str, deque[tuple[threading.Event, int]]] = {}   # by network, the next first
         self.strict = False
         self._said = False
 
     def __enter__(self) -> None:
-        if NETWORK.get() == threading.get_ident() and (self.strict or not self._said):
+        me = threading.get_ident()
+        if NETWORK.get() == me and (self.strict or not self._said):
             if self.strict:
                 raise RuntimeError("the database was used on the event loop that answers the network (offloop.py)")
             self._said = True
             logger.warning("the database is used on the event loop that answers the network", stack_info=True)
-        self._lock.acquire()
+        with self._mutex:
+            if self._holder == me:
+                self._depth += 1
+                return
+            if self._holder is None:
+                self._holder, self._depth = me, 1
+                return
+            turn = threading.Event()
+            self._lines.setdefault(SHARE.get(), deque()).append((turn, me))
+        try:
+            turn.wait()
+        except BaseException:   # it stops waiting: if it was handed the lock meanwhile, it hands it on
+            with self._mutex:
+                if self._holder != me:
+                    for line in self._lines.values():
+                        if (turn, me) in line:
+                            line.remove((turn, me))
+                    self._lines = {k: v for k, v in self._lines.items() if v}
+                    raise
+            self.__exit__()
+            raise
 
     def __exit__(self, *exc: Any) -> None:
-        self._lock.release()
+        with self._mutex:
+            self._depth -= 1
+            if self._depth:
+                return
+            self._holder = None
+            for share in list(self._lines):   # the network that waited longest since its last turn
+                line = self._lines.pop(share)
+                turn, who = line.popleft()
+                if line:
+                    self._lines[share] = line   # its next one comes after one of each other network
+                self._holder, self._depth = who, 1
+                turn.set()
+                return
 
 
 SCHEMA = """

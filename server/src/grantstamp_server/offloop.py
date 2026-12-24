@@ -38,7 +38,8 @@ import threading
 import traceback
 import weakref
 from concurrent.futures import Future
-from typing import Any, Callable, Coroutine
+from collections import Counter
+from typing import Any, Callable, Coroutine, Sequence
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -149,10 +150,41 @@ async def _left(request: Request) -> None:
         await asyncio.Event().wait()
 
 
-def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str]) -> None:
+class AtWork:
+    """The requests at work or waiting, by the networks that they come from (0.7.8). ``networks`` names a request's
+    networks from the widest down, and ``most`` how many of each may be at once: of an IPv4 address or an IPv6 /48,
+    then of one of its /56s, then of one of its /64s. Each request holds its connection, some 70 KB, so one
+    network's crowd took the memory of all, in the line for the turn (fifteenth review) and in that of the routes'
+    loop (sixteenth). The shares of the smaller networks leave room in a /48 to the others in it. Past them, a
+    request is told at once to come back. Changed in the network's loop alone."""
+
+    def __init__(self, networks: Callable[[Request], Sequence[str]], most: Sequence[int], busy: str) -> None:
+        self.networks, self.most, self.busy = networks, tuple(most), busy
+        self.by: Counter[str] = Counter()
+        self.all = 0   # at work or waiting, of every network
+
+    def enter(self, request: Request) -> list[str] | None:
+        """The networks that the request now counts in, or None when one of them has as many as it may."""
+        nets = list(self.networks(request))[:len(self.most)]
+        if any(self.by[net] >= most for net, most in zip(nets, self.most)):
+            return None
+        for net in nets:
+            self.by[net] += 1
+        self.all += 1
+        return nets
+
+    def leave(self, nets: list[str]) -> None:
+        for net in nets:
+            self.by[net] -= 1
+            if self.by[net] <= 0:
+                del self.by[net]
+        self.all -= 1
+
+
+def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work: AtWork | None = None) -> None:
     """Every route that ``app`` is given from now on runs in the routes' loop if it is ``async def``, and is called from
     the answers' loop if it is ``def`` (ANSWERS). Not so those of the paths in ``stay``, which must answer whatever else
-    happens and use no database."""
+    happens and use no database. ``at_work`` counts those that it moves, and turns away those past its shares."""
     routes, answers = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-answers")
     weakref.finalize(app, routes.close)
     weakref.finalize(app, answers.close)
@@ -173,6 +205,17 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str]) -> None
                     return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
             async def run_there(request: Request) -> Response:
+                nets = at_work.enter(request) if at_work is not None else []
+                if nets is None:   # its networks have as many at work or waiting as they may
+                    return JSONResponse({"detail": at_work.busy, "busy": True},   # type: ignore[union-attr]
+                                        status_code=503, headers={"Retry-After": "15"})
+                try:
+                    return await worked(request)
+                finally:
+                    if at_work is not None:
+                        at_work.leave(nets)
+
+            async def worked(request: Request) -> Response:
                 # as the app's middleware holds it: neither copied nor awaited in the other loop. It reads the body of
                 # every request that uses the database, and a route that does not reads none
                 held = request.scope.get(BODY)

@@ -1472,9 +1472,22 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
             raise resting
         return real(self, method, path, body, *a, **k)
     monkeypatch.setattr(Client, "_request", rests)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as e:
         cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
-    assert "owner show" not in capsys.readouterr().err and set(stamps()) == known
+    said = capsys.readouterr().err
+    assert "owner show" not in said and "Nothing was done" in said and set(stamps()) == known
+    assert e.value.code == cli.RESTING
+    # one that begins to rest after the first upload: a part is stored, so a job must not run it again as it is
+
+    def rests_later(self, method, path, body=None, *a, **k):
+        if path.endswith("/files"):
+            raise resting
+        return real(self, method, path, body, *a, **k)
+    monkeypatch.setattr(Client, "_request", rests_later)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
+    said = capsys.readouterr().err
+    assert "ONLY A PART IS REGISTERED" in said and "Nothing was done" not in said and e.value.code == 1, said
     # all of it is stored, and the stamp cannot be read back: the command says so, and keeps what it knows
 
     def unread(self, method, path, body=None, *a, **k):
@@ -1487,9 +1500,12 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
     sid = http.app.state.store.db.query("SELECT id FROM stamps ORDER BY seq")[-1]["id"]
     assert f"registered stamp {sid}  (5 files" in said and "could not be read back after its last upload" in said
     assert (tmp_path / "home" / "receipts" / f"{sid}.jws").exists() and stamps()[sid] == 5
-    for error in (RegistryError(404, "no such stamp"), RegistryError(429, "too many"), httpx.ConnectError("gone")):
+    for error in (RegistryError(404, "no such stamp"), RegistryError(429, "too many"), httpx.ConnectError("gone"),
+                  "<html>a portal's page, answered with 200</html>"):
         def unread_so(self, method, path, body=None, *a, error=error, **k):
             if method == "GET" and path.startswith("/v1/stamps/stamp_"):
+                if isinstance(error, str):
+                    return error
                 raise error
             return real(self, method, path, body, *a, **k)
         monkeypatch.setattr(Client, "_request", unread_so)

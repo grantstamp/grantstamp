@@ -85,6 +85,8 @@ class Watch:
 
     def __init__(self, most: int = 0) -> None:
         self.most = most or allowed()
+        self.refused = 0     # the most that it was asked for and could not give, since it last could
+        self.start = used()  # what the process had when it began
 
     def need(self, size: int = 0) -> None:
         """Raise Short unless the process can take so many bytes more, and keep RESERVE free."""
@@ -92,5 +94,19 @@ class Watch:
             return
         hand_back()   # what is free, but still counts as the process's
         if used() + size + RESERVE > self.most:
+            self.refused = max(self.refused, size)
             raise Short(f"this server has too little memory left for this now: its process may have "
                         f"{self.most / 2**20:,.0f} MB. Try again in a minute, or with fewer files at a time")
+
+    def stuck(self) -> bool:
+        """Whether the process keeps too much to give the most that it could not give, as far as a process that
+        has just begun could give it: for more, a new start would not help. Asked while nothing is at work, as
+        what it keeps then stays (app.py, memory_stuck). Once it can, that is forgotten."""
+        if not self.most:
+            return False
+        try:
+            self.need(min(self.refused, max(0, self.most - RESERVE - self.start)))
+        except Short:
+            return True
+        self.refused = 0
+        return False

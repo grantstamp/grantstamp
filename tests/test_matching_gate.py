@@ -289,34 +289,28 @@ def test_networks_take_turns_from_the_widest_down():
     asyncio.run(run())
 
 
-def test_at_most_so_many_of_one_network_wait_at_once():
-    """Each request that waits holds its connection, some 70 KB, so that very many of one network would take the
-    memory of all (fifteenth review). Past so many of one network, the next is told to come back at once."""
-    async def run():
-        gate = app_module.Gate(wait=30, each=2)
-        await gate.enter("x", "x", "x", "x")
-        waits = [asyncio.ensure_future(gate.enter("big48", "56", f"64-{i}", f"c{i}")) for i in range(2)]
-        other = asyncio.ensure_future(gate.enter("one", "one", "one", "one"))
-        await asyncio.sleep(0)
-        with pytest.raises(HTTPException) as e:
-            await gate.enter("big48", "56", "64-9", "c9")
-        assert e.value.status_code == 503 and e.value.headers["Retry-After"] == "15"
-        for _ in range(3):
-            gate.leave()
-            await asyncio.sleep(0)
-        await asyncio.wait_for(asyncio.gather(*waits, other), 5)
-        gate.leave()
-        await asyncio.wait_for(gate.enter("big48", "56", "64-9", "c9"), 5)   # once the others had their turn
-        gone = asyncio.ensure_future(gate.enter("big48", "56", "64-8", "c8"))
-        await asyncio.sleep(0)
-        gone.cancel()                                                        # and one that left counts no more
-        await asyncio.sleep(0)
-        assert not gate.waiting
-    asyncio.run(run())
+def test_so_many_requests_of_one_network_are_at_work_or_wait_at_once():
+    """Each request holds its connection, some 70 KB, so that very many of one network would take the memory of all, in
+    the line for the turn (fifteenth review) and in that of the routes' loop (sixteenth). The shares of a /48's /56s
+    and /64s leave room in it to the others (sixteenth)."""
+    from grantstamp_server.offloop import AtWork
+    at = AtWork(lambda request: request, (4, 2, 1), "busy")
+    got = [at.enter(["48a", "56a", "64a"]), at.enter(["48a", "56a", "64b"])]
+    assert at.enter(["48a", "56a", "64c"]) is None                     # the /56 has its two
+    assert at.enter(["48a", "56b", "64x"]) is not None                 # another /56 of the /48 has room
+    assert at.enter(["48a", "56b", "64x"]) is None                     # a /64 has one
+    got.append(at.enter(["48a", "56c", "64y"]))
+    assert at.enter(["48a", "56d", "64z"]) is None and at.all == 4     # and the /48 its four
+    assert at.enter(["203.0.113.9"]) == ["203.0.113.9"]                # an IPv4 address counts by itself
+    for nets in got:
+        at.leave(nets)
+    at.leave(["48a", "56b", "64x"])
+    at.leave(["203.0.113.9"])
+    assert not at.by and at.all == 0
 
 
-def test_the_registry_lets_so_many_of_one_network_wait(tmp_path, monkeypatch):
-    monkeypatch.setattr(app_module, "WAITING_EACH", 2)
+def test_the_registry_lets_so_many_of_one_network_be_at_work(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "AT_WORK", (2, 16, 8))
     app = _app(tmp_path)
     for k in app.state.settings.limits:
         app.state.settings.limits[k] = 10**6
@@ -333,12 +327,78 @@ def test_the_registry_lets_so_many_of_one_network_wait(tmp_path, monkeypatch):
             waiting = [check(f"2001:db8:5:{i}00::1") for i in range(1, 3)]
             await asyncio.sleep(0.3)
             refused = await check("2001:db8:5:300::1")
+            looked = await c.get("/v1/status", headers={"x-forwarded-for": "2001:db8:5:400::1"})
             other = check("198.51.100.2")
             await asyncio.sleep(0.3)
-            assert refused.status_code == 503 and refused.headers["retry-after"] == "15"
+            assert refused.status_code == looked.status_code == 503 and refused.headers["retry-after"] == "15"
+            assert "from this network" in refused.text and refused.json()["busy"] is True
             assert not any(x.done() for x in (*waiting, other))
             held.go.set()
             assert [(await x).status_code for x in (first, *waiting, other)] == [200] * 4
+            assert (await c.get("/v1/status", headers={"x-forwarded-for": "2001:db8:5:400::1"})).status_code == 200
+        assert app.state.at_work.all == 0 and not app.state.at_work.by
+    asyncio.run(run())
+
+
+def test_the_connection_is_handed_on_by_network_as_the_turn_is():
+    """Those that wait for the connection take turns by network, as requests take the turn, and the one that lets it
+    go hands it on (sixteenth review)."""
+    import contextvars
+
+    from grantstamp_server.db import SHARE, ConnectionLock
+    lock, order, ready = ConnectionLock(), [], threading.Semaphore(0)
+
+    def use(share, name):
+        SHARE.set(share)
+        ready.release()
+        with lock:
+            order.append(name)
+    with lock:
+        threads = []
+        for share, name in [("a", "a1"), ("a", "a2"), ("a", "a3"), ("b", "b1"), ("a", "a4"), ("c", "c1")]:
+            t = threading.Thread(target=contextvars.Context().run, args=(use, share, name))
+            t.start()
+            threads.append(t)
+            ready.acquire()
+            for _ in range(200):                            # until it waits
+                if sum(map(len, lock._lines.values())) == len(threads):
+                    break
+                time.sleep(0.005)
+        with lock:                                          # the holder may take it again
+            assert not order
+    for t in threads:
+        t.join(5)
+    assert order == ["a1", "b1", "c1", "a2", "a3", "a4"] and lock._holder is None and not lock._lines
+
+
+def test_requests_off_the_turn_count_too(tmp_path, monkeypatch):
+    """A lookup takes no turn, and those of one network that waited for the routes' loop had no bound (sixteenth
+    review)."""
+    monkeypatch.setattr(app_module, "AT_WORK", (2, 16, 8))
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    store, go, started = app.state.store, threading.Event(), threading.Event()
+    real = store.stamp_public
+
+    def slow(*a, **k):
+        started.set()
+        assert go.wait(20)
+        return real(*a, **k)
+    monkeypatch.setattr(store, "stamp_public", slow)
+
+    async def run():
+        async with _client(app) as c:
+            def proof(address):
+                return asyncio.ensure_future(c.get("/v1/stamps/stmp_0123456789abcdef",
+                                                   headers={"x-forwarded-for": address}))
+            looks = [proof(f"2001:db8:6:{i}00::1") for i in range(1, 3)]
+            await _until(started)
+            await asyncio.sleep(0.2)
+            assert (await proof("2001:db8:6:300::1")).status_code == 503
+            assert (await c.get("/healthz")).status_code == 200               # what they hold is in use
+            go.set()
+            assert {(await x).status_code for x in looks} == {404}
     asyncio.run(run())
 
 
@@ -361,9 +421,16 @@ def test_the_sender_is_heard_of_through_the_servers_own_receive():
 
         async def app(scope, _receive, _send):
             await asyncio.wait_for(offloop._left(Request(scope, receive=wrapped)), 5)
-        await offloop.KeepReceive(app)({"type": "http", "method": "POST", "path": "/", "headers": []}, receive, None)
-        assert heard == [1]
+        scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+        await offloop.KeepReceive(app)(scope, receive, None)
+        assert heard == [1] and offloop.RECEIVE not in scope            # nor held by the scope after the request
     asyncio.run(run())
+
+
+def test_the_servers_own_receive_is_kept_by_the_outermost_middleware(tmp_path):
+    """So that the scope holds it before any middleware wraps it (sixteenth review)."""
+    from grantstamp_server import offloop
+    assert _app(tmp_path).user_middleware[0].cls is offloop.KeepReceive
 
 
 def test_the_registry_gives_the_turn_by_network(tmp_path, monkeypatch):
@@ -424,28 +491,34 @@ def test_none_joins_the_line_when_the_server_has_too_little_memory(tmp_path, mon
 def test_the_health_check_fails_while_the_process_keeps_memory_that_nothing_uses(tmp_path, monkeypatch, caplog):
     """What a crowd of requests took stayed with the process once they had gone, and the watch refused every request
     after it, until the process started again (fifteenth review). The health check fails then, and the platform starts
-    it again. Not while a request works or waits: that memory is in use."""
+    it again. It asks for the most that the watch refused: asked for nothing, it said 200 while every larger request
+    was refused (sixteenth). Not while a request works or waits: that memory is in use."""
+    from grantstamp_server import memory
     app = _app(tmp_path)
     held = Held()
     monkeypatch.setattr(app_module, "match", held)
-
-    def short(size=0):
-        raise app_module.Short("this server has too little memory left for this now")
+    watch, has = app.state.watch, [400 << 20]
+    monkeypatch.setattr(watch, "most", 512 << 20)
+    monkeypatch.setattr(watch, "start", 100 << 20)
+    monkeypatch.setattr(memory, "used", lambda: has[0])
 
     async def run():
         async with _client(app) as c:
-            assert (await c.get("/healthz")).json()["ok"] is True
+            assert (await c.get("/healthz")).json()["ok"] is True   # 48 MB more could be had
             first = asyncio.ensure_future(c.post("/v1/check", content=_check()))
             await _until(held.started)
-            monkeypatch.setattr(app.state.watch, "need", short)
+            with pytest.raises(memory.Short):
+                watch.need(100 << 20)                              # as a large request asks, and is refused
             assert (await c.get("/healthz")).status_code == 200   # in use by the request at work
             held.go.set()
             assert (await first).status_code == 200
             got = await c.get("/healthz")
             assert got.status_code == 503 and got.json()["ok"] is False and "start the process again" in got.text
             assert (await c.get("/healthz")).status_code == 503
-            monkeypatch.undo()
-            assert (await c.get("/healthz")).status_code == 200
+            has[0] = 300 << 20                                     # what was kept went back to the system
+            assert (await c.get("/healthz")).status_code == 200 and watch.refused == 0
+            has[0] = 400 << 20
+            assert (await c.get("/healthz")).status_code == 200   # and nothing is asked for since
     with caplog.at_level("WARNING", logger="grantstamp"):
         asyncio.run(run())
     assert sum("keeps more memory than it may" in r.getMessage() for r in caplog.records) == 1

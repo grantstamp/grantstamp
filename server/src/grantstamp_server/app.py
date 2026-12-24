@@ -56,7 +56,7 @@ from .answers import Answers, Registry, written
 from .beacons import KIND as BEACON, Beacons
 from .bundles import Features
 from .config import Settings
-from .db import NETWORK, Database, Resting
+from .db import NETWORK, SHARE, Database, Resting
 from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (BUILD_LIMIT, EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT,
@@ -65,7 +65,7 @@ from .matching import (ANSWER_COST, BANDS, MAX_QUERY_FILES, RANK, Budget, Match,
                        files_but, files_in, joined, manifest_stamp_of, markers_of, match)
 from .memory import Short, Watch, hand_back
 from .net import LinkedIn, Verifier, check_url, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
-from .offloop import BODY, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, settled
+from .offloop import BODY, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, settled
 from .pages import (SHOWN_ENTRIES, badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg,
                     stamp_page)
 from .ratelimit import RateLimiter
@@ -160,7 +160,10 @@ ALERT_BYTES, ACCOUNT_BYTES = 600, 1500   # that an alert for another owner, and 
 NO_ROOM_TTL = 600   # seconds for which a new agent's key that no account could hold is not tried again (0.7.8)
 REPEATS_SEEN = 8    # a stamp's newest uploads, of which one sent again is found ("uploads-once", 0.7.8)
 FEW_ACCOUNTS = 5    # new accounts that an address opens in a day and is still one that adds little (0.7.8)
-WAITING_EACH = 32   # requests of one network that wait for their turn at once: each holds some 70 KB (0.7.8)
+# How many requests of one network may be at work or wait at once: of an IPv4 address or an IPv6 /48, of one of its
+# /56s, of one of its /64s (offloop.AtWork, 0.7.8). Each holds its connection, some 70 KB
+AT_WORK = (32, 16, 8)
+AT_WORK_BUSY = "the registry is at work on as many requests from this network as it takes at once: try again shortly"
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
 PROOF_BYTES = 1 << 20
@@ -416,13 +419,11 @@ class Gate:
     review). A request waits for its turn, however long the others' take. Only one that comes while another of its
     caller's waits or works is told to come back, with 503 and Retry-After, once it has waited ``wait`` seconds. When
     every request waited at most that long, twenty addresses that each kept one in line kept all others out
-    (thirteenth review). One whose sender has left goes out of line, as its turn would be lost. At most ``each`` of
-    one network wait at once, and the next is told to come back at once: each holds its connection, some 70 KB, and
-    no network's requests may take the memory of all (fifteenth review)."""
+    (thirteenth review). One whose sender has left goes out of line, as its turn would be lost. How many of one
+    network wait at once is bounded where they come in (AT_WORK)."""
 
-    def __init__(self, wait: float, each: int = 0) -> None:
-        self.wait, self.each = wait, each   # each: 0 for any number
-        self.waiting: Counter[str] = Counter()   # those that wait now, by the widest network of their key
+    def __init__(self, wait: float) -> None:
+        self.wait = wait
         self.held = False
         self.holder: tuple[str, ...] | None = None   # the key of the request at work
         self.lines: dict[str, Any] = {}   # by each part of a key in turn, the next first, and the waiters at the end
@@ -438,12 +439,9 @@ class Gate:
         if not self.held:
             self.held, self.holder = True, key
             return
-        if self.each and self.waiting[key[0]] >= self.each:
-            raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
         behind = self.holder == key or any(not t.done() for t in self._line(key))
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._line(key, make=True).append(turn)
-        self.waiting[key[0]] += 1
         try:
             await asyncio.wait({turn}, timeout=self.wait if behind else None)
         except BaseException:   # the request was cancelled while it waited
@@ -452,10 +450,6 @@ class Gate:
             else:
                 turn.cancel()
             raise
-        finally:
-            self.waiting[key[0]] -= 1
-            if self.waiting[key[0]] <= 0:
-                del self.waiting[key[0]]
         if not turn.done():
             turn.cancel()        # the next leave() passes it over
             raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
@@ -631,7 +625,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                    docs_url="/v1/docs", openapi_url="/v1/openapi.json", redoc_url=None,
                    swagger_ui_oauth2_redirect_url="/v1/docs/oauth2-redirect")   # /docs/ is the website's
     # the routes use the database in a loop of their own, so that this one never waits for it (offloop.py)
-    keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}))
+    at_work = AtWork(lambda request: [net for net, _times in reversed(counted_by(caller_key(request)))], AT_WORK,
+                     AT_WORK_BUSY)
+    keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}), at_work=at_work)
+    app.state.at_work = at_work
     store.db.lock.strict = s.dev
     started = now()
     # Where people read: the website when there is one (GRANTSTAMP_SITE_URL), or the registry, which then serves it.
@@ -711,6 +708,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if cl and cl.isdigit() and int(cl) > max_body:
             return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
         scope, network = db_scope.set({"address": caller_key(request)}), NETWORK.set(threading.get_ident())
+        share = SHARE.set(counted_by(caller_key(request))[-1][0])   # its turn for the connection (db.ConnectionLock)
         public = False
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
@@ -751,6 +749,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 bodies.end(request.scope.pop(BODY))
             db_scope.reset(scope)
             NETWORK.reset(network)
+            SHARE.reset(share)
         remaining = getattr(request.state, "ratelimit_remaining", None)
         if remaining is not None:
             response.headers["ratelimit-remaining"] = str(remaining)
@@ -1366,10 +1365,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """may_change(), for an owner's account. The changes that come from one address count too, whichever accounts
         they are of, and so does what each change leaves (0.7.8)."""
         may_change(oid, OWNER_CHANGES)
-        if not limiter.allow(f"changes:{anonymous(request).hash}", "changes", 1, cap=CHANGES_FROM_ONE, per=86_400)[0]:
+        from_here = f"changes:{anonymous(request).hash}"
+        if not limiter.allow(from_here, "changes", 1, cap=CHANGES_FROM_ONE, per=86_400, charge=False)[0]:
             raise HTTPException(429, f"accounts changed {CHANGES_FROM_ONE:,} times from this address in the last day. "
                                      "Try again tomorrow", headers={"Retry-After": "3600"})
         keeps(oid)
+        limiter.allow(from_here, "changes", 1, cap=CHANGES_FROM_ONE, per=86_400)   # once the pools took it
 
     def looked_full() -> bool:
         held = store.database_bytes()
@@ -1409,7 +1410,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             half = 0 if little or whose == "this account" else most // 2
             if not limiter.allow(f"kept:{key}", "kept", size, cap=most, per=86_400, leave=half, charge=False)[0]:
                 left = "no more may be added" if not half else "what is left is for addresses that added less" + (
-                    f", and opened fewer than {FEW_ACCOUNTS} accounts" if key == NEWCOMERS else "")
+                    f", and opened fewer than {FEW_ACCOUNTS} accounts, or {FEW_ACCOUNTS * WIDER[-1][1]} from one "
+                    "IPv6 /48" if key == NEWCOMERS else "")
                 # what helps is said only where it does: a domain raises an account's own count, and takes it out of
                 # the pool of those without one. It does nothing for all accounts together (thirteenth review)
                 remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 and key != "all" else
@@ -1526,10 +1528,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # check, pages and small calls among them. Before 0.7.8 all of it ran inside the event loop, which then answered
     # nothing else until it was done. One at a time, since what a request takes is bounded for one, not for several,
     # and the hosted instance has 512 MB. Those that wait hold the bytes they sent (BODIES) and their connection, some
-    # 70 KB, and at most WAITING_EACH of one network wait at once. And nothing
+    # 70 KB, and only so many of one network wait at once (AT_WORK). And nothing
     # that decides who conflicts with whom changes between a search and what is written after it. The database has one
     # connection, so two at once would not be done any sooner.
-    match_gate = Gate(s.match_wait, WAITING_EACH)
+    match_gate = Gate(s.match_wait)
 
     def _done(work: asyncio.Future[Any]) -> None:
         match_gate.leave()
@@ -2201,16 +2203,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     stuck: list[float] = []   # since when the process has kept too much memory while nothing worked or waited
 
     def memory_stuck() -> bool:
-        """Whether the process keeps more memory than it may while no request works or waits for its turn. What a
-        crowd of requests took stays with the process once they have gone, most of it free inside, and the watch
-        refused every request after it, until the process started again (fifteenth review). So the health check
-        fails, and the platform starts it again: Render does after 60 seconds of failures."""
-        if match_gate.held or match_gate.waiting:
+        """Whether the process, while no request works or waits for its turn, keeps too much memory to take the
+        most that the watch refused. What a crowd of requests took stays with the process once they have gone, most
+        of it free inside, and the watch refused every request after it, until the process started again
+        (fifteenth review). Asked for nothing more, it said 200 while it refused every request larger than what was
+        left (sixteenth). So the health check fails, and the platform starts it again: Render does after 60 seconds
+        of failures. Once the watch can give that much again, nothing is asked for."""
+        if at_work.all or match_gate.held:   # any request at all, not only those of the turn (sixteenth review)
             stuck.clear()
             return False
-        try:
-            watch.need()
-        except Short:
+        if watch.stuck():
             if not stuck:
                 stuck.append(time.monotonic())
                 logger.warning("the process keeps more memory than it may, with no request at work: its health "
@@ -4401,13 +4403,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(429, detail={
                 "error": "too many cases about this stamp wait to be read",
                 "hint": SIGNED_CASE, "sign": True}, headers={"Retry-After": "3600"})   # the client signs it then
-        if not limiter.allow(f"cases:{p.hash}", "cases", 1, cap=CASES_A_DAY, per=86_400)[0]:
+        if not limiter.allow(f"cases:{p.hash}", "cases", 1, cap=CASES_A_DAY, per=86_400, charge=False)[0]:
             raise HTTPException(429, "you opened too many cases today. Write to the registry operator",
                                 headers={"Retry-After": "3600"})
         needs_room()
         # an owner on record shares no part with strangers, so theirs cannot keep its case out
         takes(2000 + stored(reason, evidence), [x for x in kept_by(p.pid) if x[0] not in KEPT_SHARED] if on_record(p)
               else kept_by(None, STRANGERS))
+        limiter.allow(f"cases:{p.hash}", "cases", 1, cap=CASES_A_DAY, per=86_400)   # what the pools refuse counts
+        # in no address's cases either, though a client sends it again with a proof of work (sixteenth review)
         # The owner learns that a case exists, not who opened it: the claimant's details reach them only with a
         # notice, after a person has judged that the case has merit.
         with store.db.transaction():

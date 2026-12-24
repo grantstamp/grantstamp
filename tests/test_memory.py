@@ -390,3 +390,28 @@ def test_the_operator_can_state_what_the_process_may_have(monkeypatch):
     monkeypatch.setenv("GRANTSTAMP_PROCESS_MEMORY", str(300 << 20))
     assert Settings.from_env().process_memory == 300 << 20
     assert Settings(db_url="sqlite://").process_memory == 0   # what the container allows
+
+
+def test_a_process_is_stuck_when_it_keeps_too_much_to_give_what_it_refused(monkeypatch):
+    """What a crowd of requests took stays with the process, so the health check asks the watch for the most that it
+    refused (sixteenth review of 0.7.8). Only as much as a process that has just begun could give: for more, a new
+    start would not help, and a request too large for the host would make it start again and again."""
+    has = [300 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(512 << 20)
+    watch.start = 100 << 20
+    assert not watch.stuck()
+    with pytest.raises(memory.Short):
+        watch.need(200 << 20)
+    assert watch.refused == 200 << 20 and watch.stuck()
+    has[0] = 200 << 20
+    assert not watch.stuck() and watch.refused == 0
+    has[0] = 100 << 20                         # as when the process had just begun
+    with pytest.raises(memory.Short):
+        watch.need(400 << 20)                  # more than any process here could give: 512 - 64 - 100 MB
+    assert not watch.stuck()                   # it asks for 348 MB, which a new process gives: no new start
+    has[0] = 300 << 20
+    with pytest.raises(memory.Short):
+        watch.need(400 << 20)
+    assert watch.stuck()                       # 348 MB, which 300 MB held does not leave
+    assert not memory.Watch(0).stuck()         # no limit, nothing to keep to

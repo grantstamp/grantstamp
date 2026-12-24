@@ -661,7 +661,8 @@ def test_the_last_half_of_what_many_share_is_for_those_who_add_little(world, mon
     left = ratelimit_of(world)._buckets[f"kept:{ACCOUNTS}"].tokens
     assert n > 5 and 30_000 - 1 < left < 30_000 + 5000
     again = _owner(world, "Again")                           # another account, and the same address
-    assert "what is left is for" in _refused(429, again.register, {"files": []}, title="t")
+    said = _refused(429, again.register, {"files": []}, title="t")
+    assert "what is left is for" in said and "opened fewer" not in said   # that is said of new accounts only
     few = Client("http://testserver", generate_key(), http=TestClient(world.app, headers={
         "x-forwarded-for": "192.0.2.7"}))
     few.create_owner("Few")
@@ -1737,15 +1738,22 @@ def test_a_new_agent_is_answered_as_anonymous_when_no_account_can_be_added(tmp_p
 def test_what_a_pool_refuses_counts_nowhere(tmp_path):
     """A request that one pool refused still counted in those asked before it, and in the bytes of its address. So an
     address where agents tried their keys while new accounts had added theirs could then add only what the first half
-    of a pool leaves (fifteenth review)."""
+    of a pool leaves (fifteenth review). Refused cases and changes of accounts counted in their address's too, twice
+    each, as a client sends one that gets 429 again with a proof of work (sixteenth)."""
     w = _world(tmp_path, accounts_a_day=MANY)
     limiter = ratelimit_of(w)
+    c = _owner(w, "Owner")
+    sid = c.register({"files": [_file(1)]}, title="t")["stamp"]["id"]
     limiter.spend("kept:all", "kept", 10**12, cap=app_module.KEPT_ALL, per=86_400)
+    before = {k: b.tokens for k, b in limiter._buckets.items()}
     for _ in range(3):
         _refused(429, _owner, w, "Refused")
-    kept = {k: b for k, b in limiter._buckets.items() if k.startswith(("little:", "kept:", "accounts:", "few-"))}
-    assert kept.pop("kept:all").tokens < 0 and f"kept:{NEW}" in kept
-    assert all(b.tokens == b.cap for b in kept.values()), kept
+    _refused(429, Client("http://testserver", http=w.http).dispute, sid, "C", "c@x.example", "a reason", [])
+    _refused(429, c.set_contact, c.oid, "b@owner.example")
+    counted = ("little:", "kept:", "accounts:", "few-", "cases:", "changes:")
+    kept = {k: b for k, b in limiter._buckets.items() if k.startswith(counted) and k != "kept:all"}
+    assert f"kept:{NEW}" in kept and any(k.startswith("cases:") for k in kept)
+    assert all(b.tokens >= before.get(k, b.cap) for k, b in kept.items()), kept   # only filled again since
 
 
 def test_a_key_that_one_address_could_not_add_is_tried_from_another(tmp_path, monkeypatch):
@@ -1767,6 +1775,21 @@ def test_a_key_that_one_address_could_not_add_is_tried_from_another(tmp_path, mo
     kept.update({str(i): (time.monotonic() - 10**4,) for i in range(10_000)})   # long before: not since the boot
     at("192.0.2.68", generate_key()).create_owner("Spent too")
     assert at("192.0.2.68", other).check({"files": [_file(1)]})["access"] == "anonymous" and len(kept) < 10
+    # an IPv6 /64 too, and only it: another /64 of its /56 may be an honest neighbour's (sixteenth review)
+    w6 = _world(tmp_path, "six", accounts_a_day=MANY, limits={**LIMITS, "anonymous": 20})
+    limiter6 = ratelimit_of(w6)
+    limiter6.spend(f"kept:{NEW}", "kept", 10**9, cap=app_module.KEPT_SHARED[NEW], per=86_400)
+
+    def at6(address, signer):
+        return Client("http://testserver", signer, http=TestClient(w6.app, headers={"x-forwarded-for": address}),
+                      signature_agent="https://agent.example")
+    six = generate_key()
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [public_jwk(six)])
+    assert at6("2001:db8:7:100::1", six).check({"files": [_file(1)]})["access"] == "anonymous"
+    limiter6._buckets.pop(f"kept:{NEW}")                       # room again
+    assert at6("2001:db8:7:101::1", six).check({"files": [_file(1)]})["access"] == "registered"
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: fetched.append(url) or [
+        public_jwk(key), public_jwk(other)])
     # and an error of another kind is no anonymous answer
     def full(*_a, **_k):
         raise HTTPException(503, "no room in the database")

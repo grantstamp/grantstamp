@@ -2379,11 +2379,13 @@ def build_parser() -> argparse.ArgumentParser:
 RESTING = 75   # EX_TEMPFAIL: the registry rests to stay within its free plan. Try again when it opens.
 
 
-def _resting(until: int) -> None:
+def _resting(until: int, part: bool = False) -> None:
+    """``part``: a registration stopped halfway, as said above, so something was done, and a job that ran it again
+    would register a second stamp (sixteenth review of 0.7.8)."""
     at = time.strftime("%H:%M", time.gmtime(until))
-    print(f"The registry is resting to stay within its database's free plan. It opens again at {at} UTC. "
-          "Nothing was done. A job can leave this to its next run.", file=sys.stderr)
-    sys.exit(RESTING)
+    print(f"The registry is resting to stay within its database's free plan. It opens again at {at} UTC." + (
+        "" if part else " Nothing was done. A job can leave this to its next run."), file=sys.stderr)
+    sys.exit(1 if part else RESTING)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -2397,7 +2399,7 @@ def main(argv: list[str] | None = None) -> None:
         args.func(args)
     except RegistryError as exc:
         if exc.resting:
-            _resting(exc.resting)
+            _resting(exc.resting, bool(exc.part))
         sys.exit(f"registry error {exc.status}: {exc.detail}")
     except httpx.HTTPStatusError as exc:
         until = resting_until(exc.response)

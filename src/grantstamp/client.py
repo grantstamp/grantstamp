@@ -831,7 +831,11 @@ class Client:
             return res
         for tries in range(GONE_TRIES + 1) if len(sent_parts) > 1 else ():
             try:   # the stamp with all its files. Where that cannot be read, its uploads are in all the same
-                res["stamp"] = self.stamp(sid)   # type: ignore[arg-type]
+                got = self.stamp(sid)   # type: ignore[arg-type]
+                if isinstance(got, dict) and got.get("id") == sid:
+                    res["stamp"] = got
+                else:   # a page that a gateway or a portal answered with, as if it were the registry's
+                    res["stamp_unread"] = True
                 break
             except (RegistryError, httpx.TransportError) as exc:
                 if not _lost(exc) or tries == GONE_TRIES:
