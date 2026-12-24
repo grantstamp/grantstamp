@@ -2160,8 +2160,16 @@ def test_an_agents_checks_read_its_key_again_in_a_thread_they_do_not_wait_for(tm
             if app.state.agent_keys[kid][0] > when - 61:
                 break
             time.sleep(0.05)
-    assert took < 10 and reads == ["key_info", "agent"] * 2 and app.state.agent_keys[kid][0] > when - 61
-    assert kept[1:] == [aid, "registered"] and app.state.agent_limits[aid][0] > when - 61
+        assert took < 10 and reads == ["key_info", "agent"] * 2 and app.state.agent_keys[kid][0] > when - 61
+        again, *kept = app.state.agent_keys[kid]
+        app.state.agent_keys[kid] = (again - 61, *kept)   # and a minute after that
+        assert c.check({"files": FILES})["verdict"] is not None
+        for _ in range(200):
+            if app.state.agent_keys[kid][0] > again - 61:
+                break
+            time.sleep(0.05)
+    assert reads == ["key_info", "agent"] * 3 and app.state.agent_keys[kid][0] > again - 61
+    assert kept[1:] == [aid, "registered"] and app.state.agent_limits[aid][0] > again - 61
 
 
 def test_an_agents_key_that_was_revoked_counts_no_more_once_it_is_read_again(tmp_path):

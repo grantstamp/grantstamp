@@ -1200,8 +1200,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # waited for one use of the connection by every other network, before its turn (nineteenth review). A key and its
     # agent's trust and limit are read again once they are a minute old, in a thread that no request waits for, and
     # what is kept counts meanwhile (renew_agent). A key counts for ten minutes at most from when the database last
-    # confirmed it, as a caller of the token service does. Of each, no more is kept than is used here: 10,000 take
-    # some 6 MiB
+    # confirmed it, as a caller of the token service does. An agent's first check in a process, or after ten minutes
+    # without one, still reads them before its turn. Of each, no more is kept than is used here: 10,000 take some
+    # 8 MiB with their limits
     AGENT_KEY_TTL = 60
     agent_keys: dict[str, tuple[float, dict[str, Any], str, str]] = {}   # when read, the key, its agent, its trust
     app.state.agent_keys = agent_keys
