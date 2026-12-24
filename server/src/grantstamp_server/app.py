@@ -170,7 +170,8 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 # What this registry implements beyond protocol 0.1, so clients can tell before they rely on it.
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
-            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves", "origin")
+            "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves", "origin",
+            "uploads-once")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -400,29 +401,33 @@ KEY_TAKEN = ("this key is already registered, was once, or waits to take over an
 
 
 class Gate:
-    """One holder at a time (MATCHING). A request that finds the gate held waits at most ``wait`` seconds for its turn,
-    then is told to come back, with 503 and Retry-After. Each waiter is a plain future that the gate is handed to in
-    turn, so one that leaves at its time limit never takes the gate with it, as a lock acquired under a time limit can
-    on older Pythons.
+    """One holder at a time (MATCHING). Each waiter is a plain future that the gate is handed to in turn, so one that
+    leaves at its time limit never takes the gate with it, as a lock acquired under a time limit can on older Pythons.
 
     The addresses that requests come from take turns, and so do the callers at one address. A caller's requests come in
     their order. So one that sends hundreds at once waits behind itself, and another's request comes after one of each
     address at most. Routers share a line between their sources in the same way, as fair queueing (Nagle, RFC 970), and
-    Kubernetes its API server between its clients (0.7.8)."""
+    Kubernetes its API server between its clients (0.7.8). So a request waits for its turn, however long the others'
+    take. Only one that comes while another of its caller's waits or works is told to come back, with 503 and
+    Retry-After, once it has waited ``wait`` seconds. When every request waited at most that long, twenty addresses
+    that each kept one in line could keep all others out, as each one's turn came after theirs (thirteenth review)."""
 
     def __init__(self, wait: float) -> None:
         self.wait = wait
         self.held = False
+        self.holder: tuple[str, str] | None = None   # the address and caller of the request at work
         self.lines: dict[str, dict[str, deque[asyncio.Future[None]]]] = {}   # by address and caller, the next first
 
     async def enter(self, address: str = "", caller: str = "") -> None:
         if not self.held:
-            self.held = True
+            self.held, self.holder = True, (address, caller)
             return
+        behind = self.holder == (address, caller) or any(
+            not t.done() for t in self.lines.get(address, {}).get(caller, ()))
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.lines.setdefault(address, {}).setdefault(caller, deque()).append(turn)
         try:
-            await asyncio.wait({turn}, timeout=self.wait)
+            await asyncio.wait({turn}, timeout=self.wait if behind else None)
         except BaseException:   # the request was cancelled while it waited
             if turn.done() and not turn.cancelled():
                 self.leave()     # it had been handed the gate: hand it on
@@ -436,7 +441,7 @@ class Gate:
     def leave(self) -> None:
         turn = self._next()
         if turn is None:
-            self.held = False
+            self.held, self.holder = False, None
         else:
             turn.set_result(None)   # handed on: the gate stays held
 
@@ -455,6 +460,7 @@ class Gate:
             if callers:
                 self.lines[address] = callers
             if turn is not None:
+                self.holder = (address, caller)
                 return turn
         return None
 
@@ -3415,6 +3421,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if "sent" in claim_says(data):
             expect["sent"] = sent
         claim = take_claim(data, d["owner_id"], "files", expect)
+        if "sent" in expect and any(said_in(j).get("sent") == sent for j in store.files_claims(sid)):
+            # sent again, as after a connection that was lost on the way: it is in the stamp already, and is not stored
+            # twice. So a client may send it again then ("uploads-once", thirteenth review, 0.7.8)
+            return {"stored": {"files": len(files), "features": 0}, "repeated": True, "conflicts": [], "third_party": 0,
+                    "signed_by_others": [], "in_dispute": 0, "signed_only": 0, **shown_of("co_owners", []),
+                    **shown_of("overlaps", [])}
         require_stamper(d["owner_id"])
         third = third_party(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)

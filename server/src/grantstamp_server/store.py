@@ -1437,6 +1437,10 @@ class Store:
         t = now()
         self.db.insert("claims", ("stamp_id", "act", "kid", "jws", "ts"), [(*c, t) for c in new])
 
+    def files_claims(self, sid: str) -> list[str]:
+        """What the owner signed for each later upload of a stamp, one for each."""
+        return [r["jws"] for r in self.db.query("SELECT jws FROM claims WHERE stamp_id = ? AND act = 'files'", (sid,))]
+
     def claims_for(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
 

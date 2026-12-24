@@ -800,6 +800,9 @@ def cmd_register(args):
     cfg.setdefault("stamps", {})[stamp["id"]] = {"title": stamp["title"], "version": stamp.get("version")}
     save_config(cfg)
     print(f"registered stamp {stamp['id']}  ({res['stored']['files']} files, {res['stored']['features']} features)")
+    if res.get("repeated"):
+        print(f"note: the registry had stored {res['repeated']} of the uploads when their answers were lost. Their "
+              "files are in the stamp, and their features are not counted above.")
     print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
     if res.get("receipt"):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")

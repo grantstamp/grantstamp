@@ -96,8 +96,9 @@ class Settings:
     # The most memory, in bytes, that the server's whole process may have. 0: what its container allows, where it says.
     # Near it, checks and uploads get 503, rather than the system stop the process (0.7.8, memory.py).
     process_memory: int = 0
-    # One request matches at a time, in a worker thread. Another waits at most match_wait seconds for its turn, then is
-    # told to come back with 503 (0.7.8). The bodies of requests at work at once hold at most body_budget bytes, or
+    # One request matches at a time, in a worker thread. Another waits for its turn. One that comes while another of
+    # its caller's waits or works waits at most match_wait seconds, then is told to come back with 503 (0.7.8). The
+    # bodies of requests at work at once hold at most body_budget bytes, or
     # max_body and 8 MiB more when it is 0, so many large bodies are never read at once.
     match_wait: int = 20
     body_budget: int = 0

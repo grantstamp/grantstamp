@@ -213,7 +213,7 @@ def test_a_turn_given_as_its_request_leaves_goes_to_the_next():
     async def run():
         gate = app_module.Gate(wait=0.05)
         await gate.enter("A", "a")
-        late = asyncio.ensure_future(gate.enter("B", "b"))
+        late = asyncio.ensure_future(gate.enter("A", "a"))   # behind its own caller's, so it waits so long at most
         with pytest.raises(HTTPException) as e:
             await late
         assert e.value.status_code == 503
@@ -230,6 +230,37 @@ def test_a_turn_given_as_its_request_leaves_goes_to_the_next():
             await gone
         await after
         assert gate.held and not gate.lines
+    asyncio.run(run())
+
+
+def test_a_request_waits_for_its_turn_however_long_the_others_take():
+    """Each request waited at most some seconds, then was told to come back, and its next try came last again. So
+    twenty addresses that each kept one check in line kept all others out, once one turn of each took longer than that
+    (thirteenth review). A request now waits for its turn. Only one that comes while another of its caller's waits or
+    works is told to come back."""
+    async def run():
+        gate, came = app_module.Gate(wait=0.05), []
+        await gate.enter("X", "x")
+
+        async def ask(address, caller):
+            await gate.enter(address, caller)
+            came.append(caller)
+        others = [asyncio.ensure_future(ask(a, a)) for a in ("A", "B", "C")]
+        await asyncio.sleep(0)
+        new = asyncio.ensure_future(ask("N", "n"))
+        await asyncio.sleep(0)
+        again = asyncio.ensure_future(ask("N", "n"))            # the same caller's second waits behind its first
+        await asyncio.sleep(0.2)                                 # four times as long as a request may wait
+        assert not new.done() and again.done() and isinstance(again.exception(), HTTPException)
+        assert again.exception().status_code == 503
+        for _ in range(4):
+            gate.leave()
+            for _ in range(3):
+                await asyncio.sleep(0)
+        assert came == ["A", "B", "C", "n"] and new.done() and all(x.done() for x in others)
+        late = asyncio.ensure_future(ask("N", "n"))             # and one that comes while its caller works
+        with pytest.raises(HTTPException):
+            await late
     asyncio.run(run())
 
 

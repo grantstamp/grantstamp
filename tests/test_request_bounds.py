@@ -1324,17 +1324,22 @@ def test_a_registration_that_is_refused_halfway_names_its_stamp(tmp_path, monkey
 
 def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(tmp_path, monkeypatch, capsys):
     """A deploy or a restart between two uploads left a public part of a stamp, and a traceback that named no stamp
-    (thirteenth review). An upload that never reached the registry is sent again, for up to a minute. One whose answer
-    was lost may be stored, and sending it again would store it twice, so the command stops and names the stamp."""
+    (thirteenth review). An upload that never reached the registry is sent again, for up to a minute. So is one whose
+    answer was lost, where the registry stores an upload sent again once. Elsewhere it may be stored, and would be
+    stored twice, so the command stops and names the stamp."""
     from collections import Counter
 
     import httpx
 
+    from grantstamp import claims
     from grantstamp import client as client_mod
-    http, first, _second = _registry(tmp_path)
+    from grantstamp.util import digest_json
+    many = 10**6   # no rate in the way: an upload refused for its rate is sent again too, and stored nothing
+    http, first, _second = _registry(tmp_path, limits={k: many for k in ("anonymous", "registered", "trusted",
+                                                                         "owner", "dispute", "change", "log")})
     monkeypatch.setattr("grantstamp.client.UPLOAD_MAX_FILES", 2)
     files = [{"path": f"f{i}", "kind": "code", "size": 5000, "sha256": f"{i + 1:064x}"} for i in range(5)]
-    real, sent, slept = Client._request, [], []
+    real, supports, sent, slept = Client._request, Client.supports, [], []
     first.sleep = slept.append
 
     def restarts(times, error, each=False):   # the first times of the later uploads, or of each of them
@@ -1346,15 +1351,22 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
                 key = json.dumps(body["files"], sort_keys=True) if each else ""
                 tries[key] += 1
                 if tries[key] <= times:
-                    if error is httpx.ReadError:   # it went in, and its answer was lost
+                    if error is not httpx.ConnectError:   # it went in, and its answer was lost
                         real(self, method, path, body, *a, **k)
-                    raise error("the registry went away")
+                    raise error("the registry went away") if error is not RegistryError else error(502, "bad gateway")
             return real(self, method, path, body, *a, **k)
         monkeypatch.setattr(Client, "_request", request)
+
+    def older(yes):   # a registry that does not store an upload sent again once
+        monkeypatch.setattr(Client, "supports", (lambda self, f: f != client_mod.UPLOADS_ONCE and supports(self, f))
+                            if yes else supports)
 
     def stamps():
         return {r["id"]: int(r["files"]) for r in http.app.state.store.db.query("SELECT id, files FROM stamps")}
 
+    def files_of(sid):
+        return sorted(r["sha256"] for r in http.app.state.store.db.query("SELECT sha256 FROM files WHERE stamp_id = ?",
+                                                                          (sid,)))
     restarts(3, httpx.ConnectError)
     res = first.register({"files": files}, title="t", version="1")
     assert stamps()[res["stamp"]["id"]] == 5 and res["stored"]["files"] == 5
@@ -1369,6 +1381,21 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
         first.register({"files": files}, title="u", version="1")
     (sid,) = set(stamps()) - known
     assert e.value.part == (sid, 2, 5) and e.value.maybe == 0 and stamps()[sid] == 2
+    # an answer lost on the way: sent again, and stored once
+    for error in (httpx.ReadError, RegistryError):
+        known, sent[:] = set(stamps()), []
+        restarts(1, error)
+        got = first.register({"files": files}, title="w", version="1")
+        (sid,) = set(stamps()) - known
+        assert files_of(sid) == sorted(f["sha256"] for f in files) and got["repeated"] == 1
+        assert sum(p.endswith("/files") for p in sent) == 3 and got["stored"]["files"] == 5
+    body = {"files": files[:1], "recipes": None}   # as a registry sees it: the second is stored as nothing
+    claim = first._claim("files", stamp=sid, files=claims.files_digest(files[:1]), n=1, sent=digest_json(body))
+    for repeated in (False, True):
+        said = first._request("POST", f"/v1/stamps/{sid}/files", {**body, "claim": claim}, sign=True)
+        assert said.get("repeated", False) is repeated and said["stored"]["files"] == 1 and stamps()[sid] == 6
+    # where the registry does not say that it stores one once, an answer lost on the way stops it
+    older(True)
     known, sent[:] = set(stamps()), []
     restarts(1, httpx.ReadError)
     with pytest.raises(httpx.ReadError) as e:
@@ -1388,6 +1415,12 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
     folder.mkdir()
     for i in range(5):
         (folder / f"{i}.txt").write_text(f"text {i}")
+    older(False)
+    monkeypatch.setattr(client_mod, "GONE_WAIT", 0)
+    restarts(1, httpx.ReadError)                              # one that stores an upload once
+    cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
+    assert "the registry had stored 1 of the uploads when their answers were lost" in capsys.readouterr().out
+    older(True)
     for error, shown in ((httpx.ReadError, "holds the first 2 of 5 files, or the first 4 if the registry stored"),
                          (httpx.ConnectError, "holds the first 2 of 5 files. The registry could not be reached")):
         sent.clear()

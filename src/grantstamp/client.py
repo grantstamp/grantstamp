@@ -31,6 +31,9 @@ RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits u
 # would store it twice, so the command stops and names the stamp (thirteenth review, 0.7.8)
 UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 GONE_WAIT, GONE_TRIES = 5.0, 12
+# A registry that says so stores a later upload sent again once. Then one is sent again after a connection lost on the
+# way too, and after a gateway's answer for a registry that went away (0.7.8)
+UPLOADS_ONCE = "uploads-once"
 
 
 class RegistryError(Exception):
@@ -115,6 +118,14 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
 
 
 BUSY_TRIES = 3   # times a call is sent again when the registry says it is busy, and when to come back (0.7.8)
+
+
+def _lost(exc: Exception) -> bool:
+    """A failure after which an upload may be stored or not: a connection that was lost, or a gateway's answer for a
+    registry that went away. A refusal and a registry that is busy or full store nothing."""
+    if isinstance(exc, httpx.TransportError):
+        return True
+    return isinstance(exc, RegistryError) and exc.status >= 500 and not exc.busy and exc.status not in (501, 505, 507)
 
 
 def _after(r: httpx.Response) -> int | None:
@@ -775,36 +786,33 @@ class Client:
         res: dict[str, Any] = {}
         sent_parts: list[dict[str, Any]] = []   # each upload exactly as sent: keep them to move the stamp later
         sid, start, waiting = None, 0, deque(parts)   # start: the place of the next upload's first file
-        gone = 0   # the times in a row that the registry could not be reached
+        gone, reached = 0, False   # the tries in a row that failed, and whether one may have reached the registry
         while waiting:
             part = waiting.popleft()
             try:
                 more = ask(part, dry_run) if sid is None else add(part, sid)
-            except RegistryError as exc:
-                if exc.status != 413 or len(part) < 2:
-                    if sid is not None:
-                        exc.part = (sid, start, len(files))
-                        # a gateway answers so for a registry that went away, perhaps with the upload stored
-                        exc.maybe = len(part) if exc.status in (502, 503, 504) and not exc.busy else 0
-                    raise
-                # more than this registry takes at once, of which it stored nothing: in two uploads (0.7.8)
-                waiting.extendleft((part[len(part) // 2:], part[:len(part) // 2]))
-                continue
-            except httpx.TransportError as exc:
-                if isinstance(exc, UNSENT) and gone < GONE_TRIES:
-                    gone += 1
+            except (RegistryError, httpx.TransportError) as exc:
+                if isinstance(exc, RegistryError) and exc.status == 413 and len(part) > 1:
+                    # more than this registry takes at once, of which it stored nothing: in two uploads (0.7.8)
+                    waiting.extendleft((part[len(part) // 2:], part[:len(part) // 2]))
+                    continue
+                unsent = isinstance(exc, UNSENT)
+                if _lost(exc) and gone < GONE_TRIES and (unsent or sid is not None and self.supports(UPLOADS_ONCE)):
+                    gone, reached = gone + 1, reached or not unsent
                     self.sleep(GONE_WAIT)
                     waiting.appendleft(part)
                     continue
                 if sid is not None:
-                    exc.part = (sid, start, len(files))   # type: ignore[attr-defined]
-                    exc.maybe = 0 if isinstance(exc, UNSENT) else len(part)   # type: ignore[attr-defined]
+                    exc.part = (sid, start, len(files))   # type: ignore[union-attr]
+                    exc.maybe = len(part) if reached or _lost(exc) and not unsent else 0   # type: ignore[union-attr]
                 raise
-            gone = 0
+            gone, reached = 0, False
             if not res:
                 res = more
             else:
                 _merge_answers(res, more, start)
+            if more.get("repeated"):   # stored before, and only its answer was lost
+                res["repeated"] = res.get("repeated", 0) + 1
             start += len(part)
             if dry_run:   # the registry checks each upload on its own, so it asks about every one (sixteenth review)
                 continue
