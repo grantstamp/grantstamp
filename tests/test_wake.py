@@ -791,11 +791,13 @@ def test_a_kept_token_caller_key_lasts_ten_minutes_from_its_last_confirmation(tm
     agent._request("POST", "/v1/tokens", {**body, "exact": ["cd" * 32]}, sign=True)   # still kept: under ten minutes
     for kid, (at, k, who) in list(app.state.token_callers.items()):
         app.state.token_callers[kid] = (at - 601, k, who)
+    for kid, (at, *kept) in list(app.state.agent_keys.items()):   # an agent's key, as kept for its checks
+        app.state.agent_keys[kid] = (at - 601, *kept)
     from grantstamp.client import RegistryError
 
     with pytest.raises(RegistryError) as refused:
         agent._request("POST", "/v1/tokens", {**body, "exact": ["ef" * 32]}, sign=True)
-    assert refused.value.status == 401 and not app.state.token_callers               # and it is no longer kept
+    assert refused.value.status == 401 and not app.state.token_callers and not app.state.agent_keys   # nor kept
 
 
 def test_a_map_request_reads_nothing_while_a_build_could_not_start(tmp_path, monkeypatch, builds):

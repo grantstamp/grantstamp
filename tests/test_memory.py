@@ -538,3 +538,68 @@ def test_a_check_as_it_comes_and_the_map_are_asked_of_the_watch_as_they_should(t
     asked.clear()
     app.state.maps.refresh(force=True)
     assert asked and all(kw.get("keep") is False for _size, kw in asked)
+
+
+
+def test_a_refusal_counts_only_where_a_process_that_has_served_it_could_give_it_again(monkeypatch):
+    """Such a process keeps more for good: at most what the request took, and at most KEPT. Counted where only a new
+    process could give it, a refusal made a small host start again after each large check that it served (nineteenth
+    review). A small request still counts on a small host."""
+    has = [102 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(256 << 20)
+    assert not watch.stuck()                                # begun at 102 MiB
+    has[0] = 248 << 20                                      # a large check in its turn
+    with pytest.raises(memory.Short):
+        watch.need(78 << 20)                                # a new process could give 78 MiB, but not once more
+    assert watch.refused == 0
+    with pytest.raises(memory.Short):
+        watch.need(58 << 20)                                # 102 + 32 + 58 + 64 MiB: the most of 256
+    assert watch.refused == 58 << 20
+    has[0] = 130 << 20                                      # at rest, as one that has served such checks
+    assert not watch.stuck() and watch.refused == 0
+    has[0] = 248 << 20
+    with pytest.raises(memory.Short):
+        watch.need(58 << 20)
+    has[0] = 140 << 20                                      # at rest, as one that keeps what a crowd took
+    assert watch.stuck()
+    small = memory.Watch(192 << 20)
+    has[0] = 102 << 20
+    assert not small.stuck()
+    has[0] = 180 << 20
+    with pytest.raises(memory.Short):
+        small.need(10 << 20)                                # 102 + 10 + 10 + 64 MiB fit in 192
+    with pytest.raises(memory.Short):
+        small.need(14 << 20)                                # 102 + 14 + 14 + 64 MiB do not
+    assert small.refused == 10 << 20
+
+
+
+def test_a_refusal_in_its_turn_counts_what_the_request_may_need_in_all(monkeypatch):
+    """A check of 40 MiB was refused in matching, at a step that a new process could give, but it needed more after
+    that. No process could match it, so each new one counted it and failed its health check (nineteenth review)."""
+    has = [103 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(256 << 20)
+    assert not watch.stuck()                                # begun at 103 MiB
+    has[0] = 180 << 20                                      # in its turn: the body, and what it parsed
+    token = memory.BEFORE.set(memory.Since(40 << 20, lambda: 0))
+    try:
+        has[0] = 194 << 20
+        with pytest.raises(memory.Short):
+            watch.need(16 << 20)                            # 103 + 77 + 64 fit, but not 103 + 32 + 120 + 64
+    finally:
+        memory.BEFORE.reset(token)
+    assert watch.refused == 0
+    has[0] = 118 << 20                                      # what the refused check left
+    assert not watch.stuck()
+
+
+
+def test_the_server_reads_its_lists_of_common_features_as_its_app_is_made(tmp_path):
+    """Read at the first large check, they took some 12 MiB more for good, beyond the start that the watch counts from.
+    A process that had served one rested 26 to 29 MiB higher, near KEPT (nineteenth review)."""
+    from grantstamp.fingerprint import background
+    background._array_of.cache_clear()
+    create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True))
+    assert background._array_of.cache_info().currsize == 4

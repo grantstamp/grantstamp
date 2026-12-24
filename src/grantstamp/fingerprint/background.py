@@ -155,6 +155,13 @@ def _array_of(layer: str) -> np.ndarray:
     return np.sort(np.fromiter(bg, dtype=np.uint64, count=len(bg)))
 
 
+def read_all() -> None:
+    """Read every list now. A server does so as it begins, so that what its process has then counts them: else the
+    first large check took some 12 MiB more for good (0.7.8, nineteenth review)."""
+    for layer in ("strings", "symbols", "chunks", "prose"):
+        _array_of(layer)
+
+
 def filter_layer(layer: str, hashes: Any) -> Any:
     """A layer's features without the background ones, in their order: a list from a list, and an array from an array of
     unsigned 64-bit numbers (0.7.8)."""

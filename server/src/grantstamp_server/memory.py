@@ -32,8 +32,17 @@ LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.
 # that kept memory said 200 while it refused a check for good (eighteenth review)
 BEFORE: contextvars.ContextVar[Since | None] = contextvars.ContextVar("grantstamp.before", default=None)
 
+# What a process keeps for good once it has served a request, at most: what the request took, and at most KEPT. The
+# arenas of the C library and of Python keep what its objects left with holes. Measured: 12 to 17 MiB more after checks
+# of 24 to 54 MiB, with the lists of common features read as it begins (background.read_all). A refusal counts only
+# where a process that has served that request once could give it again: else a small host started again after each
+# large check that it served (nineteenth review)
+KEPT = 32 << 20
+
 # What a request may take in all, for each byte of its body: its document, its features and its matching. Measured: a
-# check of 40 MiB took 2.6 times as much at its peak (eighteenth review)
+# check of 40 MiB took 2.6 times as much at its peak (eighteenth review). A refusal in its turn counts it too, as a
+# check that no process could match was refused in matching, at a step that a new process could give (nineteenth
+# review)
 WHOLE = 3
 
 
@@ -44,7 +53,7 @@ class Since:
     more than it could give at rest, and it failed its health check for good (eighteenth review)."""
 
     def __init__(self, mine: int, others: Callable[[], int]) -> None:
-        self.others, self.at = others, others()
+        self.mine, self.others, self.at = mine, others, others()
         self.base = used() - mine
 
     def held(self, has: int) -> int:
@@ -124,8 +133,9 @@ class Watch:
         refusal counts for stuck(), as it does for a request, and not for the registry's own work, as a map.
         ``held``: what the request holds already, which a process that has just begun would have to give it too
         (seventeenth review), and at least what BEFORE says. ``whole``: what the request may need in all, where its
-        caller can tell no more. A refusal counts what the request held and asked, and only where such a process could
-        give it all: else a request too large for the host would start it again and again. Counted as all, a refusal
+        caller can tell no more, and in its turn at least WHOLE times its body. A refusal counts what the request held
+        and asked, and only where such a process could give it all, and again once it has served it (KEPT): else a
+        request too large for the host would start it again and again (nineteenth review). Counted as all, a refusal
         asked a process at rest for more than the request needed (eighteenth review)."""
         if not self.most or used() + size + RESERVE <= self.most:
             return
@@ -135,7 +145,9 @@ class Watch:
             before = BEFORE.get()
             if before is not None:
                 held = max(held, before.held(has))
-            if keep and (self.start or has) + max(held + size, whole) + RESERVE <= self.most:
+                whole = max(whole, WHOLE * before.mine)   # what all its steps may need, as when it came
+            want = max(held + size, whole)
+            if keep and (self.start or has) + min(want, KEPT) + want + RESERVE <= self.most:
                 self.refused = max(self.refused, held + size)
             raise Short(f"this server has too little memory left for this now: its process may have "
                         f"{self.most / 2**20:,.0f} MB. Try again in a minute, or with fewer files at a time")

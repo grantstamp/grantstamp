@@ -12,6 +12,7 @@ import json
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import numpy as np
@@ -1287,7 +1288,11 @@ def test_an_agents_own_limit_is_read_in_a_worker_thread_never_in_the_routes_loop
         limits[aid] = (when - 61, limit)                  # a minute later, the caller still kept
         reads.clear()
         assert _signed(http, key, "POST", "/v1/tokens", body).status_code == 200
-        assert reads and limits[aid][0] > when            # read again, in a worker thread
+        for _ in range(200):                              # read again, in a thread that it does not wait for
+            if limits[aid][0] > when:
+                break
+            time.sleep(0.05)
+        assert reads and limits[aid][0] > when and "routes" not in reads[0]
 
 
 def test_an_agents_limit_that_turns_a_minute_old_on_its_way_to_the_routes_loop_is_not_read_there(tmp_path,
@@ -1862,12 +1867,13 @@ def _tiny_app():
     return app
 
 
-async def _asgi(app, path, net, left=None):
-    """A GET through the app itself, whose sender leaves once ``left`` is set. Its status, or None."""
+async def _asgi(app, path, net, left=None, header=b"x-net"):
+    """A GET through the app itself, whose sender leaves once ``left`` is set. Its status, or None. ``net``: what
+    ``header`` says, as where the request comes from."""
     sent, first = [], [True]
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
              "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
-             "headers": [(b"host", b"testserver"), (b"x-net", net.encode())], "client": ("127.0.0.1", 1),
+             "headers": [(b"host", b"testserver"), (header, net.encode())], "client": ("127.0.0.1", 1),
              "server": ("testserver", 80)}
 
     async def receive():
@@ -2118,3 +2124,182 @@ def test_a_use_that_stops_waiting_for_the_connection_leaves_the_line_or_hands_it
         for t in threads:
             t.join(5)
         assert stopped == ["w1"] and order == ["w2"] and lock._holder is None and not lock._lines, how
+
+
+def test_an_agents_checks_read_its_key_again_in_a_thread_they_do_not_wait_for(tmp_path, monkeypatch):
+    """Its hook signs each check, and each read of its key and its agent waited for one use of the connection by every
+    other network before the check's turn, so a hook's check missed its 8 seconds beside 32 networks. Read again once a
+    minute before its turn, the first check after each minute still did (nineteenth review). An agent's key is never
+    revoked, and its trust and limit count for a minute, then until they are read again."""
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    store, reads, key, go = app.state.store, [], generate_key(), threading.Event()
+    with TestClient(app) as http:
+        c = Client("http://testserver", key, http=http)
+        aid = c.create_agent("hook", "https://agent.example")["agent"]["id"]
+        for name in ("key_info", "agent"):
+            real = getattr(store, name)
+
+            def read(*a, _n=name, _r=real, **k):
+                reads.append(_n)
+                assert len(reads) < 3 or go.wait(20)   # the database, slow once the minute has gone
+                return _r(*a, **k)
+            monkeypatch.setattr(store, name, read)
+        for _ in range(3):
+            assert c.check({"files": FILES})["verdict"] is not None
+        assert reads == ["key_info", "agent"]
+        kid, (when, *kept) = next(iter(app.state.agent_keys.items()))
+        app.state.agent_keys[kid] = (when - 61, *kept)   # a minute later
+        t = time.monotonic()
+        assert c.check({"files": FILES})["verdict"] is not None
+        assert c.check({"files": FILES})["verdict"] is not None
+        took = time.monotonic() - t
+        go.set()
+        for _ in range(200):
+            if app.state.agent_keys[kid][0] > when - 61:
+                break
+            time.sleep(0.05)
+    assert took < 10 and reads == ["key_info", "agent"] * 2 and app.state.agent_keys[kid][0] > when - 61
+    assert kept[1:] == [aid, "registered"] and app.state.agent_limits[aid][0] > when - 61
+
+
+def test_an_agents_key_that_was_revoked_counts_no_more_once_it_is_read_again(tmp_path):
+    """A key and its agent are read again once they are a minute old, in a thread that no check waits for. One that
+    the database no longer confirms is dropped, so the next check is refused, and it counts for ten minutes at most."""
+    from grantstamp.util import now
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    with TestClient(app) as http:
+        c = Client("http://testserver", generate_key(), http=http)
+        c.create_agent("hook", "https://agent.example")
+        assert c.check({"files": FILES})["verdict"] is not None
+        app.state.store.db.execute("UPDATE keys SET revoked = ? WHERE pid IN (SELECT id FROM agents)", (now(),))
+        assert c.check({"files": FILES})["verdict"] is not None   # kept, under a minute old
+        kid, (when, *kept) = next(iter(app.state.agent_keys.items()))
+        app.state.agent_keys[kid] = (when - 61, *kept)              # a minute later
+        assert c.check({"files": FILES})["verdict"] is not None   # kept meanwhile, and read again in a thread
+        for _ in range(200):
+            if kid not in app.state.agent_keys:
+                break
+            time.sleep(0.05)
+        assert kid not in app.state.agent_keys
+        with pytest.raises(RegistryError) as refused:
+            c.check({"files": FILES})
+        assert refused.value.status == 401
+        app.state.agent_keys[kid] = (time.monotonic() - 601, *kept)  # kept ten minutes, never read again
+        with pytest.raises(RegistryError) as refused:
+            c.check({"files": FILES})
+        assert refused.value.status == 401 and kid not in app.state.agent_keys
+
+
+def _open_app(tmp_path):
+    """An app with limits that these tests never reach, and one stamp."""
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    with TestClient(app) as http:
+        c = Client("http://testserver", generate_key(), http=http)
+        c.create_owner("O", "o@x.example", "https://o.example")
+        return app, c.register({"files": FILES}, title="t", version="1")["stamp"]["id"]
+
+
+def test_each_plain_route_gives_its_place_back(tmp_path):
+    """More plain routes one after another than there are places for them: one place not given back, and a request
+    waited for good once all were taken (nineteenth review)."""
+    app, sid = _open_app(tmp_path)
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+                for i in range(app_module.ANSWERS + 20):
+                    r = await asyncio.wait_for(c.get(f"/v1/stamps/{sid}",
+                                                     headers={"x-forwarded-for": f"198.51.100.{i % 7 + 1}"}), 10)
+                    assert r.status_code == 200, (i, r.status_code)
+    asyncio.run(run())
+    assert app.state.admitted.turn.busy == 0 and not app.state.admitted.turn.held
+
+
+def test_a_plain_route_whose_sender_leaves_while_it_waits_for_a_place_never_runs(tmp_path, monkeypatch):
+    """Every place is taken by plain routes that wait, as for the connection. One more comes, and its sender leaves
+    before a place is free. It goes out of line and never runs (nineteenth review)."""
+    app, sid = _open_app(tmp_path)
+    store, places, seen = app.state.store, threading.Semaphore(0), []
+    real = store.stamp_public
+
+    def stamp_public(*a, **k):
+        seen.append(1)
+        assert places.acquire(timeout=30)
+        return real(*a, **k)
+    monkeypatch.setattr(store, "stamp_public", stamp_public)
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            never = asyncio.Event()
+            crowd = [asyncio.ensure_future(_asgi(app, f"/v1/stamps/{sid}", f"198.51.100.{i % 4 + 1}", never,
+                                                 b"x-forwarded-for")) for i in range(app_module.ANSWERS)]
+            for _ in range(1000):
+                if len(seen) >= app_module.ANSWERS:
+                    break
+                await asyncio.sleep(0.01)
+            left = asyncio.Event()
+            mine = asyncio.ensure_future(_asgi(app, f"/v1/stamps/{sid}", "203.0.113.9", left, b"x-forwarded-for"))
+            await asyncio.sleep(0.3)
+            left.set()                                    # its sender leaves while it waits for a place
+            await asyncio.sleep(2.5)                      # the network's loop looks once a second
+            done_before = mine.done()
+            for _ in range(app_module.ANSWERS + 5):
+                places.release()
+            status = await mine
+            assert {await x for x in crowd} == {200}
+            return done_before, status
+    done_before, status = asyncio.run(run())
+    assert len(seen) == app_module.ANSWERS and done_before and status == 400, (len(seen), done_before, status)
+
+
+def test_the_app_says_when_each_request_began(tmp_path, monkeypatch):
+    """Of one network's uses of the connection, those of the request that began first come first (db.BEGAN). Never
+    set, they all came in the order they asked (nineteenth review)."""
+    app, sid = _open_app(tmp_path)
+    store, seen = app.state.store, []
+    real = store.stamp_public
+    monkeypatch.setattr(store, "stamp_public", lambda *a, **k: seen.append(db_module.BEGAN.get()) or real(*a, **k))
+    with TestClient(app) as http:
+        t0 = time.monotonic()
+        assert http.get(f"/v1/stamps/{sid}").status_code == 200
+        t1 = time.monotonic()
+    assert len(seen) == 1 and t0 <= seen[0] <= t1, (t0, seen, t1)
+
+
+def test_a_lookup_whose_sender_leaves_as_its_turn_comes_never_begins():
+    """Its turn is handed to it, and its sender leaves before it runs again. It hands the turn on and never begins,
+    and the one after it has the turn (nineteenth review)."""
+    from grantstamp_server.offloop import Turn
+    gate = app_module.Gate(None, later=True)
+    inside = SimpleNamespace(enter=lambda key: gate.enter(*key), leave=lambda key: gate.leave())
+    order = []
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        a = Turn(inside, ("a", "a", "a"))
+        await a.take(first=True)
+        b, c = Turn(inside, ("b", "b", "b")), Turn(inside, ("c", "c", "c"))
+
+        async def lookup(name, turn):
+            try:
+                await turn.take(first=True)
+            except asyncio.CancelledError:
+                order.append(name + " out")
+                return
+            order.append(name + " began")
+            turn.let_go()
+        tb, tc = asyncio.ensure_future(lookup("b", b)), asyncio.ensure_future(lookup("c", c))
+        await asyncio.sleep(0.05)                          # both wait in line, b first
+        a.let_go()                                         # handed on two turns of the loop later (Gate, later)
+        # Gate hands it on in the loop's second turn, asyncio.wait wakes b in the third, and b runs in the fourth:
+        # its sender is told to have left in between
+        loop.call_soon(loop.call_soon, loop.call_soon, b.sender_left)
+        await asyncio.gather(tb, tc)
+    asyncio.run(run())
+    assert order == ["b out", "c began"] and not gate.held and not gate.lines, order

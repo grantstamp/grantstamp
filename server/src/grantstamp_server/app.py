@@ -47,6 +47,7 @@ from grantstamp import publisher as publisher_mod
 from grantstamp import recipes as recipes_mod
 from grantstamp.crypto import (SignatureError, bare_jwk, jwk_to_public_key, jws_decode_unverified, jws_sign, jws_verify,
                                private_key_from_pem, public_jwk, thumbprint)
+from grantstamp.fingerprint.background import read_all as read_common_lists
 from grantstamp.httpsig import HttpSigError, NonceCache, verify_request
 from grantstamp.markers import marker, notice, snippet
 from grantstamp.policy import ACTIONS, PURPOSE_USES, PURPOSES, USES, PolicyError, normalize_policy
@@ -67,8 +68,8 @@ from .matching import (ANSWER_COST, BANDS, MAX_QUERY_FILES, RANK, Budget, Match,
                        files_but, files_in, joined, manifest_stamp_of, markers_of, match)
 from .memory import BEFORE, WHOLE, Short, Since, Watch, hand_back
 from .net import LinkedIn, Verifier, check_url, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
-from .offloop import (BODY, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, out_there,
-                      settled)
+from .offloop import (BODY, WORK, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop,
+                      out_there, settled)
 from .pages import (SHOWN_ENTRIES, badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg,
                     stamp_page)
 from .ratelimit import RateLimiter
@@ -653,6 +654,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         Path(tempfile.gettempdir()) / "grantstamp-map" / hashlib.sha256(s.db_url.encode()).hexdigest()[:12]
     if store.meta_get("log_origin") != tree.origin:   # so a map built elsewhere names this log too (0.7)
         store.meta_set("log_origin", tree.origin)
+    read_common_lists()   # before the watch's first look, as what a process has at its start (memory.KEPT)
     watch, room = Watch(s.process_memory), s.room()
     maps = MapService(store, map_dir, s.map_limit or BUILD_LIMIT, key_generation=s.token_key_generation,
                       common_owners=s.common_owners, origin=tree.origin, need=lambda size: watch.need(size, keep=False),
@@ -1194,6 +1196,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # Signed callers of the token service, by key id: when their key was last read, the key, and who they are.
     token_callers: dict[str, tuple[float, Any, Principal]] = {}
     TOKEN_CALLER_TTL = 600
+    # The keys of agents, as read, and their agents' trust. An agent's hook signs each check, and each read of them
+    # waited for one use of the connection by every other network, before its turn (nineteenth review). A key and its
+    # agent's trust and limit are read again once they are a minute old, in a thread that no request waits for, and
+    # what is kept counts meanwhile (renew_agent). A key counts for ten minutes at most from when the database last
+    # confirmed it, as a caller of the token service does. Of each, no more is kept than is used here: 10,000 take
+    # some 6 MiB
+    AGENT_KEY_TTL = 60
+    agent_keys: dict[str, tuple[float, dict[str, Any], str, str]] = {}   # when read, the key, its agent, its trust
+    app.state.agent_keys = agent_keys
     # The keys of new agents that no new account could hold, by key id and the address that sent it: when that was
     # (NO_ROOM_TTL, 0.7.8)
     no_room: dict[str, tuple[float]] = {}
@@ -1221,8 +1232,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 return anonymous(request)
         else:
             hit = agent_limits.get(kept_one.pid) if kept_one.ptype == "agent" else None
-            if kept_one.ptype == "agent" and (hit is None or time.monotonic() - hit[0] >= 60):
-                await in_thread(agent_limit, kept_one)   # its own limit, read again once a minute, not in this loop
+            if kept_one.ptype == "agent" and (hit is None or time.monotonic() - hit[0] >= 60) and kept_one.kid:
+                renew_agent(kept_one.kid)   # its own limit, read again once a minute, in a thread it does not wait for
             return kept_one
         try:
             p = await principal(request, body)     # open, and not kept or kept too long: read it, and keep it
@@ -1337,8 +1348,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         known: dict[str, dict[str, Any]] = {}   # the key that verifies, as it was read: one read for both uses
 
         def resolve(kid: str) -> Any:
-            info = store.key_info(kid)
+            hit = agent_keys.get(kid)
+            if hit and time.monotonic() - hit[0] < TOKEN_CALLER_TTL:
+                info = {"ptype": "agent", "jwk": hit[1], "pid": hit[2]}
+            else:
+                info = store.key_info(kid)
             if info is None:
+                agent_keys.pop(kid, None)   # what the database no longer confirms is not kept
                 request.state.unknown_key = kid
                 return None
             known[kid] = info
@@ -1347,18 +1363,61 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         kid = _verify(request, body, resolve)
         info = known[kid]
         if info["ptype"] == "agent":
-            agent = store.agent(info["pid"])
-            trust = agent["trust"] if agent else "registered"
+            hit = agent_keys.get(kid)
+            age = time.monotonic() - hit[0] if hit else TOKEN_CALLER_TTL
+            if age >= TOKEN_CALLER_TTL:
+                hit = keep_agent_key(kid, info)   # and its limit, so that ratelimit() finds it in memory
+            elif age >= AGENT_KEY_TTL:
+                renew_agent(kid)
+            trust = hit[3]
         else:
             trust = "owner"
-        p = Principal(info["ptype"], info["pid"], trust, kid, store.principal_hash(f"{info['ptype']}:{info['pid']}"))
-        agent_limit(p)   # read here, so that ratelimit() finds it in memory
-        return p
+        return Principal(info["ptype"], info["pid"], trust, kid, store.principal_hash(f"{info['ptype']}:{info['pid']}"))
+
+    def keep_agent_key(kid: str, info: dict[str, Any]) -> tuple[float, dict[str, Any], str, str]:
+        """An agent's key, as read, with its agent's trust and its limit, read with it (AGENT_KEY_TTL)."""
+        agent, when = store.agent(info["pid"]), time.monotonic()
+        kept = (when, info["jwk"], info["pid"], agent["trust"] if agent else "registered")
+        _make_room(agent_keys, AGENT_KEY_TTL)
+        agent_keys[kid] = kept
+        _make_room(agent_limits, 60)
+        agent_limits[info["pid"]] = (when, (agent or {}).get("rate_limit") or None)
+        return kept
+
+    renewing: set[str] = set()   # the keys of agents read again now
+    renewing_lock = threading.Lock()
+
+    def renew_agent(kid: str) -> None:
+        """Read an agent's key, trust and limit again, in a worker thread that no request waits for, one at a time
+        for each key. Read before its turn, a check waited for every other network's use of the connection once a
+        minute: an agent that checked less often than that missed its hook's 8 seconds each time (nineteenth review).
+        What could not be read stays as it was, and is read at the next request, for ten minutes at most."""
+        if resting_until() is not None:
+            return
+        with renewing_lock:
+            if kid in renewing:
+                return
+            renewing.add(kid)
+
+        def renew() -> None:
+            try:
+                info = store.key_info(kid)
+                if info is not None and info["ptype"] == "agent":
+                    keep_agent_key(kid, info)
+                else:   # revoked: it counts no more, here or for the token service
+                    agent_keys.pop(kid, None)
+                    token_callers.pop(kid, None)
+            except Exception:  # noqa: BLE001
+                logger.debug("the key %s was not read again", kid, exc_info=True)
+            finally:
+                with renewing_lock:
+                    renewing.discard(kid)
+        WORK.run(SHARE.get(), renew, (), {})
 
     def agent_limit(p: Principal) -> int | None:
         """An agent's own limit, if the operator set one (rechecked every minute). Never read in the routes' loop,
-        where checks never wait for the database: there the last one known counts, however old. The worker threads
-        that check a caller read it once it is a minute old (signed_principal, token_caller)."""
+        where checks never wait for the database: there the last one known counts, however old. It is read with the
+        agent's key, and again in a thread that no request waits for (signed_principal, token_caller, renew_agent)."""
         if p.ptype != "agent" or not p.pid:
             return None
         hit = agent_limits.get(p.pid)
