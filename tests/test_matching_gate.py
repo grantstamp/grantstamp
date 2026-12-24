@@ -260,7 +260,7 @@ def test_a_request_waits_for_its_turn_however_long_the_others_take():
         assert came == ["A", "B", "C", "n"] and new.done() and all(x.done() for x in others)
         late = asyncio.ensure_future(ask("N", "n"))             # and one that comes while its caller works
         with pytest.raises(HTTPException):
-            await late
+            await asyncio.wait_for(late, 5)
     asyncio.run(run())
 
 
