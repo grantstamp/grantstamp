@@ -1764,7 +1764,7 @@ def test_a_key_that_one_address_could_not_add_is_tried_from_another(tmp_path, mo
     assert at("192.0.2.66").check({"files": [_file(1)]})["access"] == "anonymous"
     assert at("192.0.2.7").check({"files": [_file(1)]})["access"] == "registered" and len(fetched) == 2
     kept = w.app.state.no_room                                   # what it keeps of them has a limit
-    kept.update({str(i): (0.0,) for i in range(10_000)})
+    kept.update({str(i): (time.monotonic() - 10**4,) for i in range(10_000)})   # long before: not since the boot
     at("192.0.2.68", generate_key()).create_owner("Spent too")
     assert at("192.0.2.68", other).check({"files": [_file(1)]})["access"] == "anonymous" and len(kept) < 10
     # and an error of another kind is no anonymous answer
