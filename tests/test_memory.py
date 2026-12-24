@@ -360,7 +360,7 @@ def test_matching_looks_at_the_process_now_and_then_and_says_what_a_step_takes(m
     asked, clock = [], [0.0]
     monkeypatch.setattr(matching.time, "monotonic", lambda: clock[0])
     clock[0] = 100.0
-    budget = matching.Budget(need=lambda size, held=0: asked.append(size))
+    budget = matching.Budget(need=lambda size, held=0, **kw: asked.append(size))
     for _ in range(1000):
         budget.hold(1)
     assert asked == [0]
@@ -423,4 +423,43 @@ def test_a_process_is_stuck_when_it_keeps_too_much_to_give_what_it_refused(monke
         watch.need(300 << 20, keep=False)                   # and the registry's own work counts not
     assert watch.refused == 0 and not watch.stuck()
     assert not memory.Watch(0).stuck()                      # no limit, nothing to keep to
+
+
+def test_a_refusal_counts_all_that_the_process_took_for_its_request(monkeypatch):
+    """What a caller can count missed much of what a request holds: its features, and the arrays of matching. So a
+    process that kept memory said 200 while it refused a large check for good (eighteenth review). In its turn, a
+    request holds at least what the process took since it began (BEFORE)."""
+    has = [60 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(512 << 20)
+    assert not watch.stuck()                                # begun at 60 MB
+    has[0] = 460 << 20                                      # 400 MB kept, and 60 taken by the request since
+    token = memory.BEFORE.set(400 << 20)
+    try:
+        with pytest.raises(memory.Short):
+            watch.need(50 << 20, held=40 << 20)             # its caller counted 40 MB of it
+    finally:
+        memory.BEFORE.reset(token)
+    assert watch.refused == 110 << 20                       # not 90
+    has[0] = 400 << 20                                      # at rest, the request gone
+    assert watch.stuck()                                    # 400 + 110 + 64 is more than 512: start it again
+
+
+def test_a_refusal_at_a_requests_arrival_counts_what_it_may_need_in_all(monkeypatch):
+    """Refused as it came, a check of 54 MB counted 54 MB. A new process could give that, but not its parse, so a small
+    host started again and again (eighteenth review). It counts as what it may need in all (WHOLE)."""
+    has = [60 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    watch = memory.Watch(225 << 20)
+    assert not watch.stuck()                                # begun at 60 MB
+    has[0] = (127 + 54) << 20                               # what honest checks left, and the body
+    with pytest.raises(memory.Short):
+        watch.need(held=54 << 20, whole=memory.WHOLE * (54 << 20))
+    has[0] = 127 << 20                                      # the request gone
+    assert watch.refused == 0 and not watch.stuck()         # 3 x 54 MB: no new process could give it
+    small = 1 << 20
+    has[0] = 200 << 20                                      # and one that keeps too much for a small one
+    with pytest.raises(memory.Short):
+        watch.need(held=small, whole=memory.WHOLE * small)
+    assert watch.refused == 3 << 20 and watch.stuck()
 

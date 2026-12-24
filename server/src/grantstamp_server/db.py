@@ -40,20 +40,30 @@ SHARE: contextvars.ContextVar[str] = contextvars.ContextVar("share", default="")
 FREE_LOOP: contextvars.ContextVar[int | None] = contextvars.ContextVar("free_loop", default=None)
 
 
+# The threads whose uses of the connection stand for a line of many networks: the lookups' loop, the worker of the
+# request in matching's turn, and the sweep, which the request that finds it due waits for (offloop, app.in_turn,
+# app.sweep_if_due). Each of their uses waits for one other at most. With a line of their own among the networks, all
+# the networks that waited for them shared one network's turns (eighteenth review)
+FOR_MANY: set[int] = set()
+
+
 class ConnectionLock:
     """The lock of the one connection. An upload's transaction can hold it for many seconds, so the event loop that
     answers the network must never wait for it (offloop.py). ``strict``: in development and in the tests, a use there
     is an error, so that no new route can bring the wait back. In production it is served, and said once in the log.
 
     Uses that wait for it take turns by the network of their request (SHARE), as matching does (app.Gate), so that
-    one network's many uses leave each other network its turns (sixteenth review of 0.7.8). The one that lets it go
-    hands it on, so none can take it again before those that wait. The thread that holds it may take it again."""
+    one network's many uses leave each other network its turns (sixteenth review of 0.7.8). A use of a thread in
+    FOR_MANY comes after one other at most, and the networks then have every other turn. The one that lets it go hands
+    it on, so none can take it again before those that wait. The thread that holds it may take it again."""
 
     def __init__(self) -> None:
         self._mutex = threading.Lock()
         self._holder: int | None = None   # the thread that holds it, and how many times
         self._depth = 0
         self._lines: dict[str, deque[tuple[threading.Event, int]]] = {}   # by network, the next first
+        self._many: deque[tuple[threading.Event, int]] = deque()   # of the threads in FOR_MANY
+        self._many_last = False   # the last that it was handed to was one of those
         self.strict = False
         self._said = False
 
@@ -77,13 +87,16 @@ class ConnectionLock:
                 self._holder, self._depth = me, 1
                 return
             turn = threading.Event()
-            self._lines.setdefault(SHARE.get(), deque()).append((turn, me))
+            if me in FOR_MANY:
+                self._many.append((turn, me))
+            else:
+                self._lines.setdefault(SHARE.get(), deque()).append((turn, me))
         try:
             turn.wait()
         except BaseException:   # it stops waiting: if it was handed the lock meanwhile, it hands it on
             with self._mutex:
                 if self._holder != me:
-                    for line in self._lines.values():
+                    for line in (self._many, *self._lines.values()):
                         if (turn, me) in line:
                             line.remove((turn, me))
                     self._lines = {k: v for k, v in self._lines.items() if v}
@@ -97,14 +110,20 @@ class ConnectionLock:
             if self._depth:
                 return
             self._holder = None
-            for share in list(self._lines):   # the network that waited longest since its last turn
+            if self._many and (not self._many_last or not self._lines):
+                turn, who = self._many.popleft()
+                self._many_last = True
+            elif self._lines:
+                share = next(iter(self._lines))   # the network that waited longest since its last turn
                 line = self._lines.pop(share)
                 turn, who = line.popleft()
                 if line:
                     self._lines[share] = line   # its next one comes after one of each other network
-                self._holder, self._depth = who, 1
-                turn.set()
+                self._many_last = False
+            else:
                 return
+            self._holder, self._depth = who, 1
+            turn.set()
 
 
 SCHEMA = """

@@ -58,7 +58,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
 
-from .db import FREE_LOOP, SHARE
+from .db import FOR_MANY, FREE_LOOP, SHARE
 
 BODY = "grantstamp.body"   # in a request's scope: the body that the app's middleware has read (app.Body)
 RECEIVE = "grantstamp.receive"   # in a request's scope: the server's own receive (KeepReceive)
@@ -151,22 +151,22 @@ OUTSIDE_THREADS = 8   # an agent's first request, a domain's proof and a new web
 
 class Outside:
     """Threads for work that waits on another server, the networks of the requests in turn (OUTSIDE). As many as
-    ``threads`` are started as they are needed, and they stay."""
+    ``threads`` work at once. One is started for work that comes while fewer do, and it ends once no work waits.
+    Threads that stayed and waited were woken one for each piece of work, so a burst that came before the first woke
+    went to fewer threads than it could have."""
 
     def __init__(self, threads: int) -> None:
         self.threads = threads
-        self._ready = threading.Condition()
+        self._lock = threading.Lock()
         self._lines: dict[str, deque[tuple[Any, ...]]] = {}   # by network, the next first
-        self._workers = self._idle = 0
+        self._workers = 0
 
     def run(self, share: str, fn: Callable[..., Any], args: tuple[Any, ...], kw: dict[str, Any]) -> Future[Any]:
         """A future of what caught() gives for ``fn``, called in the turn of the network ``share``."""
         done: Future[Any] = Future()
-        with self._ready:
+        with self._lock:
             self._lines.setdefault(share, deque()).append((contextvars.copy_context(), fn, args, kw, done))
-            if self._idle:
-                self._ready.notify()
-            elif self._workers < self.threads:
+            if self._workers < self.threads:
                 self._workers += 1
                 threading.Thread(target=self._work, name="grantstamp-outside", daemon=True).start()
         return done
@@ -184,15 +184,11 @@ class Outside:
 
     def _work(self) -> None:
         while True:
-            with self._ready:
+            with self._lock:
                 item = self._next()
-                while item is None:
-                    self._idle += 1
-                    try:
-                        self._ready.wait()
-                    finally:
-                        self._idle -= 1
-                    item = self._next()
+                if item is None:
+                    self._workers -= 1
+                    return
             context, fn, args, kw, done = item
             del item
             done.set_result(context.run(caught, fn, *args, **kw))
@@ -215,25 +211,32 @@ async def out_there(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
 
 
 class RoutesLoop:
-    """An event loop in a thread of its own, started when the first route needs it."""
+    """An event loop in a thread of its own, started when the first route needs it. ``many``: its uses of the
+    database stand for a line of many networks (db.FOR_MANY)."""
 
-    def __init__(self, name: str) -> None:
-        self.name, self._starting = name, threading.Lock()
+    def __init__(self, name: str, many: bool = False) -> None:
+        self.name, self.many, self._starting = name, many, threading.Lock()
         self._runs: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
 
     @staticmethod
-    def _run(up: Future[tuple[asyncio.AbstractEventLoop, asyncio.Event]]) -> None:
+    def _run(up: Future[tuple[asyncio.AbstractEventLoop, asyncio.Event]], many: bool) -> None:
         async def stay() -> None:
             stop = asyncio.Event()
             up.set_result((asyncio.get_running_loop(), stop))
             await stop.wait()
-        asyncio.run(stay())
+        me = threading.get_ident()
+        if many:
+            FOR_MANY.add(me)
+        try:
+            asyncio.run(stay())
+        finally:
+            FOR_MANY.discard(me)
 
     def _loop(self) -> asyncio.AbstractEventLoop:
         with self._starting:
             if self._runs is None:
                 up: Future[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = Future()
-                threading.Thread(target=self._run, args=(up,), name=self.name, daemon=True).start()
+                threading.Thread(target=self._run, args=(up, self.many), name=self.name, daemon=True).start()
                 self._runs = up.result()
             return self._runs[0]
 
@@ -321,7 +324,7 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work
     ``inside``: what lets them in, as Turn says. It must hand the turn on only once those that are ready to run there
     have come into line (app.Gate). Handed on at once, the next was chosen before they came, and they began in the
     order they came, each to its end."""
-    routes, lookups = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-lookups")
+    routes, lookups = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-lookups", many=True)
     answers = RoutesLoop("grantstamp-answers")
     for each in (routes, lookups, answers):
         weakref.finalize(app, each.close)

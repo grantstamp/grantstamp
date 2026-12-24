@@ -11,6 +11,7 @@ estimates, and since 7.0 the breaker above them reads the real use of the heap (
 
 from __future__ import annotations
 
+import contextvars
 import ctypes
 import os
 from pathlib import Path
@@ -24,6 +25,16 @@ RESERVE = 64 << 20
 STATM = Path("/proc/self/statm")
 # Where a container's limit stands: control groups version 2, and version 1. Neither says one where there is none
 LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
+
+
+# What the process had before the request at work in this thread took anything (app.in_turn): what it has more is
+# that request's, its body, its features and all that it made of them. What a caller can count missed much of it, so
+# a process that kept memory said 200 while it refused a check for good (eighteenth review)
+BEFORE: contextvars.ContextVar[int | None] = contextvars.ContextVar("grantstamp.before", default=None)
+
+# What a request may take in all, for each byte of its body: its document, its features and its matching. Measured: a
+# check of 40 MiB took 2.6 times as much at its peak (eighteenth review)
+WHOLE = 3
 
 
 class Short(Exception):
@@ -88,18 +99,24 @@ class Watch:
         self.refused = 0     # the most that a request asked for and it could not give, since it last could
         self.start = 0       # the least that the process had when stuck() was asked, as once it had begun
 
-    def need(self, size: int = 0, keep: bool = True, held: int = 0) -> None:
+    def need(self, size: int = 0, keep: bool = True, held: int = 0, whole: int = 0) -> None:
         """Raise Short unless the process can take so many bytes more, and keep RESERVE free. ``keep``: whether a
         refusal counts for stuck(), as it does for a request, and not for the registry's own work, as a map.
         ``held``: what the request holds already, which a process that has just begun would have to give it too
-        (seventeenth review). A refusal counts only where such a process could give both."""
+        (seventeenth review), and at least what the process took since BEFORE. ``whole``: what the request may need in
+        all, where its caller can tell no more. A refusal counts as all that, and only where such a process could give
+        it: else a request too large for the host would start it again and again (eighteenth review)."""
         if not self.most or used() + size + RESERVE <= self.most:
             return
         hand_back()   # what is free, but still counts as the process's
         has = used()
         if has + size + RESERVE > self.most:
-            if keep and (self.start or has) + held + size + RESERVE <= self.most:
-                self.refused = max(self.refused, held + size)
+            before = BEFORE.get()
+            if before is not None:
+                held = max(held, has - before)
+            counts = max(held + size, whole)
+            if keep and (self.start or has) + counts + RESERVE <= self.most:
+                self.refused = max(self.refused, counts)
             raise Short(f"this server has too little memory left for this now: its process may have "
                         f"{self.most / 2**20:,.0f} MB. Try again in a minute, or with fewer files at a time")
 

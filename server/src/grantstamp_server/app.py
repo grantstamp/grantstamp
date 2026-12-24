@@ -56,14 +56,14 @@ from .answers import Answers, Registry, written
 from .beacons import KIND as BEACON, Beacons
 from .bundles import Features
 from .config import Settings
-from .db import NETWORK, SHARE, Database, Resting
+from .db import FOR_MANY, FREE_LOOP, NETWORK, SHARE, Database, Resting
 from .edge import CacheHeaders, EdgeCache
 from .logtree import LogTree
 from .nodemap import (BUILD_LIMIT, EPOCH_SECONDS, GRACE_SECONDS, MAX_EARLIER, PRICE_EARLIER, TOKEN_SLOTS, TOKEN_WAIT,
                       MapService, TokenKey, blinded_for, epoch_of, price, tokens_for)
 from .matching import (ANSWER_COST, BANDS, MAX_QUERY_FILES, RANK, Budget, Match, QueryError, TooMuch, as_lists,
                        files_but, files_in, joined, manifest_stamp_of, markers_of, match)
-from .memory import Short, Watch, hand_back
+from .memory import BEFORE, WHOLE, Short, Watch, hand_back, used
 from .net import LinkedIn, Verifier, check_url, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
 from .offloop import (BODY, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, out_there,
                       settled)
@@ -920,7 +920,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         own for the database layer (may_use): its uses do not count as the request's."""
         if not sweep_lock.acquire(blocking=False):
             return
-        scope = db_scope.set({})
+        scope, me = db_scope.set({}), threading.get_ident()
+        FOR_MANY.add(me)   # the request that found it due waits for it (db.FOR_MANY)
         try:  # notices the owner let pass suspend the stamp. A failure here must never fail the request.
             cached("sweep", 60, sweep)
         except Resting:
@@ -929,6 +930,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             logger.exception("sweep failed")
             cache["sweep"] = (time.monotonic(), [])
         finally:
+            FOR_MANY.discard(me)
             db_scope.reset(scope)
             sweep_lock.release()
 
@@ -1145,12 +1147,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return hit[1] if hit and time.monotonic() - hit[0] < TOKEN_CALLER_TTL else None
 
         try:
-            return token_callers[_verify(request, body, kept)][2]
+            kept_one = token_callers[_verify(request, body, kept)][2]
         except HTTPException as exc:
             if "unknown key" not in str(exc.detail):
                 raise                          # a key it knows, and a signature or nonce that does not hold
             if resting_until() is not None:
                 return anonymous(request)
+        else:
+            hit = agent_limits.get(kept_one.pid) if kept_one.ptype == "agent" else None
+            if kept_one.ptype == "agent" and (hit is None or time.monotonic() - hit[0] >= 60):
+                await in_thread(agent_limit, kept_one)   # its own limit, read again once a minute, not in this loop
+            return kept_one
         try:
             p = await principal(request, body)     # open, and not kept or kept too long: read it, and keep it
         except HTTPException:
@@ -1283,13 +1290,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return p
 
     def agent_limit(p: Principal) -> int | None:
-        """An agent's own limit, if the operator set one (rechecked every minute)."""
+        """An agent's own limit, if the operator set one (rechecked every minute). Never read in the routes' loop,
+        where checks never wait for the database: there the last one known counts, however old. The worker threads
+        that check a caller read it once it is a minute old (signed_principal, token_caller)."""
         if p.ptype != "agent" or not p.pid:
             return None
         hit = agent_limits.get(p.pid)
-        if hit and (time.monotonic() - hit[0] < 60 or resting_until() is not None):
+        here = FREE_LOOP.get() == threading.get_ident()
+        if hit and (time.monotonic() - hit[0] < 60 or resting_until() is not None or here):
             return hit[1]   # while the registry rests, the last limit known (0.7)
-        if resting_until() is not None:
+        if resting_until() is not None or here:
             return None     # never looked up, and the database rests: the general limit for its class
         row = store.agent(p.pid) or {}
         _make_room(agent_limits, 60)
@@ -1582,12 +1592,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """fn, in a worker thread, once it is this request's turn. The turn lasts until fn ends, even if the request
         has gone, so two are never at work at once."""
         def turn() -> tuple[BaseException | None, Any]:
+            me = threading.get_ident()
+            FOR_MANY.add(me)   # the requests of every network wait for this one (db.FOR_MANY)
+            BEFORE.set(used() - sent)   # in this call's context alone: what the process takes from now on is its own
             try:
                 error, got = caught(fn)
                 if isinstance(error, Short):   # not this request's fault alone, so it may come again
                     error = HTTPException(503, str(error), headers={"Retry-After": "30"})
                 return error, got
             finally:
+                FOR_MANY.discard(me)
                 hand_back()
 
         def begin() -> asyncio.Future[tuple[BaseException | None, Any]]:
@@ -1598,9 +1612,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 raise
             work.add_done_callback(_done)
             return asyncio.shield(work)
-        try:
-            watch.need(held=len(getattr(request, "_body", b"") or b""))   # those that wait hold memory too, so none
-            # waits where too little would stay free
+        sent = len(getattr(request, "_body", b"") or b"")
+        try:   # those that wait hold memory too, so none waits where too little would stay free
+            watch.need(held=sent, whole=WHOLE * sent)
         except Short as exc:
             raise HTTPException(503, str(exc), headers={"Retry-After": "30"}) from exc
         nets = [store.principal_hash("ip:" + net) for net, _times in reversed(counted_by(caller_key(request)))]
@@ -2562,7 +2576,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         map_due()
         # what may still need the database comes before the charge: a caller turned away while the registry
         # rests pays nothing
-        held = (maps.latest() or {}).get("notice") or {}   # the logged current map, so that a client can refuse
+        # the logged current map, so that a client can refuse. Read in a worker thread while no whole one is held
+        held = (maps.held() or await in_thread(maps.latest) or {}).get("notice") or {}
         said = await in_thread(token_key_said) if blinded is not None and not earlier else None   # a host's old one
         if earlier:
             said = {"suite": maptokens.SUITE, "key": key.public.hex(), "key_id": key.key_id(), "generation": generation,

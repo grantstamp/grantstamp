@@ -53,7 +53,7 @@ import zlib
 from collections import Counter
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from grantstamp import commit, maptokens, oprf, sealmap, tlog
 from grantstamp.util import canonical_json, digest_json, i64_to_u64, shown
@@ -817,6 +817,11 @@ class MapService:
             elif fresh and not notice and now_held is not None and row["seq"] >= now_held["seq"]:
                 self._latest = None   # the files of the newest generation are gone: nothing whole is held
         return out
+
+    def held(self) -> dict[str, Any] | None:
+        """What latest() gives, when a whole generation is held in memory: no read of the database (0.7.8)."""
+        held = self._latest
+        return held if self._whole(held) else None
 
     def _whole(self, held: dict[str, Any] | None) -> bool:
         return held is not None and (self.out_dir / str(held["notice"]["generation"]) / "notice.json").is_file()

@@ -371,6 +371,40 @@ def test_the_connection_is_handed_on_by_network_as_the_turn_is():
     assert order == ["a1", "b1", "c1", "a2", "a3", "a4"] and lock._holder is None and not lock._lines
 
 
+def test_a_use_of_the_connection_that_stands_for_many_networks_waits_for_one_other_at_most():
+    """The lookups' loop and the worker of the request in matching's turn each stand for a line of many networks. With
+    a line of their own among the networks, all those shared one network's turns (eighteenth review)."""
+    from grantstamp_server.db import FOR_MANY, SHARE, ConnectionLock
+    lock, order, ready = ConnectionLock(), [], threading.Semaphore(0)
+
+    def use(share, name, many):
+        SHARE.set(share)
+        me = threading.get_ident()
+        if many:
+            FOR_MANY.add(me)
+        try:
+            ready.release()
+            with lock:
+                order.append(name)
+        finally:
+            FOR_MANY.discard(me)
+    with lock:
+        threads = []
+        for share, name, many in [("a", "a1", False), ("b", "b1", False), ("c", "c1", False), ("m", "m1", True),
+                                  ("d", "d1", False), ("m", "m2", True)]:
+            t = threading.Thread(target=contextvars.Context().run, args=(use, share, name, many))
+            t.start()
+            threads.append(t)
+            ready.acquire()
+            for _ in range(200):                            # until it waits
+                if sum(map(len, lock._lines.values())) + len(lock._many) == len(threads):
+                    break
+                time.sleep(0.005)
+    for t in threads:
+        t.join(5)
+    assert order == ["m1", "a1", "m2", "b1", "c1", "d1"] and lock._holder is None and not lock._many
+
+
 def test_one_request_at_a_time_is_at_work_in_the_lookups_loop(tmp_path):
     """A route there uses the database in that loop, which waits for it, so one that took turns with others there
     would wait for each of theirs at each of its steps. One is at work there at a time, the networks in turn, and one
@@ -574,6 +608,19 @@ def test_work_that_waits_on_another_server_takes_turns_by_network():
         assert done[name].result(5) == (None, name)
     time.sleep(0.1)
     assert started == ["a1", "a2", "a3", "b1", "a4"] and max(at_once) == 2   # b's after one more of a's
+
+
+def test_a_burst_of_work_that_waits_on_another_server_has_as_many_threads_as_it_may():
+    """Threads that stayed and waited were woken one for each piece of work, so a burst that came before the first
+    woke went to the threads that waited, however few. Six first requests of an agent then waited for each other."""
+    from grantstamp_server.offloop import Outside
+    outside, met = Outside(4), threading.Barrier(4)
+    assert outside.run("a", lambda: 1, (), {}).result(5) == (None, 1)       # one thread was at work before
+    time.sleep(0.1)
+    burst = [outside.run("a", met.wait, (5,), {}) for _ in range(4)]
+    assert all(f.result(10)[0] is None for f in burst)                    # all four at once
+    time.sleep(0.1)
+    assert outside._workers == 0 and not outside._lines                   # and none stays once no work waits
 
 
 def test_a_lookup_comes_after_one_of_each_other_network_whatever_a_crowd_sends(tmp_path, monkeypatch):
@@ -1051,6 +1098,84 @@ def test_the_database_is_not_used_on_the_loop_that_answers_the_network(tmp_path,
         assert len([r for r in caplog.records if "event loop" in r.getMessage()]) == 1
     finally:
         db_module.NETWORK.reset(here)
+
+
+def _map_app(tmp_path):
+    return _app(tmp_path, map_enabled=True, map_dir=str(tmp_path / "maps"))
+
+
+def _signed(http, key, method, path, body):
+    raw = json.dumps(body).encode()
+    headers = {"content-type": "application/json", **sign_request(method, "http://testserver" + path, raw, key)}
+    return http.request(method, path, content=raw, headers=headers)
+
+
+def test_the_token_service_reads_the_logged_map_in_a_worker_thread_while_none_is_held_whole(tmp_path):
+    """None is held whole while the map service builds one or brings it back after a start. Read in the routes'
+    loop, the log kept every check waiting for the database (eighteenth review)."""
+    app = _map_app(tmp_path)
+    maps = app.state.maps
+    assert maps._lock.acquire(timeout=10)                 # the map service at work
+    try:
+        assert not maps.held_current() and maps.held() is None
+        with TestClient(app) as http:
+            got = http.post("/v1/tokens", json={"strings": ["%016x" % 1]})
+            assert got.status_code == 200 and "tokens" in got.json(), got.text
+    finally:
+        maps._lock.release()
+
+
+def test_an_agents_own_limit_is_read_in_a_worker_thread_never_in_the_routes_loop(tmp_path, monkeypatch):
+    """A caller of the token service is kept for ten minutes with no read, and its limit was read again once a
+    minute in the routes' loop. One whose limit turned a minute old between its thread and that loop was read there
+    too (eighteenth review)."""
+    app = _map_app(tmp_path)
+    app.state.maps.refresh(force=True)
+    key, limits = generate_key(), app.state.agent_limits
+    store, reads = app.state.store, []
+    real = store.agent
+    monkeypatch.setattr(store, "agent", lambda aid: reads.append(threading.current_thread().name) or real(aid))
+    with TestClient(app) as http:
+        c = Client("http://testserver", key, http=http)
+        aid = c.create_agent("tokens", "https://agent.example")["agent"]["id"]
+        body = {"strings": ["%016x" % 1]}
+        assert _signed(http, key, "POST", "/v1/tokens", body).status_code == 200
+        assert key and app.state.token_callers and aid in limits     # kept, both
+        when, limit = limits[aid]
+        limits[aid] = (when - 61, limit)                  # a minute later, the caller still kept
+        reads.clear()
+        assert _signed(http, key, "POST", "/v1/tokens", body).status_code == 200
+        assert reads and limits[aid][0] > when            # read again, in a worker thread
+
+
+def test_an_agents_limit_that_turns_a_minute_old_on_its_way_to_the_routes_loop_is_not_read_there(tmp_path,
+                                                                                                    monkeypatch):
+    """Its thread reads it once it is a minute old. One that turned a minute old after that, while the loop was busy
+    with others, was read in the loop (eighteenth review)."""
+    monkeypatch.setattr(app_module, "FREE", app_module.FREE | {"GET /v1/busy"})
+    app = _app(tmp_path)
+
+    @app.get("/v1/busy")
+    async def busy():                                     # the routes' loop at work for others
+        time.sleep(0.3)
+        return {}
+    key, limits = generate_key(), app.state.agent_limits
+    with TestClient(app) as http:
+        c = Client("http://testserver", key, http=http)
+        aid = c.create_agent("checks", "https://agent.example")["agent"]["id"]
+        assert c.whoami()["kind"] == "agent"
+        store = app.state.store
+        real = store.key_info
+        monkeypatch.setattr(store, "key_info", lambda kid: time.sleep(0.1) or real(kid))   # a distant database
+        limits[aid] = (time.monotonic() - 59.85, limits[aid][1])   # a minute old in 0.15 seconds
+        got = {}
+        who = threading.Thread(target=lambda: got.setdefault("who", http.get(
+            "/v1/whoami", headers=sign_request("GET", "http://testserver/v1/whoami", None, key))))
+        who.start()
+        time.sleep(0.03)
+        http.get("/v1/busy", headers={"x-forwarded-for": "198.51.100.5"})
+        who.join(10)
+        assert got["who"].status_code == 200 and got["who"].json()["kind"] == "agent", got["who"].text
 
 
 def test_one_registration_at_a_time_from_its_search_to_its_files(tmp_path, monkeypatch):
