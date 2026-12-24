@@ -472,6 +472,32 @@ def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
     assert len(where) == 1   # not due again for a minute
 
 
+def test_requests_that_find_the_sweep_due_while_it_runs_go_on_without_it(registry, monkeypatch):
+    """Else a burst of requests that found it due at once waited for it, one after another, in its thread's line."""
+    import threading
+    import time as t
+    app, http = registry["app"], registry["http"]
+    started, go, calls = threading.Event(), threading.Event(), []
+
+    def slow():
+        calls.append(1)
+        started.set()
+        assert go.wait(20)
+        return []
+    monkeypatch.setattr(app.state.store, "lapse_overdue_notices", slow)
+    app.state.cache.pop("sweep", None)
+    first = threading.Thread(target=lambda: http.get("/v1/log/head"))
+    first.start()
+    try:
+        assert started.wait(10)
+        t0 = t.monotonic()
+        assert http.get("/v1/log/head").status_code == 200 and t.monotonic() - t0 < 5   # without it
+    finally:
+        go.set()
+    first.join(20)
+    assert calls == [1]
+
+
 def test_an_owners_page_reads_no_policy(registry, owner, monkeypatch):
     """The list of an owner's stamps is public, and says of each only what it is called and its status. It read every
     whole policy, of up to 25 KB each, for thousands of stamps (0.7.8)."""

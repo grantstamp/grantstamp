@@ -985,12 +985,20 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     sweep_thread = ThreadPoolExecutor(1, thread_name_prefix="grantstamp-sweep")
     weakref.finalize(app, sweep_thread.shutdown, wait=False)
 
+    sweeping = [False]   # one is asked for, in the network's loop, where every request asks
+
     async def swept() -> None:
-        """The sweep, if it is due and none runs: in its own thread, for the request that found it so."""
+        """The sweep, if it is due and none runs: in its own thread, for the request that found it so. Those that come
+        meanwhile go on without it, as they did: else a burst that found it due at once waited for it in line."""
         hit = cache.get("sweep")
-        if (hit and time.monotonic() - hit[0] < 60) or sweep_lock.locked():
+        if (hit and time.monotonic() - hit[0] < 60) or sweep_lock.locked() or sweeping[0]:
             return
-        await asyncio.get_running_loop().run_in_executor(sweep_thread, contextvars.copy_context().run, sweep_if_due)
+        sweeping[0] = True
+        try:
+            await asyncio.get_running_loop().run_in_executor(sweep_thread, contextvars.copy_context().run,
+                                                             sweep_if_due)
+        finally:
+            sweeping[0] = False
 
     def background(work, what: str) -> threading.Thread:
         """Work the sweep leaves running after the request. If the registry rests before it is done, it stops,
