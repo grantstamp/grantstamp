@@ -31,6 +31,7 @@ from typing import Any, AsyncIterator, Callable, Collection, Iterable, Iterator,
 
 import numpy as np
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
@@ -718,11 +719,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if body is None:
             return busy()
         request.scope[BODY] = body   # its room is given back when the request is over (limit_body)
-        async for chunk in request.stream():
-            if body.size + len(chunk) > limit:
-                return JSONResponse({"detail": f"request body larger than {limit} bytes"}, status_code=413)
-            if not bodies.add(body, chunk):
-                return busy()
+        try:
+            async for chunk in request.stream():
+                if body.size + len(chunk) > limit:
+                    return JSONResponse({"detail": f"request body larger than {limit} bytes"}, status_code=413)
+                if not bodies.add(body, chunk):
+                    return busy()
+        except ClientDisconnect:   # its sender left. Nothing to say, and nothing to log (thirteenth review of 0.7.8)
+            return Response(status_code=400)
         if body.gone:   # it lost its room to another just before its end
             return busy()
         bodies.whole(body)

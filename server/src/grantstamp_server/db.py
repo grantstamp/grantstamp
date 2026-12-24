@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import re
 import sqlite3
 import struct
 import threading
@@ -404,10 +405,28 @@ COLUMNS = [
     ("first_maps", "size", "BIGINT"),      # and the bytes that it takes as it is served (0.7.8)
     ("first_map_docs", "packed", "BYTEA"),   # the same for the bundles of the map that its evidence needs, once each
     ("first_map_docs", "size", "BIGINT"),
+    ("first_map_docs", "unproven", "BIGINT"),   # the bytes of those that owners without a verified domain brought
     ("events", "n", "INTEGER"),            # how many checks a row stands for, one when empty, and when the last of them
     ("events", "last", "BIGINT"),          # came (0.7.8, Store.record_events)
     ("agents", "directory", "BIGINT"),     # when a key directory at its address showed that it is its own (0.7.8)
 ]
+
+# Indexes made after the columns that they need, of which some came later
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)",
+    "CREATE INDEX IF NOT EXISTS log_subject ON log (subject)",
+    "CREATE INDEX IF NOT EXISTS disputes_stamp ON disputes (stamp_id)",
+    "CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)",
+    "CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)",
+    "CREATE INDEX IF NOT EXISTS first_maps_entry ON first_maps (map_entry)",
+    "CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL",
+    # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
+    "CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) WHERE cond_key IS NOT NULL",
+    # the alerts that wait to be sent, which every sweep asks for
+    "CREATE INDEX IF NOT EXISTS alerts_unsent ON alerts (owner_id, ts) WHERE sent IS NULL",
+]
+SCHEMA_NAMES = re.compile(r"CREATE (?:TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS (\w+)")
+MIGRATE_TRIES = 5
 
 # What to do once, when a column is first added: (table, column) -> statement.
 # A file registered before 0.7.2 keeps its claim, signed or not: its owner's word can make agents ask, never refuse,
@@ -576,8 +595,44 @@ class Database:
         return sql.replace("%", "%%").replace("?", "%s") if self.dialect == "postgres" else sql
 
     def migrate(self) -> None:
+        """Make what the schema lacks. A statement that creates a table or an index takes a lock on its table, even
+        when it is there already, and a request of 0.7.8 writes several tables in one transaction. The two could wait
+        for each other, and Postgres then ends one of them. So the schema is looked at first, which takes no lock, and
+        nothing runs where nothing lacks: at every start of the server, and of each `grantstamp admin` command. A
+        migration that meets a lock tries again (thirteenth review of 0.7.8)."""
+        for attempt in range(MIGRATE_TRIES):
+            if not self._lacks():
+                return
+            try:
+                self._make()
+                return
+            except Exception as exc:
+                if attempt == MIGRATE_TRIES - 1 or getattr(exc, "sqlstate", None) not in ("40P01", "55P03"):
+                    raise
+                time.sleep(1 + attempt)
+
+    def _lacks(self) -> bool:
+        """Whether a table, a column or an index of the schema is missing."""
+        names = set(SCHEMA_NAMES.findall(SCHEMA + ";".join(INDEXES)))
+        if self.dialect == "postgres":
+            have = {r["n"] for r in self.query(
+                "SELECT table_name AS n FROM information_schema.tables WHERE table_schema = current_schema() UNION "
+                "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")}
+            columns = {(r["t"], r["c"]) for r in self.query(
+                "SELECT table_name AS t, column_name AS c FROM information_schema.columns "
+                "WHERE table_schema = current_schema()")}
+        else:
+            have = {r["n"] for r in self.query("SELECT name AS n FROM sqlite_master WHERE type IN ('table', 'index')")}
+            columns = {(r["t"], r["c"]) for r in self.query(
+                "SELECT m.name AS t, p.name AS c FROM sqlite_master m JOIN pragma_table_info(m.name) p "
+                "WHERE m.type = 'table'")}
+        return bool(names - have) or any((table, column) not in columns for table, column, _d in COLUMNS)
+
+    def _make(self) -> None:
         ddl = SCHEMA.replace("{AUTOID}", AUTOID[self.dialect])
         with self.transaction():
+            if self.dialect == "postgres":   # rather than wait behind a long request
+                self._raw_execute("SET LOCAL lock_timeout = '10s'", ())
             for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
                 self._raw_execute(stmt, ())
             for table, column, definition in COLUMNS:
@@ -585,19 +640,8 @@ class Database:
                     self._raw_execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}", ())
                     if (table, column) in ON_ADD:
                         self._raw_execute(ON_ADD[(table, column)], ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS stamps_listed ON stamps (listed, created)", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS log_subject ON log (subject)", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS disputes_stamp ON disputes (stamp_id)", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS upload_commits_stamp ON upload_commits (stamp_id)", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_stamp ON first_maps (stamp_id)", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS first_maps_entry ON first_maps (map_entry)", ())
-            self._raw_execute("CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL", ())
-            # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
-            self._raw_execute("CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) "
-                              "WHERE cond_key IS NOT NULL", ())
-            # the alerts that wait to be sent, which every sweep asks for
-            self._raw_execute("CREATE INDEX IF NOT EXISTS alerts_unsent ON alerts (owner_id, ts) "
-                              "WHERE sent IS NULL", ())
+            for stmt in INDEXES:
+                self._raw_execute(stmt, ())
 
     def _columns(self, table: str) -> set[str]:
         if self.dialect == "postgres":

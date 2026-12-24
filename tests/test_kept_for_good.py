@@ -1198,8 +1198,8 @@ def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypat
         monkeypatch.setattr(nodemap, f"EVIDENCE_{name}", size)
 
     def left(tile=0, held=0, by=None, oid="own_a", had=1000, here=0, bundle=0, most=(1000, 2000, 6000, 1 << 62),
-             taken=(), place=256):
-        store = SimpleNamespace(evidence_held=lambda: (by or {}, held, tile, place))
+             taken=(), place=256, brought=0):
+        store = SimpleNamespace(evidence_held=lambda: (by or {}, held, tile, place, brought))
         room = nodemap.EvidenceRoom(store, {"own_a"}, list(most))
         room.here = here
         for one in taken:
@@ -1228,6 +1228,12 @@ def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypat
     assert left(held=700, most=(1 << 62, 1 << 62, 1 << 62, 1000), had=0) == (50, 300)
     assert left(held=700, most=(1 << 62, 1 << 62, 1 << 62, 1000), had=0, oid="own_b") == (50, 170)
     assert left(tile=7000, had=0, oid="own_b") == (-1, 0) and left(tile=7000, had=0) == (-1, 1000)
+    # the bundles that owners without a domain bring count in their pool, those that they brought before too
+    roomy = dict(had=0, here=-10_000, most=(9000, 9000, 4000, 1 << 62))
+    assert left(oid="own_b", bundle=3000, **roomy) == (-1, 1000) and left(bundle=3000, **roomy) == (1000, 5000)
+    assert left(oid="own_b", taken=[("own_c", 100, 3000)], **roomy) == (-1, 900)
+    assert left(oid="own_b", taken=[("own_a", 100, 3000)], **roomy) == (900, 3900)
+    assert left(oid="own_b", brought=3000, **roomy) == (0, 1000)
     # the room of a mirror's file opens with its entries: half at the first, all at the last
     assert left(tile=3500, place=0, had=0) == (-1, 500) and left(tile=3500, place=128, had=0) == (100, 2000)
     monkeypatch.setattr(nodemap, "EVIDENCE_UPLOAD", 1200)
@@ -1252,6 +1258,31 @@ def test_a_large_project_leaves_first_evidence_to_the_next_owner(mapped, monkeyp
     small = b.register({"files": [_file(1000)]}, title="b")["stamp"]["id"]
     mapped.app.state.maps.refresh(force=True)
     assert small in {sid for sid, _m in _evidence(mapped)}
+
+
+def test_the_bundles_that_owners_without_a_domain_bring_count_in_their_pool(mapped, monkeypatch):
+    """Bundles count as nobody's own. So owners without a domain could fill what all share with them, past their pool,
+    and keep each other waiting for days (thirteenth review of 0.7.8)."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    store, maps = mapped.store, mapped.app.state.maps
+    plain, proven = _owner(mapped, "Plain"), _owner(mapped, "Proven")
+    store.domain_challenge(proven.oid, "p.example", "k")
+    store.mark_domain_verified(proven.oid, "p.example", "dns")
+    mine = plain.register({"files": [_file(i) for i in range(2)]}, title="u")["stamp"]["id"]
+    theirs = proven.register({"files": [_file(100 + i) for i in range(2)]}, title="p")["stamp"]["id"]
+    maps.refresh(force=True)   # the first to need a bundle brings it, the other's hashes are in it too
+    doc = store.db.one("SELECT map_entry, size, unproven FROM first_map_docs")
+    assert doc["unproven"] == doc["size"] > 0 and store.evidence_held()[4] == doc["unproven"]
+    assert {s for s, _m in _evidence(mapped)} == {mine, theirs}
+    while store.log_head("x")["seq"] % 256:                   # the file of a mirror that holds them is full
+        store.log_append("owner.move", plain.oid, {})
+    every = 1 << 62
+    store.drop_evidence([every, every, 1000, every], int(time.time()) + 100)
+    assert {s for s, _m in _evidence(mapped)} == {theirs}     # the pool of those without a domain made room
+    after = store.db.one("SELECT size, unproven FROM first_map_docs")
+    assert (after["size"], after["unproven"]) == (doc["size"], 0) and store.evidence_held()[4] == 0
+    assert _documents(mapped)[0]["doc"]["bundles"]             # which the other's evidence still needs
+    assert store.db.one("SELECT names FROM first_maps WHERE stamp_id = ?", (mine,))["names"] == "[]"
 
 
 def test_owners_take_turns_for_their_first_evidence(mapped, monkeypatch):
@@ -1289,7 +1320,7 @@ def test_files_made_from_one_template_leave_first_evidence_to_everyone(tmp_path)
     copies of those that it needed, counted as its owner's. After a few, no account without a domain got evidence any
     more, nor would it ever (eleventh review of 0.7.8)."""
     mapped = _world(tmp_path, map_enabled=True, map_dir=str(tmp_path / "maps"), quota_features_unverified=2000,
-                    quota_features_unverified_total=2500, quota_features_total=40_000)
+                    quota_features_unverified_total=40_000, quota_features_total=40_000)   # a pool far above a bundle
     shared = [f"{7 * 10**12 + i:016x}" for i in range(20)]
     _owner(mapped, "Large").register({"files": [_file(i, chunks={"s": 0, "h": shared}) for i in range(60)]}, title="l")
     maps, sids = mapped.app.state.maps, []
@@ -1439,6 +1470,39 @@ def test_a_page_of_evidence_reads_what_it_shows(mapped, monkeypatch):
 
 
 # ---------------------------------------------------------------- all of a request, or nothing
+def test_a_database_that_lacks_nothing_is_opened_without_a_lock(world, monkeypatch):
+    """A statement that creates an index takes a lock on its table, even when the index is there. An operator's command
+    opened the database so while the registry worked, and requests that write two tables died in a deadlock (thirteenth
+    review of 0.7.8)."""
+    db, ran = world.store.db, []
+    real = db._raw_execute
+    monkeypatch.setattr(db, "_raw_execute", lambda sql, params: ran.append(sql) or real(sql, params))
+
+    def changes():
+        return [s for s in ran if s.lstrip().upper().startswith(("CREATE", "ALTER", "SET"))]
+    db.migrate()
+    assert ran and changes() == []
+    db.execute("DROP INDEX alerts_unsent")
+    db.migrate()
+    assert any("alerts_unsent" in s for s in changes()) and not db._lacks()
+    # one that meets a lock tries again
+    tries, make = [], db._make
+
+    class Locked(Exception):
+        sqlstate = "40P01"
+
+    def once():
+        tries.append(1)
+        if len(tries) == 1:
+            raise Locked()
+        make()
+    monkeypatch.setattr(db, "_make", once)
+    monkeypatch.setattr(db_module.time, "sleep", lambda s: None)
+    db.execute("DROP INDEX alerts_unsent")
+    db.migrate()
+    assert len(tries) == 2 and not db._lacks()
+
+
 class Broken(Exception):
     pass
 

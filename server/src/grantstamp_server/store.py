@@ -1843,9 +1843,10 @@ class Store:
         doc = {"format": "grantstamp.first-maps/1", "map_entry": map_entry, "uploads": sorted(made["commits"])}
         if made["commits"]:
             doc.update(notice=notice, index=made["index"], blobs={}, bundles={})
-        self.db.execute("INSERT INTO first_map_docs (map_entry, doc, packed, size) VALUES (?, ?, ?, ?) "
+        self.db.execute("INSERT INTO first_map_docs (map_entry, doc, packed, size, unproven) VALUES (?, ?, ?, ?, ?) "
                         "ON CONFLICT (map_entry) DO NOTHING", (map_entry, json.dumps(
-                            doc, sort_keys=True, separators=(",", ":")), made["packed"], made["size"]))
+                            doc, sort_keys=True, separators=(",", ":")), made["packed"], made["size"],
+                            made.get("unproven", 0)))
         self.db.executemany(
             "INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names, packed, size) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
@@ -1871,10 +1872,11 @@ class Store:
         """The bytes of a map's document of first-map evidence, without that of its uploads."""
         return f"{self._bytes('doc')} + COALESCE(size, 0)"
 
-    def evidence_held(self) -> tuple[dict[str, int], int, int, int]:
+    def evidence_held(self) -> tuple[dict[str, int], int, int, int, int]:
         """How many bytes of first-map evidence are kept, as they are served: each owner's, all, and those of the maps
         whose entries share a file of a mirror with the next one. The bundles of a map, and what older versions kept,
-        count in the last two alone. And how many entries of the log that file holds so far (0.7.8)."""
+        count in the last two alone. Then how many entries of the log that file holds so far, and the bytes of the
+        bundles that owners without a verified domain brought (0.7.8)."""
         owners = {r["owner_id"]: int(r["n"]) for r in self.db.query(
             "SELECT s.owner_id, SUM(f.size) AS n FROM first_maps f JOIN stamps s ON s.id = f.stamp_id "
             "WHERE f.size > 0 GROUP BY s.owner_id")}
@@ -1883,7 +1885,8 @@ class Store:
             r = self.db.one(f"SELECT COALESCE(SUM({size}), 0) AS n, COALESCE(SUM(CASE WHEN map_entry > ? THEN {size} "
                             f"ELSE 0 END), 0) AS here FROM {table}", (before,))
             held, here = held + int(r["n"]), here + int(r["here"])  # type: ignore[index]
-        return owners, held, here, place
+        brought = self.db.one("SELECT COALESCE(SUM(unproven), 0) AS n FROM first_map_docs")
+        return owners, held, here, place, int(brought["n"])  # type: ignore[index]
 
     def drop_evidence(self, most: Sequence[int], until: int) -> None:
         """Make room for the evidence of the next maps. ``most``: nodemap.evidence_rooms(). Once more than half of a
@@ -1891,12 +1894,12 @@ class Store:
         verified domain, or everyone's with the maps' bundles. Only maps made before ``until`` lose any, and none
         whose file in a mirror can still grow, as mirrors keep what they have. A row that names hashes stays without
         its evidence, so that no upload gets its first evidence twice (0.7.8)."""
-        by_owner, held, _here, _place = self.evidence_held()
-        if held <= most[3] // 2 and sum(by_owner.values()) <= most[2] // 2 \
+        by_owner, held, _here, _place, brought = self.evidence_held()
+        if held <= most[3] // 2 and brought + sum(by_owner.values()) <= most[2] // 2 \
                 and max(by_owner.values(), default=0) <= min(most[:2]) // 2:
             return   # whoever has a domain
         verified = self.owners_verified(list(by_owner))
-        unproven = sum(n for oid, n in by_owner.items() if oid not in verified)
+        unproven = brought + sum(n for oid, n in by_owner.items() if oid not in verified)
         full = [oid for oid, n in by_owner.items() if n > most[oid in verified] // 2]
         if held <= most[3] // 2 and unproven <= most[2] // 2 and not full:
             return
@@ -1908,6 +1911,8 @@ class Store:
             "WHERE f.size > 0 AND f.map_entry <= ? GROUP BY f.map_entry, s.owner_id ORDER BY f.map_entry", (old,))]
         docs = [(int(r["map_entry"]), "", int(r["n"])) for r in self.db.query(
             f"SELECT map_entry, {self._doc_bytes()} AS n FROM first_map_docs WHERE map_entry <= ?", (old,))]
+        theirs = [(int(r["map_entry"]), "", int(r["n"])) for r in self.db.query(
+            "SELECT map_entry, unproven AS n FROM first_map_docs WHERE map_entry <= ? AND unproven > 0", (old,))]
 
         def goes(those: Iterable[tuple[int, str, int]], takes: int, room: int) -> int:
             """The last map that loses evidence, of those in order."""
@@ -1920,11 +1925,13 @@ class Store:
         whose = "size > 0 AND stamp_id IN (SELECT id FROM stamps WHERE owner_id"
         cuts: list[tuple[int, str, tuple[Any, ...]]] = [
             (goes(sorted([*rows, *docs]), held, most[3]), "TRUE", ()),
-            (goes([r for r in rows if r[1] not in verified], unproven, most[2]),
+            (goes(sorted([*theirs, *(r for r in rows if r[1] not in verified)]), unproven, most[2]),
              f"{whose} NOT IN (SELECT owner_id FROM domains WHERE {self._COUNTS}))", (now() - self.domain_min_age,)),
             *((goes([r for r in rows if r[1] == oid], by_owner[oid], most[oid in verified]), f"{whose} = ?)", (oid,))
               for oid in full)]
         with self.db.transaction():
+            if cuts[1][0]:   # the bundles of those maps stay for whoever else needs them, as everyone's
+                self.db.execute("UPDATE first_map_docs SET unproven = 0 WHERE map_entry <= ?", (cuts[1][0],))
             for to, which, of in cuts:
                 if to:
                     which = f"WHERE map_entry <= ? AND names <> '[]' AND {which} AND hashes"

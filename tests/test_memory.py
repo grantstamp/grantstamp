@@ -315,6 +315,25 @@ def test_an_answer_that_is_refused_ends_its_lists_at_once():
     assert e.value.status_code == 503 and ended == [True]
 
 
+def test_a_sender_that_leaves_halfway_writes_nothing_to_the_log(tmp_path, caplog):
+    """Its request ended with an error that nothing caught, and some 45 lines of traceback (thirteenth review)."""
+    app, _http, _c = _registry(tmp_path)
+    came = [{"type": "http.request", "body": b'{"bundle": {"files": [', "more_body": True}]
+    sent = []
+
+    async def receive():
+        return came.pop(0) if came else {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": "/v1/check", "raw_path": b"/v1/check", "query_string": b"", "root_path": "",
+             "client": ("192.0.2.1", 1), "server": ("testserver", 80),
+             "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"), (b"content-length", b"999")]}
+    asyncio.run(app(scope, receive, send))
+    assert sent[0]["status"] == 400 and "Traceback" not in caplog.text and "Exception" not in caplog.text
+
+
 def test_every_long_answer_of_the_registry_counts(tmp_path, monkeypatch):
     app, http, c = _registry(tmp_path)
     sid = c.register({"files": [FILE]}, title="t", version="1")["stamp"]["id"]

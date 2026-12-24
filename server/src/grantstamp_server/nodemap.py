@@ -580,16 +580,17 @@ class EvidenceRoom:
     left to owners with a verified domain.
 
     A bundle of the map is public, and any project can make it long. So it counts for a build, a mirror's file and
-    everyone, and in no owner's room. Where bundles are long, a few builds could fill a mirror's file, and all others
-    would wait for the next. So half of its room is there at its first entry, and the rest comes with its entries
-    (0.7.8)."""
+    everyone, and in no owner's room. The bundles that owners without a verified domain bring count in their pool too,
+    so that they take no more than it from what all share. Where bundles are long, a few builds could fill a mirror's
+    file, and all others would wait for the next. So half of its room is there at its first entry, and the rest comes
+    with its entries (0.7.8)."""
 
     def __init__(self, store: Store, verified: AbstractSet[str], most: list[int]) -> None:
         self.verified, self.most = verified, most
-        by_owner, self.held, self.tile, place = store.evidence_held()
+        by_owner, self.held, self.tile, place, brought = store.evidence_held()
         self.file = EVIDENCE_TILE * (tlog.TILE_WIDTH + place) // (2 * tlog.TILE_WIDTH)
         self.by_owner = Counter(by_owner)
-        self.unproven = sum(n for oid, n in by_owner.items() if oid not in verified)
+        self.unproven = brought + sum(n for oid, n in by_owner.items() if oid not in verified)
         self.here = 0
 
     def fits(self, oid: str, had: int, blob: int, bundle: int, again: bool = False) -> bool:
@@ -603,12 +604,12 @@ class EvidenceRoom:
         rooms = [(EVIDENCE_BUILD, 8 if again else shared, self.here + size),
                  (self.file, shared, self.tile + size), (self.most[3], shared, self.held + size),
                  (self.most[proven], eighths, self.by_owner[oid] + blob),
-                 *([] if proven else [(self.most[2], eighths, self.unproven + blob)])]
+                 *([] if proven else [(self.most[2], eighths, self.unproven + size)])]
         return (had + size <= EVIDENCE_UPLOAD or not had) and all(n <= most * part // 8 for most, part, n in rooms)
 
     def take(self, oid: str, blob: int, bundle: int) -> None:
         self.by_owner[oid] += blob
-        self.unproven += 0 if oid in self.verified else blob
+        self.unproven += 0 if oid in self.verified else blob + bundle
         self.held += blob + bundle
         self.tile += blob + bundle
         self.here += blob + bundle
@@ -634,7 +635,7 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
     stamps = {r["id"]: r for r in stamp_rows}
     ok = {sid for sid, r in stamps.items() if r["listed"] and r["status"] == "active" and r["exclusive"]}
     todo = [c for c in commits if c["stamp_id"] in ok and c["entry"] is not None and any(f in ups for f in c["files"])]
-    made: dict[str, Any] = {"index": index, "uploads": [], "commits": [], "packed": None, "size": 0}
+    made: dict[str, Any] = {"index": index, "uploads": [], "commits": [], "packed": None, "size": 0, "unproven": 0}
     if not todo:
         return made
     first, tried = store.evidenced(sorted({c["stamp_id"] for c in todo}))
@@ -717,6 +718,7 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
                 packed.append(packing.compress(b'%s"%d":"%s"' % (b"," if made["size"] else b"", b,
                                                                  bundle(b).hex().encode())))
                 made["size"], weights[b] = made["size"] + weight, 0
+                made["unproven"] += 0 if owner in room.verified else weight
             hashes.append(sha)
             blobs[name] = sealed.hex()
         if hashes:
