@@ -178,6 +178,7 @@ def counted(files: list[dict[str, Any]]) -> int:
 
 LOG_GENESIS = "0" * 64
 LOG_LOCK = 0x67736C6F67   # what a process holds in Postgres while it adds to the log (0.7.8)
+EVIDENCE_LOCK = 0x6773657669   # and while it drops or withdraws first-map evidence, after LOG_LOCK if it takes both
 LOG_PAGE = 1000           # entries of the log that are read at once, for an answer that can hold very many (0.7.8)
 WAITING_DOMAINS = 100     # domains of one owner that wait to be proven (0.7.8)
 CHECK_ALERTS = ("match", "probing")   # alerts about checks. One check can make thousands, so others go first
@@ -1015,6 +1016,13 @@ class Store:
             row["policy"] = json.loads(row["policy"])
         return row
 
+    def hold_evidence(self) -> None:
+        """In a transaction: no other process drops or withdraws first-map evidence until that ends. It comes before
+        any row of the evidence, and after the log's lock where a transaction takes both, so the two never wait for each
+        other (thirteenth review, 0.7.8)."""
+        if self.db.dialect == "postgres":
+            self.db.query("SELECT pg_advisory_xact_lock(?)", (EVIDENCE_LOCK,))
+
     def hold_stamp(self, sid: str) -> None:
         """In a transaction: no one else changes this stamp until that ends, as for dispute() (0.7.8)."""
         if self.db.dialect == "postgres":
@@ -1584,6 +1592,7 @@ class Store:
     def purge_files(self, sid: str) -> None:
         """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
         with self.db.transaction():
+            self.hold_evidence()
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
@@ -1591,7 +1600,7 @@ class Store:
             # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds
             # it. What was written before 0.7.8 is in the documents of its generations, with that of other stamps
             for r in self.db.query("SELECT map_entry, names FROM first_maps WHERE stamp_id = ? AND packed IS NULL "
-                                   "AND names <> '[]'", (sid,)):
+                                   "AND names <> '[]' AND hashes <> '[]'", (sid,)):
                 row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (r["map_entry"],))
                 if row:
                     doc = json.loads(row["doc"])
@@ -1599,7 +1608,14 @@ class Store:
                         (doc.get("blobs") or {}).pop(name, None)
                     self.db.execute("UPDATE first_map_docs SET doc = ? WHERE map_entry = ?",
                                     (json.dumps(doc, sort_keys=True, separators=(",", ":")), r["map_entry"]))
-            self.db.execute("DELETE FROM first_maps WHERE stamp_id = ?", (sid,))
+            # A mirror keeps what it copied. So what was served of a map whose file in a mirror can still grow goes on
+            # counting in that file's room, as in an owner's and everyone's, until drop_evidence() lets it go as it
+            # lets any go. Nothing of it is served, and it covers no hash (thirteenth review, 0.7.8)
+            before = self._tile_begins()[0]
+            self.db.execute("UPDATE first_maps SET packed = NULL, hashes = '[]' WHERE stamp_id = ? AND map_entry > ? "
+                            "AND size > 0", (sid, before))
+            self.db.execute("DELETE FROM first_maps WHERE stamp_id = ? AND NOT (map_entry > ? AND size > 0)",
+                            (sid, before))
 
     def database_bytes(self) -> int:
         """What the database takes. SQLite uses the pages of deleted rows again, so those do not count."""
@@ -1930,6 +1946,7 @@ class Store:
             *((goes([r for r in rows if r[1] == oid], by_owner[oid], most[oid in verified]), f"{whose} = ?)", (oid,))
               for oid in full)]
         with self.db.transaction():
+            self.hold_evidence()   # a withdrawal at once would take its rows and documents in another order
             if cuts[1][0]:   # the bundles of those maps stay for whoever else needs them, as everyone's
                 self.db.execute("UPDATE first_map_docs SET unproven = 0 WHERE map_entry <= ?", (cuts[1][0],))
             for to, which, of in cuts:
@@ -1946,7 +1963,7 @@ class Store:
         evidence takes. With max_bytes, the list stops before they pass that many, but holds at least one."""
         rows = self.db.query(
             f"SELECT l.seq, COALESCE({self._bytes('d.doc')}, 0) + COALESCE(d.size, 0) + (SELECT "
-            "COALESCE(SUM(f.size), 0) FROM first_maps f WHERE f.map_entry = l.seq) AS size "
+            "COALESCE(SUM(f.size), 0) FROM first_maps f WHERE f.map_entry = l.seq AND f.packed IS NOT NULL) AS size "
             "FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
             "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
         sizes: dict[int, int] = {}

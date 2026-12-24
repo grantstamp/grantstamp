@@ -26,6 +26,11 @@ UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 RATE_WAIT = 6.0     # seconds: an owner's rate refills 120 a minute, and each upload costs 10
 RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits up to a minute and more for each. One
                     # under way is sent as often to a registry that is busy, which is better than half of it (0.7.8)
+# A registration in several uploads sends one again only where it never reached the registry, as while that restarts.
+# Up to a minute in all for each. After a connection that was lost on the way, the registry may have stored it: it
+# would store it twice, so the command stops and names the stamp (thirteenth review, 0.7.8)
+UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+GONE_WAIT, GONE_TRIES = 5.0, 12
 
 
 class RegistryError(Exception):
@@ -40,6 +45,7 @@ class RegistryError(Exception):
         # a registration that was refused halfway: its stamp, how many files that holds, and how many were to come in
         # all (0.7.8)
         self.part: tuple[str, int, int] | None = None
+        self.maybe = 0   # the files of the upload that was cut, if the registry may have stored them all the same
 
 
 _BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
@@ -769,6 +775,7 @@ class Client:
         res: dict[str, Any] = {}
         sent_parts: list[dict[str, Any]] = []   # each upload exactly as sent: keep them to move the stamp later
         sid, start, waiting = None, 0, deque(parts)   # start: the place of the next upload's first file
+        gone = 0   # the times in a row that the registry could not be reached
         while waiting:
             part = waiting.popleft()
             try:
@@ -777,10 +784,23 @@ class Client:
                 if exc.status != 413 or len(part) < 2:
                     if sid is not None:
                         exc.part = (sid, start, len(files))
+                        # a gateway answers so for a registry that went away, perhaps with the upload stored
+                        exc.maybe = len(part) if exc.status in (502, 503, 504) and not exc.busy else 0
                     raise
                 # more than this registry takes at once, of which it stored nothing: in two uploads (0.7.8)
                 waiting.extendleft((part[len(part) // 2:], part[:len(part) // 2]))
                 continue
+            except httpx.TransportError as exc:
+                if isinstance(exc, UNSENT) and gone < GONE_TRIES:
+                    gone += 1
+                    self.sleep(GONE_WAIT)
+                    waiting.appendleft(part)
+                    continue
+                if sid is not None:
+                    exc.part = (sid, start, len(files))   # type: ignore[attr-defined]
+                    exc.maybe = 0 if isinstance(exc, UNSENT) else len(part)   # type: ignore[attr-defined]
+                raise
+            gone = 0
             if not res:
                 res = more
             else:

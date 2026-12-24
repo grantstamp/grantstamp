@@ -481,7 +481,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_ACCOUNTS_A_DAY</code></td>
 <td>100</td>
-<td>New accounts that one address opens in a day, of owners and agents, and requests to recover one. <code>0</code> means no limit. Limits by the day are kept in memory, so they begin again when the server starts, and each server has its own (0.7.8).</td>
+<td>New accounts that one address opens in a day, of owners and agents, and requests to recover one. An IPv6 /64 counts in its /56 and its /48 too, and a /48 opens four times as many. <code>0</code> means no limit, for one address and for the 5 MB that new accounts add together. Limits by the day are kept in memory, so they begin again when the server starts, and each server has its own (0.7.8).</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_OPEN_REGISTRATION</code></td>

@@ -539,7 +539,9 @@ def test_mirrors_keep_first_map_evidence_and_a_withdrawn_stamp_loses_its_own(reg
     store = reg["app"].state.store
     store.purge_files(stamp["id"])                                     # withdrawn: no longer the earlier side
     gone = next(d for x, d in _docs(reg, opened, args["commit_entry"]) if x == m)
-    assert gone["blobs"] == {} and not store.db.query("SELECT 1 FROM first_maps WHERE stamp_id = ?", (stamp["id"],))
+    left = store.db.query("SELECT hashes, packed, size FROM first_maps WHERE stamp_id = ?", (stamp["id"],))
+    assert gone["blobs"] == {} and all(r["hashes"] == "[]" and r["packed"] is None for r in left)
+    assert sum(int(r["size"]) for r in left) > 0   # what the mirror copied counts in its file, which can still grow
 
 
 def test_a_first_map_made_with_a_key_the_log_had_replaced_is_refused(reg, builds, monkeypatch):

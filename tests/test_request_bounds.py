@@ -1322,6 +1322,96 @@ def test_a_registration_that_is_refused_halfway_names_its_stamp(tmp_path, monkey
     assert f"stamp {sid} holds the first 4 of 5 files" in said and f"grantstamp withdraw {sid}" in said
 
 
+def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(tmp_path, monkeypatch, capsys):
+    """A deploy or a restart between two uploads left a public part of a stamp, and a traceback that named no stamp
+    (thirteenth review). An upload that never reached the registry is sent again, for up to a minute. One whose answer
+    was lost may be stored, and sending it again would store it twice, so the command stops and names the stamp."""
+    from collections import Counter
+
+    import httpx
+
+    from grantstamp import client as client_mod
+    http, first, _second = _registry(tmp_path)
+    monkeypatch.setattr("grantstamp.client.UPLOAD_MAX_FILES", 2)
+    files = [{"path": f"f{i}", "kind": "code", "size": 5000, "sha256": f"{i + 1:064x}"} for i in range(5)]
+    real, sent, slept = Client._request, [], []
+    first.sleep = slept.append
+
+    def restarts(times, error, each=False):   # the first times of the later uploads, or of each of them
+        tries: Counter[str] = Counter()
+
+        def request(self, method, path, body=None, *a, **k):
+            sent.append(path)
+            if path.endswith("/files"):
+                key = json.dumps(body["files"], sort_keys=True) if each else ""
+                tries[key] += 1
+                if tries[key] <= times:
+                    if error is httpx.ReadError:   # it went in, and its answer was lost
+                        real(self, method, path, body, *a, **k)
+                    raise error("the registry went away")
+            return real(self, method, path, body, *a, **k)
+        monkeypatch.setattr(Client, "_request", request)
+
+    def stamps():
+        return {r["id"]: int(r["files"]) for r in http.app.state.store.db.query("SELECT id, files FROM stamps")}
+
+    restarts(3, httpx.ConnectError)
+    res = first.register({"files": files}, title="t", version="1")
+    assert stamps()[res["stamp"]["id"]] == 5 and res["stored"]["files"] == 5
+    assert slept == [client_mod.GONE_WAIT] * 3
+    restarts(client_mod.GONE_TRIES - 2, httpx.ConnectError, each=True)   # each upload waits as long
+    again = first.register({"files": files}, title="t2", version="1")
+    assert stamps()[again["stamp"]["id"]] == 5 and len(slept) == 3 + 2 * (client_mod.GONE_TRIES - 2)
+    first.withdraw(again["stamp"]["id"])
+    known = set(stamps())
+    restarts(client_mod.GONE_TRIES + 1, httpx.ConnectError)   # it does not come back
+    with pytest.raises(httpx.ConnectError) as e:
+        first.register({"files": files}, title="u", version="1")
+    (sid,) = set(stamps()) - known
+    assert e.value.part == (sid, 2, 5) and e.value.maybe == 0 and stamps()[sid] == 2
+    known, sent[:] = set(stamps()), []
+    restarts(1, httpx.ReadError)
+    with pytest.raises(httpx.ReadError) as e:
+        first.register({"files": files}, title="v", version="1")
+    (sid,) = set(stamps()) - known
+    assert e.value.part == (sid, 2, 5) and e.value.maybe == 2 and stamps()[sid] == 4   # not sent twice
+    assert sum(p.endswith("/files") for p in sent) == 1
+    # and the command says which, with no traceback
+    from grantstamp import cli
+    monkeypatch.setattr(Client, "_request", real)
+    monkeypatch.setattr(client_mod, "Client", lambda base, key=None, **kw: Client(base, key, http=http, solve_pow=True))
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    cli.main(["keygen"])
+    cli.main(["--registry", "http://testserver", "owner", "create", "--name", "Beta", "--contact", "b@beta.example",
+              "--accept-terms"])
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for i in range(5):
+        (folder / f"{i}.txt").write_text(f"text {i}")
+    for error, shown in ((httpx.ReadError, "holds the first 2 of 5 files, or the first 4 if the registry stored"),
+                         (httpx.ConnectError, "holds the first 2 of 5 files. The registry could not be reached")):
+        sent.clear()
+        monkeypatch.setattr(client_mod, "GONE_TRIES", 0)
+        restarts(1, error)
+        with pytest.raises(SystemExit) as e:
+            cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
+        said = capsys.readouterr().err
+        sid = http.app.state.store.db.query("SELECT id FROM stamps ORDER BY seq")[-1]["id"]
+        assert f"stamp {sid} {shown}" in said and f"grantstamp withdraw {sid}" in said, said
+        assert "could not be reached, or its answer was lost" in str(e.value) and "Traceback" not in said
+    # the answer to the first upload lost: the stamp's name is not known, so where to find it is said
+
+    def first_lost(self, method, path, body=None, *a, **k):
+        got = real(self, method, path, body, *a, **k)
+        if path == "/v1/stamps" and method == "POST" and not body.get("dry_run"):
+            raise httpx.RemoteProtocolError("the registry went away")
+        return got
+    monkeypatch.setattr(Client, "_request", first_lost)
+    with pytest.raises(SystemExit):
+        cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
+    assert "`grantstamp owner show` lists your stamps" in capsys.readouterr().err
+
+
 def test_a_later_upload_knows_the_co_owners_that_an_earlier_one_told_nothing(tmp_path, monkeypatch):
     """A stamp that shares a file with an earlier upload is a co-owner in the answer about a later one, as if both had
     come in one. The registry read that from the alerts, and one upload now tells an owner of some stamps only, so the

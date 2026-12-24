@@ -663,6 +663,9 @@ def _load_policy(args) -> dict[str, Any]:
 
 
 def cmd_register(args):
+    import httpx
+
+    from .client import UNSENT
     from .fingerprint import REF_CAP, Options, fingerprint, summarize
     from .fingerprint.bundle import DEFAULT_EXCLUDES
 
@@ -765,11 +768,24 @@ def cmd_register(args):
 
     try:
         res = c.register(b, keep=None if args.dry_run else keep, **kw)
-    except RegistryError as exc:
-        if exc.part:
-            sid, n, of = exc.part
-            print(f"ONLY A PART IS REGISTERED: stamp {sid} holds the first {n:,} of {of:,} files, and the registry "
-                  f"refused the rest. To take it back, run `grantstamp withdraw {sid}`.\n", file=sys.stderr)
+    except (RegistryError, httpx.TransportError) as exc:
+        if getattr(exc, "part", None):
+            sid, n, of = exc.part   # type: ignore[union-attr]
+            maybe = getattr(exc, "maybe", 0)
+            if maybe:   # the registry may have stored the upload that was cut, so `grantstamp show` says which
+                said = (f"ONLY A PART MAY BE REGISTERED: stamp {sid} holds the first {n:,} of {of:,} files, or the "
+                        f"first {n + maybe:,} if the registry stored the upload whose answer was lost. Run `grantstamp "
+                        f"show {sid}` to see which.")
+            else:
+                said = (f"ONLY A PART IS REGISTERED: stamp {sid} holds the first {n:,} of {of:,} files. The registry "
+                        + ("refused the rest." if isinstance(exc, RegistryError) else "could not be reached for the "
+                           "rest."))
+            print(f"{said} To take it back, run `grantstamp withdraw {sid}`.\n", file=sys.stderr)
+        elif not isinstance(exc, (RegistryError, *UNSENT)) and not args.dry_run:
+            print("The registry may have stored the stamp before its answer was lost. `grantstamp owner show` lists "
+                  "your stamps.\n", file=sys.stderr)
+        if not isinstance(exc, RegistryError):
+            raise
         if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
             sys.exit(_needs_text(exc.detail))
         if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
@@ -2382,6 +2398,8 @@ def main(argv: list[str] | None = None) -> None:
         if until:
             _resting(until)
         raise
+    except httpx.TransportError as exc:   # with no traceback, which says nothing more (0.7.8)
+        sys.exit(f"the registry could not be reached, or its answer was lost: {exc or type(exc).__name__}")
     except FileNotFoundError as exc:
         sys.exit(f"not found: {exc}")
     except KeyboardInterrupt:

@@ -152,6 +152,10 @@ SIGNED_CASE = "an owner on record here, or with a verified domain, can still ope
 # What one address adds in a day of what many share, before the last half of that is for others. So those who add little
 # find room, also on a day when a few add very much
 KEPT_LITTLE = 100 << 10
+# An IPv6 customer holds a /56 or a /48, not only a /64 (RIPE-690). So what a /64 adds in a day counts in its /56 and
+# its /48 too, and these may add as much as one address, and four times as much. Else one customer would count as 256
+# or 65,536 addresses, and 44 of its /64s could take what new accounts share in a day (thirteenth review, 0.7.8)
+WIDER = ((56, 1), (48, 4))
 ALERT_BYTES, ACCOUNT_BYTES = 600, 1500   # that an alert for another owner, and a new account, count as
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
@@ -340,6 +344,19 @@ def one_line(value: Any, field: str, most: int, *, required: bool = True) -> str
 def place(n: int) -> int:
     """A place in the log, or a time, that a caller gave: within what every database counts."""
     return max(0, min(n, (1 << 63) - 1))
+
+
+def counted_by(address: str) -> list[tuple[str, int]]:
+    """What a day's limit for one address counts in, each with how many times that limit it holds: the address, and
+    for an IPv6 /64 its /56 and its /48 (WIDER). caller_key() gives the address (0.7.8)."""
+    nets = [(address, 1)]
+    try:
+        net = ipaddress.ip_network(address, strict=False)
+    except ValueError:
+        return nets
+    if net.version == 6 and net.prefixlen == 64:
+        nets += [(str(net.supernet(new_prefix=bits)), times) for bits, times in WIDER]
+    return nets
 
 
 def same_text(a: str, b: str) -> bool:
@@ -1088,7 +1105,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             keys = await in_thread(fetch_key_directory, agent_url, dev=s.dev)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
-        await in_thread(add_agent_key, request, agent_url, keys, getattr(request.state, "unknown_key", None))
+        try:
+            await in_thread(add_agent_key, request, agent_url, keys, getattr(request.state, "unknown_key", None))
+        except HTTPException as exc:
+            if exc.status_code != 429:
+                raise
+            # no more new accounts today, from this address or from all: the request is answered as an unsigned one
+            # would be, and its key is not kept. A check is never refused for that (thirteenth review, 0.7.8)
+            return anonymous(request)
         return await in_thread(signed_principal, request, body)
 
     adding_agents = threading.Lock()   # two first requests of one agent at once would both add it
@@ -1121,14 +1145,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def brings_a_key(request: Request) -> None:
         """Count a new account by the address it comes from: an owner's, an agent's, or a key to recover one with. Each
-        stays for good, and an owner's is in the public log (0.7.8)."""
-        if s.accounts_a_day and not limiter.allow(f"accounts:{anonymous(request).hash}", "accounts", 1,
-                                                  cap=s.accounts_a_day, per=86_400)[0]:
+        stays for good, and an owner's is in the public log (0.7.8). An IPv6 /64 counts in its /56 and /48 too."""
+        if not s.accounts_a_day:
+            return
+        counts = [(f"accounts:{store.principal_hash('ip:' + net)}", s.accounts_a_day * times)
+                  for net, times in counted_by(caller_key(request))]
+        if not all(limiter.allow(key, "accounts", 1, cap=most, per=86_400, charge=False)[0] for key, most in counts):
             raise HTTPException(429, f"at most {s.accounts_a_day:,} new accounts and recoveries a day come from one "
-                                     "address. Try again tomorrow, or write to the registry operator",
-                                headers={"Retry-After": "3600"})
-        if s.accounts_a_day:
-            takes(ACCOUNT_BYTES, kept_by(None, NEWCOMERS))
+                                     f"address, and {s.accounts_a_day * WIDER[-1][1]:,} from one IPv6 /48. Try again "
+                                     "tomorrow, or write to the registry operator", headers={"Retry-After": "3600"})
+        for key, most in counts:
+            limiter.allow(key, "accounts", 1, cap=most, per=86_400)
+        takes(ACCOUNT_BYTES, kept_by(None, NEWCOMERS))
 
     def new_key(data: dict[str, Any], missing: str) -> tuple[dict[str, str], str, Any]:
         """The key that a request brings, and signs with: what names it, its id, and the key. Nothing else that its JWK
@@ -1317,14 +1345,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     def takes(size: int, counts: list[tuple[str, str, int]]) -> None:
         """Count bytes that a request leaves for good, and refuse one past what may be added in a day. The last half of
-        what many share is for addresses that add little (KEPT_LITTLE)."""
-        remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 else "")
-        who = store.principal_hash("ip:" + (db_scope.get() or {}).get("address", ""))
-        little = limiter.allow(f"little:{who}", "kept", size, cap=KEPT_LITTLE, per=86_400)[0]
+        what many share is for addresses that add little (KEPT_LITTLE), and whose wider networks add little too."""
+        little = True
+        for net, times in counted_by((db_scope.get() or {}).get("address", "")):
+            who = store.principal_hash("ip:" + net)
+            little = limiter.allow(f"little:{who}", "kept", size, cap=KEPT_LITTLE * times, per=86_400)[0] and little
         for key, whose, most in counts:
             half = 0 if little or whose == "this account" else most // 2
             if not limiter.allow(f"kept:{key}", "kept", size, cap=most, per=86_400, leave=half)[0]:
                 left = "what is left is for addresses that added less" if half else "no more may be added"
+                # what helps is said only where it does: a domain raises an account's own count, and takes it out of
+                # the pool of those without one. It does nothing for all accounts together (thirteenth review)
+                remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 and key != "all" else
+                                                 ", or write to the registry operator" if key == NEWCOMERS else "")
                 said: Any = f"{whose}: {(most - half) / 2**20:,.1f} MB of texts and signatures were added in the " \
                             f"last day, and {left}. {remedy}"
                 if key == STRANGERS:

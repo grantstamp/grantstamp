@@ -587,6 +587,7 @@ def test_strangers_share_what_they_add_in_a_day(world, monkeypatch):
                     said = _refused(429, call)
                     assert f"{part}: " in said and "no more may be added" in said, said
                     assert ("or verify a domain" in said) == (part == ACCOUNTS)
+                    assert (", or write to the registry operator" in said) == (part == NEW)
                 else:
                     call()
     # who can be found has no part with strangers
@@ -606,6 +607,44 @@ def test_strangers_share_what_they_add_in_a_day(world, monkeypatch):
     limiter._buckets["kept:all"].tokens = 1000
     limiter._buckets.pop(f"kept:{two.oid}")
     assert "all accounts together: 100.0 MB" in _refused(429, two.register, {"files": []}, title="u")
+    # a domain does not raise what all add together, so no one is told to verify one for that (thirteenth review)
+    limiter._buckets.pop(f"kept:{ACCOUNTS}")
+    said = _refused(429, one.register, {"files": []}, title="u")
+    assert "all accounts together" in said and "verify a domain" not in said
+
+
+def test_an_ipv6_customer_counts_as_one_address_in_what_stays_for_good(tmp_path, monkeypatch):
+    """An IPv6 customer holds a /56 or a /48 (RIPE-690), so 44 of its /64s took all that new accounts share in a day
+    (thirteenth review). A /64 counts in its /56 and its /48 too, for new accounts and for the last half of what many
+    share. A /56 adds as much as one address, and a /48 four times as much."""
+    w = _world(tmp_path, accounts_a_day=3)
+
+    def at(address):
+        return Client("http://testserver", generate_key(), http=TestClient(w.app, headers={
+            "x-forwarded-for": address}))
+    for i in range(3):   # three /64s of one /56
+        at(f"2001:db8:0:{i}::1").create_owner(f"A{i}")
+    said = _refused(429, at("2001:db8:0:9::1").create_owner, "B")
+    assert "at most 3 new accounts and recoveries a day come from one address, and 12 from one IPv6 /48" in said
+    for i in range(9):   # other /56s of the same /48, up to four times as many in all
+        at(f"2001:db8:0:{(i + 1) << 8:x}::1").create_owner(f"C{i}")
+    _refused(429, at("2001:db8:0:ff00::1").create_owner, "D")
+    at("2001:db8:1::1").create_owner("E")                    # another /48 is another customer
+    at("192.0.2.1").create_owner("F")
+    assert len(w.store.db.query("SELECT id FROM owners")) == 14
+    # the last half of what new accounts share: so much for a /56, and four times as much for its /48
+    w.settings.accounts_a_day = MANY
+    monkeypatch.setattr(app_module, "KEPT_LITTLE", 3000)       # two accounts
+    monkeypatch.setitem(app_module.KEPT_SHARED, NEW, 30_000)   # twenty
+    limiter = ratelimit_of(w)
+    limiter._buckets.clear()
+    for i in range(10):                                        # the first half, from one address
+        at("192.0.2.9").create_owner(f"G{i}")
+    assert "what is left is for addresses that added less" in _refused(429, at("192.0.2.9").create_owner, "H")
+    for i in range(8):                                         # two from each of four /56s of one /48
+        at(f"2001:db8:2:{(i // 2) << 8 | i % 2:x}::1").create_owner(f"I{i}")
+    assert "what is left is for" in _refused(429, at("2001:db8:2:ff00::1").create_owner, "J")
+    at("2001:db8:3::1").create_owner("K")                    # another customer still finds room
 
 
 def test_the_last_half_of_what_many_share_is_for_those_who_add_little(world, monkeypatch):
@@ -1151,12 +1190,19 @@ def test_the_evidence_of_maps_counts_against_its_owner(mapped, monkeypatch):
     mapped.store.mark_domain_verified(b.oid, "b.example", "dns")
     maps.refresh(force=True)
     assert len([1 for s, _m in _evidence(mapped) if s == other]) == 2
-    # a withdrawal gives an account's back, and what was served of it is gone
+    # a withdrawal takes what was served of it away. What a mirror may have copied goes on counting while the
+    # mirror's file can still grow (thirteenth review)
     held = mapped.store.evidence_held()
     a.withdraw(sid)
-    assert mapped.store.evidence_held()[1] == held[1] - sizes[-1] and a.oid not in mapped.store.evidence_held()[0]
+    assert mapped.store.evidence_held()[:3] == held[:3]
     docs = [d["doc"] for d in _documents(mapped)]
     assert docs[0]["blobs"] == {} and docs[0]["uploads"] and any(d.get("blobs") for d in docs)
+    # after that file, a withdrawal gives an account's back at once
+    while mapped.store.log_head("x")["seq"] % 256:
+        mapped.store.log_append("owner.move", b.oid, {})
+    held, of_b = mapped.store.evidence_held(), sum(n for (s, _m), n in _evidence(mapped).items() if s == other)
+    b.withdraw(other)
+    assert mapped.store.evidence_held()[1] == held[1] - of_b and b.oid not in mapped.store.evidence_held()[0]
 
 
 @pytest.mark.parametrize("bound", ["EVIDENCE_UPLOAD", "EVIDENCE_BUILD", "EVIDENCE_TILE"])
@@ -1397,6 +1443,168 @@ def test_the_oldest_evidence_makes_room_for_new_evidence(mapped, monkeypatch):
     maps.refresh(force=True)
     assert has(a) == has(b) == []
     a.withdraw(a.sid)
+
+
+def test_a_withdrawal_leaves_what_a_mirror_may_have_copied_counted_in_its_file(mapped, monkeypatch):
+    """A mirror keeps what it copied. A withdrawal freed what the registry counted for the mirror's file all the same,
+    so that file could grow past what readers take (thirteenth review). What was served counts there, and in the owner's
+    room and everyone's, until it would go anyway. None of it is served."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    monkeypatch.setattr(nodemap, "EVIDENCE_SMALL", 0)
+    store, maps = mapped.store, mapped.app.state.maps
+    c = _owner(mapped)
+    while store.log_head("x")["seq"] % 256:                    # a new file
+        store.log_append("owner.move", c.oid, {})
+
+    def cycle(k):
+        sid = c.register({"files": [_file(10 * k + i) for i in range(3)]}, title=f"t{k}")["stamp"]["id"]
+        maps.refresh(force=True)
+        rows = store.db.query("SELECT map_entry, names, size FROM first_maps WHERE stamp_id = ? AND size > 0", (sid,))
+        held, sizes = store.evidence_held(), store.first_map_sizes(0, 50)
+        c.withdraw(sid)
+        assert store.evidence_held()[:3] == held[:3]           # the owner's, everyone's, and the file's
+        for r in rows:                                         # what a document takes is what it serves
+            sizes[r["map_entry"]] -= r["size"]
+        assert store.first_map_sizes(0, 50) == sizes
+        for r in rows:                                         # and none of it is served
+            blobs = store.first_map_doc(r["map_entry"]).get("blobs") or {}
+            assert json.loads(r["names"]) and not set(json.loads(r["names"])) & set(blobs)
+        return sum(r["size"] for r in rows)
+    served = [cycle(0)]
+    monkeypatch.setattr(nodemap, "EVIDENCE_TILE", 8 * served[0])
+    served += [cycle(k) for k in range(1, 12)]
+    place = store.log_head("x")["seq"] % 256
+    assert place < 128 and served[0] > 0 and 0 in served       # the file filled, and it is one file
+    assert sum(served) <= nodemap.EVIDENCE_TILE * (256 + place) // 512
+    # once the log is past it, what that file held goes as any evidence does
+    while store.log_head("x")["seq"] % 256:
+        store.log_append("owner.move", c.oid, {})
+    assert store.evidence_held()[1] > 0
+    store.drop_evidence([1] * 4, int(time.time()) + 100)
+    assert store.evidence_held()[1] == 0 and not store.db.query("SELECT 1 AS x FROM first_maps")   # all were withdrawn
+
+
+def test_a_drop_takes_what_0_7_7_wrote_whole(mapped, monkeypatch):
+    """What 0.7.7 wrote is in the document of its map, with no size of its own. A drop of everyone's oldest takes it,
+    whole (a change that the thirteenth review made went unseen)."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    store, c = mapped.store, _owner(mapped)
+    c.register({"files": [_file(i) for i in range(2)]}, title="t")
+    mapped.app.state.maps.refresh(force=True)
+    (m,) = {r["map_entry"] for r in store.db.query("SELECT map_entry FROM first_maps")}
+    doc = store.first_map_doc(m)                               # as 0.7.7 kept it: the blobs in the document
+    store.db.execute("UPDATE first_map_docs SET doc = ?, packed = NULL, size = NULL, unproven = NULL WHERE map_entry "
+                     "= ?", (json.dumps(doc, sort_keys=True, separators=(",", ":")), m))
+    store.db.execute("UPDATE first_maps SET packed = NULL, size = NULL WHERE map_entry = ?", (m,))
+    while store.log_head("x")["seq"] % 256:
+        store.log_append("owner.move", c.oid, {})
+    assert store.first_map_doc(m)["blobs"] and not store.evidence_held()[0]
+    store.drop_evidence([MANY, MANY, MANY, 1], int(time.time()) + 100)
+    assert store.first_map_doc(m) == {"format": "grantstamp.first-maps/1", "map_entry": m, "uploads": []}
+
+
+def test_a_domain_too_new_to_count_counts_as_none_in_a_drop(mapped, monkeypatch):
+    """A domain counts once it is some months old, in quotas and in what evidence owners with one keep. So in a drop,
+    an owner whose domain is newer is one of those without a domain (a change that the thirteenth review made went
+    unseen)."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    store, maps = mapped.store, mapped.app.state.maps
+    a, b = _owner(mapped, "A"), _owner(mapped, "B")
+    store.domain_challenge(b.oid, "b.example", "k")
+    store.mark_domain_verified(b.oid, "b.example", "dns", registered_at=int(time.time()))
+    for n, who in enumerate((a, b)):
+        who.register({"files": [_file(10 * n + i) for i in range(2)]}, title="t")
+    maps.refresh(force=True)
+    while store.log_head("x")["seq"] % 256:
+        store.log_append("owner.move", a.oid, {})
+    assert set(store.evidence_held()[0]) == {a.oid, b.oid}
+    store.drop_evidence([1 << 62, 1 << 62, 1, 1 << 62], int(time.time()) + 100)   # the pool of those without one
+    assert not store.db.query("SELECT 1 AS x FROM first_maps WHERE size > 0")
+
+
+def test_a_map_at_the_first_entry_of_a_file_keeps_its_evidence(mapped, monkeypatch):
+    """A mirror's file holds 256 entries, and the one that a map's entry opens can still grow. So that map loses no
+    evidence yet (a change that the thirteenth review made went unseen)."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    store, maps, c = mapped.store, mapped.app.state.maps, _owner(mapped)
+    maps.refresh(force=True)                                   # the key's statement is in the log
+    c.register({"files": [_file(i) for i in range(2)]}, title="t")
+    while store.log_head("x")["seq"] % 256:
+        store.log_append("owner.move", c.oid, {})
+    maps.refresh(force=True)
+    (m,) = {r["map_entry"] for r in store.db.query("SELECT map_entry FROM first_maps")}
+    assert m % 256 == 1
+    store.drop_evidence([1] * 4, int(time.time()) + 100)
+    assert store.db.query("SELECT size FROM first_maps WHERE map_entry = ? AND size > 0", (m,))
+
+
+def test_evidence_of_an_owner_with_a_domain_is_not_in_the_pool_of_those_without(monkeypatch):
+    """Within a build too (a change that the thirteenth review made went unseen)."""
+    store = SimpleNamespace(evidence_held=lambda: ({}, 0, 0, 256, 0))
+    room = nodemap.EvidenceRoom(store, {"proven"}, [MANY, MANY, 1000, MANY])
+    room.take("proven", 950, 0)
+    assert room.fits("other", 0, 100, 0) and not room.fits("other", 0, 1001, 0)
+
+
+def test_a_try_with_no_hash_is_no_first_evidence(world):
+    """An upload that had no hash to give evidence of is tried for a week, and one that has evidence is written again
+    for some hours. A try is no first evidence, else the hours would count from it (a change that the thirteenth review
+    made went unseen)."""
+    store = world.store
+    store.db.execute("INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names, packed, size) VALUES "
+                     "(?, ?, ?, ?, ?, ?, ?, ?)", (7, "stamp_x", 9, 100, "[]", "[]", None, 0))
+    assert store.evidenced(["stamp_x"]) == ({}, {7: 100})
+    store.db.execute("INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names, packed, size) VALUES "
+                     "(?, ?, ?, ?, ?, ?, ?, ?)", (7, "stamp_x", 11, 200, '["ab"]', '["n"]', b"z", 10))
+    assert store.evidenced(["stamp_x"]) == ({7: 200}, {7: 100})
+
+
+def test_a_long_document_of_evidence_asks_for_its_memory_first(mapped, monkeypatch):
+    """It takes some three times its length while it is put together (a change that the thirteenth review made went
+    unseen)."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    _owner(mapped).register({"files": [_file(i) for i in range(4)]}, title="t")
+    mapped.app.state.maps.refresh(force=True)
+    monkeypatch.setattr(app_module, "FIRST_MAPS_BYTES", 1000)
+    asked = []
+    monkeypatch.setattr(mapped.app.state.watch, "need", lambda size=0: asked.append(size))
+    assert mapped.http.get("/v1/log/first-maps").status_code == 200
+    long = [n for n in mapped.store.first_map_sizes(0, 50).values() if n > 1000]
+    assert long and all(3 * n in asked for n in long)
+
+
+def test_withdrawals_and_drops_of_evidence_take_one_lock_first(mapped, monkeypatch):
+    """A withdrawal took a document of 0.7.7 before its rows, and a drop the rows first. So on Postgres two at once
+    could each wait for the other (thirteenth review). Both now take one lock before any of the evidence."""
+    store, c = mapped.store, _owner(mapped)
+    sid = c.register({"files": [_file(i) for i in range(2)]}, title="t")["stamp"]["id"]
+    mapped.app.state.maps.refresh(force=True)
+    done, execute, query = [], store.db.execute, store.db.query
+    monkeypatch.setattr(store, "hold_evidence", lambda: done.append("lock"))
+    monkeypatch.setattr(store.db, "execute", lambda sql, *a, **k: (done.append(sql), execute(sql, *a, **k))[1])
+    monkeypatch.setattr(store.db, "query", lambda sql, *a, **k: (done.append(sql), query(sql, *a, **k))[1])
+    for call in (lambda: store.drop_evidence([1] * 4, int(time.time()) + 100), lambda: c.withdraw(sid)):
+        done.clear()
+        call()
+        writes = [i for i, sql in enumerate(done) if sql != "lock" and "first_map" in sql and not sql.startswith(
+            "SELECT")]
+        assert writes and "lock" in done[:writes[0]], done
+
+
+def test_a_new_agent_is_answered_as_anonymous_when_no_account_can_be_added(tmp_path, monkeypatch):
+    """A new agent's first signed request adds its key, which counts in what new accounts share in a day. Once that was
+    spent, its checks were refused (thirteenth review). They are answered as an unsigned check is, and the key is not
+    kept."""
+    w = _world(tmp_path, accounts_a_day=MANY)
+    key = generate_key()
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: [public_jwk(key)])
+    limiter = ratelimit_of(w)
+    limiter.spend(f"kept:{NEW}", "kept", 10**9, cap=app_module.KEPT_SHARED[NEW], per=86_400)
+    agent = Client("http://testserver", key, http=w.http, signature_agent="https://agent.example")
+    assert agent.check({"files": [_file(1)]})["access"] == "anonymous"
+    assert not w.store.db.query("SELECT kid FROM keys")
+    limiter._buckets.pop(f"kept:{NEW}")
+    assert agent.check({"files": [_file(1)]})["access"] == "registered"
 
 
 def test_a_stamp_withdrawn_while_a_map_is_built_takes_its_evidence_with_it(mapped, monkeypatch):
