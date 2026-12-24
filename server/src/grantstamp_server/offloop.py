@@ -24,6 +24,17 @@ becomes JSON where its route ran.
 
 The database layer notices a use on the wrong loop (db.ConnectionLock).
 
+TURNS. The other ``async def`` routes use the database in their loop, which waits for it meanwhile. So they have a
+loop of their own, the lookups' loop, apart from the routes of matching. One request at a time works there, the
+networks in turn, as for matching (app.OneAtATime): one that took turns with others there would wait for each of
+theirs at each of its steps. Its turn lasts while it runs there, and not while it waits for a worker thread. Held
+while one waited for an agent's key directory, which may take ten seconds, it would hold up every other lookup, and
+one whose fetch led back to the registry would wait for itself.
+
+OUTSIDE. Some work waits on another server: an agent's key directory, a domain's records, the address of a webhook.
+It has a few threads of its own, OUTSIDE_THREADS, apart from those of the rest, and the networks of the requests take
+turns there (out_there).
+
 ERRORS. An error holds the calls that it passed through, and so all that they had at hand: a request's body, or the
 document parsed from it. When a worker thread hands it to a loop, it also ends up in a ring. One of those calls holds
 the future, and the future holds the error. Python frees a ring only when it next looks for rings, which can be many
@@ -33,18 +44,21 @@ requests later. in_thread() hands an error over without what the calls held, and
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import threading
 import traceback
 import weakref
+from collections import Counter, deque
 from concurrent.futures import Future
-from collections import Counter
 from typing import Any, Callable, Coroutine, Sequence
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
+
+from .db import FREE_LOOP, SHARE
 
 BODY = "grantstamp.body"   # in a request's scope: the body that the app's middleware has read (app.Body)
 RECEIVE = "grantstamp.receive"   # in a request's scope: the server's own receive (KeepReceive)
@@ -81,9 +95,123 @@ def settled(error: BaseException | None, result: Any) -> Any:
         del error   # else this call, which the error holds from now on, would hold the error
 
 
+class Turn:
+    """A request's turn in the lookups' loop (TURNS), changed in that loop alone. ``inside`` lets one request at a
+    time in, with ``await inside.enter(request)`` and ``inside.leave(request)``."""
+
+    def __init__(self, inside: Any, request: Request) -> None:
+        self.inside, self.request = inside, request
+        self.held = False
+        self.first: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any] | None] | None = None   # while it waits for
+        # its first turn: its loop and its task
+
+    async def take(self, first: bool = False) -> None:
+        if first:
+            self.first = (asyncio.get_running_loop(), asyncio.current_task())
+        try:
+            await self.inside.enter(self.request)
+        finally:
+            self.first = None
+        self.held = True
+
+    def let_go(self) -> None:
+        if self.held:
+            self.held = False
+            self.inside.leave(self.request)
+
+    def sender_left(self) -> None:
+        """Called from the network's loop: a request whose sender has left goes out of line, if it still waits for
+        its first turn. Once at work, it ends its work, as one that waits for a thread could not be stopped there."""
+        first = self.first
+        if first is not None:
+            first[0].call_soon_threadsafe(self._out, first[1])
+
+    def _out(self, task: asyncio.Task[Any] | None) -> None:
+        if task is not None and self.first is not None and self.first[1] is task:
+            task.cancel()
+
+
+TURN: contextvars.ContextVar[Turn | None] = contextvars.ContextVar("grantstamp.turn", default=None)
+
+
 async def in_thread(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
-    """What ``fn`` gives, called in a worker thread, whose errors hold nothing of the request (ERRORS)."""
-    return settled(*await run_in_threadpool(caught, fn, *args, **kw))
+    """What ``fn`` gives, called in a worker thread, whose errors hold nothing of the request (ERRORS). A request in
+    the lookups' loop lets its turn go meanwhile, and waits for it again after (TURNS)."""
+    turn = TURN.get()
+    if turn is None or not turn.held:
+        return settled(*await run_in_threadpool(caught, fn, *args, **kw))
+    turn.let_go()
+    got = [await run_in_threadpool(caught, fn, *args, **kw)]
+    await turn.take()
+    return settled(*got.pop())   # held by no variable here, where an error would come to hold it
+
+
+OUTSIDE_THREADS = 8   # an agent's first request, a domain's proof and a new webhook are seldom many at once
+
+
+class Outside:
+    """Threads for work that waits on another server, the networks of the requests in turn (OUTSIDE). As many as
+    ``threads`` are started as they are needed, and they stay."""
+
+    def __init__(self, threads: int) -> None:
+        self.threads = threads
+        self._ready = threading.Condition()
+        self._lines: dict[str, deque[tuple[Any, ...]]] = {}   # by network, the next first
+        self._workers = self._idle = 0
+
+    def run(self, share: str, fn: Callable[..., Any], args: tuple[Any, ...], kw: dict[str, Any]) -> Future[Any]:
+        """A future of what caught() gives for ``fn``, called in the turn of the network ``share``."""
+        done: Future[Any] = Future()
+        with self._ready:
+            self._lines.setdefault(share, deque()).append((contextvars.copy_context(), fn, args, kw, done))
+            if self._idle:
+                self._ready.notify()
+            elif self._workers < self.threads:
+                self._workers += 1
+                threading.Thread(target=self._work, name="grantstamp-outside", daemon=True).start()
+        return done
+
+    def _next(self) -> tuple[Any, ...] | None:
+        for share in list(self._lines):
+            line = self._lines.pop(share)
+            while line:
+                item = line.popleft()
+                if item[-1].set_running_or_notify_cancel():   # else its request has gone
+                    if line:
+                        self._lines[share] = line   # its network comes last now
+                    return item
+        return None
+
+    def _work(self) -> None:
+        while True:
+            with self._ready:
+                item = self._next()
+                while item is None:
+                    self._idle += 1
+                    try:
+                        self._ready.wait()
+                    finally:
+                        self._idle -= 1
+                    item = self._next()
+            context, fn, args, kw, done = item
+            del item
+            done.set_result(context.run(caught, fn, *args, **kw))
+            del context, fn, args, kw, done   # nothing of the request stays with the thread
+
+
+OUTSIDE = Outside(OUTSIDE_THREADS)
+
+
+async def out_there(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
+    """As in_thread(), in one of the threads for work that waits on another server (OUTSIDE)."""
+    turn = TURN.get()
+    held = turn is not None and turn.held
+    if held:
+        turn.let_go()   # type: ignore[union-attr]
+    got = [await asyncio.wrap_future(OUTSIDE.run(SHARE.get(), fn, args, kw))]
+    if held:
+        await turn.take()   # type: ignore[union-attr]
+    return settled(*got.pop())
 
 
 class RoutesLoop:
@@ -181,28 +309,46 @@ class AtWork:
         self.all -= 1
 
 
-def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work: AtWork | None = None) -> None:
+def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work: AtWork | None = None,
+                                     inside: Any = None,
+                                     free: frozenset[str] = frozenset()) -> None:
     """Every route that ``app`` is given from now on runs in the routes' loop if it is ``async def``, and is called from
     the answers' loop if it is ``def`` (ANSWERS). Not so those of the paths in ``stay``, which must answer whatever else
-    happens and use no database. ``at_work`` counts those that it moves, and turns away those past its shares."""
-    routes, answers = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-answers")
-    weakref.finalize(app, routes.close)
-    weakref.finalize(app, answers.close)
+    happens and use no database. ``at_work`` counts those that it moves, and turns away those past its shares.
+    The routes in ``free``, as "METHOD path", never use the database in their loop: those of matching, which wait for
+    the turn and work in worker threads, and a few others. In the tests, one that did would be an error
+    (db.FREE_LOOP). The other ``async def`` routes run in the lookups' loop, one at a time, in turn (TURNS).
+    ``inside``: what lets them in, as Turn says. It must hand the turn on only once those that are ready to run there
+    have come into line (app.Gate). Handed on at once, the next was chosen before they came, and they began in the
+    order they came, each to its end."""
+    routes, lookups = RoutesLoop("grantstamp-routes"), RoutesLoop("grantstamp-lookups")
+    answers = RoutesLoop("grantstamp-answers")
+    for each in (routes, lookups, answers):
+        weakref.finalize(app, each.close)
 
     class Route(APIRoute):
         def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
             handler = super().get_route_handler()
             if self.path in stay:
                 return handler
-            loop = routes if inspect.iscoroutinefunction(self.endpoint) else answers
+            is_free = any(f"{method} {self.path}" in free for method in self.methods)
+            loop = (routes if is_free else lookups) if inspect.iscoroutinefunction(self.endpoint) else answers
 
             async def answered(request: Request) -> Response:
+                turn = TURN.get()
                 try:
+                    if loop is routes:
+                        FREE_LOOP.set(threading.get_ident())   # in this task's context alone
+                    if turn is not None:
+                        await turn.take(first=True)
                     return await handler(request)
                 except HTTPException as exc:
                     if isinstance(exc.detail, str):
                         raise
                     return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+                finally:
+                    if turn is not None:
+                        turn.let_go()
 
             async def run_there(request: Request) -> Response:
                 nets = at_work.enter(request) if at_work is not None else []
@@ -220,12 +366,19 @@ def keep_routes_off_the_network_loop(app: FastAPI, stay: frozenset[str], at_work
                 # every request that uses the database, and a route that does not reads none
                 held = request.scope.get(BODY)
                 request._body = held.data if held is not None else b""
-                work = asyncio.ensure_future(loop.run(answered(request)))
+                turn = Turn(inside, request) if inside is not None and loop is lookups else None
+                given = TURN.set(turn)   # in the context of the work, copied as it is sent to its loop
+                try:
+                    work = asyncio.ensure_future(loop.run(answered(request)))
+                finally:
+                    TURN.reset(given)
                 gone = asyncio.ensure_future(_left(request))
                 try:
                     await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
                     while not work.done():   # its sender has left. Only one that waits for its turn stops for that
-                        if getattr(request.state, "in_line", False):
+                        if turn is not None:
+                            turn.sender_left()
+                        elif getattr(request.state, "in_line", False):
                             work.cancel()
                         await asyncio.wait({work}, timeout=1)
                 finally:

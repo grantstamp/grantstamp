@@ -65,7 +65,8 @@ from .matching import (ANSWER_COST, BANDS, MAX_QUERY_FILES, RANK, Budget, Match,
                        files_but, files_in, joined, manifest_stamp_of, markers_of, match)
 from .memory import Short, Watch, hand_back
 from .net import LinkedIn, Verifier, check_url, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
-from .offloop import BODY, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, settled
+from .offloop import (BODY, AtWork, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, out_there,
+                      settled)
 from .pages import (SHOWN_ENTRIES, badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg,
                     stamp_page)
 from .ratelimit import RateLimiter
@@ -164,6 +165,12 @@ FEW_ACCOUNTS = 5    # new accounts that an address opens in a day and is still o
 # /56s, of one of its /64s (offloop.AtWork, 0.7.8). Each holds its connection, some 70 KB
 AT_WORK = (32, 16, 8)
 AT_WORK_BUSY = "the registry is at work on as many requests from this network as it takes at once: try again shortly"
+# The routes of the routes' loop, which never use the database in it, where checks are never kept waiting by the
+# lookups' loop (offloop, one_at_a_time): those of matching, which wait for the turn and work in a worker thread, the
+# token service and who-am-I
+FREE = frozenset({"POST /v1/check", "POST /v1/stamps", "POST /v1/stamps/{sid}/files", "PUT /v1/stamps/{sid}/policy",
+                  "POST /v1/stamps/{sid}/withdraw", "POST /v1/stamps/import", "POST /v1/disputes/{dsp}/arbiter",
+                  "POST /v1/tokens", "GET /v1/whoami"})
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
 PROOF_BYTES = 1 << 20
@@ -420,10 +427,14 @@ class Gate:
     caller's waits or works is told to come back, with 503 and Retry-After, once it has waited ``wait`` seconds. When
     every request waited at most that long, twenty addresses that each kept one in line kept all others out
     (thirteenth review). One whose sender has left goes out of line, as its turn would be lost. How many of one
-    network wait at once is bounded where they come in (AT_WORK)."""
+    network wait at once is bounded where they come in (AT_WORK).
 
-    def __init__(self, wait: float) -> None:
-        self.wait = wait
+    ``later``: the gate is handed on two turns of its event loop after it is left. So the tasks that are ready to run
+    by then have come into line, as in a loop that waits for the database (OneAtATime). A task begins in the turn of
+    the loop after it is made."""
+
+    def __init__(self, wait: float | None, later: bool = False) -> None:   # None: no time limit for any
+        self.wait, self.later = wait, later
         self.held = False
         self.holder: tuple[str, ...] | None = None   # the key of the request at work
         self.lines: dict[str, Any] = {}   # by each part of a key in turn, the next first, and the waiters at the end
@@ -455,6 +466,13 @@ class Gate:
             raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
 
     def leave(self) -> None:
+        if self.later:   # held until then, so that none comes before the others in line
+            loop = asyncio.get_running_loop()
+            loop.call_soon(loop.call_soon, self._hand)
+        else:
+            self._hand()
+
+    def _hand(self) -> None:
         turn = self._next()
         if turn is None:
             self.held, self.holder = False, None
@@ -597,7 +615,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.meta_set("log_origin", tree.origin)
     watch, room = Watch(s.process_memory), s.room()
     maps = MapService(store, map_dir, s.map_limit or BUILD_LIMIT, key_generation=s.token_key_generation,
-                      common_owners=s.common_owners, origin=tree.origin, need=watch.need, quotas=s.feature_quotas())
+                      common_owners=s.common_owners, origin=tree.origin, need=lambda size: watch.need(size, keep=False),
+                      quotas=s.feature_quotas())
     beacons = Beacons(store, s.bitcoin_sources.split(","))   # off when no sources are set
     if beacons.enabled:
         store.before_upload = beacons.before_upload
@@ -627,7 +646,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # the routes use the database in a loop of their own, so that this one never waits for it (offloop.py)
     at_work = AtWork(lambda request: [net for net, _times in reversed(counted_by(caller_key(request)))], AT_WORK,
                      AT_WORK_BUSY)
-    keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}), at_work=at_work)
+    class OneAtATime:
+        """One request at a time at work in the lookups' loop, the networks in turn, then their /56s and /64s, as for
+        matching. A route there uses the database in that loop, which waits for it. So one that took turns with others
+        there would wait for each of theirs at each of its steps. Now one is at work there alone, as the database has
+        one connection anyway, and not while it waits for a worker thread (offloop.TURNS). The turn is handed on once
+        those that came meanwhile are in line (Gate)."""
+
+        def __init__(self) -> None:
+            self.turn = Gate(None, later=True)
+
+        async def enter(self, request: Request) -> None:
+            nets = [net for net, _times in reversed(counted_by(caller_key(request)))]
+            await self.turn.enter(*(nets * 3 if len(nets) == 1 else nets))
+
+        def leave(self, request: Request) -> None:
+            self.turn.leave()
+    one_at_a_time = OneAtATime()
+
+    keep_routes_off_the_network_loop(app, stay=frozenset({"/healthz"}), at_work=at_work, inside=one_at_a_time,
+                                     free=FREE)
+    app.state.one_at_a_time = one_at_a_time
     app.state.at_work = at_work
     store.db.lock.strict = s.dev
     started = now()
@@ -1144,7 +1183,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return anonymous(request)   # as below, with no new fetch of its directory and nothing more to pay
         ratelimit(request, anonymous(request), cost=5)   # as a new agent that registers itself (0.7.8)
         try:   # in a worker thread, with a deadline, so a slow agent holds up nothing else
-            keys = await in_thread(fetch_key_directory, agent_url, dev=s.dev)
+            keys = await out_there(fetch_key_directory, agent_url, dev=s.dev)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(401, f"could not fetch key directory from {agent_url}: {e}") from e
         try:
@@ -1323,9 +1362,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def parse_bundle(request: Request, remedy: str) -> tuple[dict[str, Any], Budget]:
         """The document of a check, an upload or a move, and what the request may still take, less the memory that the
         document takes. Its body is freed before anything is matched, and its room goes to other requests."""
-        watch.need()
-        data, size = parse_json(taken_body(request),
-                                lambda body: bundles.loads(body, s.max_memory, remedy, watch.need))
+        sent = len(getattr(request, "_body", b"") or b"")   # what the request holds already (Watch.need)
+        watch.need(held=sent)
+        data, size = parse_json(taken_body(request), lambda body: bundles.loads(
+            body, s.max_memory, remedy, lambda parsing: watch.need(parsing, held=sent)))
         hand_back()
         body = request.scope.get(BODY)
         if body is not None:
@@ -1410,8 +1450,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             half = 0 if little or whose == "this account" else most // 2
             if not limiter.allow(f"kept:{key}", "kept", size, cap=most, per=86_400, leave=half, charge=False)[0]:
                 left = "no more may be added" if not half else "what is left is for addresses that added less" + (
-                    f", and opened fewer than {FEW_ACCOUNTS} accounts, or {FEW_ACCOUNTS * WIDER[-1][1]} from one "
-                    "IPv6 /48" if key == NEWCOMERS else "")
+                    f", and opened fewer than {FEW_ACCOUNTS} accounts from one address or IPv6 /56, or "
+                    f"{FEW_ACCOUNTS * WIDER[-1][1]} from one IPv6 /48" if key == NEWCOMERS else "")
                 # what helps is said only where it does: a domain raises an account's own count, and takes it out of
                 # the pool of those without one. It does nothing for all accounts together (thirteenth review)
                 remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 and key != "all" else
@@ -1559,7 +1599,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             work.add_done_callback(_done)
             return asyncio.shield(work)
         try:
-            watch.need()   # those that wait hold memory too, so none waits where too little would stay free
+            watch.need(held=len(getattr(request, "_body", b"") or b""))   # those that wait hold memory too, so none
+            # waits where too little would stay free
         except Short as exc:
             raise HTTPException(503, str(exc), headers={"Retry-After": "30"}) from exc
         nets = [store.principal_hash("ip:" + net) for net, _times in reversed(counted_by(caller_key(request)))]
@@ -1603,7 +1644,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             budget.room(size)
         except QueryError as exc:
             raise unmatched(exc) from exc
-        watch.need(size)
+        watch.need(size, held=budget.held)
 
     def coexist(oid: str, files: list[dict[str, Any]], policy: dict[str, Any], exclusive: bool, *,
                 budget: Budget, ignore: set[int] | None = None, refuse: bool = True,
@@ -2203,19 +2244,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     stuck: list[float] = []   # since when the process has kept too much memory while nothing worked or waited
 
     def memory_stuck() -> bool:
-        """Whether the process, while no request works or waits for its turn, keeps too much memory to take the
-        most that the watch refused. What a crowd of requests took stays with the process once they have gone, most
-        of it free inside, and the watch refused every request after it, until the process started again
-        (fifteenth review). Asked for nothing more, it said 200 while it refused every request larger than what was
-        left (sixteenth). So the health check fails, and the platform starts it again: Render does after 60 seconds
-        of failures. Once the watch can give that much again, nothing is asked for."""
-        if at_work.all or match_gate.held:   # any request at all, not only those of the turn (sixteenth review)
-            stuck.clear()
-            return False
+        """Whether the process keeps too much memory to take the most that the watch refused a request, as far as a
+        process that has just begun could take it (Watch.stuck). What a crowd of requests took stays with the process
+        once they have gone, most of it free inside, and the watch refused every request after it, until the process
+        started again (fifteenth review). So the health check fails, and the platform starts it again: Render stops
+        sending it requests after 15 seconds of failures, and starts it again after 60. Whatever works or waits then
+        is no matter: one caller that kept a request at work kept a stuck process from a new start (seventeenth)."""
         if watch.stuck():
             if not stuck:
                 stuck.append(time.monotonic())
-                logger.warning("the process keeps more memory than it may, with no request at work: its health "
+                logger.warning("the process keeps too much memory to take the requests that it refused: its health "
                                "check fails until it is started again")
             return True
         stuck.clear()
@@ -2757,7 +2795,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         owned = {d["domain"]: d for d in (store.owner_public(rec["owner_id"]) or {}).get("domains", [])}
         if domain not in owned or owned[domain].get("new"):
             raise HTTPException(400, "the domain must be one the owner verified, and not a new one")
-        how = await in_thread(ver.verify, domain, f"grantstamp-recover={rid}:{rec['kid']}")
+        how = await out_there(ver.verify, domain, f"grantstamp-recover={rid}:{rec['kid']}")
         if not how:
             raise HTTPException(400, f"no record found: add TXT {brand.DNS_LABEL}.{domain} = "
                                      f"grantstamp-recover={rid}:{rec['kid']} and try again")
@@ -2943,7 +2981,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         conflict it is stored with its origin. With one, the import is refused and a case is opened, so that
         a person decides with the proof in hand: in 0.6 no registry orders stamps across registries by itself."""
         p = await principal(request, await request.body())
-        oid = require_owner(p)
+        oid = await in_thread(require_owner, p)   # in a worker thread: the routes' loop never waits for the database
         ratelimit(request, p, cost=10)
         return await in_turn(request, p, lambda: move_here(request, p, oid))
 
@@ -3321,13 +3359,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         changes_account(request, oid)
         if store.domains_proven(oid) >= MAX_DOMAINS:
             raise HTTPException(409, f"an owner can prove at most {MAX_DOMAINS} domains here")
-        method = await in_thread(ver.verify, domain, row["challenge"])
+        method = await out_there(ver.verify, domain, row["challenge"])
         if not method:
             return JSONResponse({"domain": domain, "verified": False,
                                  "detail": "challenge not found in DNS TXT or the .well-known file yet; "
                                            "DNS changes can take a few minutes"}, status_code=409)
         lookup = getattr(ver, "registered", None)
-        registered = await in_thread(lookup, domain) if lookup else None
+        registered = await out_there(lookup, domain) if lookup else None
         with store.db.transaction():
             store.mark_domain_verified(oid, domain, method, registered)
             others = [o for o in store.domain_owners(domain) if o != oid]
@@ -3355,7 +3393,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(url, str) or len(url) > 2000:
                 raise HTTPException(400, "url must be a text of at most 2000 characters")
             try:
-                await in_thread(check_url, url, dev=s.dev)   # it looks the host up, which can take seconds
+                await out_there(check_url, url, dev=s.dev)   # it looks the host up, which can take seconds
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
         store.set_webhook(oid, url, fmt)
@@ -3403,7 +3441,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.post("/v1/stamps", status_code=201)
     async def create_stamp(request: Request):
         p = await principal(request, await request.body())
-        oid = require_owner(p)
+        oid = await in_thread(require_owner, p)
         ratelimit(request, p, cost=10)
         return await in_turn(request, p, lambda: register_now(request, oid))
 
@@ -3490,7 +3528,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     async def add_files(sid: str, request: Request):
         check_id(sid)
         p = await principal(request, await request.body())
-        own_stamp(p, sid)
+        await in_thread(own_stamp, p, sid)
         ratelimit(request, p, cost=10)
         return await in_turn(request, p, lambda: add_now(request, p, sid))
 
@@ -3581,9 +3619,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         check_id(sid)
         body = await request.body()
         p = await principal(request, body)
-        own_stamp(p, sid)
+        await in_thread(own_stamp, p, sid)
         ratelimit(request, p, cls="change")
-        may_change(sid, STAMP_CHANGES)
+        await in_thread(may_change, sid, STAMP_CHANGES)
         return await in_turn(request, p, lambda: change_policy(p, sid, parse_json(body)))
 
     def change_policy(p: Principal, sid: str, data: dict[str, Any]) -> Any:
@@ -3689,7 +3727,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         check_id(sid)
         body = await request.body()
         p = await principal(request, body)
-        own_stamp(p, sid)
+        await in_thread(own_stamp, p, sid)
         ratelimit(request, p, cls="change")
         return await in_turn(request, p, lambda: withdraw_now(p, sid, parse_json(body)))
 

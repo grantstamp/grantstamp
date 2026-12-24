@@ -1501,10 +1501,10 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
     assert f"registered stamp {sid}  (5 files" in said and "could not be read back after its last upload" in said
     assert (tmp_path / "home" / "receipts" / f"{sid}.jws").exists() and stamps()[sid] == 5
     for error in (RegistryError(404, "no such stamp"), RegistryError(429, "too many"), httpx.ConnectError("gone"),
-                  "<html>a portal's page, answered with 200</html>"):
+                  "<html>a portal's page, answered with 200</html>", {"portal": "JSON, answered with 200"}):
         def unread_so(self, method, path, body=None, *a, error=error, **k):
             if method == "GET" and path.startswith("/v1/stamps/stamp_"):
-                if isinstance(error, str):
+                if not isinstance(error, Exception):
                     return error
                 raise error
             return real(self, method, path, body, *a, **k)

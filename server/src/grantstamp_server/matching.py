@@ -395,7 +395,7 @@ class Budget:
             raise TooMuch("this request matches too much to answer at once: what it holds and finds takes more than "
                           f"{self.max_held / 2**20:,.0f} MB, the most one request here may. {self.remedy}")
         if self.need is not None and time.monotonic() - self.looked > self.LOOK:
-            self.need(max(size, 0))
+            self.need(max(size, 0), held=self.held)
             self.looked = time.monotonic()
 
 

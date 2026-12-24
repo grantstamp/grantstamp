@@ -110,7 +110,7 @@ def test_the_look_before_a_body_is_parsed_asks_for_what_the_parse_takes(tmp_path
     app, http, c = _registry(tmp_path, process_memory=1 << 40)
     sid = c.register({"files": [FILE]}, title="t", version="1")["stamp"]["id"]
     asked, real = [], app.state.watch.need
-    monkeypatch.setattr(app.state.watch, "need", lambda size=0: asked.append(size) or real(size))
+    monkeypatch.setattr(app.state.watch, "need", lambda size=0, **kw: asked.append(size) or real(size, **kw))
     body = json.dumps({"use": "analyze", "bundle": {"files": [FILE]}, "note": ["x"] * 50_000}).encode()
     assert http.post("/v1/check", content=body).status_code == 200
     lists = json.dumps(FILE["chunks"]["h"]).encode()
@@ -153,7 +153,7 @@ def test_an_uploads_commitment_must_fit_in_the_request_and_in_the_process(tmp_pa
 
     app, http, c = _registry(tmp_path, process_memory=1 << 40)
     asked, real = [], app.state.watch.need
-    monkeypatch.setattr(app.state.watch, "need", lambda size=0: asked.append(size) or real(size))
+    monkeypatch.setattr(app.state.watch, "need", lambda size=0, **kw: asked.append(size) or real(size, **kw))
     monkeypatch.setattr(matching.Budget, "LOOK", 1e9)   # it looks now, whenever the last look was
     upload = {"files": [{**small, "chunks": layer(2000, 1), "strings": layer(1000, 2)}, small]}
     sid = c.register(upload, title="t", version="1")["stamp"]["id"]
@@ -360,7 +360,7 @@ def test_matching_looks_at_the_process_now_and_then_and_says_what_a_step_takes(m
     asked, clock = [], [0.0]
     monkeypatch.setattr(matching.time, "monotonic", lambda: clock[0])
     clock[0] = 100.0
-    budget = matching.Budget(need=asked.append)
+    budget = matching.Budget(need=lambda size, held=0: asked.append(size))
     for _ in range(1000):
         budget.hold(1)
     assert asked == [0]
@@ -394,24 +394,33 @@ def test_the_operator_can_state_what_the_process_may_have(monkeypatch):
 
 def test_a_process_is_stuck_when_it_keeps_too_much_to_give_what_it_refused(monkeypatch):
     """What a crowd of requests took stays with the process, so the health check asks the watch for the most that it
-    refused (sixteenth review of 0.7.8). Only as much as a process that has just begun could give: for more, a new
-    start would not help, and a request too large for the host would make it start again and again."""
+    refused a request (sixteenth review of 0.7.8), with what that request held already (seventeenth). Only where a
+    process that has just begun could give it: for more, a new start would not help, and a request too large for the
+    host would make it start again and again."""
     has = [300 << 20]
     monkeypatch.setattr(memory, "used", lambda: has[0])
     watch = memory.Watch(512 << 20)
-    watch.start = 100 << 20
-    assert not watch.stuck()
-    with pytest.raises(memory.Short):
-        watch.need(200 << 20)
-    assert watch.refused == 200 << 20 and watch.stuck()
+    assert not watch.stuck() and watch.start == 300 << 20   # the least it had, as the health check asks it
+    has[0] = 100 << 20
+    assert not watch.stuck() and watch.start == 100 << 20
+    has[0] = 300 << 20
+    assert not watch.stuck() and watch.start == 100 << 20
+    for size in (200 << 20, 160 << 20):
+        with pytest.raises(memory.Short):
+            watch.need(size)
+    assert watch.refused == 200 << 20 and watch.stuck()     # the most, not the last
     has[0] = 200 << 20
-    assert not watch.stuck() and watch.refused == 0
-    has[0] = 100 << 20                         # as when the process had just begun
+    assert not watch.stuck() and watch.refused == 0         # it could give that now, and forgets it
     with pytest.raises(memory.Short):
-        watch.need(400 << 20)                  # more than any process here could give: 512 - 64 - 100 MB
-    assert not watch.stuck()                   # it asks for 348 MB, which a new process gives: no new start
+        watch.need(260 << 20, held=50 << 20)                # with what it held: 310 MB, which a new start gives
+    assert watch.refused == 310 << 20 and watch.stuck()
+    has[0] = 100 << 20
+    assert not watch.stuck()
     has[0] = 300 << 20
     with pytest.raises(memory.Short):
-        watch.need(400 << 20)
-    assert watch.stuck()                       # 348 MB, which 300 MB held does not leave
-    assert not memory.Watch(0).stuck()         # no limit, nothing to keep to
+        watch.need(300 << 20, held=100 << 20)               # 400 MB: more than a new process could give (348)
+    with pytest.raises(memory.Short):
+        watch.need(300 << 20, keep=False)                   # and the registry's own work counts not
+    assert watch.refused == 0 and not watch.stuck()
+    assert not memory.Watch(0).stuck()                      # no limit, nothing to keep to
+

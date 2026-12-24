@@ -371,6 +371,270 @@ def test_the_connection_is_handed_on_by_network_as_the_turn_is():
     assert order == ["a1", "b1", "c1", "a2", "a3", "a4"] and lock._holder is None and not lock._lines
 
 
+def test_one_request_at_a_time_is_at_work_in_the_lookups_loop(tmp_path):
+    """A route there uses the database in that loop, which waits for it, so one that took turns with others there
+    would wait for each of theirs at each of its steps. One is at work there at a time, the networks in turn, and one
+    that stops waiting goes out of line."""
+    from starlette.requests import Request
+    app = _app(tmp_path)
+    inside = app.state.one_at_a_time
+
+    def request(address):
+        return Request({"type": "http", "method": "GET", "path": "/", "query_string": b"", "scheme": "http",
+                        "headers": [(b"x-forwarded-for", address.encode())], "client": ("127.0.0.1", 1),
+                        "server": ("testserver", 80)})
+    order = []
+
+    async def use(address, name):
+        await inside.enter(request(address))
+        try:
+            order.append(name + "+")
+            await asyncio.sleep(0.02)
+            order.append(name + "-")
+        finally:
+            inside.leave(request(address))
+
+    async def run():
+        uses = [asyncio.ensure_future(use(address, name)) for address, name in [
+            ("2001:db8:9:100::1", "a1"), ("2001:db8:9:100::2", "a2"), ("2001:db8:9:200::1", "b1"),
+            ("198.51.100.3", "c1")]]
+        gone = asyncio.ensure_future(use("2001:db8:9:300::1", "gone"))
+        await asyncio.sleep(0.005)
+        gone.cancel()                                     # its sender left while it waited
+        await asyncio.gather(*uses)
+        await asyncio.sleep(0.01)                         # the last one hands it on two turns of the loop later
+    asyncio.run(run())
+    assert order == ["a1+", "a1-", "a2+", "a2-", "c1+", "c1-", "b1+", "b1-"]   # alone, and another network in between
+    assert not inside.turn.held and not inside.turn.lines
+
+
+def test_the_lookups_turn_is_handed_on_once_those_that_came_meanwhile_are_in_line():
+    """A route in the lookups' loop holds it while it waits for the database. Those that came meanwhile begin only in
+    the turn of the loop after, so a turn handed on at once went to those already in line, and a crowd's went first."""
+    order = []
+
+    async def run():
+        for later, want in ((False, ["a", "a", "b", "a"]), (True, ["a", "b", "a", "a"])):
+            gate, order[:] = app_module.Gate(None, later=later), []
+
+            async def use(net):
+                await gate.enter(net)
+                order.append(net)
+                gate.leave()
+            await gate.enter("a")                              # at work
+            crowd = [asyncio.ensure_future(use("a")) for _ in range(3)]
+            await asyncio.sleep(0)                             # the crowd waits in line
+            gate.leave()
+            other = asyncio.ensure_future(use("b"))            # comes as the gate is left
+            await asyncio.gather(*crowd, other)
+            assert order == want, (later, order)
+            await asyncio.sleep(0.01)
+            assert not gate.held and not gate.lines
+    asyncio.run(run())
+
+
+def test_a_lookup_lets_its_turn_go_while_it_waits_for_a_worker_thread(tmp_path, monkeypatch):
+    """Held while one waited for an agent's key directory, which may take ten seconds, the turn would hold up every
+    other lookup, and one whose wait led back to the registry would wait for itself."""
+    key = generate_key()
+    fetching, go = threading.Event(), threading.Event()
+
+    def fetch(url, **kw):
+        fetching.set()
+        assert go.wait(20)
+        return [public_jwk(key)]
+    monkeypatch.setattr(app_module, "fetch_key_directory", fetch)
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    got: list = []
+    with TestClient(app) as http:
+        agent = Client("http://testserver", key, http=http, signature_agent="https://agent.example")
+        first = threading.Thread(target=lambda: got.append(agent._request("GET", "/v1/stamps", params={"q": "x"},
+                                                                          sign=True)))
+        first.start()
+        try:
+            assert fetching.wait(10)
+            t = time.monotonic()
+            other = http.get("/v1/stamps", params={"q": "y"}, headers={"x-forwarded-for": "198.51.100.40"})
+            assert other.status_code == 200 and time.monotonic() - t < 5 and not got
+        finally:
+            go.set()
+        first.join(20)
+    assert got and isinstance(got[0], dict)
+
+
+def test_a_lookup_back_from_its_thread_waits_for_the_one_at_work():
+    """It takes its turn again, so one request at a time is still at work in the loop."""
+    from fastapi import FastAPI
+
+    from grantstamp_server import offloop
+    order, waiting, go = [], threading.Event(), threading.Event()
+
+    class Inside:
+        turn = app_module.Gate(None, later=True)
+
+        async def enter(self, request):
+            await self.turn.enter(request.headers["x-net"])
+
+        def leave(self, request):
+            self.turn.leave()
+    app = FastAPI()
+    offloop.keep_routes_off_the_network_loop(app, stay=frozenset(), inside=Inside())
+
+    @app.get("/thread")
+    async def in_a_thread():
+        def wait():
+            waiting.set()
+            assert go.wait(20)
+        await offloop.in_thread(wait)
+        order.append("back")
+        return {}
+
+    @app.get("/hold")
+    async def hold():
+        order.append("hold+")
+        go.set()                                          # the other's thread ends while this one is at work
+        await asyncio.sleep(0.3)                          # not in a thread: the turn stays with this one
+        order.append("hold-")
+        return {}
+
+    async def run():
+        async with _client(app) as c:
+            first = asyncio.ensure_future(c.get("/thread", headers={"x-net": "a"}))
+            await _until(waiting)
+            assert (await c.get("/hold", headers={"x-net": "b"})).status_code == 200
+            assert (await first).status_code == 200
+    asyncio.run(run())
+    assert order == ["hold+", "hold-", "back"]
+
+
+def test_a_lookup_whose_sender_left_goes_out_of_line_only_before_it_is_at_work():
+    """Once at work, it ends its work: one that waits for a thread could not be stopped there."""
+    import types
+
+    from grantstamp_server.offloop import Turn
+    gate = app_module.Gate(None, later=True)
+    inside = types.SimpleNamespace(enter=lambda r: gate.enter(r), leave=lambda r: gate.leave())
+
+    async def run():
+        at_work, waiting = Turn(inside, "a"), Turn(inside, "b")
+        await at_work.take(first=True)
+        task = asyncio.ensure_future(waiting.take(first=True))
+        await asyncio.sleep(0.01)
+        for turn in (at_work, waiting):                   # told from the network's loop, in another thread
+            told = threading.Thread(target=turn.sender_left)
+            told.start()
+            told.join()
+        await asyncio.sleep(0.05)
+        assert task.cancelled() and at_work.held and not waiting.held
+        at_work.let_go()
+        await asyncio.sleep(0.01)
+        assert not gate.held and not gate.lines
+    asyncio.run(run())
+
+
+def test_work_that_waits_on_another_server_has_threads_of_its_own(tmp_path, monkeypatch):
+    """An agent's key directory is read in threads apart from those of the rest (offloop.OUTSIDE)."""
+    key, names = generate_key(), []
+
+    def fetch(url, **kw):
+        names.append(threading.current_thread().name)
+        return [public_jwk(key)]
+    monkeypatch.setattr(app_module, "fetch_key_directory", fetch)
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    with TestClient(app) as http:
+        assert Client("http://testserver", key, http=http, signature_agent="https://agent.example").whoami()["kind"] \
+            == "agent"
+    assert names == ["grantstamp-outside"]
+
+
+def test_work_that_waits_on_another_server_takes_turns_by_network():
+    """As many at once as it has threads, the networks in turn, and none whose request has gone."""
+    from grantstamp_server.offloop import Outside
+    outside, started, gates, at_once, lock = Outside(2), [], {}, [], threading.Lock()
+
+    def wait(name):
+        with lock:
+            started.append(name)
+            at_once.append(sum(1 for n in started if not gates[n].is_set()))
+        assert gates[name].wait(10)
+        return name
+    names = [("a", "a1"), ("a", "a2"), ("a", "a3"), ("a", "a4"), ("b", "b1"), ("a", "a5")]
+    done = {}
+    for net, name in names:
+        gates[name] = threading.Event()
+        done[name] = outside.run(net, wait, (name,), {})
+        time.sleep(0.05)                                  # in this order
+    assert done["a5"].cancel()                            # its request has gone
+    for name in ["a1", "a2", "a3", "b1", "a4"]:
+        gates[name].set()
+        assert done[name].result(5) == (None, name)
+    time.sleep(0.1)
+    assert started == ["a1", "a2", "a3", "b1", "a4"] and max(at_once) == 2   # b's after one more of a's
+
+
+def test_a_lookup_comes_after_one_of_each_other_network_whatever_a_crowd_sends(tmp_path, monkeypatch):
+    """In the lookups' loop, they begin in the order they come, and each runs to its end. So the turn is handed on
+    once those that came meanwhile are in line."""
+    monkeypatch.setattr(app_module, "AT_WORK", (32, 32, 32))
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    store, order = app.state.store, []
+    real = store.search_stamps
+
+    def slow(q, *a, **k):                                 # as a lookup that waits for the database in its loop
+        order.append(q)
+        time.sleep(0.03)
+        return real(q, *a, **k)
+    monkeypatch.setattr(store, "search_stamps", slow)
+
+    async def run():
+        async with _client(app) as c:
+            def look(q, address):
+                return asyncio.ensure_future(c.get("/v1/stamps", params={"q": q}, headers={"x-forwarded-for": address}))
+            crowd = [look("crowd", "2001:db8:a:100::1") for _ in range(12)]
+            await asyncio.sleep(0.05)
+            mine = look("mine", "198.51.100.30")
+            assert {(await x).status_code for x in (*crowd, mine)} == {200}
+    asyncio.run(run())
+    assert order.index("mine") <= 3, order                # after one or two of the crowd's, not all twelve
+
+
+def test_the_routes_that_read_the_database_in_their_loop_keep_no_check_waiting(tmp_path, monkeypatch):
+    """They have a loop of their own, apart from the routes of matching, as they wait for the database there."""
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    store, go, started = app.state.store, threading.Event(), threading.Event()
+    real, blocked = store.search_stamps, []
+
+    def stuck_search(*a, **k):                            # as a lookup that waits for the database in its loop
+        blocked.append(1)
+        started.set()
+        assert go.wait(20)
+        return real(*a, **k)
+    monkeypatch.setattr(store, "search_stamps", stuck_search)
+
+    async def run():
+        async with _client(app) as c:
+            look = asyncio.ensure_future(c.get("/v1/stamps", params={"q": "starfall"},
+                                               headers={"x-forwarded-for": "198.51.100.21"}))
+            try:
+                await _until(started)
+                t = time.monotonic()
+                got = await asyncio.wait_for(c.post("/v1/check", content=_check(), headers=ELSEWHERE), 10)
+                assert got.status_code == 200 and time.monotonic() - t < 5 and not look.done()
+            finally:
+                go.set()
+            await look
+    asyncio.run(run())
+    assert blocked
+
+
 def test_requests_off_the_turn_count_too(tmp_path, monkeypatch):
     """A lookup takes no turn, and those of one network that waited for the routes' loop had no bound (sixteenth
     review)."""
@@ -472,7 +736,7 @@ def test_none_joins_the_line_when_the_server_has_too_little_memory(tmp_path, mon
     held = Held()
     monkeypatch.setattr(app_module, "match", held)
 
-    def short(size=0):
+    def short(size=0, **_kw):
         raise app_module.Short("this server has too little memory left for this now")
 
     async def run():
@@ -492,7 +756,8 @@ def test_the_health_check_fails_while_the_process_keeps_memory_that_nothing_uses
     """What a crowd of requests took stayed with the process once they had gone, and the watch refused every request
     after it, until the process started again (fifteenth review). The health check fails then, and the platform starts
     it again. It asks for the most that the watch refused: asked for nothing, it said 200 while every larger request
-    was refused (sixteenth). Not while a request works or waits: that memory is in use."""
+    was refused (sixteenth). Whatever works or waits: one caller that kept a request at work kept a stuck process from
+    a new start (seventeenth)."""
     from grantstamp_server import memory
     app = _app(tmp_path)
     held = Held()
@@ -509,19 +774,21 @@ def test_the_health_check_fails_while_the_process_keeps_memory_that_nothing_uses
             await _until(held.started)
             with pytest.raises(memory.Short):
                 watch.need(100 << 20)                              # as a large request asks, and is refused
-            assert (await c.get("/healthz")).status_code == 200   # in use by the request at work
+            got = await c.get("/healthz")                          # with a request at work too
+            assert got.status_code == 503 and got.json()["ok"] is False and "start the process again" in got.text
             held.go.set()
             assert (await first).status_code == 200
-            got = await c.get("/healthz")
-            assert got.status_code == 503 and got.json()["ok"] is False and "start the process again" in got.text
             assert (await c.get("/healthz")).status_code == 503
             has[0] = 300 << 20                                     # what was kept went back to the system
             assert (await c.get("/healthz")).status_code == 200 and watch.refused == 0
             has[0] = 400 << 20
             assert (await c.get("/healthz")).status_code == 200   # and nothing is asked for since
+            with pytest.raises(memory.Short):
+                watch.need(100 << 20, keep=False)                  # the registry's own work, as a map, counts not
+            assert (await c.get("/healthz")).status_code == 200
     with caplog.at_level("WARNING", logger="grantstamp"):
         asyncio.run(run())
-    assert sum("keeps more memory than it may" in r.getMessage() for r in caplog.records) == 1
+    assert sum("keeps too much memory" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_request_whose_sender_has_left_goes_out_of_line(tmp_path, monkeypatch):
@@ -1167,8 +1434,8 @@ def test_plain_routes_become_json_off_the_loop_that_answers_the_network(tmp_path
         r = http.get("/v1/test/refused")
         assert (r.status_code, r.json()) == (409, {"detail": {"name": "refused"}})
         assert http.get("/v1/test-async").json() == {"name": "async"}
-    assert seen["answered"] == "grantstamp-answers" and seen["async"] == "grantstamp-routes"
-    assert seen["route"] not in ("grantstamp-answers", "grantstamp-routes")   # in a worker thread, as before
+    assert seen["answered"] == "grantstamp-answers" and seen["async"] == "grantstamp-lookups"   # as it is not free
+    assert seen["route"] not in ("grantstamp-answers", "grantstamp-routes", "grantstamp-lookups")   # in a worker
 
 
 def test_requests_that_wait_their_turn_hold_only_what_they_sent(tmp_path, monkeypatch):

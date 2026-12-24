@@ -35,6 +35,9 @@ NETWORK: contextvars.ContextVar[int | None] = contextvars.ContextVar("network", 
 # The network that a use of the connection is for: those that wait for it take turns by it (ConnectionLock). The app
 # sets it for each request, the widest network of its sender. Work of the registry's own has "" (0.7.8)
 SHARE: contextvars.ContextVar[str] = contextvars.ContextVar("share", default="")
+# The thread of the routes' loop, while a route runs there that takes no turn in it, as it never waits for the
+# database in that loop (offloop.py, FREE). A use there is an error in the tests, as on the network's loop (0.7.8)
+FREE_LOOP: contextvars.ContextVar[int | None] = contextvars.ContextVar("free_loop", default=None)
 
 
 class ConnectionLock:
@@ -61,6 +64,11 @@ class ConnectionLock:
                 raise RuntimeError("the database was used on the event loop that answers the network (offloop.py)")
             self._said = True
             logger.warning("the database is used on the event loop that answers the network", stack_info=True)
+        if FREE_LOOP.get() == me and (self.strict or not self._said):
+            if self.strict:
+                raise RuntimeError("a route that takes no turn used the database in the routes' loop (offloop.py)")
+            self._said = True
+            logger.warning("a route that takes no turn in the routes' loop uses the database there", stack_info=True)
         with self._mutex:
             if self._holder == me:
                 self._depth += 1

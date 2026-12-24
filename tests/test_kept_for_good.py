@@ -723,7 +723,8 @@ def test_a_network_whose_parts_each_opened_few_is_not_one_of_few_when_it_opened_
             "x-forwarded-for": address}))
     for i in range(4):
         at(f"2001:db8:1:{i + 1}00::1").create_owner(f"A{i}")
-    assert "opened fewer than 1 accounts" in _refused(429, at("2001:db8:1:500::1").create_owner, "A")
+    said = _refused(429, at("2001:db8:1:500::1").create_owner, "A")
+    assert "opened fewer than 1 accounts from one address or IPv6 /56, or 4 from one IPv6 /48" in said
     at("2001:db8:2:100::1").create_owner("B")
 
 
@@ -1683,7 +1684,7 @@ def test_a_long_document_of_evidence_asks_for_its_memory_first(mapped, monkeypat
     mapped.app.state.maps.refresh(force=True)
     monkeypatch.setattr(app_module, "FIRST_MAPS_BYTES", 1000)
     asked = []
-    monkeypatch.setattr(mapped.app.state.watch, "need", lambda size=0: asked.append(size))
+    monkeypatch.setattr(mapped.app.state.watch, "need", lambda size=0, **_kw: asked.append(size))
     assert mapped.http.get("/v1/log/first-maps").status_code == 200
     long = [n for n in mapped.store.first_map_sizes(0, 50).values() if n > 1000]
     assert long and all(3 * n in asked for n in long)
