@@ -321,6 +321,21 @@ def test_an_address_that_fails_again_and_again_rests_however_few_alerts_come(tmp
     assert w.sender.idle() and len(w.sent) == 5 and w.waiting() == 0
 
 
+def test_addresses_that_failed_once_are_not_remembered_without_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(alerts_module, "FAILED", 2)
+    names = ("one", "two", "three", "four")
+    w = Hooks(tmp_path, monkeypatch, *names)
+    for name in names:
+        w.answer[name] = lambda n: False
+        w.make(name, 1)
+        w.sender.sweep()
+        assert w.sender.idle()
+    assert list(w.sender.failed.values()) == [1, 1]
+    w.make("four", 1, start=1)                          # the last ones are still known
+    w.sender.sweep()
+    assert w.sender.idle() and len(w.sender.rest) == 1 and len(w.sender.failed) == 1
+
+
 def test_an_alert_about_a_case_goes_before_those_about_checks_that_wait_in_memory(tmp_path, monkeypatch):
     w = Hooks(tmp_path, monkeypatch, "popular")
     first, go = threading.Event(), threading.Event()
@@ -345,7 +360,9 @@ def test_what_was_decided_goes_before_what_others_did(tmp_path, monkeypatch):
     w.make("one", 1, "notice", 100)
     w.make("two", 5, "match")
     w.sender.sweep()
-    assert w.sender.idle() and w.sent[0] == ("one", 100) and {n for name, n in w.sent if name == "two"} == {0}
+    # each owner has a thread of its own, so which of the two is served first is open
+    assert w.sender.idle() and [n for name, n in w.sent if name == "one"][0] == 100
+    assert {n for name, n in w.sent if name == "two"} == {0}
     line = alerts_module.Line()
     for n, kind in enumerate(("match", "co-owner", "probing", "dispute", "lapsed", "decided")):
         line.add({"id": n, "kind": kind}, None)

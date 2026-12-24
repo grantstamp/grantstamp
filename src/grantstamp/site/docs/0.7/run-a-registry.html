@@ -451,7 +451,7 @@ cloudflared tunnel run --url http://localhost:8000 grantstamp
 <tr>
 <td><code>GRANTSTAMP_QUOTA_FEATURES_TOTAL</code></td>
 <td>4,000,000</td>
-<td>Features the whole registry may store. The default stays well inside a 1 GB database. The evidence that check maps keep may take half as much room again as these quotas allow (0.7.8). Raise it when you have more room, and <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code> with it. <code>GET /v1/status</code> shows how much is used.</td>
+<td>Features the whole registry may store. The default stays well inside a 1 GB database. The evidence that check maps keep may take half as much room again as these quotas allow. Once it takes half of that, the oldest goes, when it is two days old, and mirrors keep what they copied (0.7.8). Raise it when you have more room, and <code>GRANTSTAMP_MAX_COST</code> and <code>GRANTSTAMP_MAX_MEMORY</code> with it. <code>GET /v1/status</code> shows how much is used.</td>
 </tr>
 <tr>
 <td><code>GRANTSTAMP_DB_BUDGET_CU_HOURS</code></td>

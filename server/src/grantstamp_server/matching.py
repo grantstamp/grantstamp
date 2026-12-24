@@ -380,10 +380,10 @@ class Budget:
         self.looked = 0.0
 
     def spend(self, cost: int) -> None:
-        self.cost += cost
-        if self.cost > self.max_cost:
+        if self.cost + cost > self.max_cost:   # not counted, as it is not done
             raise TooMuch(f"this request is too large to match at once: it costs more than {self.max_cost:,}, the "
                           f"most one request here may. {self.remedy}")
+        self.cost += cost
 
     def hold(self, size: int) -> None:
         self.held += size

@@ -22,7 +22,7 @@ import json
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -153,8 +153,11 @@ def written(said: dict[str, Any], headers: Mapping[str, str] | None = None, room
                 out += text(value)
         out += b"}"
         room.grow(len(out))
-    except BaseException:
+    except BaseException:   # it holds the calls that it passed through, and so this text and what the lists hold
         room.over = True
-        out.clear()   # an error holds the calls it passed through, and so this text
+        out.clear()
+        for value in said.values():
+            if isinstance(value, Generator):
+                value.close()
         raise
     return Long(out, room, headers or {})

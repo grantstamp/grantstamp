@@ -34,6 +34,7 @@ TURN = 10.0       # seconds after which an owner that has more alerts waits for 
 FRESH = 5.0       # seconds for which an owner's address counts as known. Then it is read again before more are sent
 WAITING = 1000    # alerts that wait in memory. More wait in the database
 FAILURES = 2      # in a row, after which an address rests
+FAILED = 10_000   # addresses whose last alert failed, of which that is known
 REST = 600.0      # and for how many seconds
 OLDEST = 2 * 86400   # an alert that waited longer than this is not sent any more
 
@@ -203,6 +204,8 @@ class Sender:
                 self.rest[hook[0]] = time.monotonic() + REST
             elif fails:
                 self.failed[hook[0]] = fails
+                if len(self.failed) > FAILED:   # some never get another alert. The one that failed first goes
+                    del self.failed[next(iter(self.failed))]
             else:
                 self.failed.pop(hook[0], None)
 

@@ -402,6 +402,8 @@ COLUMNS = [
     ("files", "prose_k", "INTEGER"),
     ("first_maps", "packed", "BYTEA"),     # the evidence itself, compressed. Before, the generation's document held it
     ("first_maps", "size", "BIGINT"),      # and the bytes that it takes as it is served (0.7.8)
+    ("first_map_docs", "packed", "BYTEA"),   # the same for the bundles of the map that its evidence needs, once each
+    ("first_map_docs", "size", "BIGINT"),
     ("events", "n", "INTEGER"),            # how many checks a row stands for, one when empty, and when the last of them
     ("events", "last", "BIGINT"),          # came (0.7.8, Store.record_events)
     ("agents", "directory", "BIGINT"),     # when a key directory at its address showed that it is its own (0.7.8)

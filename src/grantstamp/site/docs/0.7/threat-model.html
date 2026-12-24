@@ -124,7 +124,7 @@
 <tr>
 <td>Storage exhaustion</td>
 <td>fill the database with junk stamps</td>
-<td>ceilings on stamps and stored features per owner, far lower before a domain is verified<br>files and stamps count too (0.7.8)<br>one shared pool for all unverified owners, so many throwaway accounts gain nothing<br>limits by the day on what is never deleted: log entries, claims, accounts and cases, for each account, each address and all together (0.7.8)<br>repeated checks are counted, not stored again, and their history has a size of its own (0.7.8)<br>the evidence of maps counts as its owner's (0.7.8)<br>a ceiling for the whole registry, and one for the database's real size, past which checks still go on (0.7.8)<br>withdrawing deletes fingerprints<br>the operator can purge a stamp</td>
+<td>ceilings on stamps and stored features per owner, far lower before a domain is verified<br>files and stamps count too (0.7.8)<br>one shared pool for all unverified owners, so many throwaway accounts gain nothing<br>limits by the day on what is never deleted: log entries, claims, accounts and cases, for each account, each address and all together, with half of what many share for those who add little (0.7.8)<br>repeated checks are counted, not stored again, and their history has a size of its own (0.7.8)<br>the evidence of maps counts as its owner's, and the oldest goes first (0.7.8)<br>a ceiling for the whole registry, and one for the database's real size, past which checks still go on (0.7.8)<br>withdrawing deletes fingerprints<br>the operator can purge a stamp</td>
 <td>per-registry capacity alarms</td>
 </tr>
 <tr>
@@ -289,7 +289,7 @@
 </tr>
 <tr>
 <td>Take over an account through recovery</td>
-<td>Proof by a verified, aged domain, the LinkedIn member on record, or the operator<br>a 7-day wait during which the current key is alerted and can cancel<br>20 requests a day for one account at most, two of them from one address, and one that nobody proves lapses after 30 days (0.7.8)<br>every step logged</td>
+<td>Proof by a verified, aged domain, the LinkedIn member on record, or the operator<br>a 7-day wait during which the current key is alerted and can cancel<br>one address sends at most two requests a day for an account, the owner hears of 20 a day at once and of any other when it is proven, and one that nobody proves lapses after 30 days (0.7.8)<br>every step logged</td>
 <td>An owner who lost their key and also controls none of the proofs</td>
 </tr>
 <tr>

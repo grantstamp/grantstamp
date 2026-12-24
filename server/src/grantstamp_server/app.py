@@ -132,14 +132,25 @@ CASES_A_DAY = 100      # cases that one caller opens in a day
 # Cases about one stamp that nobody has looked at yet. Its proof lists every case. Past them, an account on record or
 # with a verified domain can still open one (0.7.8)
 MAX_OPEN_CASES = 1000
-RECOVERIES_FROM_ONE, RECOVERIES_A_DAY = 2, 20   # requests a day to recover one account: from an address, and in all
+# Requests a day to recover one account: from an address, and those that the public log and the owner hear of at once.
+# They hear of any other once it is proven
+RECOVERIES_FROM_ONE, RECOVERIES_A_DAY = 2, 20
 RECOVERY_LAPSES = 30   # days after which such a request waits no more, if nobody proved it
 # The bytes that may be added in a day to what stays for good: claims, policies and the log's entries, where a
 # withdrawal frees what the quotas count. A registration adds some 3 KB, and one with the longest texts 60 (0.7.8). What
 # it tells other owners counts as well (ALERT_BYTES). An owner adds KEPT_A_DAY, and without a verified domain
-# KEPT_UNVERIFIED. All accounts without such a domain share KEPT_STRANGERS, with new accounts and cases, and all
-# accounts together add KEPT_ALL. So the registry knows by how much its database can grow in a day
-KEPT_A_DAY, KEPT_UNVERIFIED, KEPT_STRANGERS, KEPT_ALL = 20 << 20, 5 << 20, 25 << 20, 100 << 20
+# KEPT_UNVERIFIED. All accounts without such a domain share one part of KEPT_SHARED, new accounts another, and cases of
+# people who are not on record a third, so none of the three can keep out another. All together add KEPT_ALL. So the
+# registry knows by how much its database can grow in a day
+KEPT_A_DAY, KEPT_UNVERIFIED, KEPT_ALL = 20 << 20, 5 << 20, 100 << 20
+UNPROVEN, NEWCOMERS, STRANGERS = "accounts without a verified domain", "new accounts", \
+    "cases of people who are not on record"
+KEPT_SHARED = {UNPROVEN: 15 << 20, NEWCOMERS: 5 << 20, STRANGERS: 5 << 20}
+SIGNED_CASE = "an owner on record here, or with a verified domain, can still open one, with a request signed with " \
+              "that account's key. Or write to the registry operator"
+# What one address adds in a day of what many share, before the last half of that is for others. So those who add little
+# find room, also on a day when a few add very much
+KEPT_LITTLE = 100 << 10
 ALERT_BYTES, ACCOUNT_BYTES = 600, 1500   # that an alert for another owner, and a new account, count as
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
@@ -624,7 +635,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     app.state.beacons = beacons
     app.state.edge = edge
     # Which request a use of the database belongs to, and whether that request has used it yet (see may_use).
-    db_scope: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("db_scope", default=None)
+    db_scope: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("db_scope", default=None)
 
     @app.middleware("http")
     async def static_paths_take_no_query(request: Request, call_next):
@@ -649,7 +660,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         cl = request.headers.get("content-length")
         if cl and cl.isdigit() and int(cl) > max_body:
             return JSONResponse({"detail": f"request body larger than {max_body} bytes"}, status_code=413)
-        scope, network = db_scope.set({}), NETWORK.set(threading.get_ident())
+        scope, network = db_scope.set({"address": caller_key(request)}), NETWORK.set(threading.get_ident())
+        public = False
         try:
             # On a free plan the database's compute is counted by the hour it is awake. Only requests that need
             # the database anyway count as work and run the sweep, at most once a minute, in a worker thread so
@@ -665,7 +677,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     return resting_response(request, until)
                 # Tiles and challenges come from memory. A challenge is for a caller past its rate. A tile of entries is
                 # counted when it is read (reads)
-                if request.method == "GET" and path != "/v1/pow" and not path.startswith("/log/tile/"):
+                public = request.method == "GET" and path != "/v1/pow" and not path.startswith("/log/tile/")
+                if public:
                     if not limiter.allow(f"log:{anonymous(request).hash}", "log")[0]:
                         return JSONResponse({"detail": over_rate("log")}, 429, headers={"Retry-After": "30"})
                 cache["work"] = (time.monotonic(), None)
@@ -679,6 +692,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if not app.state.database_sleeps and request.url.path != "/healthz":
                     await in_thread(sweep_if_due)   # a database file never sleeps: any request sweeps, as before
             response = await call_next(request)
+            if public and not hasattr(request.state, "reads"):   # it pays by its size, if its route did not count that
+                long = int(response.headers.get("content-length") or 0) / READ_UNIT - 1
+                if long > 0:
+                    limiter.spend(f"log:{anonymous(request).hash}", "log", long)
         finally:
             if BODY in request.scope:
                 bodies.end(request.scope.pop(BODY))
@@ -1107,7 +1124,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      "address. Try again tomorrow, or write to the registry operator",
                                 headers={"Retry-After": "3600"})
         if s.accounts_a_day:
-            takes(ACCOUNT_BYTES, kept_by())
+            takes(ACCOUNT_BYTES, kept_by(None, NEWCOMERS))
 
     def new_key(data: dict[str, Any], missing: str) -> tuple[dict[str, str], str, Any]:
         """The key that a request brings, and signs with: what names it, its id, and the key. Nothing else that its JWK
@@ -1181,13 +1198,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if not ok:
             raise HTTPException(429, detail=over_rate(bucket_cls), headers={"Retry-After": "30"})
 
-    answers = Answers()
+    answers, long_documents = Answers(), threading.Lock()
 
     def reads(request: Request) -> Callable[[float], None]:
         """A public read that can take more than a little from the database. Its caller pays one unit before it, as for
         any read (limit_body), and then by what it turns out to take: the answer is a function that charges so many
         bytes (0.7.8)."""
-        who = anonymous(request)
+        who, request.state.reads = anonymous(request), True
         if request.url.path.startswith("/log/tile/"):   # not counted before
             ratelimit(request, who, cls="log")
         return lambda size: limiter.spend(f"log:{who.hash}", "log", size / READ_UNIT)
@@ -1285,35 +1302,46 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(507, detail={"error": "this registry is full",
                                              "hint": "nothing was stored; write to the registry operator"})
 
-    def kept_by(oid: str | None = None) -> list[tuple[str, str, int]]:
+    def kept_by(oid: str | None, part: str = UNPROVEN) -> list[tuple[str, str, int]]:
         """What counts the bytes that a request leaves for good, each with whose they are and the most in a day: an
-        owner's own count, the one that all without a verified domain share, and the one of all. An owner's own comes
-        first, so what it refuses takes nothing from the others. ``oid``: None for a new account or a case."""
+        owner's own count, the ``part`` of KEPT_SHARED if it has no verified domain, and the one of all. An owner's own
+        comes first, so what it refuses takes nothing from the others. ``oid``: None for someone without an account."""
         proven = oid is not None and store.owner_verified(oid)
-        own = [(f"kept:{oid}", "this account added", KEPT_A_DAY if proven else KEPT_UNVERIFIED)] if oid else []
-        shared = [("kept:strangers", "new accounts, cases and accounts without a verified domain added",
-                   KEPT_STRANGERS)] if not proven else []
-        return [*own, *shared, ("kept:all", "all accounts together added", KEPT_ALL)]
+        own = [(oid, "this account", KEPT_A_DAY if proven else KEPT_UNVERIFIED)] if oid else []
+        shared = [] if proven else [(part, part, KEPT_SHARED[part])]
+        return [*own, *shared, ("all", "all accounts together", KEPT_ALL)]
 
     def takes(size: int, counts: list[tuple[str, str, int]]) -> None:
-        """Count bytes that a request leaves for good, and refuse one past what may be added in a day."""
+        """Count bytes that a request leaves for good, and refuse one past what may be added in a day. The last half of
+        what many share is for addresses that add little (KEPT_LITTLE)."""
         remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 else "")
-        for key, added, most in counts:
-            if not limiter.allow(key, "kept", size, cap=most, per=86_400)[0]:
-                raise HTTPException(429, f"{added} {most / 2**20:,.0f} MB of texts and signatures in the last day, and "
-                                         f"no more may be added. {remedy}", headers={"Retry-After": "3600"})
+        who = store.principal_hash("ip:" + (db_scope.get() or {}).get("address", ""))
+        little = limiter.allow(f"little:{who}", "kept", size, cap=KEPT_LITTLE, per=86_400)[0]
+        for key, whose, most in counts:
+            half = 0 if little or whose == "this account" else most // 2
+            if not limiter.allow(f"kept:{key}", "kept", size, cap=most, per=86_400, leave=half)[0]:
+                left = "what is left is for addresses that added less" if half else "no more may be added"
+                said: Any = f"{whose}: {(most - half) / 2**20:,.1f} MB of texts and signatures were added in the " \
+                            f"last day, and {left}. {remedy}"
+                if key == STRANGERS:
+                    said = {"error": said, "hint": SIGNED_CASE, "sign": True}
+                raise HTTPException(429, said, headers={"Retry-After": "3600"})
+
+    def stored(*said: Any) -> int:
+        """The bytes that these take in the database: texts as they are, and anything else as JSON."""
+        return sum(len(x.encode()) if isinstance(x, str) else len(json.dumps(x)) for x in said if x)
 
     def keeps(oid: str, *said: Any) -> None:
         """Count what a change leaves in the database for good, and refuse one past what an owner adds in a day, or all
         owners together (KEPT_A_DAY)."""
         needs_room()
-        takes(1000 + sum(len(x) if isinstance(x, str) else len(json.dumps(x)) for x in said if x), kept_by(oid))
+        takes(1000 + stored(*said), kept_by(oid))
 
     def keeps_alerts(oid: str, made: Sequence[Any]) -> None:
         """Count the alerts that a change of this owner's wrote for others. How many is known only then, so the change
         stands, and what comes after it may have to wait (0.7.8)."""
-        for key, _added, most in kept_by(oid) if made else ():
-            limiter.spend(key, "kept", ALERT_BYTES * len(made), cap=most, per=86_400)
+        for key, _whose, most in kept_by(oid) if made else ():
+            limiter.spend(f"kept:{key}", "kept", ALERT_BYTES * len(made), cap=most, per=86_400)
 
     def claim_says(data: dict[str, Any]) -> dict[str, Any]:
         """What the claim that a client sent says, before anyone has checked it. take_claim() refuses a bad one, and a
@@ -2234,7 +2262,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         sizes = store.first_map_sizes(after, limit, max_bytes=FIRST_MAPS_BYTES)
         took(sum(sizes.values()))
         cache = "public, max-age=86400" if sizes else "public, max-age=600"
-        return written({"first_maps": ([{"seq": seq, "doc": store.first_map_doc(seq)}] for seq in sizes)},
+
+        def documents() -> Iterator[list[dict[str, Any]]]:
+            """Each takes some three times its length while it is put together. So of the long ones, one at a time."""
+            for seq, size in sizes.items():
+                if size > FIRST_MAPS_BYTES and not long_documents.acquire(timeout=3):
+                    raise Short("the registry is sending other long answers: try again shortly")
+                try:
+                    watch.need(3 * size)
+                    yield [{"seq": seq, "doc": store.first_map_doc(seq)}]
+                finally:
+                    if size > FIRST_MAPS_BYTES:
+                        long_documents.release()
+        return written({"first_maps": documents()},
                        {"cache-control": cache, "access-control-allow-origin": "*"},
                        answers.room(caller_key(request)))
 
@@ -2540,17 +2580,16 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(404, "no such owner")
         if not store.key_free(kid):
             raise HTTPException(409, KEY_TAKEN)
-        # by the day and by address. Requests that wait keep no later one out, such as the owner's own (0.7.8)
-        for key, most in ((f"recovery:{oid}:{anonymous(request).hash}", RECOVERIES_FROM_ONE),
-                          (f"recovery:{oid}", RECOVERIES_A_DAY)):
-            if not limiter.allow(key, "recovery", 1, cap=most, per=86_400)[0]:
-                raise HTTPException(429, f"at most {most} requests a day to recover this account "
-                                         + ("come from one address" if most == RECOVERIES_FROM_ONE else "are taken")
-                                         + ". Try again tomorrow, or write to the registry operator",
-                                    headers={"Retry-After": "3600"})
+        # by the day and by address. Others' requests keep no later one out, such as the owner's own (0.7.8)
+        if not limiter.allow(f"recovery:{oid}:{anonymous(request).hash}", "recovery", 1, cap=RECOVERIES_FROM_ONE,
+                             per=86_400)[0]:
+            raise HTTPException(429, f"at most {RECOVERIES_FROM_ONE} requests a day to recover this account come from "
+                                     "one address. Try again tomorrow, or write to the registry operator",
+                                headers={"Retry-After": "3600"})
         needs_room()
         brings_a_key(request)
-        rec = store.create_recovery(oid, kid, jwk)
+        rec = store.create_recovery(oid, kid, jwk, limiter.allow(f"recovery:{oid}", "recovery", 1, cap=RECOVERIES_A_DAY,
+                                                                 per=86_400)[0])
         exp = now() + 900
         domains = [{"domain": d["domain"], "name": f"{brand.DNS_LABEL}.{d['domain']}",
                     "value": f"grantstamp-recover={rec['id']}:{kid}"}
@@ -3560,8 +3599,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
              "dns": {"type": "TXT", "name": f"{brand.DNS_LABEL}.{x['domain']}", "value": x["challenge"]},
              "https": {"url": f"https://{x['domain']}{brand.WELL_KNOWN_VERIFY}", "content": x["challenge"]}}
             for x in store.owner_domains(d["owner_id"])]
-        claimed, n_claims = store.newest_claims(sid, PROOF_BYTES)
-        opened, n_opened = store.newest_openings(sid, PROOF_BYTES)
+        claimed, n_claims, size = store.newest_claims(sid, PROOF_BYTES)
+        opened, n_opened, more = store.newest_openings(sid, PROOF_BYTES)
+        reads(request)(size + more)
         omitted = {"claims": n_claims - len(claimed), "openings": n_opened - len(opened)}
         return written({
             "registry": s.public_url,
@@ -3866,12 +3906,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         qd = digest_sent(bundle)
         try:
             found = match(store, bundle, common_owners=s.common_owners, budget=budget, alone=store.codesign_standing)
+            holds(budget, HELD_JUDGED * len(found) + HELD_READ * min(MANY, len(found)), len(found))
         except QueryError as exc:
             raise unmatched(exc) from exc
-        holds(budget, HELD_JUDGED * len(found) + HELD_READ * min(MANY, len(found)), len(found))
-        # a small check can take long to match, so its caller pays by that where it is more than was paid (0.7.8)
-        limiter.spend(f"{p.trust}:{p.hash}", p.trust, max(0.0, budget.cost / CHECK_COST - max(
-            paid, 1 + (n_files - 1) / 50)), cap=agent_limit(p))
+        finally:   # a small check can take long to match, also one that is refused in the end, so its caller pays by
+            # that where it is more than was paid (0.7.8)
+            limiter.spend(f"{p.trust}:{p.hash}", p.trust, max(0.0, budget.cost / CHECK_COST - max(
+                paid, 1 + (n_files - 1) / 50)), cap=agent_limit(p))
         return answer(found, bundle, p, use, purpose, tokens, qd)
 
     def answer(found: list[Match], bundle: dict[str, Any], p: Principal, use: str, purpose: str | None,
@@ -4181,11 +4222,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             about += f", registered by {d['owner']['name']}"
         return HTMLResponse(dispute_form(stamp, case_policy_link, about))
 
+    def on_record(p: Principal) -> bool:
+        """Whether a request is signed by an owner who can be found: by a verified domain, or an identity."""
+        return p.ptype == "owner" and p.pid is not None \
+            and (store.owner_verified(p.pid) or store.identity(p.pid) is not None)
+
     def first_case(p: Principal, sid: str) -> bool:
         """Whether a case comes from an owner who can be found, and is its first about this stamp in a day."""
-        return p.ptype == "owner" and p.pid is not None \
-            and (store.owner_verified(p.pid) or store.identity(p.pid) is not None) \
-            and limiter.allow(f"case:{p.pid}:{sid}", "cases", 1, cap=1, per=86_400)[0]
+        return on_record(p) and limiter.allow(f"case:{p.pid}:{sid}", "cases", 1, cap=1, per=86_400)[0]
 
     @app.post("/v1/disputes", status_code=201)
     async def create_dispute(request: Request):
@@ -4205,14 +4249,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if store.open_cases(sid) >= MAX_OPEN_CASES and not first_case(p, sid):
             raise HTTPException(429, detail={
                 "error": "too many cases about this stamp wait to be read",
-                "hint": "an owner on record here, or with a verified domain, can still open one, with a request signed "
-                        "with that account's key. Or write to the registry operator",
-                "sign": True}, headers={"Retry-After": "3600"})   # the client signs it then
+                "hint": SIGNED_CASE, "sign": True}, headers={"Retry-After": "3600"})   # the client signs it then
         if not limiter.allow(f"cases:{p.hash}", "cases", 1, cap=CASES_A_DAY, per=86_400)[0]:
             raise HTTPException(429, "you opened too many cases today. Write to the registry operator",
                                 headers={"Retry-After": "3600"})
         needs_room()
-        takes(2000 + len(reason) + sum(map(len, evidence)), kept_by())
+        # an owner on record shares no part with strangers, so theirs cannot keep its case out
+        takes(2000 + stored(reason, evidence), [x for x in kept_by(p.pid) if x[0] not in KEPT_SHARED] if on_record(p)
+              else kept_by(None, STRANGERS))
         # The owner learns that a case exists, not who opened it: the claimant's details reach them only with a
         # notice, after a person has judged that the case has merit.
         with store.db.transaction():

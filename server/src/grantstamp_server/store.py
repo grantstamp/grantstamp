@@ -186,6 +186,7 @@ CHECK_ALERTS = ("match", "probing")   # alerts about checks. One check can make 
 RULINGS = ("notice", "lapsed", "decided", "appealed", "appeal_decided", "recovery-approved", "key-replaced")
 KIND_RANK = f"CASE WHEN kind IN {RULINGS} THEN 0 WHEN kind IN {CHECK_ALERTS} THEN 2 ELSE 1 END"
 ALERTS_LISTED = 100   # of each kind, the newest, so that no kind hides another (0.7.8)
+UNTOLD = "untold"   # the note of a request to recover a key that log and owner hear of once it is proven (0.7.8)
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
 
@@ -882,14 +883,22 @@ class Store:
         return row
 
     # ------------------------------------------------------------ lost-key recovery
-    def create_recovery(self, oid: str, kid: str, jwk: dict[str, Any]) -> dict[str, Any]:
+    def create_recovery(self, oid: str, kid: str, jwk: dict[str, Any], told: bool = True) -> dict[str, Any]:
+        """``told``: False for a request past those of a day that the log and the owner hear of at once. They hear of it
+        once it is proven, so that requests of strangers never keep out the owner's own (0.7.8)."""
         rid = new_id("rcv")
         with self.db.transaction():
-            self.db.execute("INSERT INTO recoveries (id, owner_id, kid, jwk, status, created) "
-                            "VALUES (?, ?, ?, ?, ?, ?)", (rid, oid, kid, json.dumps(bare_jwk(jwk)), "pending", now()))
+            self.db.execute("INSERT INTO recoveries (id, owner_id, kid, jwk, status, note, created) VALUES "
+                            "(?, ?, ?, ?, ?, ?, ?)",
+                            (rid, oid, kid, json.dumps(bare_jwk(jwk)), "pending", None if told else UNTOLD, now()))
+            if told:
+                self._tell_of_recovery(oid, rid, kid)
+        return self.recovery(rid)  # type: ignore[return-value]
+
+    def _tell_of_recovery(self, oid: str, rid: str, kid: str, note: str | None = UNTOLD) -> None:
+        if note == UNTOLD:
             self.log_append("owner.recovery_requested", oid, {"recovery": rid, "kid": kid})
             self.create_alert(oid, None, "recovery-requested", {"recovery": rid, "kid": kid})
-        return self.recovery(rid)  # type: ignore[return-value]
 
     def recovery(self, rid: str, *, hold: bool = False) -> dict[str, Any] | None:
         """A recovery. ``hold``, in a transaction: no one else changes it until that ends, as for dispute()."""
@@ -930,6 +939,7 @@ class Store:
             rec = self.recovery(rid, hold=True)
             if not rec or rec["status"] != "pending" or not self.key_free(rec["kid"]):
                 return None
+            self._tell_of_recovery(rec["owner_id"], rid, rec["kid"], rec["note"])
             self.db.execute("UPDATE recoveries SET status = 'approved', method = ?, note = ?, approved = ?, "
                             "effective = ? WHERE id = ?", (method, note, t, t + days * 86400, rid))
             self.log_append("owner.recovery_approved", rec["owner_id"], {"recovery": rid, "method": method})
@@ -944,6 +954,7 @@ class Store:
             rec = self.recovery(rid, hold=True)
             if not rec or rec["status"] not in ("pending", "approved"):
                 return False
+            self._tell_of_recovery(rec["owner_id"], rid, rec["kid"], rec["note"])
             self.db.execute("UPDATE recoveries SET status = 'cancelled', note = ?, cancelled = ? WHERE id = ?",
                             (by, now(), rid))
             self.log_append("owner.recovery_cancelled", rec["owner_id"], {"recovery": rid, "by": by})
@@ -1434,27 +1445,31 @@ class Store:
         row = self.db.one("SELECT COUNT(*) AS n FROM claims WHERE stamp_id = ? AND act = ?", (sid, act))
         return int(row["n"])  # type: ignore[index]
 
-    def newest_claims(self, sid: str, most: int) -> tuple[list[dict[str, Any]], int]:
-        """What the owner signed about a stamp, oldest first, as much as ``most`` bytes hold of what is needed most, and
-        how many claims there are."""
+    def newest_claims(self, sid: str, most: int) -> tuple[list[dict[str, Any]], int, int]:
+        """What the owner signed about a stamp, oldest first, as much as ``most`` bytes hold of what is needed most, how
+        many claims there are, and the bytes of those."""
         needed = self._most_needed("act", "id", "jws", ("register", "attest", "files"))
         rows = self.db.query(
-            f"SELECT act, kid, jws, ts, n FROM (SELECT x.*, {needed} FROM (SELECT id, act, kid, jws, ts, "
+            f"SELECT act, kid, jws, ts, n, upto FROM (SELECT x.*, {needed} FROM (SELECT id, act, kid, jws, ts, "
             "ROW_NUMBER() OVER (PARTITION BY act ORDER BY id DESC) AS newest FROM claims WHERE stamp_id = ?) x) y "
             "WHERE upto <= ? ORDER BY id", (sid, most))
-        total = int(rows[0]["n"]) if rows else 0
-        return [{k: r[k] for k in ("act", "kid", "jws", "ts")} for r in rows], total
+        return [{k: r[k] for k in ("act", "kid", "jws", "ts")} for r in rows], *self._most_read(rows)
 
-    def newest_openings(self, sid: str, most: int) -> tuple[dict[str, Any], int]:
+    def newest_openings(self, sid: str, most: int) -> tuple[dict[str, Any], int, int]:
         """The payloads behind the log entries about a stamp, by entry, as many as ``most`` bytes hold of what is needed
-        most, and how many there are."""
+        most, how many there are, and the bytes of those."""
         needed = self._most_needed("kind", "seq", "payload", ("stamp.registered", "stamp.attested", "stamp.files"))
         rows = self.db.query(
-            f"SELECT seq, payload, n FROM (SELECT x.*, {needed} FROM (SELECT o.seq, l.kind, o.payload, "
+            f"SELECT seq, payload, n, upto FROM (SELECT x.*, {needed} FROM (SELECT o.seq, l.kind, o.payload, "
             "ROW_NUMBER() OVER (PARTITION BY l.kind ORDER BY o.seq DESC) AS newest FROM log l JOIN log_openings o "
             "ON o.seq = l.seq WHERE l.subject IN (?, ?)) x) y WHERE upto <= ? ORDER BY seq",
             (sid, private_subject(sid), most))
-        return {str(r["seq"]): json.loads(r["payload"]) for r in rows}, int(rows[0]["n"]) if rows else 0
+        return {str(r["seq"]): json.loads(r["payload"]) for r in rows}, *self._most_read(rows)
+
+    @staticmethod
+    def _most_read(rows: Sequence[dict[str, Any]]) -> tuple[int, int]:
+        """How many rows there are in all, and the bytes of the texts of these (_most_needed)."""
+        return (int(rows[0]["n"]), max(int(r["upto"]) for r in rows)) if rows else (0, 0)
 
     def logged_since(self, subject: str, kinds: Sequence[str], since: int) -> int:
         """How many entries of these kinds the log has about a stamp or an owner since a time."""
@@ -1799,30 +1814,37 @@ class Store:
                           "WHERE u.stamp_id = ? AND l.kind = 'stamp.registered'", (sid,))
         return {"root": row["root"], "parts": int(row["parts"])} if row else None
 
-    def evidenced(self, stamp_ids: list[str]) -> tuple[dict[int, int], dict[int, int], dict[str, dict[int, set[str]]]]:
-        """For these stamps' uploads: when the first first-map evidence was written, when the first build tried
-        (with or without evidence), and for each stamp, the hashes each upload's evidence covers."""
-        rows = self.db.in_batches("SELECT seq, stamp_id, made, hashes FROM first_maps WHERE stamp_id IN ({IN})",
-                                  stamp_ids) if stamp_ids else []
+    def evidenced(self, stamp_ids: list[str]) -> tuple[dict[int, int], dict[int, int]]:
+        """For these stamps' uploads: when the first first-map evidence was written, and when the first build tried,
+        with or without evidence."""
         first: dict[int, int] = {}
         tried: dict[int, int] = {}
+        for r in self.db.in_batches(
+                "SELECT seq, MIN(made) AS tried, MIN(CASE WHEN hashes <> '[]' THEN made END) AS first FROM first_maps "
+                "WHERE stamp_id IN ({IN}) GROUP BY seq, stamp_id", stamp_ids):
+            tried[int(r["seq"])] = int(r["tried"])
+            if r["first"] is not None:
+                first[int(r["seq"])] = int(r["first"])
+        return first, tried
+
+    def evidence_hashes(self, stamp_ids: list[str]) -> dict[str, dict[int, set[str]]]:
+        """For each of these stamps, the hashes that each upload's evidence covers. The first row of an upload that
+        covers one names it."""
         done: dict[str, dict[int, set[str]]] = {}
-        for r in rows:
-            seq, made, hashes = int(r["seq"]), int(r["made"]), json.loads(r["hashes"])
-            tried[seq] = min(tried.get(seq, made), made)
-            if hashes:
-                first[seq] = min(first.get(seq, made), made)
-            done.setdefault(r["stamp_id"], {}).setdefault(seq, set()).update(hashes)
-        return first, tried, done
+        for r in self.db.in_batches("SELECT seq, stamp_id, hashes FROM first_maps WHERE hashes <> '[]' AND stamp_id IN "
+                                    "({IN})", stamp_ids):
+            done.setdefault(r["stamp_id"], {}).setdefault(int(r["seq"]), set()).update(json.loads(r["hashes"]))
+        return done
 
     def keep_first_maps(self, map_entry: int, notice: dict[str, Any], made: dict[str, Any]) -> None:
-        """A generation's first-map evidence, in the transaction that logs it: one document, and one row for each
-        upload it covers, with its evidence packed, each in one statement however many there are."""
+        """A generation's first-map evidence, in the transaction that logs it: one document, with the bundles that the
+        evidence needs packed, and one row for each upload it covers, with its evidence packed."""
         doc = {"format": "grantstamp.first-maps/1", "map_entry": map_entry, "uploads": sorted(made["commits"])}
         if made["commits"]:
             doc.update(notice=notice, index=made["index"], blobs={}, bundles={})
-        self.db.execute("INSERT INTO first_map_docs (map_entry, doc) VALUES (?, ?) ON CONFLICT (map_entry) DO NOTHING",
-                        (map_entry, json.dumps(doc, sort_keys=True, separators=(",", ":"))))
+        self.db.execute("INSERT INTO first_map_docs (map_entry, doc, packed, size) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT (map_entry) DO NOTHING", (map_entry, json.dumps(
+                            doc, sort_keys=True, separators=(",", ":")), made["packed"], made["size"]))
         self.db.executemany(
             "INSERT INTO first_maps (seq, stamp_id, map_entry, made, hashes, names, packed, size) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (seq, stamp_id, map_entry) DO NOTHING",
@@ -1837,28 +1859,85 @@ class Store:
         """The bytes that a text or a blob takes. LENGTH counts a text's characters."""
         return f"OCTET_LENGTH({column})" if self.db.dialect == "postgres" else f"LENGTH(CAST({column} AS BLOB))"
 
+    def _tile_begins(self) -> int:
+        """The last entry of the log before those that share a file of a mirror with the next one."""
+        last = self.db.one("SELECT COALESCE(MAX(seq), 0) AS n FROM log")
+        return int(last["n"]) // tlog.TILE_WIDTH * tlog.TILE_WIDTH  # type: ignore[index]
+
+    def _doc_bytes(self) -> str:
+        """The bytes of a map's document of first-map evidence, without that of its uploads."""
+        return f"{self._bytes('doc')} + COALESCE(size, 0)"
+
     def evidence_held(self) -> tuple[dict[str, int], int, int]:
         """How many bytes of first-map evidence are kept, as they are served: each owner's, all, and those of the maps
-        whose entries share a file of a mirror with the next one. That which older versions kept counts in the last
-        two alone (0.7.8)."""
+        whose entries share a file of a mirror with the next one. The bundles of a map, and what older versions kept,
+        count in the last two alone (0.7.8)."""
         owners = {r["owner_id"]: int(r["n"]) for r in self.db.query(
             "SELECT s.owner_id, SUM(f.size) AS n FROM first_maps f JOIN stamps s ON s.id = f.stamp_id "
             "WHERE f.size > 0 GROUP BY s.owner_id")}
-        last = self.db.one("SELECT COALESCE(MAX(seq), 0) AS n FROM log")
-        before = int(last["n"]) // tlog.TILE_WIDTH * tlog.TILE_WIDTH  # type: ignore[index]
-        held, here = 0, 0
-        for table, size in (("first_maps", "size"), ("first_map_docs", self._bytes("doc"))):
+        held, here, before = 0, 0, self._tile_begins()
+        for table, size in (("first_maps", "size"), ("first_map_docs", self._doc_bytes())):
             r = self.db.one(f"SELECT COALESCE(SUM({size}), 0) AS n, COALESCE(SUM(CASE WHEN map_entry > ? THEN {size} "
                             f"ELSE 0 END), 0) AS here FROM {table}", (before,))
             held, here = held + int(r["n"]), here + int(r["here"])  # type: ignore[index]
         return owners, held, here
 
+    def drop_evidence(self, most: Sequence[int], until: int) -> None:
+        """Make room for the evidence of the next maps. ``most``: nodemap.evidence_rooms(). Once more than half of a
+        room is taken, its oldest evidence goes, until three eighths are left: an owner's own, that of all without a
+        verified domain, or everyone's with the maps' bundles. Only maps made before ``until`` lose any, and none
+        whose file in a mirror can still grow, as mirrors keep what they have. A row that names hashes stays without
+        its evidence, so that no upload gets its first evidence twice (0.7.8)."""
+        by_owner, held, _here = self.evidence_held()
+        if held <= most[3] // 2 and sum(by_owner.values()) <= most[2] // 2 \
+                and max(by_owner.values(), default=0) <= min(most[:2]) // 2:
+            return   # whoever has a domain
+        verified = self.owners_verified(list(by_owner))
+        unproven = sum(n for oid, n in by_owner.items() if oid not in verified)
+        full = [oid for oid, n in by_owner.items() if n > most[oid in verified] // 2]
+        if held <= most[3] // 2 and unproven <= most[2] // 2 and not full:
+            return
+        last = self.db.one("SELECT COALESCE(MAX(seq), 0) AS n FROM log WHERE kind = 'map.generation' AND ts < ? "
+                           "AND seq <= ?", (until, self._tile_begins()))
+        old = int(last["n"])  # type: ignore[index]
+        rows = [(int(r["map_entry"]), r["owner_id"], int(r["n"])) for r in self.db.query(
+            "SELECT f.map_entry, s.owner_id, SUM(f.size) AS n FROM first_maps f JOIN stamps s ON s.id = f.stamp_id "
+            "WHERE f.size > 0 AND f.map_entry <= ? GROUP BY f.map_entry, s.owner_id ORDER BY f.map_entry", (old,))]
+        docs = [(int(r["map_entry"]), "", int(r["n"])) for r in self.db.query(
+            f"SELECT map_entry, {self._doc_bytes()} AS n FROM first_map_docs WHERE map_entry <= ?", (old,))]
+
+        def goes(those: Iterable[tuple[int, str, int]], takes: int, room: int) -> int:
+            """The last map that loses evidence, of those in order."""
+            to = 0
+            for m, _of, n in those if takes > room // 2 else ():
+                if takes <= room * 3 // 8:
+                    break
+                to, takes = m, takes - n
+            return to
+        whose = "size > 0 AND stamp_id IN (SELECT id FROM stamps WHERE owner_id"
+        cuts: list[tuple[int, str, tuple[Any, ...]]] = [
+            (goes(sorted([*rows, *docs]), held, most[3]), "TRUE", ()),
+            (goes([r for r in rows if r[1] not in verified], unproven, most[2]),
+             f"{whose} NOT IN (SELECT owner_id FROM domains WHERE {self._COUNTS}))", (now() - self.domain_min_age,)),
+            *((goes([r for r in rows if r[1] == oid], by_owner[oid], most[oid in verified]), f"{whose} = ?)", (oid,))
+              for oid in full)]
+        with self.db.transaction():
+            for to, which, of in cuts:
+                if to:
+                    which = f"WHERE map_entry <= ? AND names <> '[]' AND {which} AND hashes"
+                    self.db.execute(f"DELETE FROM first_maps {which} = '[]'", (to, *of))
+                    self.db.execute(f"UPDATE first_maps SET packed = NULL, names = '[]', size = 0 {which} <> '[]'",
+                                    (to, *of))
+            self.db.execute("DELETE FROM first_map_docs WHERE map_entry <= ? AND NOT EXISTS (SELECT 1 FROM "
+                            "first_maps f WHERE f.map_entry = first_map_docs.map_entry AND f.names <> '[]')", (old,))
+
     def first_map_sizes(self, after: int, limit: int, max_bytes: int | None = None) -> dict[int, int]:
         """Each map generation's entry after `after`, oldest first, with the bytes that its document of first-map
         evidence takes. With max_bytes, the list stops before they pass that many, but holds at least one."""
         rows = self.db.query(
-            f"SELECT l.seq, COALESCE({self._bytes('d.doc')}, 0) + (SELECT COALESCE(SUM(f.size), 0) FROM first_maps f "
-            "WHERE f.map_entry = l.seq) AS size FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
+            f"SELECT l.seq, COALESCE({self._bytes('d.doc')}, 0) + COALESCE(d.size, 0) + (SELECT "
+            "COALESCE(SUM(f.size), 0) FROM first_maps f WHERE f.map_entry = l.seq) AS size "
+            "FROM log l LEFT JOIN first_map_docs d ON d.map_entry = l.seq "
             "WHERE l.kind = 'map.generation' AND l.seq > ? ORDER BY l.seq LIMIT ?", (after, limit))
         sizes: dict[int, int] = {}
         for r in rows:
@@ -1871,12 +1950,12 @@ class Store:
         """The document of first-map evidence that a map generation's entry has. One that wrote none gets an empty
         document, so that a mirror knows there is nothing to copy."""
         doc: dict[str, Any] = {"format": "grantstamp.first-maps/1", "map_entry": seq, "uploads": []}
-        row = self.db.one("SELECT doc FROM first_map_docs WHERE map_entry = ?", (seq,))
-        if row:
-            doc = json.loads(row["doc"])
-        for r in self.db.binary("SELECT packed FROM first_maps WHERE packed IS NOT NULL AND map_entry = ? "
-                                "ORDER BY seq, stamp_id", (seq,)):
-            for part, held in json.loads(zlib.decompress(r["packed"])).items():
+        parts = self.db.binary("SELECT doc, packed FROM first_map_docs WHERE map_entry = ?", (seq,))
+        if parts:
+            doc = json.loads(parts[0]["doc"])
+        parts += self.db.binary("SELECT packed FROM first_maps WHERE map_entry = ? ORDER BY seq, stamp_id", (seq,))
+        for r in parts:
+            for part, held in json.loads(zlib.decompress(r["packed"])).items() if r["packed"] else ():
                 doc[part].update(held)
         return doc
 

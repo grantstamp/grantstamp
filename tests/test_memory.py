@@ -298,6 +298,23 @@ def test_the_connection_of_a_reader_that_takes_nothing_ends(tmp_path, monkeypatc
         assert conn.gone.is_set() and 0.25 < took < 10
 
 
+def test_an_answer_that_is_refused_ends_its_lists_at_once():
+    """An error holds the calls that it passed through, and so a list that was still being read, with what it holds."""
+    ended = []
+
+    def some():
+        try:
+            yield ["x" * answers.PART]
+            yield ["y"]
+        finally:
+            ended.append(True)
+    with pytest.raises(answers.HTTPException) as e:
+        rooms = answers.Answers(most=answers.PART)
+        rooms.room("a").grow(answers.PART + 1)
+        answers.written({"list": some()}, room=rooms.room("b"))
+    assert e.value.status_code == 503 and ended == [True]
+
+
 def test_every_long_answer_of_the_registry_counts(tmp_path, monkeypatch):
     app, http, c = _registry(tmp_path)
     sid = c.register({"files": [FILE]}, title="t", version="1")["stamp"]["id"]
