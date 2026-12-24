@@ -576,15 +576,18 @@ class EvidenceRoom:
 
     An upload dates from its first evidence, so one project's must not keep another's waiting. Evidence that is written
     again fills at most half of each room, and the first of an upload three quarters. In the rest an upload has
-    EVIDENCE_SMALL, or one hash where that takes more, and many uploads fit. The last quarter of everyone's room is for
-    owners with a verified domain.
+    EVIDENCE_SMALL, or one hash where that takes more, and many uploads fit. Of the rooms that all share, an eighth is
+    left to owners with a verified domain.
 
     A bundle of the map is public, and any project can make it long. So it counts for a build, a mirror's file and
-    everyone, and in no owner's room (0.7.8)."""
+    everyone, and in no owner's room. Where bundles are long, a few builds could fill a mirror's file, and all others
+    would wait for the next. So half of its room is there at its first entry, and the rest comes with its entries
+    (0.7.8)."""
 
     def __init__(self, store: Store, verified: AbstractSet[str], most: list[int]) -> None:
         self.verified, self.most = verified, most
-        by_owner, self.held, self.tile = store.evidence_held()
+        by_owner, self.held, self.tile, place = store.evidence_held()
+        self.file = EVIDENCE_TILE * (tlog.TILE_WIDTH + place) // (2 * tlog.TILE_WIDTH)
         self.by_owner = Counter(by_owner)
         self.unproven = sum(n for oid, n in by_owner.items() if oid not in verified)
         self.here = 0
@@ -595,10 +598,10 @@ class EvidenceRoom:
         In a build those come after all others."""
         proven, size = oid in self.verified, blob + bundle
         small = had + size <= EVIDENCE_SMALL or not (had or again)
-        eighths = (7 if small else 4) if again else 8 if small else 6
-        rooms = [(EVIDENCE_BUILD, 8 if again else eighths, self.here + size),
-                 (EVIDENCE_TILE, eighths, self.tile + size),
-                 (self.most[3], eighths if proven else min(eighths, 6), self.held + size),
+        eighths = (6 if small else 4) if again else 8 if small else 6
+        shared = eighths if proven or again else eighths - 1
+        rooms = [(EVIDENCE_BUILD, 8 if again else shared, self.here + size),
+                 (self.file, shared, self.tile + size), (self.most[3], shared, self.held + size),
                  (self.most[proven], eighths, self.by_owner[oid] + blob),
                  *([] if proven else [(self.most[2], eighths, self.unproven + blob)])]
         return (had + size <= EVIDENCE_UPLOAD or not had) and all(n <= most * part // 8 for most, part, n in rooms)
@@ -641,8 +644,15 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
         if seq in first:
             return now - first[seq] < EVIDENCE_WINDOW
         return seq not in tried or now - tried[seq] < EVIDENCE_GIVE_UP
-    todo = [c for c in todo if wanted(c["seq"])]
-    todo.sort(key=lambda c: (c["seq"] in first, c["seq"]))   # uploads with none yet first, in log order
+    # uploads with none yet first. Within each kind, the oldest of every owner before the second of any, so that one
+    # owner's many uploads keep no other's waiting (0.7.8)
+    turns: Counter[tuple[bool, str]] = Counter()
+    ranked = []
+    for c in sorted((c for c in todo if wanted(c["seq"])), key=lambda c: c["seq"]):
+        kind = (c["seq"] in first, stamps[c["stamp_id"]]["owner_id"])
+        ranked.append(((kind[0], turns[kind], c["seq"]), c))
+        turns[kind] += 1
+    todo = [c for _key, c in sorted(ranked, key=lambda x: x[0])]
     if not todo:
         return made
     done = store.evidence_hashes(sorted({c["stamp_id"] for c in todo}))

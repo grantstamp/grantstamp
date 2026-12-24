@@ -1860,28 +1860,30 @@ class Store:
         """The bytes that a text or a blob takes. LENGTH counts a text's characters."""
         return f"OCTET_LENGTH({column})" if self.db.dialect == "postgres" else f"LENGTH(CAST({column} AS BLOB))"
 
-    def _tile_begins(self) -> int:
-        """The last entry of the log before those that share a file of a mirror with the next one."""
+    def _tile_begins(self) -> tuple[int, int]:
+        """The last entry of the log before those that share a file of a mirror with the next one, and how many of
+        those there are."""
         last = self.db.one("SELECT COALESCE(MAX(seq), 0) AS n FROM log")
-        return int(last["n"]) // tlog.TILE_WIDTH * tlog.TILE_WIDTH  # type: ignore[index]
+        place = int(last["n"]) % tlog.TILE_WIDTH  # type: ignore[index]
+        return int(last["n"]) - place, place  # type: ignore[index]
 
     def _doc_bytes(self) -> str:
         """The bytes of a map's document of first-map evidence, without that of its uploads."""
         return f"{self._bytes('doc')} + COALESCE(size, 0)"
 
-    def evidence_held(self) -> tuple[dict[str, int], int, int]:
+    def evidence_held(self) -> tuple[dict[str, int], int, int, int]:
         """How many bytes of first-map evidence are kept, as they are served: each owner's, all, and those of the maps
         whose entries share a file of a mirror with the next one. The bundles of a map, and what older versions kept,
-        count in the last two alone (0.7.8)."""
+        count in the last two alone. And how many entries of the log that file holds so far (0.7.8)."""
         owners = {r["owner_id"]: int(r["n"]) for r in self.db.query(
             "SELECT s.owner_id, SUM(f.size) AS n FROM first_maps f JOIN stamps s ON s.id = f.stamp_id "
             "WHERE f.size > 0 GROUP BY s.owner_id")}
-        held, here, before = 0, 0, self._tile_begins()
+        held, here, (before, place) = 0, 0, self._tile_begins()
         for table, size in (("first_maps", "size"), ("first_map_docs", self._doc_bytes())):
             r = self.db.one(f"SELECT COALESCE(SUM({size}), 0) AS n, COALESCE(SUM(CASE WHEN map_entry > ? THEN {size} "
                             f"ELSE 0 END), 0) AS here FROM {table}", (before,))
             held, here = held + int(r["n"]), here + int(r["here"])  # type: ignore[index]
-        return owners, held, here
+        return owners, held, here, place
 
     def drop_evidence(self, most: Sequence[int], until: int) -> None:
         """Make room for the evidence of the next maps. ``most``: nodemap.evidence_rooms(). Once more than half of a
@@ -1889,7 +1891,7 @@ class Store:
         verified domain, or everyone's with the maps' bundles. Only maps made before ``until`` lose any, and none
         whose file in a mirror can still grow, as mirrors keep what they have. A row that names hashes stays without
         its evidence, so that no upload gets its first evidence twice (0.7.8)."""
-        by_owner, held, _here = self.evidence_held()
+        by_owner, held, _here, _place = self.evidence_held()
         if held <= most[3] // 2 and sum(by_owner.values()) <= most[2] // 2 \
                 and max(by_owner.values(), default=0) <= min(most[:2]) // 2:
             return   # whoever has a domain
@@ -1899,7 +1901,7 @@ class Store:
         if held <= most[3] // 2 and unproven <= most[2] // 2 and not full:
             return
         last = self.db.one("SELECT COALESCE(MAX(seq), 0) AS n FROM log WHERE kind = 'map.generation' AND ts < ? "
-                           "AND seq <= ?", (until, self._tile_begins()))
+                           "AND seq <= ?", (until, self._tile_begins()[0]))
         old = int(last["n"])  # type: ignore[index]
         rows = [(int(r["map_entry"]), r["owner_id"], int(r["n"])) for r in self.db.query(
             "SELECT f.map_entry, s.owner_id, SUM(f.size) AS n FROM first_maps f JOIN stamps s ON s.id = f.stamp_id "

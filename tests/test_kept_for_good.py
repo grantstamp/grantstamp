@@ -1169,6 +1169,8 @@ def test_the_evidence_of_one_map_is_bounded(mapped, monkeypatch, bound):
     monkeypatch.setattr(nodemap, "EVIDENCE_SMALL", 0)            # the first of an upload fills three quarters
     c = _owner(mapped)
     sids = [c.register({"files": [_file(10 * k + i) for i in range(6)]}, title="t")["stamp"]["id"] for k in range(2)]
+    while bound == "EVIDENCE_TILE" and mapped.store.log_head("x")["seq"] % 256 < 250:   # the file's room is open
+        mapped.store.log_append("owner.move", c.oid, {})
     for _ in range(2):
         mapped.app.state.maps.refresh(force=True)
     held, whole = _evidence(mapped), mapped.store.first_map_sizes(0, 50)
@@ -1180,10 +1182,11 @@ def test_the_evidence_of_one_map_is_bounded(mapped, monkeypatch, bound):
         assert all(most // 2 < n <= most + 1500 for n in whole.values() if n)   # and the document's own text
     if bound == "EVIDENCE_TILE":
         assert len(held) == 2
-        while mapped.store.log_head("x")["seq"] % 256:           # the next file has room of its own
+        while mapped.store.log_head("x")["seq"] % 256 != 128:    # the next file has room of its own, as it fills
             mapped.store.log_append("owner.move", c.oid, {})
         mapped.app.state.maps.refresh(force=True)
         assert len(_evidence(mapped)) == 3
+        assert 0 < mapped.store.evidence_held()[2] <= most * 384 // 512 // 2 + 1500   # and the document's text
     # an upload left out this time is no upload that can have none: it is tried for as long as it takes
     assert mapped.store.db.one("SELECT COUNT(*) AS n FROM first_maps WHERE packed IS NULL")["n"] == 0
 
@@ -1195,8 +1198,8 @@ def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypat
         monkeypatch.setattr(nodemap, f"EVIDENCE_{name}", size)
 
     def left(tile=0, held=0, by=None, oid="own_a", had=1000, here=0, bundle=0, most=(1000, 2000, 6000, 1 << 62),
-             taken=()):
-        store = SimpleNamespace(evidence_held=lambda: (by or {}, held, tile))
+             taken=(), place=256):
+        store = SimpleNamespace(evidence_held=lambda: (by or {}, held, tile, place))
         room = nodemap.EvidenceRoom(store, {"own_a"}, list(most))
         room.here = here
         for one in taken:
@@ -1206,10 +1209,10 @@ def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypat
     assert left() == (1000, 1500)                                   # half of the owner's 2,000, and three quarters
     assert left(oid="own_b") == (500, 750)                          # and of 1,000 without a domain
     assert left(by={"own_a": 990}) == (10, 510) and left(by={"own_a": 990}, had=0) == (100, 1010)   # a few, or one hash
-    assert left(by={"own_a": 1700}, had=0) == (50, 300) and left(by={"own_a": 2000}, had=0) == (-1, 0)
-    assert left(tile=5950) == (-1, 50) and left(tile=5950, had=0) == (100, 2000)
-    assert left(tile=6950, had=0) == (50, 1050) and left(tile=7950, had=0) == (-1, 50)
-    assert left(by={"own_c": 5000}, oid="own_b", had=0) == (100, 1000)   # all of those without a domain share 6,000
+    assert left(by={"own_a": 1700}, had=0) == (-1, 300) and left(by={"own_a": 2000}, had=0) == (-1, 0)
+    assert left(tile=5950) == (-1, 50) and left(tile=5950, had=0) == (50, 2000)
+    assert left(tile=6950, had=0) == (-1, 1050) and left(tile=7950, had=0) == (-1, 50)
+    assert left(by={"own_c": 5000}, oid="own_b", had=0) == (-1, 1000)    # all of those without a domain share 6,000
     assert left(by={"own_c": 5000}) == (1000, 1500)                 # and one with a domain has its own
     assert left(here=2900) == (1000, 100) and left(here=3950, had=0) == (50, 50)   # those written again come last
     # a bundle counts for a build, a mirror's file and everyone, and in no owner's room
@@ -1221,9 +1224,12 @@ def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypat
     assert left(taken=[("own_a", 700, 500)]) == (300, 800) and left(taken=[("own_c", 700, 500)]) == (1000, 1500)
     assert left(taken=[("own_a", 700, 500)], most=(1000, 2000, 6000, 2400)) == (0, 600)
     assert left(taken=[("own_c", 4200, 0)], oid="own_b", most=(9000, 9000, 6000, 1 << 62), here=-4200) == (-1, 300)
-    # the last quarter of everyone's room is for owners with a domain
-    assert left(held=700, most=(1 << 62, 1 << 62, 1 << 62, 1000), had=0) == (100, 300)
-    assert left(held=700, most=(1 << 62, 1 << 62, 1 << 62, 1000), had=0, oid="own_b") == (50, 50)
+    # the last eighth of what all share is for owners with a domain
+    assert left(held=700, most=(1 << 62, 1 << 62, 1 << 62, 1000), had=0) == (50, 300)
+    assert left(held=700, most=(1 << 62, 1 << 62, 1 << 62, 1000), had=0, oid="own_b") == (50, 170)
+    assert left(tile=7000, had=0, oid="own_b") == (-1, 0) and left(tile=7000, had=0) == (-1, 1000)
+    # the room of a mirror's file opens with its entries: half at the first, all at the last
+    assert left(tile=3500, place=0, had=0) == (-1, 500) and left(tile=3500, place=128, had=0) == (100, 2000)
     monkeypatch.setattr(nodemap, "EVIDENCE_UPLOAD", 1200)
     assert left() == (200, 200) and left(had=0) == (1000, 2000)     # but for the first hash
 
@@ -1231,17 +1237,35 @@ def test_evidence_that_is_written_again_leaves_room_for_first_evidence(monkeypat
 def test_a_large_project_leaves_first_evidence_to_the_next_owner(mapped, monkeypatch):
     """Its evidence is written again at each map for some hours. That must not take all of the room that 256 entries of
     the log have, as the next owner's upload dates from its first evidence too."""
-    monkeypatch.setattr(nodemap, "EVIDENCE_TILE", 300_000)
+    monkeypatch.setattr(nodemap, "EVIDENCE_TILE", 600_000)
     monkeypatch.setattr(nodemap, "EVIDENCE_SMALL", 5000)
     monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
     a, b = _owner(mapped, "A"), _owner(mapped, "B")
     large = a.register({"files": [_file(i) for i in range(380)]}, title="a")["stamp"]["id"]
     for _ in range(6):
         mapped.app.state.maps.refresh(force=True)
-    assert {sid for sid, _m in _evidence(mapped)} == {large} and 215_000 <= mapped.store.evidence_held()[2] < 227_000
+    held = _evidence(mapped)
+    # what the file of a mirror opens at the first build, of which an owner without a domain takes five eighths
+    room = 600_000 * (256 + (min(m for _s, m in held) - 1) % 256) // 512
+    assert {sid for sid, _m in held} == {large}
+    assert room * 5 // 8 - 8000 < mapped.store.evidence_held()[2] <= room * 5 // 8
     small = b.register({"files": [_file(1000)]}, title="b")["stamp"]["id"]
     mapped.app.state.maps.refresh(force=True)
     assert small in {sid for sid, _m in _evidence(mapped)}
+
+
+def test_owners_take_turns_for_their_first_evidence(mapped, monkeypatch):
+    """Uploads that wait for their first evidence went in log order, so the many uploads of one owner could fill a
+    build. Now the oldest of every owner goes before the second of any."""
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_FEATURE", MANY)
+    monkeypatch.setattr(nodemap, "EVIDENCE_PER_BUILD", 4)    # two uploads of two files
+    many, other = _owner(mapped, "Many"), _owner(mapped, "Other")
+    sids = [many.register({"files": [_file(10 * k + i) for i in range(2)]}, title="m")["stamp"]["id"] for k in range(3)]
+    late = other.register({"files": [_file(100 + i) for i in range(2)]}, title="o")["stamp"]["id"]
+    mapped.app.state.maps.refresh(force=True)
+    assert {s for s, _m in _evidence(mapped)} == {sids[0], late}
+    mapped.app.state.maps.refresh(force=True)                # and those that waited before those that have some
+    assert {s for s, _m in _evidence(mapped)} == {*sids, late} and len(_evidence(mapped)) == 4
 
 
 def test_the_hashes_that_take_least_come_first(mapped, monkeypatch):
