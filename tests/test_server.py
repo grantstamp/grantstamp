@@ -472,6 +472,31 @@ def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
     assert len(where) == 1   # not due again for a minute
 
 
+def test_a_request_waits_for_the_sweeps_thread_only_where_it_finds_the_sweep_due(registry, monkeypatch):
+    """Asked of every request, the sweep's one thread made each wait in its line for no sweep at all (eighteenth
+    review). One that finds it done within the minute, or held by another, goes on, however busy that thread is."""
+    import threading
+    import time as t
+    app, http = registry["app"], registry["http"]
+    swept = []
+    monkeypatch.setattr(app.state.store, "lapse_overdue_notices", lambda: swept.append(1) or [])
+    app.state.cache.pop("sweep", None)
+    http.get("/v1/log/head")
+    assert swept == [1]                                        # done now
+    go = threading.Event()
+    app.state.sweep_thread.submit(go.wait, 20)                 # its thread at work for a while
+    try:
+        t0 = t.monotonic()
+        assert http.get("/v1/log/head").status_code == 200 and t.monotonic() - t0 < 5
+        app.state.cache.pop("sweep", None)                     # due again, but held where another runs it
+        with app.state.sweep_lock:
+            t0 = t.monotonic()
+            assert http.get("/v1/log/head").status_code == 200 and t.monotonic() - t0 < 5
+    finally:
+        go.set()
+    assert swept == [1]
+
+
 def test_requests_that_find_the_sweep_due_while_it_runs_go_on_without_it(registry, monkeypatch):
     """Else a burst of requests that found it due at once waited for it, one after another, in its thread's line."""
     import threading

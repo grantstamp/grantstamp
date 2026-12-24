@@ -33,7 +33,7 @@ LIMITS = (Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory/memory.
 BEFORE: contextvars.ContextVar[Since | None] = contextvars.ContextVar("grantstamp.before", default=None)
 
 # What a process keeps for good once it has served a request, at most: what the request took, and at most KEPT. The
-# arenas of the C library and of Python keep what its objects left with holes. Measured: 12 to 17 MiB more after checks
+# arenas of the C library and of Python keep what its objects left with holes. Measured: 12 to 18 MiB more after checks
 # of 24 to 54 MiB, with the lists of common features read as it begins (background.read_all). A refusal counts only
 # where a process that has served that request once could give it again: else a small host started again after each
 # large check that it served (nineteenth review)

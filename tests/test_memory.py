@@ -580,20 +580,19 @@ def test_a_refusal_in_its_turn_counts_what_the_request_may_need_in_all(monkeypat
     that. No process could match it, so each new one counted it and failed its health check (nineteenth review)."""
     has = [103 << 20]
     monkeypatch.setattr(memory, "used", lambda: has[0])
-    watch = memory.Watch(256 << 20)
+    watch = memory.Watch(300 << 20)
     assert not watch.stuck()                                # begun at 103 MiB
-    has[0] = 180 << 20                                      # in its turn: the body, and what it parsed
+    has[0] = 220 << 20                                      # its turn begins, with its body of 40 MiB
     token = memory.BEFORE.set(memory.Since(40 << 20, lambda: 0))
     try:
-        has[0] = 194 << 20
+        has[0] = 234 << 20                                  # what it parsed
         with pytest.raises(memory.Short):
-            watch.need(16 << 20)                            # 103 + 77 + 64 fit, but not 103 + 32 + 120 + 64
+            watch.need(16 << 20)                            # 103 + 32 + 70 + 64 fit in 300, not 103 + 32 + 120 + 64
     finally:
         memory.BEFORE.reset(token)
     assert watch.refused == 0
-    has[0] = 118 << 20                                      # what the refused check left
+    has[0] = 150 << 20                                      # what the refused check left
     assert not watch.stuck()
-
 
 
 def test_the_server_reads_its_lists_of_common_features_as_its_app_is_made(tmp_path):
@@ -603,3 +602,59 @@ def test_the_server_reads_its_lists_of_common_features_as_its_app_is_made(tmp_pa
     background._array_of.cache_clear()
     create_app(Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True))
     assert background._array_of.cache_info().currsize == 4
+
+
+def test_what_a_turn_began_with_counts_no_other_bodies(monkeypatch):
+    """What the process had for all else as a turn began is less what the bodies held then, so that one that leaves
+    meanwhile does not count as the request's (eighteenth review)."""
+    has = [300 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    since = memory.Since(40 << 20, lambda: 70 << 20)
+    assert since.base == 260 << 20 and since.rest() == 190 << 20
+
+
+def test_the_health_check_gives_free_memory_back_before_it_says_503(monkeypatch):
+    """What is free but still counts as the process's goes back first, so a process that holds it is not started
+    again for it."""
+    has = [100 << 20]
+    monkeypatch.setattr(memory, "used", lambda: has[0])
+    monkeypatch.setattr(memory, "hand_back", lambda: has.__setitem__(0, 200 << 20))
+    watch = memory.Watch(512 << 20)
+    assert not watch.stuck()
+    has[0] = 300 << 20                                      # 100 of it free
+    watch.refused = 200 << 20
+    assert not watch.stuck()                                # 200 + 200 + 64 fit, once it is given back
+    has[0] = 300 << 20
+    watch.refused = 200 << 20
+    monkeypatch.setattr(memory, "hand_back", lambda: None)
+    assert watch.stuck()                                    # 300 + 200 + 64 do not
+
+
+def test_what_a_request_may_need_in_all_is_what_a_large_check_took_at_its_peak():
+    """A check of 40 MiB took 2.6 times its body at its peak (eighteenth review), and one with its stamp 2.66
+    (nineteenth). Counted as less, a refusal that no process could give made a small host start again and again."""
+    assert memory.WHOLE >= 2.66
+
+
+def test_a_turn_tells_the_watch_what_it_holds_and_what_other_bodies_hold(tmp_path, monkeypatch):
+    """The watch asks a process at rest without what the request at work holds, and that request counts what the
+    process took since its turn began, less other bodies: each needs its turn and the bodies wired in (eighteenth
+    review)."""
+    from grantstamp_server import app as app_module
+    app, http, c = _registry(tmp_path)
+    watch, bodies, seen = app.state.watch, app.state.bodies, []
+    real = app_module.match
+
+    def match(*a, **k):
+        since = memory.BEFORE.get()
+        bodies.held += 1000                                 # another body comes meanwhile
+        seen.append((since, watch.working, since.at, since.others(), watch.bodies(), bodies.held))
+        bodies.held -= 1000
+        return real(*a, **k)
+    monkeypatch.setattr(app_module, "match", match)
+    body = json.dumps({"use": "analyze", "bundle": {"files": [FILE]}}).encode()
+    assert http.post("/v1/check", content=body, headers={"content-type": "application/json"}).status_code == 200
+    (since, working, at, others, held, now), = seen
+    assert working is since and at == 0 and others == 1000 and held == now >= 1000   # its own body aside
+    assert watch.working is None
+

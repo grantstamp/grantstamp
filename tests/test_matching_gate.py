@@ -2100,16 +2100,20 @@ def test_a_use_that_stops_waiting_for_the_connection_leaves_the_line_or_hands_it
                 raise _Stop
             return got
     monkeypatch.setattr(threading, "Event", Event)
-    for how in ("now", "after"):
+    for how, many in (("now", False), ("after", False), ("now", True), ("after", True)):
         lock, order, stopped = ConnectionLock(), [], []
 
         def use(name, share):
             SHARE.set(share)
+            if many and name == "w1":   # it stands for many networks (db.FOR_MANY)
+                db_module.FOR_MANY.add(threading.get_ident())
             try:
                 with lock:
                     order.append(name)
             except _Stop:
                 stopped.append(name)
+            finally:
+                db_module.FOR_MANY.discard(threading.get_ident())
         plan.clear()
         plan["w1"] = how
         with lock:
@@ -2118,12 +2122,13 @@ def test_a_use_that_stops_waiting_for_the_connection_leaves_the_line_or_hands_it
             for t in threads:
                 t.start()
                 for _ in range(200):
-                    if sum(map(len, lock._lines.values())) + len(stopped) == threads.index(t) + 1:
+                    if sum(map(len, lock._lines.values())) + len(lock._many) + len(stopped) == threads.index(t) + 1:
                         break
                     time.sleep(0.005)
         for t in threads:
             t.join(5)
-        assert stopped == ["w1"] and order == ["w2"] and lock._holder is None and not lock._lines, how
+        assert stopped == ["w1"] and order == ["w2"] and lock._holder is None and not lock._lines, (how, many)
+        assert not lock._many, (how, many)
 
 
 def test_an_agents_checks_read_its_key_again_in_a_thread_they_do_not_wait_for(tmp_path, monkeypatch):
@@ -2311,3 +2316,24 @@ def test_a_lookup_whose_sender_leaves_as_its_turn_comes_never_begins():
         await asyncio.gather(tb, tc)
     asyncio.run(run())
     assert order == ["b out", "c began"] and not gate.held and not gate.lines, order
+
+
+def test_a_place_handed_to_a_request_as_it_is_cancelled_goes_to_the_next():
+    """A plain route's place was handed to a request as its sender left. Not handed on, that place was lost for good,
+    and once every place was, plain routes waited for good (nineteenth review)."""
+    async def run():
+        slots = app_module.Slots(1)
+        await slots.enter("a", "a", "a")
+        b = asyncio.ensure_future(slots.enter("b", "b", "b"))
+        c = asyncio.ensure_future(slots.enter("c", "c", "c"))
+        await asyncio.sleep(0.01)                          # both wait, b first
+        slots.leave()                                      # its place handed to b
+        b.cancel()                                         # as its sender leaves, before b runs again
+        with pytest.raises(asyncio.CancelledError):
+            await b
+        await asyncio.wait_for(c, 2)                       # handed on to c
+        assert slots.busy == 1
+        slots.leave()
+        assert slots.busy == 0 and not slots.held
+    asyncio.run(run())
+

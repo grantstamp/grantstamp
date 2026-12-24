@@ -783,6 +783,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # one address hold no more than that together.
     bodies = Bodies(max(s.max_body, s.body_budget or s.max_body + 8 * 1024 * 1024), s.max_body)
     watch.bodies = lambda: bodies.held   # read in other threads too: a number
+    app.state.bodies = bodies
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -986,6 +987,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # request wait for a thread for no sweep at all (eighteenth review): now only one that finds it due waits for it
     sweep_thread = ThreadPoolExecutor(1, thread_name_prefix="grantstamp-sweep")
     weakref.finalize(app, sweep_thread.shutdown, wait=False)
+    app.state.sweep_thread = sweep_thread
 
     sweeping = [False]   # one is asked for, in the network's loop, where every request asks
 
