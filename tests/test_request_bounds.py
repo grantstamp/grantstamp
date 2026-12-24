@@ -1247,6 +1247,81 @@ def test_a_co_owner_that_a_marker_found_stays_one_in_a_later_upload(tmp_path, mo
     assert [x["stamp"] for x in later["co_owners"]] == [sid] and later["overlaps"] == []
 
 
+def test_a_stamp_that_no_upload_found_is_no_co_owner_in_a_later_one(tmp_path, monkeypatch):
+    """A file counts for the first two owners who hold it, so no upload of it finds the third. Nor is a stamp found
+    that was suspended when it came. A later upload that matches such a stamp's own files, with no copy, says so, as in
+    0.7.7 (eleventh review of 0.7.8)."""
+    shared = {"path": "s", "kind": "code", "size": 5000, "sha256": f"{1:064x}"}
+
+    def near(k, h=FEATS):
+        return {"path": f"n{k}", "kind": "code", "size": 5000, "sha256": f"{900 + k:064x}", "chunks": {"s": 0, "h": h}}
+    http, first, second = _registry(tmp_path)
+    store, owners = http.app.state.store, [first]
+    for n in ("other", "third"):
+        owners.append(Client("http://testserver", generate_key(), http=http, solve_pow=True))
+        owners[-1].create_owner(n, f"a@{n}.example", f"https://{n}.example")
+    sids = [c.register({"files": [shared, near(k, FEATS if k == 2 else [])]}, title=f"t{k}", version="1",
+                       exclusive=False)["stamp"]["id"] for k, c in enumerate(owners)]
+    later = _later_answer(monkeypatch, second, [shared, near(99)], title="u")
+    assert later["co_owners"] == [] and [(x["stamp"], x["via"]) for x in later["overlaps"]] == [(sids[2], "similar")]
+    kinds = "SELECT kind FROM alerts WHERE stamp_id = ? AND kind IN ('co-owner', 'overlap')"
+    assert [r["kind"] for r in store.db.query(kinds, (sids[2],))] == ["overlap"]
+
+    (tmp_path / "other").mkdir()
+    http, first, second = _registry(tmp_path / "other")
+    store = http.app.state.store
+    sid = first.register({"files": [shared, near(1)]}, title="t", version="1")["stamp"]["id"]
+    store.set_stamp_status(sid, "suspended", cause={"by": "operator"})
+    mine = second.register({"files": [shared]}, title="u", version="1", exclusive=False)["stamp"]["id"]
+    store.set_stamp_status(sid, "active", cause={"by": "operator"})
+    later = second._request("POST", f"/v1/stamps/{mine}/files", {"files": [near(99)]}, sign=True)
+    assert later["co_owners"] == [] and [(x["stamp"], x["via"]) for x in later["overlaps"]] == [(sid, "similar")]
+
+
+def test_a_registration_that_is_refused_halfway_names_its_stamp(tmp_path, monkeypatch, capsys):
+    """A folder can need several uploads. Where a later one is refused, the stamp holds what came before it, and is
+    public. The command said only that it was refused."""
+    http, first, _second = _registry(tmp_path)
+    monkeypatch.setattr("grantstamp.client.UPLOAD_MAX_FILES", 2)
+    files = [{"path": f"f{i}", "kind": "code", "size": 5000, "sha256": f"{i + 1:064x}"} for i in range(5)]
+    real, sent = Client._request, []
+
+    def request(self, method, path, *a, **k):
+        sent.append(path)
+        if path.endswith("/files") and sum(p.endswith("/files") for p in sent) == 2:
+            raise RegistryError(403, {"error": "fair-use limit reached"})
+        return real(self, method, path, *a, **k)
+    monkeypatch.setattr(Client, "_request", request)
+    with pytest.raises(RegistryError) as e:
+        first.register({"files": files}, title="t", version="1")
+    (sid,) = [r["id"] for r in http.app.state.store.db.query("SELECT id FROM stamps")]
+    assert e.value.part == (sid, 4, 5)
+    with pytest.raises(RegistryError) as e:   # nothing was stored
+        monkeypatch.setattr(Client, "_request", lambda *a, **k: (_ for _ in ()).throw(RegistryError(403, "no")))
+        first.register({"files": files}, title="t", version="1")
+    assert e.value.part is None
+    # and the command says how to take it back
+    from grantstamp import cli
+    from grantstamp import client as client_mod
+    monkeypatch.setattr(Client, "_request", real)
+    monkeypatch.setattr(client_mod, "Client", lambda base, key=None, **kw: Client(base, key, http=http, solve_pow=True))
+    monkeypatch.setenv("GRANTSTAMP_HOME", str(tmp_path / "home"))
+    cli.main(["keygen"])
+    cli.main(["--registry", "http://testserver", "owner", "create", "--name", "Beta", "--contact", "b@beta.example",
+              "--accept-terms"])
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for i in range(5):
+        (folder / f"{i}.txt").write_text(f"text {i}")
+    sent.clear()
+    monkeypatch.setattr(Client, "_request", request)
+    with pytest.raises((RegistryError, SystemExit)):
+        cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
+    said = capsys.readouterr().err
+    sid = http.app.state.store.db.query("SELECT id FROM stamps ORDER BY seq")[-1]["id"]
+    assert f"stamp {sid} holds the first 4 of 5 files" in said and f"grantstamp withdraw {sid}" in said
+
+
 def test_a_later_upload_knows_the_co_owners_that_an_earlier_one_told_nothing(tmp_path, monkeypatch):
     """A stamp that shares a file with an earlier upload is a co-owner in the answer about a later one, as if both had
     come in one. The registry read that from the alerts, and one upload now tells an owner of some stamps only, so the

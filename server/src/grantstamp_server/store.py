@@ -1250,7 +1250,8 @@ class Store:
 
     def shares_with(self, sid: str, others: Sequence[str]) -> set[str]:
         """Which of these stamps held a file of this one's, byte for byte, before that file came here, where neither
-        file is signed-only. So an upload of this stamp found them (0.7.8)."""
+        file is signed-only. So an upload of this stamp found them, unless others held that file first, or the stamp
+        was suspended then (0.7.8)."""
         plain = f"{_CAN_COPY} AND {{f}}.cond_key IS NULL"
         return {r["stamp_id"] for r in self.db.in_batches(
             "SELECT DISTINCT o.stamp_id FROM (SELECT f.sha256, MAX(f.id) AS last FROM files f WHERE f.stamp_id = ? AND "

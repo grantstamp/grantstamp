@@ -37,6 +37,9 @@ class RegistryError(Exception):
         self.resting = resting   # when a registry that rests to stay within a free plan opens again
         self.busy = busy         # it was at work on other requests, and stored nothing of this one (0.7.8)
         self.after = after       # the seconds after which it says to come back, if it says so
+        # a registration that was refused halfway: its stamp, how many files that holds, and how many were to come in
+        # all (0.7.8)
+        self.part: tuple[str, int, int] | None = None
 
 
 _BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
@@ -772,6 +775,8 @@ class Client:
                 more = ask(part, dry_run) if sid is None else add(part, sid)
             except RegistryError as exc:
                 if exc.status != 413 or len(part) < 2:
+                    if sid is not None:
+                        exc.part = (sid, start, len(files))
                     raise
                 # more than this registry takes at once, of which it stored nothing: in two uploads (0.7.8)
                 waiting.extendleft((part[len(part) // 2:], part[:len(part) // 2]))

@@ -3387,11 +3387,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                             passed=passed, overlaps=overlaps)
         # a stamp that an earlier upload found sharing this content is a co-owner, as it would be if this upload's
         # files had come in that one (seventeenth review). Its owner was told of it then, and the registry keeps its
-        # alerts for RETENTION_DAYS. But one upload tells owners of some of their stamps only, so of the others it asks
-        # which of them held a file of this stamp's before it came (0.7.8)
+        # alerts for RETENTION_DAYS. But one upload tells an owner of MAX_TOLD of its stamps at most. So of the others
+        # of an owner who was told of that many, it asks which held a file of this stamp's before it came. A stamp that
+        # no upload found is no co-owner, such as that of the third owner of a file (0.7.8)
         told = store.told_of(sid, {x.owner for x in (*co_owners, *overlaps)}, since=int(d["created"]))
         shares = {stamp for _owner, stamp, kind in told if kind == "co-owner"}
-        shares |= store.shares_with(sid, [x.stamp for x in overlaps if x.stamp not in shares])
+        heard = Counter(owner for owner, _stamp, _kind in told)
+        shares |= store.shares_with(sid, [x.stamp for x in overlaps if x.stamp not in shares
+                                          and heard[x.owner] >= MAX_TOLD])
         for x in overlaps:
             if x.stamp in shares:
                 x.via = None

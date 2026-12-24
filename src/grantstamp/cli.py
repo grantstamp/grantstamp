@@ -766,6 +766,10 @@ def cmd_register(args):
     try:
         res = c.register(b, keep=None if args.dry_run else keep, **kw)
     except RegistryError as exc:
+        if exc.part:
+            sid, n, of = exc.part
+            print(f"ONLY A PART IS REGISTERED: stamp {sid} holds the first {n:,} of {of:,} files, and the registry "
+                  f"refused the rest. To take it back, run `grantstamp withdraw {sid}`.\n", file=sys.stderr)
         if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
             sys.exit(_needs_text(exc.detail))
         if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
