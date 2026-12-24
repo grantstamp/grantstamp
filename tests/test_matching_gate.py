@@ -289,6 +289,83 @@ def test_networks_take_turns_from_the_widest_down():
     asyncio.run(run())
 
 
+def test_at_most_so_many_of_one_network_wait_at_once():
+    """Each request that waits holds its connection, some 70 KB, so that very many of one network would take the
+    memory of all (fifteenth review). Past so many of one network, the next is told to come back at once."""
+    async def run():
+        gate = app_module.Gate(wait=30, each=2)
+        await gate.enter("x", "x", "x", "x")
+        waits = [asyncio.ensure_future(gate.enter("big48", "56", f"64-{i}", f"c{i}")) for i in range(2)]
+        other = asyncio.ensure_future(gate.enter("one", "one", "one", "one"))
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as e:
+            await gate.enter("big48", "56", "64-9", "c9")
+        assert e.value.status_code == 503 and e.value.headers["Retry-After"] == "15"
+        for _ in range(3):
+            gate.leave()
+            await asyncio.sleep(0)
+        await asyncio.wait_for(asyncio.gather(*waits, other), 5)
+        gate.leave()
+        await asyncio.wait_for(gate.enter("big48", "56", "64-9", "c9"), 5)   # once the others had their turn
+        gone = asyncio.ensure_future(gate.enter("big48", "56", "64-8", "c8"))
+        await asyncio.sleep(0)
+        gone.cancel()                                                        # and one that left counts no more
+        await asyncio.sleep(0)
+        assert not gate.waiting
+    asyncio.run(run())
+
+
+def test_the_registry_lets_so_many_of_one_network_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "WAITING_EACH", 2)
+    app = _app(tmp_path)
+    for k in app.state.settings.limits:
+        app.state.settings.limits[k] = 10**6
+    held = Held()
+    monkeypatch.setattr(app_module, "match", held)
+
+    async def run():
+        async with _client(app) as c:
+            def check(address):
+                return asyncio.ensure_future(c.post("/v1/check", content=_check(),
+                                                    headers={"x-forwarded-for": address}))
+            first = check("198.51.100.1")
+            await _until(held.started)
+            waiting = [check(f"2001:db8:5:{i}00::1") for i in range(1, 3)]
+            await asyncio.sleep(0.3)
+            refused = await check("2001:db8:5:300::1")
+            other = check("198.51.100.2")
+            await asyncio.sleep(0.3)
+            assert refused.status_code == 503 and refused.headers["retry-after"] == "15"
+            assert not any(x.done() for x in (*waiting, other))
+            held.go.set()
+            assert [(await x).status_code for x in (first, *waiting, other)] == [200] * 4
+    asyncio.run(run())
+
+
+def test_the_sender_is_heard_of_through_the_servers_own_receive():
+    """Read through each middleware that wraps it, every read made a task group, and the end of the wait left them in
+    rings, some 14 KB for each request (fifteenth review)."""
+    from starlette.requests import Request
+
+    from grantstamp_server import offloop
+
+    async def run():
+        heard = []
+
+        async def receive():
+            heard.append(1)
+            return {"type": "http.disconnect"}
+
+        def wrapped():
+            raise AssertionError("read through the middleware")
+
+        async def app(scope, _receive, _send):
+            await asyncio.wait_for(offloop._left(Request(scope, receive=wrapped)), 5)
+        await offloop.KeepReceive(app)({"type": "http", "method": "POST", "path": "/", "headers": []}, receive, None)
+        assert heard == [1]
+    asyncio.run(run())
+
+
 def test_the_registry_gives_the_turn_by_network(tmp_path, monkeypatch):
     """Through the registry: three /64s of one IPv6 /48 and an IPv4 address each send a check while the turn is held.
     The address's comes after one of the /48's, not after all three (fourteenth review)."""
@@ -342,6 +419,36 @@ def test_none_joins_the_line_when_the_server_has_too_little_memory(tmp_path, mon
             held.go.set()
             assert (await first).status_code == 200
     asyncio.run(run())
+
+
+def test_the_health_check_fails_while_the_process_keeps_memory_that_nothing_uses(tmp_path, monkeypatch, caplog):
+    """What a crowd of requests took stayed with the process once they had gone, and the watch refused every request
+    after it, until the process started again (fifteenth review). The health check fails then, and the platform starts
+    it again. Not while a request works or waits: that memory is in use."""
+    app = _app(tmp_path)
+    held = Held()
+    monkeypatch.setattr(app_module, "match", held)
+
+    def short(size=0):
+        raise app_module.Short("this server has too little memory left for this now")
+
+    async def run():
+        async with _client(app) as c:
+            assert (await c.get("/healthz")).json()["ok"] is True
+            first = asyncio.ensure_future(c.post("/v1/check", content=_check()))
+            await _until(held.started)
+            monkeypatch.setattr(app.state.watch, "need", short)
+            assert (await c.get("/healthz")).status_code == 200   # in use by the request at work
+            held.go.set()
+            assert (await first).status_code == 200
+            got = await c.get("/healthz")
+            assert got.status_code == 503 and got.json()["ok"] is False and "start the process again" in got.text
+            assert (await c.get("/healthz")).status_code == 503
+            monkeypatch.undo()
+            assert (await c.get("/healthz")).status_code == 200
+    with caplog.at_level("WARNING", logger="grantstamp"):
+        asyncio.run(run())
+    assert sum("keeps more memory than it may" in r.getMessage() for r in caplog.records) == 1
 
 
 def test_a_request_whose_sender_has_left_goes_out_of_line(tmp_path, monkeypatch):

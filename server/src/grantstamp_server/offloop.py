@@ -46,6 +46,7 @@ from fastapi.routing import APIRoute
 from starlette.concurrency import run_in_threadpool
 
 BODY = "grantstamp.body"   # in a request's scope: the body that the app's middleware has read (app.Body)
+RECEIVE = "grantstamp.receive"   # in a request's scope: the server's own receive (KeepReceive)
 
 
 def _let_go(error: BaseException) -> None:
@@ -118,11 +119,31 @@ class RoutesLoop:
             runs[0].call_soon_threadsafe(runs[1].set)
 
 
+class KeepReceive:
+    """Keeps the server's own ``receive`` in the scope of each request, so that _left() reads it there. Read through
+    each middleware that wraps it, every read made a task group, and the end of the wait left them in rings, some
+    14 KB for each request (fifteenth review). The outermost of the app's middleware."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        scope[RECEIVE] = receive
+        try:
+            await self.app(scope, receive, send)
+        finally:   # the server's request holds the scope, and this its request: else they would hold each other
+            scope.pop(RECEIVE, None)
+
+
 async def _left(request: Request) -> None:
     """Return once the request's sender has left, as the network's loop hears of it. The body is all in by then, so
     nothing else reads from the request. If that cannot be told, never (fourteenth review)."""
+    receive = request.scope.get(RECEIVE, request.receive)
     try:
-        while (await request.receive())["type"] != "http.disconnect":
+        while (await receive())["type"] != "http.disconnect":
             pass
     except Exception:  # noqa: BLE001
         await asyncio.Event().wait()

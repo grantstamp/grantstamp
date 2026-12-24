@@ -122,10 +122,11 @@ BUSY_TRIES = 3   # times a call is sent again when the registry says it is busy,
 
 def _lost(exc: Exception) -> bool:
     """A failure after which an upload may be stored or not: a connection that was lost, or a gateway's answer for a
-    registry that went away. A refusal and a registry that is busy or full store nothing."""
+    registry that went away. A refusal and a registry that is busy, full or resting store nothing."""
     if isinstance(exc, httpx.TransportError):
         return True
-    return isinstance(exc, RegistryError) and exc.status >= 500 and not exc.busy and exc.status not in (501, 505, 507)
+    return isinstance(exc, RegistryError) and exc.status >= 500 and not exc.busy and exc.resting is None and \
+        exc.status not in (501, 505, 507)
 
 
 def _after(r: httpx.Response) -> int | None:

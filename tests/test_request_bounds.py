@@ -1399,6 +1399,7 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
     monkeypatch.setattr(app_module, "REPEATS_SEEN", 1)          # only the stamp's newest are read (fourteenth)
     upload(files[1:2])
     assert not upload(files[:1]).get("repeated") and stamps()[sid] == 8
+    assert upload(files[:1]).get("repeated") is True and stamps()[sid] == 8   # the newest, not the oldest
     monkeypatch.setattr(app_module, "REPEATS_SEEN", 8)
     store, looked = http.app.state.store, []
     newest = store.files_claims
@@ -1461,6 +1462,19 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
         with pytest.raises(SystemExit):
             cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
         assert "`grantstamp owner show` lists your stamps" in capsys.readouterr().err
+    # a registry that rests stores nothing, and says so: no upload of it may be stored (fifteenth review)
+    resting = RegistryError(503, "the registry rests", resting=int(time.time()) + 3600)
+    assert not client_mod._lost(resting)
+    known = set(stamps())
+
+    def rests(self, method, path, body=None, *a, **k):
+        if path == "/v1/stamps" and method == "POST" and not body.get("dry_run"):
+            raise resting
+        return real(self, method, path, body, *a, **k)
+    monkeypatch.setattr(Client, "_request", rests)
+    with pytest.raises(SystemExit):
+        cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "t", "--yes"])
+    assert "owner show" not in capsys.readouterr().err and set(stamps()) == known
     # all of it is stored, and the stamp cannot be read back: the command says so, and keeps what it knows
 
     def unread(self, method, path, body=None, *a, **k):
@@ -1473,6 +1487,30 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
     sid = http.app.state.store.db.query("SELECT id FROM stamps ORDER BY seq")[-1]["id"]
     assert f"registered stamp {sid}  (5 files" in said and "could not be read back after its last upload" in said
     assert (tmp_path / "home" / "receipts" / f"{sid}.jws").exists() and stamps()[sid] == 5
+    for error in (RegistryError(404, "no such stamp"), RegistryError(429, "too many"), httpx.ConnectError("gone")):
+        def unread_so(self, method, path, body=None, *a, error=error, **k):
+            if method == "GET" and path.startswith("/v1/stamps/stamp_"):
+                raise error
+            return real(self, method, path, body, *a, **k)
+        monkeypatch.setattr(Client, "_request", unread_so)
+        cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "unread", "--yes"])
+        said = capsys.readouterr().out
+        sid = http.app.state.store.db.query("SELECT id FROM stamps ORDER BY seq")[-1]["id"]
+        assert f"registered stamp {sid}  (5 files" in said and "could not be read back" in said, error
+        assert (tmp_path / "home" / "receipts" / f"{sid}.jws").exists() and stamps()[sid] == 5
+    monkeypatch.setattr(client_mod, "GONE_TRIES", 2)          # and one whose answer was lost is read again
+    reads = []
+
+    def once(self, method, path, body=None, *a, **k):
+        if method == "GET" and path.startswith("/v1/stamps/stamp_"):
+            reads.append(path)
+            if len(reads) == 1:
+                raise RegistryError(502, "bad gateway")
+        return real(self, method, path, body, *a, **k)
+    monkeypatch.setattr(Client, "_request", once)
+    cli.main(["--registry", "http://testserver", "register", str(folder), "--title", "read", "--yes"])
+    said = capsys.readouterr().out
+    assert len(reads) == 2 and "registered stamp" in said and "could not be read back" not in said
 
 
 def test_a_later_upload_knows_the_co_owners_that_an_earlier_one_told_nothing(tmp_path, monkeypatch):

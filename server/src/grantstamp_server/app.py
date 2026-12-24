@@ -65,7 +65,7 @@ from .matching import (ANSWER_COST, BANDS, MAX_QUERY_FILES, RANK, Budget, Match,
                        files_but, files_in, joined, manifest_stamp_of, markers_of, match)
 from .memory import Short, Watch, hand_back
 from .net import LinkedIn, Verifier, check_url, shared_suffix, fetch_key_directory, normalize_domain, post_webhook
-from .offloop import BODY, caught, in_thread, keep_routes_off_the_network_loop, settled
+from .offloop import BODY, KeepReceive, caught, in_thread, keep_routes_off_the_network_loop, settled
 from .pages import (SHOWN_ENTRIES, badge_svg, confirm_identity_page, dispute_form, notice_page, qr_png, qr_svg,
                     stamp_page)
 from .ratelimit import RateLimiter
@@ -160,6 +160,7 @@ ALERT_BYTES, ACCOUNT_BYTES = 600, 1500   # that an alert for another owner, and 
 NO_ROOM_TTL = 600   # seconds for which a new agent's key that no account could hold is not tried again (0.7.8)
 REPEATS_SEEN = 8    # a stamp's newest uploads, of which one sent again is found ("uploads-once", 0.7.8)
 FEW_ACCOUNTS = 5    # new accounts that an address opens in a day and is still one that adds little (0.7.8)
+WAITING_EACH = 32   # requests of one network that wait for their turn at once: each holds some 70 KB (0.7.8)
 # The most bytes of claims that a stamp's proof shows, and of payloads behind its log entries. Those of one upload take
 # about 700 and 400, and a move needs them for every upload. But a claim can be 4 KB long, and a policy 25 (0.7.8)
 PROOF_BYTES = 1 << 20
@@ -415,10 +416,13 @@ class Gate:
     review). A request waits for its turn, however long the others' take. Only one that comes while another of its
     caller's waits or works is told to come back, with 503 and Retry-After, once it has waited ``wait`` seconds. When
     every request waited at most that long, twenty addresses that each kept one in line kept all others out
-    (thirteenth review). One whose sender has left goes out of line, as its turn would be lost."""
+    (thirteenth review). One whose sender has left goes out of line, as its turn would be lost. At most ``each`` of
+    one network wait at once, and the next is told to come back at once: each holds its connection, some 70 KB, and
+    no network's requests may take the memory of all (fifteenth review)."""
 
-    def __init__(self, wait: float) -> None:
-        self.wait = wait
+    def __init__(self, wait: float, each: int = 0) -> None:
+        self.wait, self.each = wait, each   # each: 0 for any number
+        self.waiting: Counter[str] = Counter()   # those that wait now, by the widest network of their key
         self.held = False
         self.holder: tuple[str, ...] | None = None   # the key of the request at work
         self.lines: dict[str, Any] = {}   # by each part of a key in turn, the next first, and the waiters at the end
@@ -434,9 +438,12 @@ class Gate:
         if not self.held:
             self.held, self.holder = True, key
             return
+        if self.each and self.waiting[key[0]] >= self.each:
+            raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
         behind = self.holder == key or any(not t.done() for t in self._line(key))
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._line(key, make=True).append(turn)
+        self.waiting[key[0]] += 1
         try:
             await asyncio.wait({turn}, timeout=self.wait if behind else None)
         except BaseException:   # the request was cancelled while it waited
@@ -445,6 +452,10 @@ class Gate:
             else:
                 turn.cancel()
             raise
+        finally:
+            self.waiting[key[0]] -= 1
+            if self.waiting[key[0]] <= 0:
+                del self.waiting[key[0]]
         if not turn.done():
             turn.cancel()        # the next leave() passes it over
             raise HTTPException(503, BUSY, headers={"Retry-After": "15"})
@@ -788,6 +799,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     )
     # Outside the rest: what a cache in front may keep of the stamp paths is settled last (edge.py)
     app.add_middleware(CacheHeaders)
+    app.add_middleware(KeepReceive)   # outermost of all: the server's own receive, as it gave it (offloop.py)
 
     def resting_response(request: Request, until: float) -> Response:
         """A request turned away while the registry rests: when it opens again, in the form the caller reads."""
@@ -1076,9 +1088,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # Signed callers of the token service, by key id: when their key was last read, the key, and who they are.
     token_callers: dict[str, tuple[float, Any, Principal]] = {}
     TOKEN_CALLER_TTL = 600
-    # The keys of new agents that no new account could hold, by key id: when that was (NO_ROOM_TTL, 0.7.8)
+    # The keys of new agents that no new account could hold, by key id and the address that sent it: when that was
+    # (NO_ROOM_TTL, 0.7.8)
     no_room: dict[str, tuple[float]] = {}
-    app.state.token_callers, app.state.agent_limits = token_callers, agent_limits
+    app.state.token_callers, app.state.agent_limits, app.state.no_room = token_callers, agent_limits, no_room
 
     async def token_caller(request: Request, body: bytes) -> Principal:
         """Who calls the token service (0.7). A signed caller's key is kept in memory for ten minutes from when
@@ -1124,7 +1137,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 raise
         agent_url = agent_hdr.strip().strip('"')
         kid = getattr(request.state, "unknown_key", None)
-        hit = no_room.get(kid) if kid else None
+        # by the address too: its signature is not checked yet, so one from elsewhere tells nothing about this one,
+        # and a caller whose address may open no more accounts kept every new agent out (fifteenth review)
+        tried = f"{kid} {anonymous(request).hash}" if kid else None
+        hit = no_room.get(tried) if tried else None
         if hit and time.monotonic() - hit[0] < NO_ROOM_TTL:
             return anonymous(request)   # as below, with no new fetch of its directory and nothing more to pay
         ratelimit(request, anonymous(request), cost=5)   # as a new agent that registers itself (0.7.8)
@@ -1140,9 +1156,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # no more new accounts today, from this address or from all: the request is answered as an unsigned one
             # would be, and its key is not kept. A check is never refused for that (thirteenth review, 0.7.8). The key
             # is tried again after NO_ROOM_TTL, so its next requests do not each pay for a new agent (fourteenth)
-            if kid:
+            if tried:
                 _make_room(no_room, NO_ROOM_TTL)
-                no_room[kid] = (time.monotonic(),)
+                no_room[tried] = (time.monotonic(),)
             return anonymous(request)
         return await in_thread(signed_principal, request, body)
 
@@ -1186,12 +1202,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      f"address or IPv6 /56, and {s.accounts_a_day * WIDER[-1][1]:,} from one IPv6 /48. "
                                      "Try again tomorrow, or write to the registry operator",
                                 headers={"Retry-After": "3600"})
-        # the last half of what new accounts share is for addresses that opened few that day, so that it takes
-        # hundreds of them to use it up, not 44 (fourteenth review)
-        few = all(limiter.allow(key, "accounts", 1, cap=most, per=86_400, leave=most - FEW_ACCOUNTS * times,
-                                charge=False)[0] for key, most, times in counts)
+        # the last half of what new accounts share is for addresses that opened few: five a day at any pace, by a count
+        # of their own that fills again by five a day. So it takes hundreds of addresses to use it up, not 44
+        # (fourteenth review), nor some 50 that each open one every twenty minutes
+        fews = [(f"few-{key}", FEW_ACCOUNTS * times) for key, _most, times in counts]
+        few = all(limiter.allow(key, "accounts", 1, cap=most, per=86_400, charge=False)[0] for key, most in fews)
         takes(ACCOUNT_BYTES, kept_by(None, NEWCOMERS), few)   # first: one it refuses counts for no address
-        for key, most, _ in counts:
+        for key, most in [(key, most) for key, most, _times in counts] + fews:
             limiter.allow(key, "accounts", 1, cap=most, per=86_400)
 
     def new_key(data: dict[str, Any], missing: str) -> tuple[dict[str, str], str, Any]:
@@ -1382,15 +1399,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def takes(size: int, counts: list[tuple[str, str, int]], few: bool = True) -> None:
         """Count bytes that a request leaves for good, and refuse one past what may be added in a day. The last half of
         what many share is for addresses that add little (KEPT_LITTLE), and whose wider networks add little too.
-        ``few``: whether the request is also one of few of its kind from there that day, as brings_a_key() asks."""
-        little = few
-        for net, times in counted_by((db_scope.get() or {}).get("address", "")):
-            who = store.principal_hash("ip:" + net)
-            little = limiter.allow(f"little:{who}", "kept", size, cap=KEPT_LITTLE * times, per=86_400)[0] and little
+        ``few``: whether the request is also one of few of its kind from there that day, as brings_a_key() asks.
+        Nothing counts for a request that one of them refuses (fifteenth review)."""
+        littles = [(f"little:{store.principal_hash('ip:' + net)}", KEPT_LITTLE * times)
+                   for net, times in counted_by((db_scope.get() or {}).get("address", ""))]
+        little = few and all(limiter.allow(key, "kept", size, cap=most, per=86_400, charge=False)[0]
+                             for key, most in littles)
         for key, whose, most in counts:
             half = 0 if little or whose == "this account" else most // 2
-            if not limiter.allow(f"kept:{key}", "kept", size, cap=most, per=86_400, leave=half)[0]:
-                left = "what is left is for addresses that added less" if half else "no more may be added"
+            if not limiter.allow(f"kept:{key}", "kept", size, cap=most, per=86_400, leave=half, charge=False)[0]:
+                left = "no more may be added" if not half else "what is left is for addresses that added less" + (
+                    f", and opened fewer than {FEW_ACCOUNTS} accounts" if key == NEWCOMERS else "")
                 # what helps is said only where it does: a domain raises an account's own count, and takes it out of
                 # the pool of those without one. It does nothing for all accounts together (thirteenth review)
                 remedy = "Try again tomorrow" + (", or verify a domain" if len(counts) == 3 and key != "all" else
@@ -1400,6 +1419,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if key == STRANGERS:
                     said = {"error": said, "hint": SIGNED_CASE, "sign": True}
                 raise HTTPException(429, said, headers={"Retry-After": "3600"})
+        for key, _whose, most in counts:   # each took it, so each counts it
+            limiter.spend(f"kept:{key}", "kept", size, cap=most, per=86_400)
+        for key, most in littles:
+            limiter.allow(key, "kept", size, cap=most, per=86_400)
 
     def stored(*said: Any) -> int:
         """The bytes that these take in the database: texts as they are, and anything else as JSON."""
@@ -1502,10 +1525,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     # stored and answered in one go in a worker thread. So the registry answers other requests meanwhile, its health
     # check, pages and small calls among them. Before 0.7.8 all of it ran inside the event loop, which then answered
     # nothing else until it was done. One at a time, since what a request takes is bounded for one, not for several,
-    # and the hosted instance has 512 MB. Those that wait hold no more than the bytes they sent (BODIES). And nothing
+    # and the hosted instance has 512 MB. Those that wait hold the bytes they sent (BODIES) and their connection, some
+    # 70 KB, and at most WAITING_EACH of one network wait at once. And nothing
     # that decides who conflicts with whom changes between a search and what is written after it. The database has one
     # connection, so two at once would not be done any sooner.
-    match_gate = Gate(s.match_wait)
+    match_gate = Gate(s.match_wait, WAITING_EACH)
 
     def _done(work: asyncio.Future[Any]) -> None:
         match_gate.leave()
@@ -2174,9 +2198,34 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     sender = app.state.alerts = Sender(store, send_alert)
 
     # ================================================================ public metadata
+    stuck: list[float] = []   # since when the process has kept too much memory while nothing worked or waited
+
+    def memory_stuck() -> bool:
+        """Whether the process keeps more memory than it may while no request works or waits for its turn. What a
+        crowd of requests took stays with the process once they have gone, most of it free inside, and the watch
+        refused every request after it, until the process started again (fifteenth review). So the health check
+        fails, and the platform starts it again: Render does after 60 seconds of failures."""
+        if match_gate.held or match_gate.waiting:
+            stuck.clear()
+            return False
+        try:
+            watch.need()
+        except Short:
+            if not stuck:
+                stuck.append(time.monotonic())
+                logger.warning("the process keeps more memory than it may, with no request at work: its health "
+                               "check fails until it is started again")
+            return True
+        stuck.clear()
+        return False
+
     @app.get("/healthz")
     async def healthz():   # in the loop that answers the network: no thread that it needs can wait for the database
-        return {"ok": True, "version": __version__, "commit": s.commit or None, "started": started}
+        said = {"ok": True, "version": __version__, "commit": s.commit or None, "started": started}
+        if memory_stuck():
+            return JSONResponse({**said, "ok": False, "memory": "kept, with no request at work: start the "
+                                 "process again"}, status_code=503)
+        return said
 
     cache: dict[str, tuple[float, Any]] = {}
     app.state.cache = cache   # name -> (time.monotonic() when made, value)

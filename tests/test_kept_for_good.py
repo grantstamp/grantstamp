@@ -680,7 +680,8 @@ def test_no_limit_on_accounts_is_no_limit_on_what_they_share(world):
 
 def test_the_last_half_of_what_new_accounts_share_is_for_addresses_that_opened_few(tmp_path, monkeypatch):
     """An address that opened 68 accounts still added less than 100 KB, so 44 addresses used up what new accounts share
-    in a day (fourteenth review). The last half of it is for addresses that opened fewer than five that day."""
+    in a day (fourteenth review). The last half of it is for addresses that opened fewer than five that day, at any
+    pace: one that opens one an hour is not one of few for long."""
     w = _world(tmp_path, accounts_a_day=100)
     monkeypatch.setattr(app_module, "KEPT_LITTLE", 10**9)       # bytes decide nothing here
     monkeypatch.setitem(app_module.KEPT_SHARED, NEW, 30_000)    # twenty accounts
@@ -695,6 +696,34 @@ def test_the_last_half_of_what_new_accounts_share_is_for_addresses_that_opened_f
         at("192.0.2.2").create_owner(f"B{i}")
     assert "what is left is for" in _refused(429, at("192.0.2.2").create_owner, "B")
     at("192.0.2.3").create_owner("C")
+    limiter = ratelimit_of(w)
+
+    def later(seconds):   # what the addresses opened counts as that much older
+        for key, bucket in limiter._buckets.items():
+            if key.startswith(("accounts:", "few-accounts:")):
+                bucket.updated -= seconds
+    later(3_600)          # one an hour would stay one of few, if few were counted by what is left of a hundred
+    assert "what is left is for" in _refused(429, at("192.0.2.2").create_owner, "B")
+    later(86_400 // 5)
+    at("192.0.2.2").create_owner("B5")
+
+
+def test_a_network_whose_parts_each_opened_few_is_not_one_of_few_when_it_opened_many(tmp_path, monkeypatch):
+    """Each /56 and /64 of a /48 may have opened few, and the /48 many. Then none of them is one of few (changes made
+    to the code on purpose that the fifteenth review found unseen)."""
+    w = _world(tmp_path, accounts_a_day=100)
+    monkeypatch.setattr(app_module, "KEPT_LITTLE", 10**9)       # bytes decide nothing here
+    monkeypatch.setattr(app_module, "FEW_ACCOUNTS", 1)          # one from a /64 or a /56, four from a /48
+    monkeypatch.setitem(app_module.KEPT_SHARED, NEW, 30_000)
+    ratelimit_of(w).spend(f"kept:{NEW}", "kept", 15_001, cap=30_000, per=86_400)   # only the last half is left
+
+    def at(address):
+        return Client("http://testserver", generate_key(), http=TestClient(w.app, headers={
+            "x-forwarded-for": address}))
+    for i in range(4):
+        at(f"2001:db8:1:{i + 1}00::1").create_owner(f"A{i}")
+    assert "opened fewer than 1 accounts" in _refused(429, at("2001:db8:1:500::1").create_owner, "A")
+    at("2001:db8:2:100::1").create_owner("B")
 
 
 def test_a_case_counts_by_the_bytes_that_it_takes(world):
@@ -1550,7 +1579,9 @@ def test_a_withdrawal_of_what_0_7_7_wrote_counts_it_in_its_file_too(mapped, monk
     c.withdraw(sid)
     after = store.evidence_held()
     assert not store.first_map_doc(m)["blobs"] and not store.evidence_hashes([sid])
-    assert abs(after[2] - held[2]) < 50 and abs(after[1] - held[1]) < 50   # moved from the document to the rows
+    # moved from the document to the rows, each blob with the comma that follows it in the document, which its last
+    # one has not
+    assert after[2] - held[2] == after[1] - held[1] == 1
     while store.log_head("x")["seq"] % 256:                    # once the file is past, it goes as any evidence does
         store.log_append("owner.move", c.oid, {})
     store.drop_evidence([1] * 4, int(time.time()) + 100)
@@ -1701,6 +1732,46 @@ def test_a_new_agent_is_answered_as_anonymous_when_no_account_can_be_added(tmp_p
     limiter._buckets.pop(f"kept:{NEW}")
     _owner(w, "One"), _owner(w, "Two")
     assert "2 new accounts and recoveries a day" in _refused(429, _owner, w, "Three")
+
+
+def test_what_a_pool_refuses_counts_nowhere(tmp_path):
+    """A request that one pool refused still counted in those asked before it, and in the bytes of its address. So an
+    address where agents tried their keys while new accounts had added theirs could then add only what the first half
+    of a pool leaves (fifteenth review)."""
+    w = _world(tmp_path, accounts_a_day=MANY)
+    limiter = ratelimit_of(w)
+    limiter.spend("kept:all", "kept", 10**12, cap=app_module.KEPT_ALL, per=86_400)
+    for _ in range(3):
+        _refused(429, _owner, w, "Refused")
+    kept = {k: b for k, b in limiter._buckets.items() if k.startswith(("little:", "kept:", "accounts:", "few-"))}
+    assert kept.pop("kept:all").tokens < 0 and f"kept:{NEW}" in kept
+    assert all(b.tokens == b.cap for b in kept.values()), kept
+
+
+def test_a_key_that_one_address_could_not_add_is_tried_from_another(tmp_path, monkeypatch):
+    """What no account could hold is kept for the address that sent it. A request's signature is not checked before its
+    key is added, so a caller whose own address could open no more accounts made a new agent anonymous for ten minutes,
+    wherever the agent was (fifteenth review)."""
+    w = _world(tmp_path, accounts_a_day=1, limits={**LIMITS, "anonymous": 20})
+    key, other, fetched = generate_key(), generate_key(), []
+    monkeypatch.setattr(app_module, "fetch_key_directory", lambda url, **kw: fetched.append(url) or [
+        public_jwk(key), public_jwk(other)])
+
+    def at(address, signer=key):
+        return Client("http://testserver", signer, http=TestClient(w.app, headers={"x-forwarded-for": address}),
+                      signature_agent="https://agent.example")
+    at("192.0.2.66", generate_key()).create_owner("Spent")       # that address may open no more today
+    assert at("192.0.2.66").check({"files": [_file(1)]})["access"] == "anonymous"
+    assert at("192.0.2.7").check({"files": [_file(1)]})["access"] == "registered" and len(fetched) == 2
+    kept = w.app.state.no_room                                   # what it keeps of them has a limit
+    kept.update({str(i): (0.0,) for i in range(10_000)})
+    at("192.0.2.68", generate_key()).create_owner("Spent too")
+    assert at("192.0.2.68", other).check({"files": [_file(1)]})["access"] == "anonymous" and len(kept) < 10
+    # and an error of another kind is no anonymous answer
+    def full(*_a, **_k):
+        raise HTTPException(503, "no room in the database")
+    monkeypatch.setattr(w.store, "add_key", full)
+    assert "no room in the database" in _refused(503, at("192.0.2.69", other).check, {"files": [_file(1)]})
 
 
 def test_a_stamp_withdrawn_while_a_map_is_built_takes_its_evidence_with_it(mapped, monkeypatch):
