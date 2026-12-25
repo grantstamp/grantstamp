@@ -127,7 +127,7 @@ Fields of a match:
 | --- | --- |
 | `band` | `exact`, `high`, `medium` or `low` (low only for signed callers) |
 | `stamp` | `id`, `page`, `status`, `exclusive`, `case` (null, or the case affecting it), and the owner-written `title` and `version` |
-| `owner` | `id`<br>`identity` with `level` (`publisher`, `identity`, `operator`, `account`, or null) and `label`, plus `name` only when the name itself was checked<br>`domain_verified` and `verified_domains`<br>the owner-written `name`, `public_contact` and `url` |
+| `owner` | `id`<br>`identity` with `level` (`publisher`, `identity`, `operator`, `account`, or null) and `label`, plus `name` only when the name itself was checked<br>`domain_verified` and `verified_domains`, the first 20 of them<br>the owner-written `name`, `public_contact` and `url` |
 | `policy` | the owner's whole policy |
 | `decision` | `action` (`allow`, `ask`, `deny` or `none`), `use`, `origin` (`key`, `arbiter` or null), and `via`: `policy`, `license`, `purpose`, `evidence` (a medium match), `origin` (a deny with no origin), `contested` (an allow with no origin, on files in dispute), `publisher` (see below), `case` (under review) or `owner` (the owner checking their own content). When the registry changed the owner's action, `owner_action` holds it |
 | `origin` | how the match shows origin: `{"by": "key", "keys": [...], "files": n}`, the owner's keys that sign your matching files and how many of them, or `{"by": "arbiter", "files": n}`. A folder that holds such a file gets the owner's answer as a whole |

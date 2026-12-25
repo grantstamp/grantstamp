@@ -69,7 +69,7 @@ A stamp that the other layers find high in the new content, with no file a copy 
 
 From release 0.7.5, this search grades the new content as a check does, but leaves out what its prose layer finds. Prose finds changed copies of a text in checks, such as a reflowed or lowercased one. But texts that many files carry, and data written as words, also match through it, so it does not by itself refuse a stamp. A reflowed copy of a stamped text can then be stamped by someone else. The registry lists such stamps in its answer, under `overlaps`, as it lists the stamps above, and tells their owners. Checks find both stamps, and a case decides which one stands.
 
-Co-owners change their shared policy together. When one of them asks for a new policy, the others are told, and the change takes effect once every co-owner has asked for the same one. Until then the old policy stays in force for all of them.
+Co-owners change their shared policy together. When one of them asks for a new policy, the others are told, and the change takes effect once each of them has asked for the same one. Until then the old policy stays in force for all of them. The registry finds a file's co-owners as it finds matches, and a file counts for the first two other owners who hold it. So a third co-owner of the same files is neither told nor waited for. Checks then take the strictest of the policies.
 
 An owner whose stamp was suspended after a case cannot register the same content again, nor a reflowed copy of it, since this check keeps prose. They can write to the operator.
 

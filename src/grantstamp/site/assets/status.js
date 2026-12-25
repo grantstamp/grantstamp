@@ -62,6 +62,8 @@
             new Date(s.resting.until * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) +
             " for a few minutes, while the project's jobs run." +
             (s.database.checked ? " It last answered " + ago(s.now - s.database.checked) + "." : ""));
+      } else if (s.database.ok && s.database.bytes_limit && s.database.bytes >= s.database.bytes_limit) {   // 0.7.8
+        row("db", "warn", "Full", "Checks go on, and nothing new is stored until the operator makes room" + looked);
       } else {
         row("db", s.database.ok ? "up" : "down", s.database.ok ? "Operational" : "Not answering",
             (s.database.ok ? "Answered the registry in " + s.database.ms + " ms" : "The registry could not read its database") + looked);

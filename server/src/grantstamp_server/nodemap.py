@@ -49,15 +49,18 @@ import re
 import shutil
 import threading
 import time
+import zlib
+from collections import Counter
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable
 
 from grantstamp import commit, maptokens, oprf, sealmap, tlog
-from grantstamp.util import canonical_json, digest_json, i64_to_u64
+from grantstamp.util import canonical_json, digest_json, i64_to_u64, shown
 
 from .beacons import KIND as BEACON
 from .matching import MAX_HOLDERS, MIN_EXACT_BYTES, THRESHOLDS, first_holders
-from .store import LAYER_COLUMNS, LAYER_IDS, SIM_LAYER_NAMES, Store
+from .store import FEATURE_SUM, LAYER_COLUMNS, LAYER_IDS, SIM_LAYER_NAMES, Store
 
 logger = logging.getLogger("grantstamp")
 EPOCH_SECONDS = 7 * 86400          # the token key changes weekly
@@ -74,7 +77,12 @@ PRICE_EARLIER = 4                  # each costs four times as much: an order pro
 PRICE_EXACT, PRICE_OTHER = 1 / 50, 1 / 250   # rate-limit units for each feature: each now costs about 0.1 ms
 TOKEN_SLOTS = 1                    # calls to the token service at work at once: the work is all CPU
 TOKEN_WAIT = 20                    # seconds a call waits for its turn before it is told to come back
-BUILD_LIMIT = 400_000              # features: about what a 512 MB server can build; larger maps: admin build-map
+# The most features of a map that the server builds itself. Each takes some FEATURE_BYTES while the map is made, so
+# these take 140 MB beside the requests at work, which can take 330 with the default bounds (0.7.8). A file takes as
+# much as FILE_WEIGHT features besides its own, a stamp as STAMP_WEIGHT, and its policy as one for every POLICY_CHARS
+# characters (measured in the lab, map_weight). Larger maps: admin build-map
+BUILD_LIMIT, FEATURE_BYTES = 150_000, 950
+FILE_WEIGHT, STAMP_WEIGHT, POLICY_CHARS = 5, 3, 150
 DOC_NAMES = ("notice.json", "index.json", sealmap.FILE_DOC, sealmap.STAMP_DOC, sealmap.OPEN_DOC)
 STATUSES = ("active", "conflict")  # what matching counts, as in matching.match
 
@@ -166,10 +174,10 @@ def tokens_for(key: TokenKey, epoch: int, request: dict[str, Any]) -> dict[str, 
     total = 0
     for layer in MAP_LAYERS:
         values = request.get(layer) or []
-        if not isinstance(values, list):
-            raise ValueError(f"{layer} must be a list")
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise ValueError(f"{layer} must be a list of features in hex")
         total = _counted(total, len(values), MAX_PLAIN)
-        out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, str(v)) for v in values])]
+        out[layer] = [t.hex() for t in key.tokens(epoch, layer, [feature_bytes(layer, v) for v in values])]
     return out
 
 
@@ -183,7 +191,7 @@ def blinded_for(key: TokenKey, epoch: int, blinded: Any) -> dict[str, Any]:
     total = 0
     for layer, values in sorted(blinded.items()):
         if layer not in MAP_LAYERS:
-            raise ValueError(f"the map has no layer {layer!r}")
+            raise ValueError(f"the map has no layer {shown(layer)}")
         if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{layer} must be a list of elements in hex")
         total = _counted(total, len(values), MAX_FEATURES)
@@ -241,11 +249,24 @@ def _rate_and_count(row: dict[str, Any], layer: str) -> tuple[int, int]:
     return min(max(s, 0), 63), min(max(k, 0), 2 ** 32 - 1)
 
 
+def map_weight(db: Any) -> int:
+    """How much a map of this registry holds, in features (BUILD_LIMIT). The database counts it, so that nothing is read
+    for a map that is too large to build (0.7.8)."""
+    live = "s.status IN ('active', 'conflict')"
+    stamps = db.one(f"SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(s.policy)), 0) AS chars FROM stamps s WHERE {live}")
+    files = db.one(f"SELECT COUNT(*) AS files, {FEATURE_SUM} FROM files f JOIN stamps s ON s.id = f.stamp_id "
+                   f"WHERE {live} AND COALESCE(f.third_party, 0) = 0")
+    return int(files["n"]) + FILE_WEIGHT * int(files["files"]) + STAMP_WEIGHT * int(stamps["n"]) \
+        + int(stamps["chars"]) // POLICY_CHARS
+
+
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None, log_origin: str | None = None,
           open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] | None = None,
-          open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None) -> dict[str, Any]:
+          open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None,
+          need: Callable[[int], None] = lambda size: None,
+          quotas: tuple[int, int, int, int] = (0, 0, 0, 0)) -> dict[str, Any]:
     """Write one generation of the sealed map into out_dir/<generation>/ and return its notice
     (docs/design/0.7-sealed-map.md).
 
@@ -260,10 +281,19 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
 
     evidence_out: filled with this generation's first-map evidence for the uploads that have none yet, whose
     stamps are listed, active and exclusive, for their files' exact hashes (docs/design/0.7-order-proofs.md).
+    quotas: what bounds it, as EvidenceRoom takes them.
+
+    need: raises an error when the process cannot take so many bytes more (memory.Watch). Asked as the map grows.
     """
     now = int(time.time()) if now is None else now
     salt = os.urandom(16) if salt is None else salt
     db = store.db
+    weight = map_weight(db)
+    if weight > limit:
+        raise RuntimeError(f"a map of this registry takes as much as {weight:,} features do, more than {limit:,}, the "
+                           "most to build here. Run `grantstamp admin build-map` on a machine with more memory, or "
+                           "raise GRANTSTAMP_MAP_LIMIT.")
+    need(FEATURE_BYTES * weight)
     stamp_rows = db.query("SELECT id, owner_id, status, exclusive, listed, created, policy, title, version, seq "
                           "FROM stamps WHERE status IN ('active', 'conflict') ORDER BY id")
     stamp_ids = [r["id"] for r in stamp_rows]
@@ -277,36 +307,42 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     key_id = key.key_id()
     shares = sealmap.thresholds(THRESHOLDS, sealmap.FORMAT)
 
-    # The files that hold each feature, layer by layer, by their ids.
-    holders: dict[str, dict[bytes, set[int]]] = {layer: {} for layer in MAP_LAYERS}
+    # The files that hold each feature, layer by layer, by their ids. Most features have one file, and those of a file
+    # share one set, since a set of their own took a third of the build's memory (0.7.8).
+    holders: dict[str, dict[bytes, AbstractSet[int]]] = {layer: {} for layer in MAP_LAYERS}
+    alone: dict[int, frozenset[int]] = {}
+
+    def hold(layer: str, value: bytes, f: int) -> None:
+        held = holders[layer].get(value)
+        if held is None:
+            holders[layer][value] = alone.get(f) or alone.setdefault(f, frozenset((f,)))
+        elif isinstance(held, set):
+            held.add(f)
+        elif f not in held:
+            holders[layer][value] = {*held, f}
+
     for r in file_rows:   # a file under MIN_EXACT_BYTES is never an exact copy (matching): its hash stays out
         if int(r["size"] or 0) >= MIN_EXACT_BYTES:
-            holders["exact"].setdefault(bytes.fromhex(r["sha256"]), set()).add(int(r["id"]))
+            hold("exact", bytes.fromhex(r["sha256"]), int(r["id"]))
     layer_ids = [LAYER_IDS[n] for n in SIM_LAYER_NAMES]
     by_id = {v: k for k, v in LAYER_IDS.items()}
     in_layers = ", ".join(str(i) for i in sorted(layer_ids))   # numbers from the code, never from a request
-    if owner_of:   # count before loading anything, so a large registry is refused, not run out of memory
-        count = sum(int(r["n"]) for r in db.in_batches(
-            f"SELECT COUNT(*) AS n FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})", sorted(owner_of)))
-        if count > limit:
-            raise RuntimeError(f"the map has {count} features, more than {limit} to build here. "
-                               "Run `grantstamp admin build-map` on a machine with more memory.")
-        for f in db.in_batches(f"SELECT layer, h, file_id FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})",
-                               sorted(owner_of)):
-            if int(f["layer"]) not in layer_ids:
-                continue
-            value = i64_to_u64(int(f["h"])).to_bytes(8, "big")
-            holders[by_id[int(f["layer"])]].setdefault(value, set()).add(int(f["file_id"]))
+    for some in db.in_batches_iter(   # some files' features at a time, which are not kept as rows (0.7.8)
+            f"SELECT layer, h, file_id FROM feats WHERE file_id IN ({{IN}}) AND layer IN ({in_layers})",
+            sorted(owner_of), size=300, raw=True):
+        need(0)
+        for f in some:
+            hold(by_id[int(f["layer"])], i64_to_u64(int(f["h"])).to_bytes(8, "big"), int(f["file_id"]))
     # Each entry names the files its feature counts for, as matching counts them: the files of the first owners to
     # hold it here, at most MAX_HOLDERS of them, in the order they came (0.7.2). Later holders get nothing from it.
     oids = sorted({r["owner_id"] for r in stamp_rows})
     idents = store.identities_of(oids, at=now)   # as of the notice
     row_of = {int(r["id"]): r for r in file_rows}
     cond_of = {f: r["cond_key"] for f, r in row_of.items() if r["cond_key"]}
-    holders = {layer: {v: set(first_holders(fids, owner_of, common_owners, cond_of)) for v, fids in held.items()}
-               for layer, held in holders.items()}
     for layer, held_ in holders.items():   # first_holders keeps to what an entry names. Should it not, the map is
         for v, fids in held_.items():      # still made, rather than no map at all
+            if len(fids) > 1 or common_owners < 2:   # one file alone is the first holder, if any file counts
+                held_[v] = fids = set(first_holders(fids, owner_of, common_owners, cond_of))
             if len(fids) > sealmap.MAX_ITEMS:
                 logger.warning("a %s entry held %d files: the first %d are kept", layer, len(fids), sealmap.MAX_ITEMS)
                 held_[v] = set(sorted(fids)[:sealmap.MAX_ITEMS])
@@ -325,6 +361,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     for o in outputs.values():
         seen[o[:TOKEN_BYTES]] = seen.get(o[:TOKEN_BYTES], 0) + 1
     unusable = {t for t, n in seen.items() if n > 1 or not any(t)}   # a token of zeros would hand out the key itself
+    del seen
 
     # Where each file's leaves open (0.7): its upload's commitment entry, its place in that upload, and the key of
     # its opening data for this week. Items carry the salt of the file's leaf for their feature, masked.
@@ -358,6 +395,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
             batch.append(item)
             if k + 1 < len(todo) and sum(len(c["files"]) for c, _ in batch) + len(todo[k + 1][0]["files"]) <= 900:
                 continue
+            need(0)
             parts = store.parts_by_file(sorted({f for c, _ in batch for f in c["files"]}))
             for c, here in batch:
                 ids = c["files"]
@@ -474,9 +512,11 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                                           sealmap.encode_stamp_record(doc)))
     index = [leaves[i][:TOKEN_BYTES].hex() for i in range(0, size, tlog.TILE_WIDTH)]
     if evidence_out is not None and log_origin:
+        need(2 * EVIDENCE_BUILD)
+        room = EvidenceRoom(store, {oid for oid, o in owners.items() if o["verified"]}, evidence_rooms(quotas))
         evidence_out.update(_first_map_evidence(store, commits_list, stamp_rows, row_of, ups, holders, ignored, outputs,
                                                 unusable, leaves, mem.at(size), index, sealed_files, sealed_stamps,
-                                                handle, stamp_handle, generation))
+                                                handle, stamp_handle, generation, room))
 
     gdir = out_dir / str(generation)
     docs = {"index.json": _json(index), sealmap.FILE_DOC: files_bin, sealmap.STAMP_DOC: sealmap.encode_stamps(sealed_stamps),
@@ -506,62 +546,141 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
     return notice
 
 
-EVIDENCE_PER_UPLOAD = 256    # hashes an upload's first-map evidence covers at most: about 2.5 KB each
+EVIDENCE_PER_UPLOAD = 256    # hashes an upload's first-map evidence covers at most
 EVIDENCE_PER_BUILD = 4_096   # and a build: uploads left over get theirs at a later build, and date from it
+# The most bytes of evidence, as it is served: for an upload in one build, for a build, and for the builds that one file
+# of a mirror holds, those of 256 entries of the log. A hash takes some 7 KB. The bundle of the map that its leaf is in
+# comes once for a build. It takes some 40 KB, and megabytes where very many files share their features. A reader takes
+# no file or page longer than 64 MiB (0.7.8)
+EVIDENCE_UPLOAD, EVIDENCE_BUILD, EVIDENCE_TILE = 4 << 20, 12 << 20, 40 << 20
+EVIDENCE_SMALL = 128 << 10   # what is still left to an upload where others have taken the most: a few of its hashes
+EVIDENCE_RECORD = 2_500      # what the evidence of a hash takes at least for each record of a file that it names
+# And for all that is kept: as many bytes as this for each feature that the quotas allow an owner, the owners without a
+# verified domain, and everyone. The database keeps it in half of them. Once half of such a room is taken, its oldest
+# evidence goes, when it is so many seconds old. By then every mirror should have it, and mirrors keep it for good
+EVIDENCE_PER_FEATURE, EVIDENCE_KEPT = 90, 2 * 86400
 EVIDENCE_WINDOW = 6 * 3600   # evidence is written again at every build for this long after an upload's first:
 #                              anchors come hourly, so one of its generations is the one checks read at an anchor,
 #                              even when a few anchor runs fail. Builds come at most every MIN_INTERVAL
 EVIDENCE_GIVE_UP = 7 * 86400  # an upload none of whose hashes could have evidence is tried for this long
 
 
+def evidence_rooms(quotas: Iterable[int]) -> list[int]:
+    """The bytes of evidence kept at most: of an owner without a verified domain, of one with, of all of those without,
+    and of everyone. ``quotas``: the features that each may store. 0: as many as there are."""
+    return [EVIDENCE_PER_FEATURE * q or 1 << 62 for q in quotas]
+
+
+class EvidenceRoom:
+    """What first-map evidence one build may still write. ``most``: evidence_rooms().
+
+    An upload dates from its first evidence, so one project's must not keep another's waiting. Evidence that is written
+    again fills at most half of each room, and the first of an upload three quarters. In the rest an upload has
+    EVIDENCE_SMALL, or one hash where that takes more, and many uploads fit. Of the rooms that all share, an eighth is
+    left to owners with a verified domain.
+
+    A bundle of the map is public, and any project can make it long. So it counts for a build, a mirror's file and
+    everyone, and in no owner's room. The bundles that owners without a verified domain bring count in their pool too,
+    so that they take no more than it from what all share. Where bundles are long, a few builds could fill a mirror's
+    file, and all others would wait for the next. So half of its room is there at its first entry, and the rest comes
+    with its entries (0.7.8)."""
+
+    def __init__(self, store: Store, verified: AbstractSet[str], most: list[int]) -> None:
+        self.verified, self.most = verified, most
+        by_owner, self.held, self.tile, place, brought = store.evidence_held()
+        self.file = EVIDENCE_TILE * (tlog.TILE_WIDTH + place) // (2 * tlog.TILE_WIDTH)
+        self.by_owner = Counter(by_owner)
+        self.unproven = brought + sum(n for oid, n in by_owner.items() if oid not in verified)
+        self.here = 0
+
+    def fits(self, oid: str, had: int, blob: int, bundle: int, again: bool = False) -> bool:
+        """Whether there is room for one more hash of an upload that took ``had`` bytes in this build: for its own
+        evidence, and for the bundle if no other brought it. ``again``: the upload has evidence from an earlier build.
+        In a build those come after all others."""
+        proven, size = oid in self.verified, blob + bundle
+        small = had + size <= EVIDENCE_SMALL or not (had or again)
+        eighths = (6 if small else 4) if again else 8 if small else 6
+        shared = eighths if proven or again else eighths - 1
+        rooms = [(EVIDENCE_BUILD, 8 if again else shared, self.here + size),
+                 (self.file, shared, self.tile + size), (self.most[3], shared, self.held + size),
+                 (self.most[proven], eighths, self.by_owner[oid] + blob),
+                 *([] if proven else [(self.most[2], eighths, self.unproven + size)])]
+        return (had + size <= EVIDENCE_UPLOAD or not had) and all(n <= most * part // 8 for most, part, n in rooms)
+
+    def take(self, oid: str, blob: int, bundle: int) -> None:
+        self.by_owner[oid] += blob
+        self.unproven += 0 if oid in self.verified else blob + bundle
+        self.held += blob + bundle
+        self.tile += blob + bundle
+        self.here += blob + bundle
+
+
 def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows: list[dict[str, Any]],
-                        row_of: dict[int, dict[str, Any]], ups: dict[int, Any], holders: dict[str, dict[bytes, set[int]]],
-                        ignored: dict[str, set[bytes]], outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes],
+                        row_of: dict[int, dict[str, Any]], ups: dict[int, Any],
+                        holders: dict[str, dict[bytes, AbstractSet[int]]], ignored: dict[str, set[bytes]],
+                        outputs: dict[tuple[str, bytes], bytes], unusable: set[bytes],
                         leaves: list[bytes], view: Any, index: list[str], sealed_files: list[bytes],
                         sealed_stamps: list[bytes], handle: dict[int, int], stamp_handle: dict[str, int],
-                        generation: int) -> dict[str, Any]:
+                        generation: int, room: EvidenceRoom) -> dict[str, Any]:
     """This generation's first-map evidence (docs/design/0.7-order-proofs.md), for each upload whose stamp is
     listed, active and exclusive now, and that has none yet or got its first less than EVIDENCE_WINDOW ago. For
     each of its files' exact hashes: the leaf filed under the hash's token with its path, the records its entry
     names with their paths, and the stamp's record with its path, sealed under keys from the hash's output, so
     only someone who holds the file and asks the token service finds and opens it. A hash that another stamp also
     held here, or that an earlier upload of the stamp already has evidence for, is left out. An upload whose stamp
-    does not qualify now gets its evidence at a later build. Uploads with no evidence yet come first."""
+    does not qualify now gets its evidence at a later build, and so does one for which there is no room. Uploads with
+    no evidence yet come first. Each upload's evidence is packed by itself, so that it counts as its owner's, and goes
+    with its stamp. The bundles that it needs are packed once for all. The hashes that take least come first, and what
+    one takes is known before it is taken (0.7.8)."""
     stamps = {r["id"]: r for r in stamp_rows}
     ok = {sid for sid, r in stamps.items() if r["listed"] and r["status"] == "active" and r["exclusive"]}
     todo = [c for c in commits if c["stamp_id"] in ok and c["entry"] is not None and any(f in ups for f in c["files"])]
-    made: dict[str, Any] = {"index": index, "blobs": {}, "bundles": {}, "uploads": [], "commits": []}
+    made: dict[str, Any] = {"index": index, "uploads": [], "commits": [], "packed": None, "size": 0, "unproven": 0}
     if not todo:
         return made
-    first, tried, done = store.evidenced(sorted({c["stamp_id"] for c in todo}))
+    first, tried = store.evidenced(sorted({c["stamp_id"] for c in todo}))
     now = int(time.time())
 
     def wanted(seq: int) -> bool:   # again within the window of its first evidence, or until it is given up
         if seq in first:
             return now - first[seq] < EVIDENCE_WINDOW
         return seq not in tried or now - tried[seq] < EVIDENCE_GIVE_UP
-    todo = [c for c in todo if wanted(c["seq"])]
-    todo.sort(key=lambda c: (c["seq"] in first, c["seq"]))   # uploads with none yet first, in log order
+    # uploads with none yet first. Within each kind, the oldest of every owner before the second of any, so that one
+    # owner's many uploads keep no other's waiting (0.7.8)
+    turns: Counter[tuple[bool, str]] = Counter()
+    ranked = []
+    for c in sorted((c for c in todo if wanted(c["seq"])), key=lambda c: c["seq"]):
+        kind = (c["seq"] in first, stamps[c["stamp_id"]]["owner_id"])
+        ranked.append(((kind[0], turns[kind], c["seq"]), c))
+        turns[kind] += 1
+    todo = [c for _key, c in sorted(ranked, key=lambda x: x[0])]
     if not todo:
         return made
+    done = store.evidence_hashes(sorted({c["stamp_id"] for c in todo}))
     ftree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_files).at()
     stree = tlog.MemoryTree(tlog.leaf_hash(x) for x in sealed_stamps).at()
+    n_hashes = 0
+    weights: dict[int, int] = {}   # of the bundles that are not packed yet, and 0 of those that are
+    packing = zlib.compressobj(1)
+    packed = [packing.compress(b'{"bundles":{')]
+
+    def bundle(b: int) -> bytes:   # what a lookup by a token reads, so a verifier can check it as a check does
+        return tlog.encode_bundle(leaves[b * tlog.TILE_WIDTH:(b + 1) * tlog.TILE_WIDTH])
     for c in todo:
         sid, places = c["stamp_id"], {}
         for place, f in enumerate(c["files"]):
             r = row_of.get(f)
             if r is not None and f in ups and int(r["size"] or 0) >= MIN_EXACT_BYTES:
                 places.setdefault(r["sha256"], []).append(place)
-        if len(made["blobs"]) + min(len(places), EVIDENCE_PER_UPLOAD) > EVIDENCE_PER_BUILD:
+        if n_hashes + min(len(places), EVIDENCE_PER_UPLOAD) > EVIDENCE_PER_BUILD:
             break
+        owner, again = stamps[sid]["owner_id"], c["seq"] in first
         sh = stamp_handle[sid]
         stamp_part = {"handle": sh, "sealed": sealed_stamps[sh].hex(),
                       "path": [p.hex() for p in stree.inclusion_proof(sh)]}
-        hashes, names = [], []
         others = set().union(*(h for u, h in done.get(sid, {}).items() if u < c["seq"]))   # earlier uploads' evidence
-        for sha, at in sorted(places.items()):
-            if len(hashes) >= EVIDENCE_PER_UPLOAD:
-                break
+        found = []
+        for sha in places:
             value = bytes.fromhex(sha)
             o = outputs.get(("exact", value))
             tok = o[:TOKEN_BYTES] if o else None
@@ -571,25 +690,48 @@ def _first_map_evidence(store: Store, commits: list[dict[str, Any]], stamp_rows:
             i = bisect.bisect_left(leaves, tok)
             if i == len(leaves) or leaves[i][:TOKEN_BYTES] != tok:
                 continue
-            named = sorted(holders["exact"][value], key=lambda g: handle[g])
-            if any(row_of[g]["stamp_id"] != sid for g in named):   # another stamp held it here
+            if any(row_of[g]["stamp_id"] != sid for g in holders["exact"][value]):   # another stamp held it here
                 continue
-            body = {"upload": c["seq"], "commit_entry": c["entry"], "stamp_id": sid, "places": at, "leaf": i,
+            b = i // tlog.TILE_WIDTH
+            if b not in weights:
+                weights[b] = 2 * len(bundle(b))
+            least = EVIDENCE_RECORD * len(holders["exact"][value])
+            found.append((weights[b] + least, least, b, sha, i, o))
+        had, own = 0, 0
+        hashes, blobs = [], {}
+        for _all, least, b, sha, i, o in sorted(found)[:EVIDENCE_PER_UPLOAD]:
+            if not room.fits(owner, had, least, weights[b], again):
+                continue
+            named = sorted(holders["exact"][bytes.fromhex(sha)], key=lambda g: handle[g])
+            body = {"upload": c["seq"], "commit_entry": c["entry"], "stamp_id": sid, "places": places[sha], "leaf": i,
                     "data": leaves[i].hex(), "path": [p.hex() for p in view.inclusion_proof(i)],
                     "records": [{"handle": handle[g], "sealed": sealed_files[handle[g]].hex(),
                                  "path": [p.hex() for p in ftree.inclusion_proof(handle[g])]} for g in named],
                     "stamp": stamp_part}
             name, sealed = sealmap.seal_first_map(o, generation, c["entry"], canonical_json(body))
-            made["blobs"][name] = sealed.hex()
-            b = i // tlog.TILE_WIDTH   # what a lookup by the token reads, so a verifier can check it as a check does
-            if str(b) not in made["bundles"]:
-                made["bundles"][str(b)] = tlog.encode_bundle(leaves[b * tlog.TILE_WIDTH:(b + 1) * tlog.TILE_WIDTH]).hex()
+            blob, weight = len(name) + 2 * len(sealed), weights[b]
+            if not room.fits(owner, had, blob, weight, again):
+                continue
+            room.take(owner, blob, weight)
+            had, own = had + blob + weight, own + blob
+            if weight:
+                packed.append(packing.compress(b'%s"%d":"%s"' % (b"," if made["size"] else b"", b,
+                                                                 bundle(b).hex().encode())))
+                made["size"], weights[b] = made["size"] + weight, 0
+                made["unproven"] += 0 if owner in room.verified else weight
             hashes.append(sha)
-            names.append(name)
+            blobs[name] = sealed.hex()
         if hashes:
             made["commits"].append(c["entry"])
-        if hashes or c["seq"] not in tried:   # a row says it was tried: one with none starts no window
-            made["uploads"].append({"upload": c["seq"], "stamp_id": sid, "hashes": hashes, "names": names})
+        if hashes or (c["seq"] not in tried and not found):   # a row says it was tried: one with none starts no window
+            known = done.get(sid, {}).get(c["seq"], set())    # an earlier row of the upload names those
+            made["uploads"].append({
+                "upload": c["seq"], "stamp_id": sid, "hashes": [h for h in hashes if h not in known],
+                "names": list(blobs), "size": own,
+                "packed": zlib.compress(_json({"blobs": blobs}), 1) if hashes else None})
+        n_hashes += len(hashes)
+    if made["size"]:
+        made["packed"] = b"".join([*packed, packing.compress(b"}}"), packing.flush()])
     return made
 
 
@@ -606,8 +748,9 @@ class MapService:
     MIN_INTERVAL = 600   # seconds between generations at most
 
     def __init__(self, store: Store, out_dir: Path, limit: int = BUILD_LIMIT, key_generation: int = 1,
-                 common_owners: int = 3, origin: str | None = None):
-        self.store = store
+                 common_owners: int = 3, origin: str | None = None,
+                 need: Callable[[int], None] = lambda size: None, quotas: tuple[int, int, int, int] = (0, 0, 0, 0)):
+        self.store, self.need, self.quotas = store, need, quotas
         self._origin = origin
         self._open_cache: dict[tuple[int, int], dict[str, tuple[str, int]]] = {}   # each upload's opening files, by week
         self.common_owners = common_owners
@@ -675,6 +818,11 @@ class MapService:
                 self._latest = None   # the files of the newest generation are gone: nothing whole is held
         return out
 
+    def held(self) -> dict[str, Any] | None:
+        """What latest() gives, when a whole generation is held in memory: no read of the database (0.7.8)."""
+        held = self._latest
+        return held if self._whole(held) else None
+
     def _whole(self, held: dict[str, Any] | None) -> bool:
         return held is not None and (self.out_dir / str(held["notice"]["generation"]) / "notice.json").is_file()
 
@@ -727,7 +875,7 @@ class MapService:
         try:
             notice = build(self.store, self.key, trial, gen, int(was["epoch"]), now=int(was["made"]), limit=self.limit,
                            common_owners=self.common_owners, salt=salt, log_origin=self.origin(),
-                           open_cache=self._open_cache, open_dir=self.out_dir / sealmap.OPEN_DIR)
+                           open_cache=self._open_cache, open_dir=self.out_dir / sealmap.OPEN_DIR, need=self.need)
             if digest_json(notice) != row["digest"]:  # the data moved on without a log entry: a new generation is due
                 return None
             shutil.rmtree(self.out_dir / str(gen), ignore_errors=True)
@@ -790,11 +938,13 @@ class MapService:
             gen = int(self.store.meta_get("map_generation") or 0) + 1
             size = self.store.db.one("SELECT COUNT(*) AS n FROM log")
             self._log_size_seen = int(size["n"]) if size else 0
+            self.store.drop_evidence(evidence_rooms(self.quotas), int(time.time()) - EVIDENCE_KEPT)
             try:
                 evidence: dict[str, Any] = {}
                 notice = build(self.store, self.key, self.out_dir, gen, epoch_of(), limit=self.limit,
                                common_owners=self.common_owners, log_origin=self.origin(), open_cache=self._open_cache,
-                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_out=evidence)
+                               open_dir=self.out_dir / sealmap.OPEN_DIR, evidence_out=evidence, need=self.need,
+                               quotas=self.quotas)
             except RuntimeError:
                 self._too_large = (epoch_of(), self._log_size_seen)   # until the epoch or the log moves on
                 raise
@@ -830,7 +980,7 @@ class MapService:
 
     def open_file(self, epoch: int, name: str) -> Path | None:
         """A file of opening data, or None: map/open/<epoch>/<name>, a name of 32 hex digits."""
-        if epoch < 0 or not re.fullmatch(r"[0-9a-f]{32}", name):
+        if not 0 <= epoch < 1 << 63 or not re.fullmatch(r"[0-9a-f]{32}", name):   # no file name is so long (0.7.8)
             return None
         f = self.out_dir / sealmap.OPEN_DIR / str(epoch) / name
         return f if f.is_file() else None
@@ -838,14 +988,14 @@ class MapService:
     def file(self, generation: int, path: str) -> Path | None:
         """A map file, or None. Only the file names a map has, and tile paths spelled exactly as the
         tile format spells them, inside this generation's folder."""
-        if generation < 1:
+        if not 1 <= generation < 1 << 63:
             return None
         if path not in DOC_NAMES:
             try:
                 level, index, width = tlog.parse_tile_path(path)
             except ValueError:
                 return None
-            if tlog.tile_path(level, index, width) != path:
+            if index >= 1 << 40 or tlog.tile_path(level, index, width) != path:
                 return None
         base = (self.out_dir / str(generation)).resolve()
         f = (base / path).resolve()

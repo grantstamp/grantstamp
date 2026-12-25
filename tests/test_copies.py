@@ -263,6 +263,49 @@ def test_the_copies_of_every_upload_are_kept_when_answers_merge():
     assert two["copy_idx"] == [2001] and two["matched_idx"] == [2001]
 
 
+def test_what_several_answers_leave_out_adds_up():
+    """Each upload's answer lists the first stamps, and says how many there are. Two uploads that each left out a
+    hundred others were said to leave out none (0.7.8)."""
+    from grantstamp.client import _merge_answers
+
+    def said(key, stamps, total=None):
+        listed = [{"stamp": f"s{i}", "matched_files": ["#0"], "matched_idx": [0], "via": "similar"} for i in stamps]
+        return {key: listed, **({f"{key}_total": total} if total else {})}
+    res = said("overlaps", range(5), 6)
+    _merge_answers(res, said("overlaps", range(5, 10), 7), 2000)
+    assert len(res["overlaps"]) == 10 and res["overlaps_total"] == 13
+    _merge_answers(res, said("overlaps", range(10, 12)), 4000)                    # what was left out stays so
+    assert len(res["overlaps"]) == 12 and res["overlaps_total"] == 15
+    res = said("overlaps", range(5), 7)                                          # 2 of them are co-owners in the next
+    _merge_answers(res, {**said("co_owners", range(3, 5)), "overlaps": []}, 2000)
+    assert [x["stamp"] for x in res["overlaps"]] == ["s0", "s1", "s2"] and res["overlaps_total"] == 5
+    assert "co_owners_total" not in res
+    res = said("co_owners", range(3))
+    _merge_answers(res, said("co_owners", range(4)), 2000)
+    assert len(res["co_owners"]) == 4 and "co_owners_total" not in res
+
+
+def test_the_client_says_how_many_stamps_the_registry_did_not_list(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from grantstamp import cli
+
+    who = {"name": "Other", "public_contact": "o@o.example"}
+    waits = {"pending": True, "waiting_for": [{"stamp": "stamp_a", "owner": who}], "waiting_for_total": 1201}
+    monkeypatch.setattr(cli, "client", lambda *_a: SimpleNamespace(set_policy=lambda *_a: waits))
+    monkeypatch.setattr(cli, "_load_policy", lambda _a: {})
+    cli.cmd_policy(SimpleNamespace(stamp="stamp_b"))
+    assert "stamp_a  Other" in (out := capsys.readouterr().out) and "up to 1,200 more such stamps" in out
+    earlier = {"stamp": "stamp_a", "owner": who, "band": "exact", "conflict": ["exclusive"], "registered": 1,
+               "matched_files": ["#0"], "page": "https://x.example/s/stamp_a"}
+    with pytest.raises(SystemExit):
+        cli._refused({"existing": [earlier], "existing_total": 3})
+    assert "up to 2 more such stamps" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli._refused({"existing": [earlier]})
+    assert "more such stamps" not in capsys.readouterr().out
+
+
 def test_a_refusal_names_the_copies_first(registry, owner):
     """Only a copy refuses, so a refusal names its copies, first and apart, whatever else matches (0.7.7 review)."""
     rng = random.Random(1)

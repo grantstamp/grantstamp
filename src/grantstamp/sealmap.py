@@ -41,6 +41,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .oprf import ORDER, OUTPUT_BYTES
+from .util import loads
 
 FORMAT = "sealed3"                   # what a registry builds
 FORMATS = ("sealed1", "sealed2", "sealed3")   # what a client reads: an older registry's map, or a past one in a proof
@@ -310,6 +311,8 @@ def decode_file_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
         if plaintext[p] > 63:
             raise SealedError(f"a file record with a {layer} rate above 63")
         layers[layer] = (plaintext[p], int.from_bytes(plaintext[p + 1:p + 5], "big"))
+        if layers[layer][1] >= 2 ** 31:   # matching counts in four bytes with a sign (0.7.8)
+            raise SealedError(f"a file record with a {layer} count that no file has")
     flags = at + 5 * len(held)
     signed, digest = plaintext[flags], plaintext[flags + 1:flags + 1 + VALUE_BYTES]
     if fmt == "sealed1" and (signed not in (0, 1) or bool(signed) != any(digest)):
@@ -359,7 +362,7 @@ def decode_stamp_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
     if fmt not in FORMATS:
         raise SealedError("a record of a format this grantstamp does not read")
     try:
-        doc = json.loads(plaintext)
+        doc = loads(plaintext)
     except ValueError:
         raise SealedError("a stamp record that is not JSON") from None
     if not isinstance(doc, dict):
@@ -380,8 +383,10 @@ def decode_stamp_record(plaintext: bytes, fmt: str = FORMAT) -> dict[str, Any]:
             raise SealedError("a stamp record whose publishers are not (level, digest) pairs")
         doc["codesign_keys"] = []
         doc["seq"] = 0                  # not known: ties fall back to the stamp's name, as before
-    if doc["seq"] < 0:
+    if not 0 <= doc["seq"] < 2 ** 63:
         raise SealedError("a stamp record whose seq is not a log entry")
+    if not 0 <= doc["created"] < 2 ** 63:
+        raise SealedError("a stamp record whose created is not a time")
     keys = doc["codesign_keys"]
     if len(keys) > MAX_KEYS or not all(isinstance(k, str) and _DIGEST.fullmatch(k) for k in keys) \
             or keys != sorted(set(keys)):

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -23,15 +24,31 @@ from .util import canonical_json, default_registry, digest_json, sha256_hex
 UPLOAD_MAX_FILES = 2000
 UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 RATE_WAIT = 6.0     # seconds: an owner's rate refills 120 a minute, and each upload costs 10
-RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits up to a minute and more for each
+RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits up to a minute and more for each. One
+                    # under way is sent as often to a registry that is busy, which is better than half of it (0.7.8)
+# A registration in several uploads sends one again only where it never reached the registry, as while that restarts.
+# Up to a minute in all for each. After a connection that was lost on the way, the registry may have stored it: it
+# would store it twice, so the command stops and names the stamp (thirteenth review, 0.7.8)
+UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+GONE_WAIT, GONE_TRIES = 5.0, 12
+# A registry that says so stores a later upload sent again once. Then one is sent again after a connection lost on the
+# way too, and after a gateway's answer for a registry that went away (0.7.8)
+UPLOADS_ONCE = "uploads-once"
 
 
 class RegistryError(Exception):
-    def __init__(self, status: int, detail: Any, resting: int | None = None):
+    def __init__(self, status: int, detail: Any, resting: int | None = None, busy: bool = False,
+                 after: int | None = None):
         super().__init__(f"{status}: {detail}")
         self.status = status
         self.detail = detail
         self.resting = resting   # when a registry that rests to stay within a free plan opens again
+        self.busy = busy         # it was at work on other requests, and stored nothing of this one (0.7.8)
+        self.after = after       # the seconds after which it says to come back, if it says so
+        # a registration that was refused halfway: its stamp, how many files that holds, and how many were to come in
+        # all (0.7.8)
+        self.part: tuple[str, int, int] | None = None
+        self.maybe = 0   # the files of the upload that was cut, if the registry may have stored them all the same
 
 
 _BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
@@ -48,6 +65,10 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
     file ``start`` of the registration. Each stamp it shares, and each stamp only prose finds (0.7.5), is listed
     once, with the files of every upload that match it. The counts of files add up. A stamp that shares the
     content is a co-owner, whichever upload found it, as when one upload holds the files (seventeenth review)."""
+    # a registry that lists only the first ones says how many there are (0.7.8). One that an upload's answer left out
+    # can be among those that another's lists, so the sum is the most that are left out of both
+    left = {key: sum(max(0, (x.get(f"{key}_total") or 0) - len(x.get(key) or [])) for x in (res, more))
+            for key in ("co_owners", "overlaps")}
     for key in ("co_owners", "overlaps"):
         have = {x.get("stamp"): x for x in res.get(key) or []}
         for x in more.get(key) or []:
@@ -85,11 +106,41 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
                 if isinstance(x.get("matched_idx"), list):
                     c["matched_idx"] = sorted({*(c.get("matched_idx") or []), *x["matched_idx"]})
         res["overlaps"] = kept
+    for key, n in left.items():
+        res.pop(f"{key}_total", None)
+        if n:
+            res[f"{key}_total"] = len(res.get(key) or []) + n
     for key in ("third_party", "signed_only", "in_dispute"):
         if isinstance(more.get(key), int):
             res[key] = (res.get(key) or 0) + more[key]
     if more.get("signed_by_others"):
         res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
+
+
+BUSY_TRIES = 3   # times a call is sent again when the registry says it is busy, and when to come back (0.7.8)
+
+
+def _lost(exc: Exception) -> bool:
+    """A failure after which an upload may be stored or not: a connection that was lost, or a gateway's answer for a
+    registry that went away. A refusal and a registry that is busy, full or resting store nothing."""
+    if isinstance(exc, httpx.TransportError):
+        return True
+    return isinstance(exc, RegistryError) and exc.status >= 500 and not exc.busy and exc.resting is None and \
+        exc.status not in (501, 505, 507)
+
+
+def _after(r: httpx.Response) -> int | None:
+    after = r.headers.get("retry-after", "")
+    return int(after) if after.isdigit() else None
+
+
+def busy_for(r: httpx.Response) -> int | None:
+    """The seconds to wait before sending a call again, when the registry answered that it is busy (503 with a
+    Retry-After of at most a minute). None for any other answer, a resting registry's included."""
+    if r.status_code != 503 or resting_until(r) is not None:
+        return None
+    after = _after(r)
+    return after if after is not None and after <= 60 else None
 
 
 def resting_until(r: httpx.Response) -> int | None:
@@ -161,31 +212,44 @@ def token_covers(token: str, stamp_id: str, owner_id: str) -> bool:
 class Client:
     def __init__(self, registry: str | None = None, key: Ed25519PrivateKey | None = None, *,
                  signature_agent: str | None = None, http: httpx.Client | None = None,
-                 timeout: float = 60.0, solve_pow: bool = True):
+                 timeout: float = 60.0, solve_pow: bool = True, busy_tries: int = BUSY_TRIES):
         self.base = (registry or default_registry()).rstrip("/")
         self.key = key
         self.signature_agent = signature_agent
         self.solve_pow = solve_pow
         self.http = http or httpx.Client(timeout=timeout, headers={"user-agent": f"grantstamp-py/{__version__}"})
+        self.sleep: Callable[[float], None] = time.sleep   # tests set it
+        self.busy_tries = busy_tries   # 0 for a caller that must answer at once, such as the hook
 
     # ------------------------------------------------------------ transport
     def _request(self, method: str, path: str, body: Any = None, *, sign: bool | None = None,
-                 params: dict[str, Any] | None = None, key: Ed25519PrivateKey | None = None) -> Any:
+                 params: dict[str, Any] | None = None, key: Ed25519PrivateKey | None = None,
+                 busy_tries: int | None = None) -> Any:
         url = self.base + path
         if params:
             url += "?" + urlencode({k: v for k, v in params.items() if v is not None})
         raw = json.dumps(body, separators=(",", ":")).encode("utf-8") if body is not None else b""
         use_key = key or self.key
         do_sign = (sign if sign is not None else use_key is not None) and use_key is not None
-        for attempt in range(2):
+        pow_needed, busy, busy_tries = False, 0, self.busy_tries if busy_tries is None else busy_tries
+        while True:
             headers = {"content-type": "application/json"} if body is not None else {}
             if do_sign:
                 headers.update(sign_request(method, url, raw if body is not None else None, use_key,
                                             signature_agent=self.signature_agent))
-            if attempt == 1:
-                headers[brand.HEADER_POW] = self._pow_header()
+            if pow_needed:
+                proof = self._pow_header()
+                if proof is None:
+                    break   # with the answer that asked for less
+                headers[brand.HEADER_POW] = proof
             r = self.http.request(method, url, content=raw if body is not None else None, headers=headers)
-            if r.status_code == 429 and attempt == 0 and not do_sign and self.solve_pow:
+            if r.status_code == 429 and not pow_needed and not do_sign and self.solve_pow:
+                pow_needed = True
+                continue
+            wait = busy_for(r)
+            if wait is not None and busy < busy_tries:   # busy with another request: come back when it says
+                busy += 1
+                self.sleep(wait)
                 continue
             break
         if r.status_code >= 400:
@@ -193,14 +257,18 @@ class Client:
                 detail = r.json().get("detail", r.text)
             except (ValueError, AttributeError):
                 detail = r.text
-            raise RegistryError(r.status_code, detail, resting_until(r))
+            raise RegistryError(r.status_code, detail, resting_until(r), busy_for(r) is not None, _after(r))
         if r.headers.get("content-type", "").startswith("application/json") or \
                 r.headers.get("content-type", "").startswith("application/http-message-signatures-directory"):
             return r.json()
         return r.text
 
-    def _pow_header(self) -> str:
-        ch = self.http.get(self.base + "/v1/pow").json()
+    def _pow_header(self) -> str | None:
+        """A challenge of the registry's, solved. None when it gives none now, as while it rests."""
+        r = self.http.get(self.base + "/v1/pow")
+        if r.status_code != 200:
+            return None
+        ch = r.json()
         return f"{ch['challenge']}:{pow_mod.solve(ch['challenge'], int(ch['bits']))}"
 
     # ------------------------------------------------------------ public
@@ -257,7 +325,14 @@ class Client:
             body["purpose"] = purpose
         if license_tokens:
             body["license_tokens"] = license_tokens
-        return self._request("POST", "/v1/check", body, sign=sign)
+        try:
+            return self._request("POST", "/v1/check", body, sign=sign)
+        except RegistryError as exc:
+            if exc.status != 413:
+                raise
+            size = len(json.dumps(body, separators=(",", ":"))) / 2**20
+            raise RegistryError(413, f"this check is {size:.1f} MiB, more than the registry takes at once. Check part "
+                                     f"of it at a time, such as one folder ({exc.detail})") from None
 
     def recipes(self, max_age: int = 3600) -> tuple[dict[str, Any], ...]:
         """The fingerprint procedures owners of live stamps defined, to pass as ``Options(recipes=...)``
@@ -315,8 +390,16 @@ class Client:
 
     def dispute(self, stamp_id: str, claimant: str, contact: str, reason: str,
                 evidence: list[str] | None = None) -> dict[str, Any]:
-        return self._request("POST", "/v1/disputes", {"stamp_id": stamp_id, "claimant": claimant, "contact": contact,
-                                                      "reason": reason, "evidence": evidence or []}, sign=False)
+        """Open a case. It is sent without a signature, as anyone can open one. When so many about the stamp wait that
+        the registry takes only those of owners it can find, it is sent again, signed with this client's key (0.7.8)."""
+        case = {"stamp_id": stamp_id, "claimant": claimant, "contact": contact, "reason": reason,
+                "evidence": evidence or []}
+        try:
+            return self._request("POST", "/v1/disputes", case, sign=False)
+        except RegistryError as exc:
+            if self.key is None or not isinstance(exc.detail, dict) or not exc.detail.get("sign"):
+                raise
+        return self._request("POST", "/v1/disputes", case, sign=True)
 
     def log(self, after: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         return self._request("GET", "/v1/log", params={"after": after, "limit": limit}, sign=False)["entries"]
@@ -449,7 +532,7 @@ class Client:
                 names.add(str(origin.get("stamp") or sid))
         for c in proof["claims"]:
             try:
-                kid, payload = claims.verify(c["jws"], owner_keys.get)
+                kid, payload = claims.verify(c["jws"], owner_keys.get, stored=True)
             except SignatureError as exc:
                 res["problems"].append(f"a stored claim does not verify: {exc}")
                 continue
@@ -667,13 +750,13 @@ class Client:
             parts.append(cur)
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
             """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
-            registry checks the rate before it stores anything, so a refused call stored nothing. Each try signs
-            afresh."""
+            registry checks it before it stores anything, so a refused call stored nothing. Each try signs afresh. A
+            limit that refills only in an hour or a day is not waited for (0.7.8)."""
             for attempt in range(RATE_TRIES):
                 try:
                     return call()
                 except RegistryError as exc:
-                    if exc.status != 429 or attempt == RATE_TRIES - 1:
+                    if exc.status != 429 or attempt == RATE_TRIES - 1 or (exc.after or 0) > 60:
                         raise
                     time.sleep(RATE_WAIT)
             raise AssertionError("unreachable")
@@ -691,36 +774,75 @@ class Client:
                     sign=True)
             return patient(send)
 
-        first = {**{k: v for k, v in bundle.items() if k != "files"}, "files": parts[0]}
-        sent_parts = [first]
-        starts = [sum(len(p) for p in parts[:k]) for k in range(len(parts))]   # each upload's first file
-        res = ask(parts[0], dry_run)
-        if dry_run:
-            # the registry checks each upload on its own, so a dry run asks about every one (sixteenth review)
-            for k, part in enumerate(parts[1:], 1):
-                _merge_answers(res, ask(part, True), starts[k])
-            return res
-        sid = res["stamp"]["id"]
-        if keep:
-            keep(sid, 0, first)
-        for k, part in enumerate(parts[1:], 1):
-            sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
+        def add(part: list[dict[str, Any]], sid: str) -> dict[str, Any]:
+            body = {"files": part, "recipes": bundle.get("recipes")}
 
-            def upload(part: list[dict[str, Any]] = part) -> dict[str, Any]:
+            def send() -> dict[str, Any]:
                 claim = self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
-                                    sent=digest_json(sent_parts[-1]))
-                return self._request("POST", f"/v1/stamps/{sid}/files", {
-                    "files": part, "recipes": bundle.get("recipes"), "claim": claim}, sign=True)
-            more = patient(upload)
+                                    sent=digest_json(body))
+                return self._request("POST", f"/v1/stamps/{sid}/files", {**body, "claim": claim}, sign=True,
+                                     busy_tries=max(self.busy_tries, RATE_TRIES))
+            return patient(send)
+
+        res: dict[str, Any] = {}
+        sent_parts: list[dict[str, Any]] = []   # each upload exactly as sent: keep them to move the stamp later
+        sid, start, waiting = None, 0, deque(parts)   # start: the place of the next upload's first file
+        gone, reached = 0, False   # the tries in a row that failed, and whether one may have reached the registry
+        while waiting:
+            part = waiting.popleft()
+            try:
+                more = ask(part, dry_run) if sid is None else add(part, sid)
+            except (RegistryError, httpx.TransportError) as exc:
+                if isinstance(exc, RegistryError) and exc.status == 413 and len(part) > 1:
+                    # more than this registry takes at once, of which it stored nothing: in two uploads (0.7.8)
+                    waiting.extendleft((part[len(part) // 2:], part[:len(part) // 2]))
+                    continue
+                unsent = isinstance(exc, UNSENT)
+                if _lost(exc) and gone < GONE_TRIES and (unsent or sid is not None and self.supports(UPLOADS_ONCE)):
+                    gone, reached = gone + 1, reached or not unsent
+                    self.sleep(GONE_WAIT)
+                    waiting.appendleft(part)
+                    continue
+                if sid is not None:
+                    exc.part = (sid, start, len(files))   # type: ignore[union-attr]
+                    exc.maybe = len(part) if reached or _lost(exc) and not unsent else 0   # type: ignore[union-attr]
+                raise
+            gone, reached = 0, False
+            if not res:
+                res = more
+            else:
+                _merge_answers(res, more, start)
+            if more.get("repeated"):   # stored before, and only its answer was lost
+                res["repeated"] = res.get("repeated", 0) + 1
+            start += len(part)
+            if dry_run:   # the registry checks each upload on its own, so it asks about every one (sixteenth review)
+                continue
+            if sid is None:
+                sid = res["stamp"]["id"]
+                sent_parts.append({**{k: v for k, v in bundle.items() if k != "files"}, "files": part})
+            else:
+                sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
+                res["stored"]["files"] += more["stored"]["files"]
+                res["stored"]["features"] += more["stored"]["features"]
+                res["conflicts"].extend(more["conflicts"])
             if keep:
                 keep(sid, len(sent_parts) - 1, sent_parts[-1])
-            res["stored"]["files"] += more["stored"]["files"]
-            res["stored"]["features"] += more["stored"]["features"]
-            res["conflicts"].extend(more["conflicts"])
-            _merge_answers(res, more, starts[k])
-        if len(parts) > 1:
-            res["stamp"] = self.stamp(sid)
-        res["sent"] = sent_parts   # each upload exactly as sent: keep them to move the stamp later
+        if dry_run:
+            return res
+        for tries in range(GONE_TRIES + 1) if len(sent_parts) > 1 else ():
+            try:   # the stamp with all its files. Where that cannot be read, its uploads are in all the same
+                got = self.stamp(sid)   # type: ignore[arg-type]
+                if isinstance(got, dict) and got.get("id") == sid:
+                    res["stamp"] = got
+                else:   # a page that a gateway or a portal answered with, as if it were the registry's
+                    res["stamp_unread"] = True
+                break
+            except (RegistryError, httpx.TransportError) as exc:
+                if not _lost(exc) or tries == GONE_TRIES:
+                    res["stamp_unread"] = True   # as the first upload's answer had it (fourteenth review)
+                    break
+                self.sleep(GONE_WAIT)
+        res["sent"] = sent_parts
         return res
 
     def set_policy(self, stamp_id: str, policy: dict[str, Any]) -> dict[str, Any]:

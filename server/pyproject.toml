@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grantstamp-server"
-version = "0.7.7"
+version = "0.7.8"
 description = "The Grantstamp registry server: stores owners' stamps and answers AI agents' ownership checks."
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -22,11 +22,12 @@ classifiers = [
   "Topic :: Security",
 ]
 dependencies = [
-  "grantstamp==0.7.7",
-  "numpy>=1.24",
+  "grantstamp==0.7.8",
+  "numpy>=2.0",
   "fastapi>=0.110",
-  # The registry reads a request's body in its middleware and lets Starlette replay it to the handler (app.py,
-  # read_body). That rests on how Starlette 1.x does it, so a new major version waits until the tests pass on it.
+  # The registry reads a request's body in its middleware and gives it to the route as the one that the route's own
+  # request has read (app.py, read_body, and offloop.py). That rests on how Starlette 1.x keeps it, so a new major
+  # version waits until the tests pass on it.
   "starlette<2",
   "uvicorn[standard]>=0.29",
   "segno>=1.5",

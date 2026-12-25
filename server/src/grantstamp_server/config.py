@@ -71,6 +71,13 @@ def _site_url(value: str | None) -> str:
     return v
 
 
+LIMITS = {
+    "anonymous": 30, "registered": 600, "trusted": 6000, "owner": 120, "dispute": 5,
+    "change": 600,   # an owner's changes of its stamps, tokens and account: more than one client sends (0.7.8)
+    "log": 6000,     # public reads of the database, by address: one for each, and by size for a long one (0.7.8)
+}
+
+
 @dataclass
 class Settings:
     db_url: str = "sqlite:///./grantstamp.db"
@@ -78,14 +85,26 @@ class Settings:
     dev: bool = False
     trust_proxy: bool = True
     registry_key_pem: str | None = None
-    limits: dict[str, int] = field(default_factory=lambda: {
-        "anonymous": 30, "registered": 600, "trusted": 6000, "owner": 120, "dispute": 5,
-    })
+    limits: dict[str, int] = field(default_factory=dict)   # a minute, for each kind of caller or request (LIMITS)
     pow_bits: int = 20
     pow_credit: int = 60
     max_body: int = 64 * 1024 * 1024
+    # The most one check or upload may cost, and the most memory, in bytes, that its JSON and what it finds may take
+    # (0.7.8, matching.MAX_COST and MAX_HELD). Past either, it is refused with a clear error.
+    max_cost: int = 300_000_000
+    max_memory: int = 128 << 20
+    # The most memory, in bytes, that the server's whole process may have. 0: what its container allows, where it says.
+    # Near it, checks and uploads get 503, rather than the system stop the process (0.7.8, memory.py).
+    process_memory: int = 0
+    # One request matches at a time, in a worker thread. Another waits for its turn. One that comes while another of
+    # its caller's waits or works waits at most match_wait seconds, then is told to come back with 503 (0.7.8). The
+    # bodies of requests at work at once hold at most body_budget bytes, or
+    # max_body and 8 MiB more when it is 0, so many large bodies are never read at once.
+    match_wait: int = 20
+    body_budget: int = 0
     common_owners: int = 3
     open_registration: bool = True
+    accounts_a_day: int = 100   # new accounts, and keys to recover one with, from one address. 0: no limit (0.7.8)
     # Which request header carries the caller's address. Empty: use X-Forwarded-For,
     # counting ``proxy_hops`` entries from the right (the ones your own proxies added).
     ip_header: str = ""
@@ -100,6 +119,11 @@ class Settings:
     # so throwaway accounts cannot fill the registry between them; the second covers everyone.
     quota_features_unverified_total: int = 1_000_000
     quota_features_total: int = 4_000_000
+    # The bytes that the database may take before the registry takes nothing new. The quotas count what fills it by
+    # sizes measured in the lab, and this looks at the database itself. A hosted one that is full refuses every write,
+    # and then no check is answered either. None: 225 for each feature that the registry may store, and 100 MB at least.
+    # 0: no limit (0.7.8)
+    db_room: int | None = None
     commit: str = ""
     # Accountability: an owner needs a verified identity and a public contact before stamping.
     require_identity: bool = True
@@ -142,6 +166,7 @@ class Settings:
     # Checks answered by untrusted hosts (experimental): publish the blinded check map and run the token service.
     map_enabled: bool = False
     map_dir: str = ""   # where generations are written; empty = a folder in the system's temp directory
+    map_limit: int = 0   # the most features of a map that the server builds itself. 0 = nodemap.BUILD_LIMIT (0.7.8)
     # Beacons (0.7): where the registry reads Bitcoin's blocks, comma-separated Esplora servers. It checks every
     # header itself. Empty or "off" = no beacons. From the environment, the default is two public servers.
     bitcoin_sources: str = ""
@@ -159,6 +184,26 @@ class Settings:
     cloudflare_purge_token: str = ""
     cloudflare_hosts: str = ""   # the names the cache serves the registry under. Empty = the public URL's host
 
+    def __post_init__(self) -> None:
+        for name, most in LIMITS.items():
+            self.limits.setdefault(name, most)
+
+    def room(self) -> int:
+        """The bytes that the database may take, or 0 for any number."""
+        if self.db_room is None:
+            return max(100_000_000, 225 * self.quota_features_total) if self.quota_features_total else 0
+        return max(0, self.db_room)
+
+    def check_rows(self) -> tuple[int, int]:
+        """The most events that the registry keeps, and alerts about checks: a fifth and a tenth of the database's room,
+        at 300 and 600 bytes a row. 0: any number (0.7.8)."""
+        return self.room() // 1500, self.room() // 6000
+
+    def feature_quotas(self) -> tuple[int, int, int, int]:
+        """The features that an owner without a verified domain may store, one with, all of those without, and all."""
+        return (self.quota_features_unverified, self.quota_features_verified, self.quota_features_unverified_total,
+                self.quota_features_total)
+
     @classmethod
     def from_env(cls) -> "Settings":
         db = env("DB") or os.environ.get("DATABASE_URL") or "sqlite:///./grantstamp.db"
@@ -172,8 +217,14 @@ class Settings:
             pow_bits=_int("POW_BITS", 20),
             pow_credit=_int("POW_CREDIT", 60),
             max_body=_int("MAX_BODY", 64 * 1024 * 1024),
+            max_cost=max(1, _int("MAX_COST", 300_000_000)),
+            max_memory=max(1, _int("MAX_MEMORY", 128 << 20)),
+            process_memory=max(0, _int("PROCESS_MEMORY", 0)),
+            match_wait=max(0, _int("MATCH_WAIT", 20)),
+            body_budget=max(0, _int("BODY_BUDGET", 0)),
             common_owners=_int("COMMON_OWNERS", 3),
             open_registration=env("OPEN_REGISTRATION", "1") == "1",
+            accounts_a_day=max(0, _int("ACCOUNTS_A_DAY", 100)),
             # Render puts every service behind Cloudflare, which sets CF-Connecting-IP itself;
             # Render only appends to X-Forwarded-For, so a caller can forge its first entry.
             ip_header=(env("IP_HEADER") or ("cf-connecting-ip" if os.environ.get("RENDER") else "")).lower(),
@@ -184,6 +235,7 @@ class Settings:
             quota_features_verified=_int("QUOTA_FEATURES_VERIFIED", 2_000_000),
             quota_features_unverified_total=_int("QUOTA_FEATURES_UNVERIFIED_TOTAL", 1_000_000),
             quota_features_total=_int("QUOTA_FEATURES_TOTAL", 4_000_000),
+            db_room=_int("DB_ROOM", -1) if env("DB_ROOM") else None,
             commit=(env("COMMIT") or os.environ.get("RENDER_GIT_COMMIT") or "")[:40],
             require_identity=env("REQUIRE_IDENTITY", "1") == "1",
             linkedin_client_id=env("LINKEDIN_CLIENT_ID") or "",
@@ -208,6 +260,7 @@ class Settings:
             appeal_days=max(1, _int("APPEAL_DAYS", 30)),
             map_enabled=env("MAP", "0") == "1",
             map_dir=env("MAP_DIR") or "",
+            map_limit=max(0, _int("MAP_LIMIT", 0)),
             bitcoin_sources=_sources(env("BITCOIN_SOURCES")),
             token_key_generation=_int("TOKEN_KEY_GENERATION", 1),
             db_budget_cu_hours=_number("DB_BUDGET_CU_HOURS", 75.0, 0.0),

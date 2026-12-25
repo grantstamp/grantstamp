@@ -23,6 +23,7 @@ def _all_on_postgres(base: str) -> None:
     import psycopg
 
     from grantstamp_server import db as dbmod
+    from grantstamp_server import store as storemod
 
     run = "gsrun_" + secrets.token_hex(6) + "_"
     made: list[str] = []
@@ -56,6 +57,13 @@ def _all_on_postgres(base: str) -> None:
                         pass
         except psycopg.Error:
             pass
+
+    def own_bytes(self) -> int:
+        """What this registry's schema takes, since the run's other registries are in the same database."""
+        return int(self.db.one("SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0) AS n FROM pg_class c JOIN "
+                               "pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = current_schema() AND "
+                               "c.relkind = 'r'")["n"])
+    storemod.Store.database_bytes = own_bytes
     dbmod.Database.__init__ = init
     atexit.register(drop)
 

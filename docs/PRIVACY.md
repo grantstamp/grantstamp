@@ -20,7 +20,7 @@ The client does not send the name of the folder you check or the names and paths
 We store:
 
 - a digest of the query, not the query itself
-- for matches only, an event with the band, score, use and decision, the kind of caller (anonymous, agent or owner), a digest of the query, and a caller id. The caller id is different for every owner and changes every day. The key that makes it is deleted after two days, so it cannot be traced back to an address afterwards
+- for matches only, an event with the band, score, use and decision, the kind of caller (anonymous, agent or owner), a digest of the query, and a caller id. The caller id is different for every owner and changes every day. The key that makes it is deleted after two days, so it cannot be traced back to an address afterwards. Checks that a caller repeats within an hour are counted in one event
 - a daily count of checks.
 
 IP addresses are used in memory for rate limiting. They are not written to the database or to request logs.
@@ -75,7 +75,7 @@ If the registry publishes a check map, mirrors copy that too. It holds keyed tok
 - the public sees stamps, owners and the transparency log
 - we see the database.
 
-**Retention:** events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.
+**Retention:** events and alerts are deleted after 12 months, and those about checks before that when there are very many. Withdrawing a stamp deletes its fingerprints, and it takes no new ones. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.
 
 **Processors and outside services:**
 

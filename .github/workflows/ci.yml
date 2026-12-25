@@ -17,7 +17,8 @@ jobs:
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     services:
       postgres:
-        image: postgres:16
+        # the version the hosted registry runs, and an older one beside the oldest Python
+        image: postgres:${{ matrix.python == '3.10' && '16' || '18' }}
         env:
           POSTGRES_USER: dm
           POSTGRES_PASSWORD: dm
@@ -25,6 +26,7 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U dm" --health-interval 5s --health-timeout 5s --health-retries 10
+          --shm-size 256mb
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6

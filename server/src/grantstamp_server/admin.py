@@ -9,10 +9,11 @@ server (``grantstamp admin ...``). Every change is written to the transparency l
 from __future__ import annotations
 
 import json
-from typing import Any
+from functools import wraps
+from typing import Any, Callable
 
 from .db import Database
-from .store import Store
+from .store import LOG_LOCK, Store
 
 
 def open_store(db_url: str, registry_key_pem: str | None = None) -> Store:
@@ -21,6 +22,18 @@ def open_store(db_url: str, registry_key_pem: str | None = None) -> Store:
     return Store(Database(db_url), registry_key_pem, make_key=False)
 
 
+def _in_one_step(change: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """A change that reads and writes in one transaction, so all of it happens or none. A change of a case holds the
+    case. Otherwise an owner's answer could be overwritten by a decision made without it, or the other way round
+    (0.7.8)."""
+    @wraps(change)
+    def run(store: Store, *args: Any, **kw: Any) -> dict[str, Any]:
+        with store.db.transaction():
+            return change(store, *args, **kw)
+    return run
+
+
+@_in_one_step
 def verify_domain(store: Store, owner_id: str, domain: str, note: str = "manual") -> dict[str, Any]:
     if not store.owner(owner_id):
         raise SystemExit(f"no such owner {owner_id}")
@@ -54,6 +67,8 @@ def approve_recovery(store: Store, recovery_id: str, note: str, *, days: int | N
         raise SystemExit("say what you checked: --note \"...\"")
     wait = days if days is not None else int(os.environ.get("GRANTSTAMP_RECOVERY_DAYS") or 7)
     out = store.approve_recovery(recovery_id, "operator", max(0, wait), note.strip())
+    if out is None:
+        raise SystemExit(f"recovery {recovery_id} was cancelled, or its new key was registered for another account")
     return {k: v for k, v in out.items() if k != "jwk"}
 
 
@@ -118,6 +133,7 @@ UNSIGNED = ("this registry lists arbiters, so notices and decisions must be sign
             "use grantstamp arbiter notice or grantstamp arbiter decide")
 
 
+@_in_one_step
 def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "", *,
                  signed: tuple[str, str] | None = None, require_signed: bool = False) -> dict[str, Any]:
     """After judging that a case has merit: formally ask the stamp's owner to answer within ``days``.
@@ -126,7 +142,7 @@ def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "
     never sent must not be able to suspend their stamp. The result includes an email ready to send."""
     from grantstamp.util import iso
 
-    d = store.dispute(dispute_id)
+    d = store.dispute(dispute_id, hold=True)
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] not in ("open", "answered"):
@@ -156,6 +172,7 @@ def issue_notice(store: Store, dispute_id: str, days: int = 14, sent_to: str = "
 
 
 
+@_in_one_step
 def record_appeal(store: Store, dispute_id: str, by: str, statement: str, evidence: list[str], *,
                   appeal_days: int = 30, signed: tuple[str, str] | None = None) -> dict[str, Any]:
     """The side that lost may appeal a decision once, within ``appeal_days``: the owner an upheld or lapsed
@@ -165,7 +182,7 @@ def record_appeal(store: Store, dispute_id: str, by: str, statement: str, eviden
 
     if by not in ("owner", "claimant"):
         raise SystemExit("an appeal is made by the owner or the claimant")
-    d = store.dispute(dispute_id)
+    d = store.dispute(dispute_id, hold=True)
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d.get("appeal"):
@@ -193,6 +210,7 @@ def record_appeal(store: Store, dispute_id: str, by: str, statement: str, eviden
     return store.dispute(dispute_id) or {}
 
 
+@_in_one_step
 def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *,
                   signed: tuple[str, str] | None = None, arbiters: int = 0) -> dict[str, Any]:
     """Decide an appeal. The result is final. Where more than one arbiter is listed, the one who decided
@@ -201,7 +219,7 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
 
     if status not in ("upheld", "rejected"):
         raise SystemExit("an appeal ends upheld or rejected")
-    d = store.dispute(dispute_id)
+    d = store.dispute(dispute_id, hold=True)
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] != "appealed":
@@ -229,6 +247,7 @@ def decide_appeal(store: Store, dispute_id: str, status: str, resolution: str, *
     return {**out, "note": note} if note else out
 
 
+@_in_one_step
 def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]:
     """A suspended owner cannot register or change stamps, and their stamps leave search. Their stamps keep
     matching until each is suspended with `stamp-status`."""
@@ -241,6 +260,7 @@ def set_owner_status(store: Store, owner_id: str, status: str) -> dict[str, Any]
     return store.owner_public(owner_id) or {}
 
 
+@_in_one_step
 def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str, *,
                     without_notice: bool = False, reopen: bool = False,
                     signed: tuple[str, str] | None = None, require_signed: bool = False,
@@ -251,7 +271,7 @@ def resolve_dispute(store: Store, dispute_id: str, status: str, resolution: str,
         raise SystemExit("status must be upheld, rejected or withdrawn")
     if require_signed and not signed:
         raise SystemExit(UNSIGNED)
-    d = store.dispute(dispute_id) or {}
+    d = store.dispute(dispute_id, hold=True) or {}
     if not d:
         raise SystemExit(f"no such case {dispute_id}")
     if d["status"] == "appealed":
@@ -341,7 +361,6 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
     web server, run this where the files can then be uploaded). rotate-map-key: a new token key, so
     every copy of an older map stops matching new checks; a new generation is built and logged."""
     import tempfile
-    import time
     from pathlib import Path
 
     from .nodemap import MapService
@@ -353,7 +372,7 @@ def map_command(store: Store, settings: Any, cmd: str, out: str | None = None) -
                          "the registry then builds and logs a new generation of the map under the new key.")
     maps = MapService(store, Path(out or settings.map_dir or Path(tempfile.gettempdir()) / "grantstamp-map-admin"),
                       limit=ADMIN_BUILD_LIMIT, key_generation=getattr(settings, "token_key_generation", 1),
-                      common_owners=getattr(settings, "common_owners", 3))
+                      common_owners=getattr(settings, "common_owners", 3), quotas=settings.feature_quotas())
     from grantstamp import maptokens
     logged = store.db.one("SELECT subject FROM log WHERE kind = ? ORDER BY seq DESC LIMIT 1", (maptokens.LOG_KIND,))
     if logged and logged["subject"] != maps.key.key_id():   # a map no token answer of the web service would match
@@ -412,8 +431,8 @@ def log_registries(store: Store, envelope: Any) -> dict[str, Any]:
     # the checks and the entry in one transaction, with other writers to the log held off: two runs at once
     # could otherwise both follow the same last list, and log two lists with one number
     with store.db.transaction():
-        if store.db.dialect == "postgres":
-            store.db.execute("LOCK TABLE log IN SHARE ROW EXCLUSIVE MODE")
+        if store.db.dialect == "postgres":   # as every other entry is added (Store.log_append_all): two kinds of lock
+            store.db.query("SELECT pg_advisory_xact_lock(?)", (LOG_LOCK,))   # could wait for each other (0.7.8)
         roots = store.registries_logged("registries.root")
         try:
             if what == reg.ROOT_TYPE:
@@ -462,10 +481,11 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
                                      for r in store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))],
         "keys": store.db.query("SELECT kid, created, revoked FROM keys WHERE pid = ?", (owner_id,)),
         "claims": {sid: store.claims_for(sid) for sid in sids},
-        "alerts": store.alerts_for(owner_id, limit=1000),
+        "alerts": store.alerts_for(owner_id, most=1000)[0],
     }
 
 
+@_in_one_step
 def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str | None = None,
                contact: str | None = None) -> dict[str, Any]:
     """Correct an owner's chosen name, website or private contact, for example on a correction request.
@@ -497,6 +517,7 @@ def edit_owner(store: Store, owner_id: str, *, name: str | None = None, url: str
     return store.owner_public(owner_id) or {}
 
 
+@_in_one_step
 def withdraw_key(store: Store, oid: str, key: str, note: str) -> dict[str, Any]:
     """Forget that an owner proved a code-signing key (0.7.2): how the operator settles a key that two accounts
     proved, so that it shows origin for the account that holds it. The log records the operator's note."""

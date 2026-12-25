@@ -53,6 +53,8 @@ def check_url(url: str, *, dev: bool = False) -> None:
         raise ValueError("only https URLs are allowed")
     if not parts.hostname:
         raise ValueError("URL has no host")
+    if parts.port == 0:   # reading it raises a ValueError for one past 65535
+        raise ValueError("URL has no port that can be reached")
     if not dev and not _is_public_host(parts.hostname):
         raise ValueError("URL must resolve to a public address")
 
@@ -160,7 +162,8 @@ def fetch_key_directory(agent_url: str, *, dev: bool = False, timeout: float = 5
 
 def post_webhook(url: str, payload: dict[str, Any], headers: dict[str, str], *, dev: bool = False,
                  deadline: float = 10.0) -> bool:
-    """Deliver an alert to an owner's webhook, which must answer within the deadline."""
+    """Deliver an alert to an owner's webhook, which must answer within the deadline. False for any failure: none may
+    keep the alerts of other owners from going out."""
     async def post() -> int:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
             return (await client.post(url, json=payload, headers=headers)).status_code
@@ -168,7 +171,7 @@ def post_webhook(url: str, payload: dict[str, Any], headers: dict[str, str], *, 
     try:
         check_url(url, dev=dev)
         return 200 <= within(deadline, post) < 300
-    except (httpx.HTTPError, ValueError, TimeoutError):
+    except Exception:  # noqa: BLE001  (httpx's InvalidURL, for one, is no HTTPError)
         return False
 
 

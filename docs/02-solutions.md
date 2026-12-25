@@ -62,7 +62,7 @@ Evidence is graded into bands: **exact > high > medium > low**. The registry nev
 - fingerprints are stored server-side and never downloadable
 - rate limits per caller, with proof-of-work for anonymous relief
 - **probing alerts**: five near-miss checks against one stamp from one caller within an hour alert the owner
-- every check that matches is an event the owner can see, with the caller shown under an id that differs per owner and changes daily.
+- every check that matches is an event the owner can see, with the caller shown under an id that differs per owner and changes daily. Checks that a caller repeats within an hour are counted together (0.7.8).
 
 ## 2.5 "Sign in with LinkedIn to prove ownership"
 

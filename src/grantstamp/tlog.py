@@ -112,37 +112,53 @@ class Tree:
 
 
 class MemoryTree:
-    """A tree held in memory as its leaf hashes (the registry side, and full auditors)."""
+    """A tree held in memory (the registry side, and full auditors). The hashes of its leaves and of every complete
+    subtree are held packed, level by level: 64 bytes for each leaf in all, and four times as much before 0.7.8."""
 
     def __init__(self, leaves: Iterable[bytes] = ()):
-        self.leaves: list[bytes] = list(leaves)
-        self._memo: dict[tuple[int, int], bytes] = {}
+        hashes = list(leaves)
+        if any(len(h) != HASH_SIZE for h in hashes):
+            raise ValueError(f"a leaf's hash is {HASH_SIZE} bytes")
+        row = bytearray().join(hashes)
+        self._levels = [row]
+        while len(row) >= 2 * HASH_SIZE:
+            row = bytearray().join([hashlib.sha256(b"\x01" + row[i:i + 2 * HASH_SIZE]).digest()
+                                    for i in range(0, len(row) - HASH_SIZE, 2 * HASH_SIZE)])
+            self._levels.append(row)
+
+    def __len__(self) -> int:
+        return len(self._levels[0]) // HASH_SIZE
 
     def append(self, leaf: bytes) -> int:
-        self.leaves.append(leaf)
-        return len(self.leaves) - 1
+        if len(leaf) != HASH_SIZE:
+            raise ValueError(f"a leaf's hash is {HASH_SIZE} bytes")
+        index = n = len(self)
+        new = [leaf]                 # and each subtree that this leaf completes, smallest first
+        while n & 1:
+            new.append(node_hash(self._levels[len(new) - 1][-HASH_SIZE:], new[-1]))
+            n >>= 1
+        while len(self._levels) < len(new):
+            self._levels.append(bytearray())
+        for level in reversed(range(len(new))):   # the leaf last, so that whoever reads meanwhile finds the subtrees
+            self._levels[level] += new[level]     # of every leaf there is
+        return index
 
     def subtree(self, level: int, index: int) -> bytes:
-        if level == 0:
-            return self.leaves[index]
-        key = (level, index)
-        h = self._memo.get(key)
-        if h is None:
-            if (index + 1) << level > len(self.leaves):
-                raise ValueError("subtree is not complete")
-            h = node_hash(self.subtree(level - 1, 2 * index), self.subtree(level - 1, 2 * index + 1))
-            self._memo[key] = h  # complete subtrees never change, so the memo never goes stale
+        start = index * HASH_SIZE
+        h = bytes(self._levels[level][start:start + HASH_SIZE]) if level < len(self._levels) else b""
+        if len(h) != HASH_SIZE:
+            raise ValueError("subtree is not complete")
         return h
 
     def at(self, size: int | None = None) -> Tree:
-        size = len(self.leaves) if size is None else size
-        if size > len(self.leaves):
+        size = len(self) if size is None else size
+        if size > len(self):
             raise ValueError("tree is smaller than that")
         return Tree(size, self.subtree)
 
     # tiles, as c2sp.org/tlog-tiles lays them out
     def tile(self, level: int, index: int, size: int | None = None) -> bytes:
-        size = len(self.leaves) if size is None else size
+        size = len(self) if size is None else size
         width = tile_width(level, index, size)
         if width == 0:
             raise ValueError("no such tile at this tree size")

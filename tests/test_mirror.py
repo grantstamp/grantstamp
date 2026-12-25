@@ -5,6 +5,7 @@
 import base64
 import json
 import shutil
+import time
 
 import httpx
 import pytest
@@ -12,9 +13,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from conftest import FakeVerifier, make_client, sqlite_only
-from grantstamp import mirror, note, tlog, witness
-from grantstamp.crypto import generate_key, private_key_to_pem
+from grantstamp import claims, crypto, mirror, note, tlog, witness
+from grantstamp.crypto import generate_key, private_key_to_pem, thumbprint
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
+from grantstamp.policy import normalize_policy
+from grantstamp.util import b64url, digest_json
 
 try:
     from grantstamp_server.app import create_app
@@ -432,12 +435,28 @@ def test_a_stamp_logged_before_payloads_were_kept_is_still_tied(registry, owner,
     dest = tmp_path / "m"
     assert _pull(registry, dest)["problems"] == [] and _audit(dest, policy, sid)["problems"] == []
     # the policy changed back then, and the registration's payload is lost
-    store.update_policy(sid, {"preset": "open"})
+    store.update_policies({sid: {"preset": "open"}})
     store.db.execute("DELETE FROM log_openings")
     rep = _pull(registry, dest)
     assert any("cannot be tied" in p for p in rep["problems"]) and not (dest / "records" / f"{sid}.json").exists()
     c.attest(sid)
     assert _pull(registry, dest)["problems"] == [] and _audit(dest, policy, sid)["problems"] == []
+
+
+def test_the_payload_behind_a_replaced_policy_is_kept_where_none_was(registry, owner, builds):
+    """A registry from before 0.4 kept no payloads. When a policy that was set then is replaced, what is kept is the
+    payload behind the entry that set it, the last one, and it is what the entry's digest names."""
+    c = owner["client"]
+    sid, store = register(owner, builds)["id"], registry["app"].state.store
+    for preset in ("open", "standard"):
+        c.set_policy(sid, {"preset": preset})
+    was = c.stamp(sid)["policy"]
+    store.db.execute("DELETE FROM log_openings")
+    c.set_policy(sid, {"preset": "open"})
+    proof = c.proof(sid)
+    setters = [str(e["seq"]) for e in proof["log"] if e["kind"] in ("stamp.registered", "stamp.policy")]
+    assert len(setters) == 4 and proof["openings"][setters[2]] == was
+    assert set(proof["openings"]) == set(setters[2:])
 
 
 def test_a_seed_copy_cannot_write_outside_the_folder_or_plant_stale_records(registry, owner, builds, tmp_path):
@@ -770,3 +789,121 @@ def test_a_mirror_copying_a_mirror_passes_a_record_that_does_not_read_over(regis
     if bad == "shape":   # with no check of records at all, one that is not shaped as a record is still no copy
         rep = mirror.pull(mirror.Source(str(first)), tmp_path / "third", policy)
         assert any(sid in p for p in rep["problems"]) and not (tmp_path / "third" / "records" / f"{sid}.json").exists()
+
+
+FILES = [{"path": "f", "kind": "code", "size": 5000, "sha256": "ab" * 32}]
+# What a claim's other fields could hold and be stored, through 0.7.7, for a client that is not the project's
+ODD_CLAIMS = {"a fraction": "1.5", "no number": "NaN", "nested deep": "[" * 90 + "]" * 90, "a NUL": '"a\\u0000b"',
+              "half a pair": '"\\ud800"', "a long number": "9" * 400}
+
+
+def _stamp_with(owner, extra: str, title: str = "t") -> str:
+    """A stamp whose registration claim holds one more field, with this JSON as its value."""
+    c, key = owner["client"], owner["client"].key
+    policy, bundle = {"preset": "standard"}, {"files": [{**FILES[0], "sha256": crypto.sha256_hex(title.encode())}]}
+    said = json.dumps({"act": "register", "title": title, "version": "1",
+                       "policy": digest_json(normalize_policy(policy)),
+                       "files": claims.files_digest(bundle["files"]), "n": 1, "listed": True,
+                       "sent": digest_json(bundle), "iat": int(time.time())})
+    parts = [json.dumps({"alg": "EdDSA", "kid": thumbprint(key), "typ": claims.CLAIM_TYP}),
+             f'{said[:-1]}, "tool": {extra}}}']
+    signed = ".".join(b64url(x.encode()) for x in parts)
+    return c._request("POST", "/v1/stamps", {"title": title, "version": "1", "policy": policy, "bundle": bundle,
+                                             "claim": f"{signed}.{b64url(key.sign(signed.encode()))}"},
+                      sign=True)["stamp"]["id"]
+
+
+@pytest.mark.parametrize("odd", ODD_CLAIMS)
+def test_a_claim_that_an_earlier_release_took_is_still_copied_audited_and_moved(registry, owner, tmp_path, monkeypatch,
+                                                                                odd):
+    """A claim that comes now must read as every document here does. One that a registry keeps from before 0.7.8 was
+    read more freely when it came. If it stopped reading now, no mirror would copy a record past it, and its stamp
+    could neither be audited nor moved (0.7.8 review)."""
+    with monkeypatch.context() as m:
+        m.setattr(crypto, "_object_in", lambda raw, stored: json.loads(raw))   # as through 0.7.7
+        sid = _stamp_with(owner, ODD_CLAIMS[odd])
+    after = _stamp_with(owner, "1", title="after it")
+    rep = mirror.pull(source(registry), tmp_path / "copy", policy_of(registry), registry="http://testserver",
+                      audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and rep["records"] == 2, rep
+    c = owner["client"]
+    assert c.audit([sid, after], check_dns=False)["ok"]
+    got = c.move_ticket(c.stamp(sid)["owner"]["id"], "https://other.example", [sid, after])
+    assert got["refused"] == {} and got["ticket"]
+
+
+def test_a_claim_that_comes_now_must_read_as_every_document_does(registry, owner):
+    from grantstamp.client import RegistryError
+
+    for name, extra in ODD_CLAIMS.items():
+        if name in ("a fraction", "a long number"):   # numbers that any JSON may hold
+            assert _stamp_with(owner, extra, title=name)
+            continue
+        with pytest.raises(RegistryError) as e:
+            _stamp_with(owner, extra, title=name)
+        assert e.value.status == 400, name
+
+
+def test_a_claim_in_a_record_that_does_not_read_is_a_problem_of_that_record(registry, owner, builds, tmp_path):
+    """Whatever a host serves in a record, or a check of it raises, is said of that record. It ends nothing else."""
+    from grantstamp.crypto import SignatureError
+
+    sid = register(owner, builds)["id"]
+    mirror.pull(source(registry), tmp_path / "m", policy_of(registry), registry="http://testserver")
+    rec = json.loads((tmp_path / "m" / "records" / f"{sid}.json").read_text())
+    entries = [{k: e[k] for k in mirror.LEAF_FIELDS} for e in make_client(registry).log()]
+    assert mirror.tie_problems(sid, rec, entries) == []
+    for odd in ("not.a.token", "e30.e30", 7, None):
+        bad = json.loads(json.dumps(rec))
+        bad["proof"]["claims"][0]["jws"] = odd
+        assert "a claim cannot be read" in mirror.tie_problems(sid, bad, entries), odd
+
+    def refuses(*_a):
+        raise SignatureError("malformed token")
+    said = mirror._problems(refuses, sid, rec, entries)
+    assert said == ["the record cannot be read: SignatureError: malformed token"]
+
+
+def test_a_statement_that_no_longer_reads_keeps_no_other_stamp_from_moving(registry, owner):
+    """A claim that is damaged in the database counts as one that says nothing. The owner's other stamps move."""
+    c, store = owner["client"], registry["app"].state.store
+    sids = [_stamp_with(owner, "1", title=t) for t in ("one", "two")]
+    store.db.execute("UPDATE claims SET jws = ? WHERE stamp_id = ?", ("not.a.token", sids[0]))
+    got = c.move_ticket(c.stamp(sids[0])["owner"]["id"], "https://other.example", sids)
+    assert list(got["refused"]) == [sids[0]] and got["ticket"]
+
+
+def test_a_proof_holds_what_ties_the_stamp_to_its_owner_then_the_newest(registry, owner, builds, tmp_path, monkeypatch):
+    """A stamp can change a hundred times a day, and each change leaves a claim and a payload. A proof lists every log
+    entry, and holds the claims and payloads of the registration and of attestations, then the newest, up to a size.
+    It says how many it leaves out, and an audit and a mirror take it (0.7.8)."""
+    from grantstamp_server import app as app_module
+
+    c = owner["client"]
+    stamp = register(owner, builds)
+    sid = stamp["id"]
+    c.attest(sid)
+    whole = c.proof(sid)
+    assert "omitted" not in whole and [x["act"] for x in whole["claims"]] == ["register", "attest"]
+    for i in range(6):
+        c.set_policy(sid, {"preset": "standard", "message": f"{i} " + "m" * 300})
+    every = c.proof(sid)
+    assert "omitted" not in every and len(every["claims"]) == 8
+    # what each entry says, but the last policy, which is the stamp's own, and none in another's place
+    entries = {str(e["seq"]): e for e in every["log"]}
+    assert all(digest_json(said) == entries[seq]["digest"] for seq, said in every["openings"].items())
+    policies = [seq for seq, e in entries.items() if e["kind"] == "stamp.policy"]
+    assert set(policies[:-1]) <= set(every["openings"]) and entries[policies[-1]]["digest"] == every["stamp"]["policy"]
+    sizes = [len(x["jws"]) for x in every["claims"]]
+    monkeypatch.setattr(app_module, "PROOF_BYTES", sizes[0] + sizes[1] + sizes[-1] + sizes[-2] + 5)
+    some = c.proof(sid)
+    assert some["claims"] == [*every["claims"][:2], *every["claims"][-2:]] and some["log"] == every["log"]
+    kept = [k for k in every["openings"] if k in some["openings"]]
+    assert list(some["openings"].values()) == [every["openings"][k] for k in kept]
+    first = [str(e["seq"]) for e in every["log"] if e["kind"] in ("stamp.registered", "stamp.attested")]
+    assert set(first) <= set(kept) and list(every["openings"])[-1] in kept and len(kept) < len(every["openings"])
+    assert some["omitted"] == {"claims": 4, "openings": len(every["openings"]) - len(kept)}
+    assert c.audit([sid], check_dns=False)["ok"]
+    rep = mirror.pull(source(registry), tmp_path / "copy", policy_of(registry), registry="http://testserver",
+                      audit_record=mirror.record_problems)
+    assert rep["problems"] == [] and rep["records"] == 1, rep

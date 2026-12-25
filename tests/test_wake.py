@@ -721,13 +721,31 @@ def test_a_body_without_its_length_is_counted_as_it_comes(registry, monkeypatch)
     assert r.status_code == 413 and "1000 bytes" in r.json()["detail"]   # but not the limit
 
 
-def test_the_token_service_takes_no_body_larger_than_a_call_can_need(registry, monkeypatch):
-    from grantstamp_server.app import TOKEN_BODY
+@pytest.mark.parametrize("path, most", [
+    ("/v1/tokens", "TOKENS_BODY"), ("/v1/stamps/stamp_0123456789abcdef/origin", "SMALL_BODY"),
+    ("/v1/agents", "SMALL_BODY"), ("/v1/log/cosign", "SMALL_BODY")])
+def test_a_route_takes_no_body_larger_than_it_can_need(registry, path, most):
+    from grantstamp_server import app
 
-    big = b"x" * (TOKEN_BODY + 1)
-    assert registry["http"].post("/v1/tokens", content=big).status_code == 413                 # by its length
-    assert registry["http"].post("/v1/tokens", content=iter([big[:TOKEN_BODY], b"x"])).status_code == 413
-    assert registry["http"].post("/v1/check", content=big).status_code != 413                  # others keep theirs
+    most = getattr(app, most)
+    big = b"x" * (most + 1)
+    http = registry["http"]
+    assert http.post(path, content=big).status_code == 413                         # by its length
+    assert http.post(path, content=iter([big[:most], b"x"])).status_code == 413    # and by what comes
+    assert http.post(path, content=big[:most]).status_code != 413
+    assert http.post("/v1/check", content=big).status_code != 413                  # a check may hold a large bundle
+
+
+def test_a_get_with_a_body_is_held_to_the_same_limit(registry, owner):
+    """A GET can carry a body, and its signature covers it. One was read whole, whatever its size."""
+    from grantstamp_server.app import SMALL_BODY
+
+    http = registry["http"]
+    piece = b"x" * 65_536
+    r = http.request("GET", "/v1/alerts", content=(piece for _ in range(SMALL_BODY // len(piece) + 1)))
+    assert r.status_code == 413
+    assert http.request("GET", "/v1/alerts", content=b"x").status_code == 401   # not signed
+    assert owner["client"].alerts()["alerts"] == []
 
 
 def test_a_mirror_that_finds_the_registry_resting_says_so(tmp_path):
@@ -773,11 +791,13 @@ def test_a_kept_token_caller_key_lasts_ten_minutes_from_its_last_confirmation(tm
     agent._request("POST", "/v1/tokens", {**body, "exact": ["cd" * 32]}, sign=True)   # still kept: under ten minutes
     for kid, (at, k, who) in list(app.state.token_callers.items()):
         app.state.token_callers[kid] = (at - 601, k, who)
+    for kid, (at, *kept) in list(app.state.agent_keys.items()):   # an agent's key, as kept for its checks
+        app.state.agent_keys[kid] = (at - 601, *kept)
     from grantstamp.client import RegistryError
 
     with pytest.raises(RegistryError) as refused:
         agent._request("POST", "/v1/tokens", {**body, "exact": ["ef" * 32]}, sign=True)
-    assert refused.value.status == 401 and not app.state.token_callers               # and it is no longer kept
+    assert refused.value.status == 401 and not app.state.token_callers and not app.state.agent_keys   # nor kept
 
 
 def test_a_map_request_reads_nothing_while_a_build_could_not_start(tmp_path, monkeypatch, builds):

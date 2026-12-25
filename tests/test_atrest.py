@@ -102,6 +102,7 @@ def test_alerts_still_reach_a_sealed_webhook(registry, owner, builds, monkeypatc
     owner["client"].set_webhook(owner["id"], "https://hooks.slack.example/T000/secret", "slack")
     owner["client"].register(fingerprint(builds["release"], Options(cap=REF_CAP)), title="Starfall Courier")
     make_client(registry).check(fingerprint(builds["release"]), use="port")
+    assert registry["app"].state.alerts.idle()
     assert sent and set(sent) == {"https://hooks.slack.example/T000/secret"}
 
 

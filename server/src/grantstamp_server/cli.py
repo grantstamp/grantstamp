@@ -15,7 +15,7 @@ from typing import Any
 def serve(args) -> None:
     import uvicorn
 
-    from .app import create_app
+    from .app import server_app
     from .config import Settings
 
     s = Settings.from_env()
@@ -27,9 +27,10 @@ def serve(args) -> None:
         s.public_url = f"http://{'localhost' if args.host in ('0.0.0.0', '127.0.0.1') else args.host}:{args.port}"
     if args.dev:
         s.dev = True
-    # no access log: it would write every caller's address and path to the host's logs
-    uvicorn.run(create_app(s), host=args.host, port=args.port, log_level="info", proxy_headers=True,
-                forwarded_allow_ips="*", access_log=False)
+    # no access log: it would write every caller's address and path to the host's logs. The app is made once uvicorn has
+    # set up its log, which shows what the app says at its start (0.7.8)
+    uvicorn.run(lambda: server_app(s), factory=True, host=args.host, port=args.port, log_level="info",
+                proxy_headers=True, forwarded_allow_ips="*", access_log=False)
 
 
 def admin(args) -> None:

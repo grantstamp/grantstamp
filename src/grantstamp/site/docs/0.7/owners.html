@@ -69,7 +69,7 @@ grantstamp owner create --name &quot;Starfall Studio&quot; --url https://starfal
 <p>The command prints a DNS TXT record for <code>_grantstamp.starfall.example</code> and, as an alternative, a small file to serve at <code>https://starfall.example/.well-known/grantstamp-verify.txt</code>. Add either one, then:</p>
 <pre><code class="language-bash">grantstamp owner verify starfall.example
 </code></pre>
-<p>The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits.</p>
+<p>The record contains your key's id, so anyone can later confirm from DNS alone that your domain vouches for your key. A verified domain is shown on your stamps and raises your fair-use limits. An account can verify up to 100.</p>
 <p>The registry also records when the domain was registered and shows it. A domain registered less than 90 days ago is shown as a new domain and does not count as verified until it is older. Names handed out by hosting and free-subdomain services, such as <code>github.io</code>, are not accepted.</p>
 <h2 id="5-register-a-build">5. Register a build<a class="anchor" href="#5-register-a-build" title="Link to this section">#</a></h2>
 <pre><code class="language-bash">grantstamp register ./build --title &quot;Starfall Courier&quot; --version 0.9.4 \
@@ -227,7 +227,7 @@ grantstamp register ./script --title &quot;Courier script&quot; --recipe mine.js
 <pre><code class="language-bash">grantstamp owner webhook https://hooks.slack.com/services/... --format slack
 grantstamp alerts
 </code></pre>
-<p>The registry keeps your alerts. <code>grantstamp alerts</code> lists them at any time. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.</p>
+<p>The registry keeps your alerts for 12 months. <code>grantstamp alerts</code> lists the newest 100 of each kind at any time, and says how many more there are. A webhook, if you set one, also receives each alert as it happens. The registry sends no email.</p>
 <p>You are alerted when:</p>
 <ul>
 <li>a check matches your stamp at high or exact</li>
@@ -237,7 +237,7 @@ grantstamp alerts
 <li>another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)</li>
 <li>a case about one of your stamps is opened, noticed, lapses or is decided</li>
 </ul>
-<p>If you set a webhook, every alert also goes there: alerts about checks within seconds, the others the next time the registry handles an API request, usually within half an hour. Callers appear under an id that is different for each owner and changes every day.</p>
+<p>If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. The notice of a case, and what else was decided about your stamps or keys, goes before all others. When your address fails twice in a row, the registry waits ten minutes before it sends it more. An alert that could not be sent within two days is not sent any more, and stays in the list (0.7.8). One check, or one registration by someone else, alerts you about at most 100 of your stamps. You hear again of a caller that goes on checking a stamp after four hours, or at once when the decision changes (0.7.8). <code>grantstamp alerts</code> counts every check. Callers appear under an id that is different for each owner and changes every day.</p>
 <h2 id="9-share-and-embed">9. Share and embed<a class="anchor" href="#9-share-and-embed" title="Link to this section">#</a></h2>
 <ul>
 <li><strong>Link and QR code.</strong> Every stamp has a page at <code>https://grantstamp.io/s/&lt;id&gt;</code>, with a QR code. <code>grantstamp qr stamp_... --out stamp.png</code> saves the code for a box, a store page or a slide. The page opens in any browser at once. Link previews and tools that run no script see it within half an hour of registering, when the website next copies the registry. An unlisted stamp's page opens in a browser only.</li>
@@ -273,7 +273,7 @@ grantstamp owner move --to https://other.example                # move your acti
 <li><strong>Your identity.</strong> The attestation lasts 90 days. The other registry shows it as attested by this one. It does not count there as proof that you are a software publisher: prove that there again.</li>
 </ul>
 <h2 id="fair-use-limits">Fair-use limits<a class="anchor" href="#fair-use-limits" title="Link to this section">#</a></h2>
-<p>Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features:</p>
+<p>Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features. A file counts as 5 features too, an image as 4 more and a stamp as 50 (0.7.8):</p>
 <table tabindex="0">
 <thead>
 <tr>
@@ -303,7 +303,7 @@ grantstamp owner recover --domain starfall.example   # after adding the DNS reco
 grantstamp owner recover --status
 </code></pre>
 <p>You can prove it with a DNS record on a domain the account verified, by signing in with the LinkedIn account on record, or by writing to the registry operator.</p>
-<p>Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with <code>grantstamp owner recover --cancel &lt;recovery&gt;</code>, so a stranger who asks gains nothing while your key is in your hands.</p>
+<p>Once proven, the new key takes over after 7 days and the old one stops working. In that time the account's current key is alerted and can stop it with <code>grantstamp owner recover --cancel &lt;recovery&gt;</code>, so a stranger who asks gains nothing while your key is in your hands. A request that nobody proves lapses after 30 days (0.7.8).</p>
 <h2 id="withdrawing">Withdrawing<a class="anchor" href="#withdrawing" title="Link to this section">#</a></h2>
 <pre><code class="language-bash">grantstamp withdraw stamp_...
 </code></pre>

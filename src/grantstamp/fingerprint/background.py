@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from importlib import resources
+from typing import Any
 
 import numpy as np
 
@@ -145,7 +146,30 @@ def is_background(layer: str, h: int) -> bool:
     return bg is not None and h in bg
 
 
-def filter_layer(layer: str, hashes: list[int]) -> list[int]:
+@lru_cache(maxsize=None)
+def _array_of(layer: str) -> np.ndarray:
+    """A layer's background list as a sorted array of unsigned 64-bit features."""
+    if layer == "prose":
+        return prose_array()
+    bg = _set_of("strings" if layer == "symbols" else layer) or frozenset()
+    return np.sort(np.fromiter(bg, dtype=np.uint64, count=len(bg)))
+
+
+def read_all() -> None:
+    """Read every list now. A server does so as it begins, so that what its process has then counts them: else the
+    first large check took some 12 MiB more for good (0.7.8, nineteenth review)."""
+    for layer in ("strings", "symbols", "chunks", "prose"):
+        _array_of(layer)
+
+
+def filter_layer(layer: str, hashes: Any) -> Any:
+    """A layer's features without the background ones, in their order: a list from a list, and an array from an array of
+    unsigned 64-bit numbers (0.7.8)."""
+    if isinstance(hashes, np.ndarray):
+        bg = _array_of(layer)
+        if not len(bg) or not len(hashes):
+            return hashes
+        return hashes[bg[np.minimum(np.searchsorted(bg, hashes), len(bg) - 1)] != hashes]
     if layer == "prose":
         return [h for h, common in zip(hashes, _in_prose(hashes)) if not common]
     bg = _set_of(layer)

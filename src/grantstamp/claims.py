@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from .crypto import SignatureError, jws_sign, jws_verify
 from .policy import normalize_policy
-from .util import digest_json, now, sha256_hex
+from .util import digest_json, now, sha256_hex, shown
 
 CLAIM_TYP = "grantstamp-claim+jws"
 REGISTRATION_TYP = "grantstamp-registration+jws"
@@ -44,6 +44,7 @@ IDENTITY_TYP = "grantstamp-identity+jws"  # what a registry checked about who st
 DECISION_TYP = "grantstamp-decision+jws"  # an arbiter's signed statement about a case
 ACTS = ("register", "files", "policy", "listing", "withdraw", "attest")
 MAX_SKEW = 600  # seconds a claim's iat may differ from the registry's clock
+MAX_CLAIM = 4096   # characters: a registry takes no longer one
 
 
 def files_digest(files: list[dict[str, Any]]) -> str:
@@ -76,15 +77,19 @@ def sign_origin(key: Ed25519PrivateKey, registry: str, stamp: str, act: str, fil
 
 
 def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *, act: str | None = None,
-           expect: dict[str, Any] | None = None, at: int | None = None) -> tuple[str, dict[str, Any]]:
+           expect: dict[str, Any] | None = None, at: int | None = None,
+           stored: bool = False) -> tuple[str, dict[str, Any]]:
     """Check a claim's signature and contents. Returns ``(kid, payload)``.
 
     ``expect`` lists payload fields that must match exactly. ``at`` checks that the
-    claim was signed within ``MAX_SKEW`` seconds of that time.
+    claim was signed within ``MAX_SKEW`` seconds of that time. ``stored``: a claim that a
+    registry took earlier, read as it was read then (crypto).
     """
-    header, payload = jws_verify(token, resolve_key, typ=CLAIM_TYP)
+    if len(token) > MAX_CLAIM:   # before any of it is parsed
+        raise SignatureError("malformed token: too long for a claim")
+    header, payload = jws_verify(token, resolve_key, typ=CLAIM_TYP, stored=stored)
     if payload.get("act") not in ACTS or (act is not None and payload.get("act") != act):
-        raise SignatureError(f"claim is for {payload.get('act')!r}, expected {act!r}")
+        raise SignatureError(f"claim is for {shown(payload.get('act'))}, expected {act!r}")
     for k, v in (expect or {}).items():
         if payload.get(k) != v:
             raise SignatureError(f"claim field {k!r} does not match the request")

@@ -42,8 +42,8 @@ from grantstamp.util import hex_to_u64, u64_to_i64
 
 from . import rules
 from .db import Database
-from .matching import (MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, informative, match,
-                       parse_query)
+from .matching import (MAX_QUERY_FILES, MIN_EXACT_BYTES, RANK, SIM_LAYERS, THRESHOLDS, QueryError, as_lists, informative,
+                       match, parse_query)
 from .store import LAYER_COLUMNS, LAYER_IDS, Store
 
 STRICT = {"deny": 3, "ask": 2, "allow": 1, "none": 0}
@@ -175,7 +175,14 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
     store = _local_store(sealed, {**feats, "exact": exact_feats}, {**toks, "exact": exact_toks})
     found_by_marker = {sealed.stamps[sh]["name"] for sh in sealed.markers.values() if sh in sealed.stamps}
     graded = {**bundle, "files": [_markers_found(e, found_by_marker) for e in bundle.get("files", [])]}
-    results = match(store, graded, common_owners=int(view.notice["common_owners"]))
+    keys_of: dict[str, set[str]] = {}   # each owner's keys that give origin, as their stamps' records hold them
+    for st in sealed.stamps.values():
+        keys_of.setdefault(st["owner"], set()).update(st["codesign_keys"])
+    try:
+        results = [{**r, "evidence": as_lists(r["evidence"])} for r in match(
+            store, graded, common_owners=int(view.notice["common_owners"]), alone=lambda _owners: keys_of)]
+    except QueryError as exc:   # past a bound on one request (0.7.8)
+        raise MapError(f"the bundle cannot be checked: {exc}") from None
     by_name = {st["name"]: st for st in sealed.stamps.values()}
     # the key that signs each of the caller's files, as the caller's own copy of grantstamp read the signature
     signer: dict[int, str] = {}
@@ -188,9 +195,6 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
                 signer_name.setdefault(sb["key"], sb["publisher"].strip()[:200])
     matches = []
     proven_keys: set[str] = set()   # keys that sign matched files and that a matching stamp's owner proved
-    keys_of: dict[str, set[str]] = {}   # each owner's keys that give origin, as their stamps' records hold them
-    for st in sealed.stamps.values():
-        keys_of.setdefault(st["owner"], set()).update(st["codesign_keys"])
     for r in results:
         if RANK[r["band"]] < RANK["medium"]:   # as the registry answers anyone who does not sign: no weak matches
             continue
@@ -200,8 +204,7 @@ def check(bundle: dict[str, Any], use: str, *, registry: str, log: Source, hosts
         origin, foreign = rules.origin_of(r["evidence"], signer, owned)
         lic = licences(r["stamp_id"], s["owner"], bool(s.get("listed"))) if licences is not None else set()
         decision = rules.decide(r["band"], s["policy"], use, purpose=purpose, licensed_uses=lic, origin=origin,
-                                foreign=foreign, under_review=s.get("case") == "under_review",
-                                contested=rules.in_dispute(r, lambda o: keys_of.get(o, set())))
+                                foreign=foreign, under_review=s.get("case") == "under_review", contested=r["contested"])
         item: dict[str, Any] = {
             "band": r["band"], "decision": decision, "policy": s["policy"],
             "stamp": {"id": r["stamp_id"], "title": s.get("title"), "version": s.get("version"),

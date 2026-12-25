@@ -1232,6 +1232,12 @@ def test_prose_and_a_marker_together_are_high_in_the_second_search_too(registry,
     assert bundle["files"][0].get("markers")
     dry = copier.register(bundle, title="F", version="1", policy=policy, dry_run=True)
     assert [x["stamp"] for x in dry["overlaps"]] == [sid]
+    # beside a file that shares some of the text and has no marker, the one that has it is named first
+    plain = _entry((bare(" ".join(words[:n])) + "\n\n" + bare(_text(83, n * 2))).encode(), "a.txt", register=True)
+    both = copier.register({"kind": "folder", "files": [plain, *bundle["files"]]}, title="F", version="1",
+                           policy=policy, dry_run=True)
+    (overlap,) = both["overlaps"]
+    assert overlap["matched_idx"] == [0, 1] and [int(x[1:]) for x in overlap["matched_files"]] == [1, 0]
     res = copier.register(bundle, title="F", version="1", policy=policy)
     assert [x["stamp"] for x in res["overlaps"]] == [sid]
     told = [(al["stamp_id"], al["detail"]["new_stamp"]) for al in owner["client"].alerts()["alerts"]
@@ -1960,14 +1966,23 @@ def test_padding_a_short_registration_claims_no_more(registry, owner, padded):
     assert RANK[_band(owner["client"], "copy.txt", SPEECH.upper().encode(), sid)] >= RANK["medium"]   # a copy still matches
 
 
-def test_a_sampled_count_is_not_scaled_up_to_the_line():
-    """What is found counts at the rate compared. Scaled up by that rate, with a margin for chance, it let a
-    registrant who knows which features a rate keeps choose a passage the scaled count lifted over the line
-    (seventh review)."""
-    from grantstamp_server.matching import _prose_short
+@needs_server
+@pytest.mark.parametrize("found,band", [(99, "low"), (100, "high")])
+def test_a_passage_needs_a_hundred_features_found_to_count_in_full(tmp_path, found, band):
+    """The line is on what is found (PROSE_MIN_REF). A long text holds all of a registered passage. Found with 99
+    features, the passage counts at most 0.2 of itself, which is low. Found with 100, it counts in full."""
+    from grantstamp.crypto import public_jwk
+    from grantstamp_server.db import Database
+    from grantstamp_server.matching import match
+    from grantstamp_server.store import Store
 
-    assert _prose_short(99) and not _prose_short(100)
-    assert _prose_short(70)    # the seventh review's chosen passage: 70 kept at 2^-1, scaled to 140
+    store = Store(Database(f"sqlite:///{tmp_path}/r.db"))
+    oid = store.create_owner("o", None, None, public_jwk(generate_key()))["id"]
+    sid = store.create_stamp(oid, "passage", "1", None, None, {"default": "ask"})
+    passage = _kept(0, found, 41)
+    store.add_files(sid, oid, [{"sha256": "1" * 64, "size": 3000, "kind": "text", "prose": {"s": 0, "h": _hex(passage)}}])
+    text = {"sha256": "2" * 64, "size": 90000, "kind": "text", "prose": {"s": 0, "h": _hex(passage + _kept(0, 2000, 42))}}
+    assert [r["band"] for r in match(store, {"files": [text]})] == [band]
 
 
 def _kept(rate: int, n: int, seed: int) -> list[int]:

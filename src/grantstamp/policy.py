@@ -12,6 +12,8 @@ import re
 
 from typing import Any
 
+from .util import shown
+
 USES = ("analyze", "decompile", "modify", "port", "extract", "redistribute", "train")
 USE_HELP = {
     "analyze": "read, inspect or explain the content",
@@ -89,11 +91,13 @@ class PolicyError(ValueError):
 
 def normalize_policy(policy: dict[str, Any] | None) -> dict[str, Any]:
     """Validate and fill defaults. Returns a new dict safe to store and sign."""
+    if policy and not isinstance(policy, dict):   # dict() would take a list of texts apart, letter by letter (0.7.8)
+        raise TypeError("a policy is an object")
     p = dict(policy or PRESETS["standard"])
     if "preset" in p:
-        base = PRESETS.get(p["preset"])
+        base = PRESETS.get(p["preset"]) if isinstance(p["preset"], str) else None
         if base is None:
-            raise PolicyError(f"unknown preset {p['preset']!r}")
+            raise PolicyError(f"unknown preset {shown(p['preset'])}")
         merged = {**base, **{k: v for k, v in p.items() if k != "preset"}}
         merged["uses"] = {**base.get("uses", {}), **p.get("uses", {})}
         p = merged
@@ -106,7 +110,7 @@ def normalize_policy(policy: dict[str, Any] | None) -> dict[str, Any]:
     uses: dict[str, str] = {}
     for u, a in uses_in.items():
         if u not in USES:
-            raise PolicyError(f"unknown use {u!r}; expected one of {', '.join(USES)}")
+            raise PolicyError(f"unknown use {shown(u)}; expected one of {', '.join(USES)}")
         if a not in ACTIONS:
             raise PolicyError(f"action for {u!r} must be allow, ask or deny")
         uses[u] = a
@@ -150,7 +154,7 @@ def evaluate(
     uses listed for it in ``PURPOSE_USES``.
     """
     if use not in USES:
-        raise PolicyError(f"unknown use {use!r}")
+        raise PolicyError(f"unknown use {shown(use)}")
     p = normalize_policy(policy)
     action = p["uses"].get(use, p["default"])
     via = "policy"

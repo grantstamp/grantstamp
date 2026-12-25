@@ -33,7 +33,7 @@ def origin_of(evidence: dict[str, Any], signers: dict[int, str], keys: Iterable[
     that no other owner proved. Returns ("key" | "arbiter" | None, foreign keys). Only files that match at medium or
     above count, so a third-party file elsewhere in a folder speaks for nothing."""
     owned = set(keys)
-    strong = [i for i in evidence.get("strong_idx", []) if i in signers]
+    strong = [i for i in evidence.get("strong_idx", []) if i in signers] if signers else []
     foreign = sorted({signers[i] for i in strong if signers[i] not in owned})
     if any(signers[i] in owned for i in strong):
         return "key", foreign
@@ -69,14 +69,6 @@ def decide(band: str, policy: dict[str, Any], use: str, *, purpose: str | None =
         # nor permit, when someone who proved a key says these files are theirs: the content is in dispute (0.7.2)
         return {**decision, "action": "ask", "via": "contested", "owner_action": "allow", "owner_via": decision["via"]}
     return decision
-
-
-def in_dispute(result: dict[str, Any], keys_of: Any) -> bool:
-    """Whether a match's files are in dispute: another owner registered their very bytes as signed-only, and still
-    holds that key alone (keys_of(owner) gives the keys an owner holds alone). A copy the key signed, or the exact
-    bytes read by a client that found no such signature, were already left out by matching. A dispute a check map
-    names has no owner: the registry checked the key's standing when it made the map."""
-    return any(o is None or k in keys_of(o) for pairs in result.get("disputes", {}).values() for o, k in pairs)
 
 
 def outranked(item: dict[str, Any], proven_keys: set[str]) -> bool:

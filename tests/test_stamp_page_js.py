@@ -104,6 +104,9 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     s["owner"]["verified_domains"] = []
     s["owner"]["domains"] = [{"domain": "fresh.example", "new": True, "registered_at": now - int(1.5 * DAY)}]
     out.append((s, []))
+    for n in (100, 101, 250):            # a stamp that changed very often: the first entry, and the newest (0.7.8)
+        out.append((stamp, [{"seq": 5000 + i, "ts": now - 9000 + i, "kind": "stamp.policy" if i else "stamp.registered",
+                             "hash": f"{i:064x}"} for i in range(n)]))
     return out
 
 
@@ -130,6 +133,10 @@ def test_the_website_and_the_registry_draw_the_same_stamp_page(registry, tmp_pat
             js_words = js_words.replace("Loading the log entries", "")
             py_words, js_words = re.sub(r"\s+", " ", py_words), re.sub(r"\s+", " ", js_words)
         assert js_words == py_words, s["id"]
+        if lg and len(lg) >= 100:
+            listed = [int(x) for x in re.findall(r"Entry (\d+),", js_words)]
+            assert listed == [5000, *range(5000 + len(lg) - 99, 5000 + len(lg))]
+            assert (f"{len(lg) - 100} more entries The raw evidence lists them all" in js_words) == (len(lg) > 100)
         title = html.unescape(re.search(r"<title>(.*?)</title>", page).group(1))
         desc = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', page).group(1))
         assert js["about"]["title"] == title and js["about"]["description"] == desc

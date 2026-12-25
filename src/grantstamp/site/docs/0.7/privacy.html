@@ -52,7 +52,7 @@
 <p>We store:</p>
 <ul>
 <li>a digest of the query, not the query itself</li>
-<li>for matches only, an event with the band, score, use and decision, the kind of caller (anonymous, agent or owner), a digest of the query, and a caller id. The caller id is different for every owner and changes every day. The key that makes it is deleted after two days, so it cannot be traced back to an address afterwards</li>
+<li>for matches only, an event with the band, score, use and decision, the kind of caller (anonymous, agent or owner), a digest of the query, and a caller id. The caller id is different for every owner and changes every day. The key that makes it is deleted after two days, so it cannot be traced back to an address afterwards. Checks that a caller repeats within an hour are counted in one event</li>
 <li>a daily count of checks.</li>
 </ul>
 <p>IP addresses are used in memory for rate limiting. They are not written to the database or to request logs.</p>
@@ -95,7 +95,7 @@
 <li>the public sees stamps, owners and the transparency log</li>
 <li>we see the database.</li>
 </ul>
-<p><strong>Retention:</strong> events and alerts are deleted after 12 months. Withdrawing a stamp deletes its fingerprints. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.</p>
+<p><strong>Retention:</strong> events and alerts are deleted after 12 months, and those about checks before that when there are very many. Withdrawing a stamp deletes its fingerprints, and it takes no new ones. Its record (title, policy, owner and signed claims) stays public, marked as withdrawn, and in the transparency log. Cases are kept with the record of the stamp they concern.</p>
 <p><strong>Processors and outside services:</strong></p>
 <ul>
 <li>a cache in front of the registry: Cloudflare, since 8 December 2026. It sees every request and its IP address, and keeps copies of public files such as the log.</li>

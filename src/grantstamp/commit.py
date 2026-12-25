@@ -35,7 +35,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from . import tlog
 from .util import canonical_json
@@ -72,6 +72,50 @@ def salt(seed: bytes, file: int, layer: str, value: str) -> bytes:
 
 def leaf(file: int, layer: str, value: str, salt_: bytes) -> bytes:
     return tlog.leaf_hash(canonical_json({"file": file, "layer": layer, "salt": salt_.hex(), "value": value}))
+
+
+def leaves(seed: bytes, file: int, layer: str, values: Iterable[str]) -> list[tuple[bytes, str]]:
+    """The hash of each value's leaf(), with its own salt(), and the value, in the leaves' order. What those two do is
+    written out here, for values that _check() passes: a large upload has over a million leaves, and calls to the two
+    took nearly half of its time (0.7.8)."""
+    return sorted((hashed, v) for v, hashed in _hashed(seed, file, layer, values))
+
+
+def _hashed(seed: bytes, file: int, layer: str, values: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+    """Each value, with the hash of its leaf."""
+    named, begins = f"{file}\0{layer}\0", f'\0{{"file":{file},"layer":"{layer}","salt":"'   # \0 begins a leaf (tlog)
+    for v in values:
+        yield v, hashlib.sha256((begins + hmac.digest(seed, (named + v).encode(), "sha256")[:SALT_BYTES].hex()
+                                 + f'","value":"{v}"}}').encode()).digest()
+
+
+def _in_order(packed: bytearray) -> bytes | bytearray:
+    """Hashes of 32 bytes each, one after the other, put in order, each once."""
+    import numpy as np   # here: most that import this module commit to nothing
+
+    rows = np.frombuffer(packed, dtype=f"S{HASH_BYTES}")   # compared byte by byte, all of one length
+    rows.sort()
+    new = np.ones(len(rows), dtype=bool)
+    new[1:] = rows[1:] != rows[:-1]
+    return packed if new.all() else rows[new].tobytes()
+
+
+def _digests(seed: bytes, file: int, layer: str, values: Iterable[str]) -> bytes | bytearray:
+    """The hashes that leaves() gives, one after the other, without the values. A file's owners' procedures can have a
+    million features together, and each took some 265 bytes with its text (0.7.8)."""
+    packed = bytearray()
+
+    def checked() -> Iterator[str]:
+        for v in values:
+            _check(file, layer, v)
+            yield v
+    for _v, hashed in _hashed(seed, file, layer, checked()):
+        packed += hashed
+    return _in_order(packed)
+
+
+def _each(packed: bytes | bytearray) -> Iterator[bytes]:
+    return (bytes(packed[k:k + HASH_BYTES]) for k in range(0, len(packed), HASH_BYTES))
 
 
 def part_leaf(file: int, layer: str, root: bytes, n: int, meta: Mapping[str, Any]) -> bytes:
@@ -116,10 +160,8 @@ def _check(file: int, layer: str, value: str) -> None:
         raise OpeningError("a leaf names a file by number, a layer in lower case, and a value in hex")
 
 
-def _root(leaves: list[bytes]) -> bytes:
-    """The RFC 6962 root of a list of leaf hashes, without keeping the inner nodes."""
-    if not leaves:
-        return tlog.EMPTY_ROOT
+def _root(leaves: Iterable[bytes]) -> bytes:
+    """The RFC 6962 root of some leaf hashes, without keeping the inner nodes."""
     stack: list[tuple[int, bytes]] = []
     for h in leaves:
         size, node = 1, h
@@ -127,25 +169,33 @@ def _root(leaves: list[bytes]) -> bytes:
             node = tlog.node_hash(stack.pop()[1], node)
             size *= 2
         stack.append((size, node))
+    if not stack:
+        return tlog.EMPTY_ROOT
     node = stack.pop()[1]
     while stack:
         node = tlog.node_hash(stack.pop()[1], node)
     return node
 
 
-def _parts(seed: bytes, files: list[Mapping[str, Part]]):
-    """Each file and layer in order: (file, layer, its values with their leaf hashes in leaf order, meta)."""
+def _by_layer(seed: bytes, files: Iterable[Mapping[str, Part]]) -> Iterator[tuple[int, str, Iterable[str], dict]]:
+    """Each file and layer in order: (file, layer, its values, meta)."""
     if len(seed) != SEED_BYTES:
         raise ValueError(f"a seed is {SEED_BYTES} bytes")
     for i, layers in enumerate(files):
         for layer in sorted(layers):
             values, meta = layers[layer]
-            values = set(values)
-            if not values:
-                continue
-            for v in values:
-                _check(i, layer, v)
-            yield i, layer, sorted((leaf(i, layer, v, salt(seed, i, layer, v)), v) for v in values), dict(meta)
+            yield i, layer, values, dict(meta)
+
+
+def _parts(seed: bytes, files: Iterable[Mapping[str, Part]]
+           ) -> Iterator[tuple[int, str, list[tuple[bytes, str]], dict]]:
+    """_by_layer(), with the values' leaf hashes in leaf order. A file and layer with no value is no part."""
+    for i, layer, values, meta in _by_layer(seed, files):
+        values = set(values)
+        for v in values:
+            _check(i, layer, v)
+        if values:
+            yield i, layer, leaves(seed, i, layer, values), meta
 
 
 def pads(seed: bytes, count: int, pad: bool = True) -> list[bytes]:
@@ -159,11 +209,12 @@ def pads(seed: bytes, count: int, pad: bool = True) -> list[bytes]:
             for j in range(count, size)]
 
 
-def root_and_parts(seed: bytes, files: list[Mapping[str, Part]], pad: bool = True) -> tuple[bytes, int]:
+def root_and_parts(seed: bytes, files: Iterable[Mapping[str, Part]], pad: bool = True) -> tuple[bytes, int]:
     """What an upload's log entry needs: its root and how many leaves its tree has, padding included. This keeps
-    only one file and layer in memory at a time."""
-    tops = [part_leaf(i, layer, _root([h for h, _ in hashed]), len(hashed), meta)
-            for i, layer, hashed, meta in _parts(seed, files)]
+    only the hashes of one file and layer in memory at a time, and one file's values when ``files`` makes them as they
+    are asked for."""
+    tops = [part_leaf(i, layer, _root(_each(packed)), len(packed) // HASH_BYTES, meta)
+            for i, layer, values, meta in _by_layer(seed, files) if (packed := _digests(seed, i, layer, values))]
     tops += pads(seed, len(tops), pad)
     return _root(tops), len(tops)
 
@@ -178,12 +229,12 @@ class Upload:
         for i, layer, hashed, meta in _parts(seed, files):
             self._parts.append((i, layer, tlog.MemoryTree(h for h, _ in hashed),
                                 {v: k for k, (_, v) in enumerate(hashed)}, meta))
-        tops = [part_leaf(i, layer, t.at().root(), len(t.leaves), meta) for i, layer, t, _, meta in self._parts]
+        tops = [part_leaf(i, layer, t.at().root(), len(t), meta) for i, layer, t, _, meta in self._parts]
         self._tree = tlog.MemoryTree(tops + pads(seed, len(tops), pad))
 
     @property
     def parts(self) -> int:
-        return len(self._tree.leaves)
+        return len(self._tree)
 
     def root(self) -> bytes:
         return self._tree.at().root()
@@ -201,18 +252,10 @@ class Upload:
                 raise OpeningError("this upload holds no such value in that file and layer")
             at, part = where[value], tree.at()
             return {"file": file, "layer": layer, "value": value, "salt": salt(self.seed, i, layer, value).hex(),
-                    "leaf": at, "n": len(tree.leaves), "path": [p.hex() for p in part.inclusion_proof(at)],
+                    "leaf": at, "n": len(tree), "path": [p.hex() for p in part.inclusion_proof(at)],
                     "part": k, "part_root": part.root().hex(), "meta": meta,
                     "part_path": [p.hex() for p in self._tree.at().inclusion_proof(k)]}
         raise OpeningError("this upload has no such file and layer")
-
-
-def _hashes(seed: bytes, i: int, layer: str, values: Iterable[str]) -> list[bytes]:
-    out = []
-    for v in set(values):
-        _check(i, layer, v)
-        out.append(leaf(i, layer, v, salt(seed, i, layer, v)))
-    return sorted(out)
 
 
 def page_roots(hashes: Sequence[bytes]) -> list[tuple[bytes, bytes]]:
@@ -237,7 +280,7 @@ class Paged:
             layers = parts_of(i)
             for layer in sorted(layers):
                 values, meta = layers[layer]
-                hashes = _hashes(seed, i, layer, values)
+                hashes = list(_each(_digests(seed, i, layer, values)))
                 if not hashes:
                     continue
                 self._where[(i, layer)] = len(self._tops)
@@ -248,7 +291,7 @@ class Paged:
 
     def pad(self, pad: bool) -> None:
         self._tree = tlog.MemoryTree(self._tops + pads(self.seed, len(self._tops), pad))
-        self.parts = len(self._tree.leaves)
+        self.parts = len(self._tree)
 
     def match(self, root_hex: str, parts: int) -> bool:
         """Whether this upload, padded or not, makes the root and count that were logged. Leaves the matching

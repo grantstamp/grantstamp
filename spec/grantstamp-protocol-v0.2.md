@@ -230,7 +230,8 @@ Registries that apply these scopes list the feature `purpose-scopes` in their de
   "verdict": {"band": Band, "decision": "allow | ask | deny | none | no-claim", "stamp": "stamp_..." | null,
               "guidance": "plain-language instruction for the agent", "owner_text"?: "..."},
   "matches": [{"band", "stamp": {"id","title","version","status","page","exclusive"?,"case"?},
-               "owner": {"id","name","url","verified","verified_domains","domain_verified"?,"public_contact"?,"identity"?},
+               "owner": {"id","name","url","verified","verified_domains","verified_domains_total"?,"domain_verified"?,
+                         "public_contact"?,"identity"?},
                "policy": Policy, "decision": {"action","via","use",...}, "licenses"?, "confidence"?, "evidence"?}],
   "matches_total"?: 0,
   "receipt": "compact JWS"
@@ -244,6 +245,7 @@ From release 0.3:
 - A changed decision keeps the owner's action as `owner_action`.
 - A match MAY carry `publisher_mismatch` and `matched_recipes`. From release 0.7.2, `decision.origin` is `key`, `arbiter` or null, a match that shows origin carries `origin` (`{"by":"key","keys":[...],"files":n}` or `{"by":"arbiter","files":n}`, where `files` counts the caller's files that show it), and `publisher_mismatch` is `{"keys","file_signed_by"}`: the keys that sign the caller's matching files and that the stamp's owner has not proven, and their publishers' names as the caller read them. Before 0.7.2 a match carried `publisher_match` and `publisher_proven_by`, and `publisher_mismatch` named publishers instead of keys.
 - `matches` holds at most six matches, including the one the verdict rests on. `matches_total` counts them all.
+- From release 0.7.8 a registry MAY cut a long list in an answer. Then a field with the list's name and `_total` says how many there are, such as `verified_domains_total`, or `overlaps_total` in the answer to an upload.
 
 Registries SHOULD:
 
@@ -267,6 +269,8 @@ Signed requests use RFC 9421 HTTP Message Signatures with Ed25519:
 - `Signature-Agent: "<https origin>"` MAY be sent, and registries MAY fetch `<origin>/.well-known/http-message-signatures-directory` (a JWKS) to discover agent keys, as in the IETF Web Bot Auth drafts
 - new owners and agents prove possession by signing their registration request with the key they register.
 
+The JSON of a request and of a signed statement is UTF-8, and no text in it holds half of a surrogate pair (RFC 7493, Section 2.1) or U+0000. The header and the payload of a signed statement are objects, and every number in them is finite. From release 0.7.8 a registry refuses any other that is sent to it. It still reads those that it took before.
+
 ## 8. Licence tokens
 
 Compact JWS with header `{"alg":"EdDSA","typ":"grantstamp-license+jws","kid":<owner key thumbprint>}` and payload `{"v":1,"iss":owner_id,"sub":licensee,"stamps":[stamp ids or "*"],"uses":[uses or "*"],"iat","nbf","exp","jti","aud":"grantstamp","note"?}`.
@@ -278,6 +282,8 @@ Verifiers MUST check:
 - `aud`
 - that the stamp is in scope
 - that `jti` has not been revoked (`POST /v1/tokens/revoke`).
+
+From release 0.7.8 a token has at most 65,536 characters, enough to name some 1,900 stamps. `*` stands for all of an owner's stamps.
 
 ## 9. Receipts
 
@@ -320,9 +326,9 @@ An owner MAY attach a **claim** to each management request, and clients SHOULD. 
 
 `policy` is the digest (`sha256:` + hex of SHA-256 over canonical JSON) of the normalized policy. `files` is `sha256:` + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with `\n`. `n` is the number of files.
 
-A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose `iat` is more than 600 seconds from its clock.
+A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose `iat` is more than 600 seconds from its clock. From release 0.7.8, a registry that lists the feature `uploads-once` stores a `files` upload once when its claim's `sent` equals that of one of the stamp's eight newest uploads. It answers such an upload with `repeated: true`, and stores nothing of it. So a client MAY send an upload again when its answer was lost.
 
-A registry MUST store accepted claims unchanged and return them from `GET /v1/stamps/{id}/proof`, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp.
+A registry MUST store accepted claims unchanged and return them from `GET /v1/stamps/{id}/proof`, together with the owner's public keys, the owner's domain verification records and the log entries for the stamp. From release 0.7.8 it MAY leave out claims of a stamp that changed very often, and payloads behind its entries. Then it says how many, as `omitted`: `{"claims", "openings"}`. It SHOULD keep those of the registration, of attestations and of uploads, and the newest of each kind. They tie the stamp to its owner, let it move, and say how it is now. It lists every log entry.
 
 The response to `POST /v1/stamps` includes `receipt`: a JWS signed by the registry (`typ: grantstamp-registration+jws`) with `{"iss","iat","stamp","owner","title","bundle","claim","log":{"seq","hash"}}`.
 
@@ -341,7 +347,7 @@ These additions keep older clients working. A registry MAY require them.
 
     `level` is `publisher`, `identity`, `operator` or `account`. `domains` lists each proven domain with `registered_at` and `new`. `PUT /v1/owners/{id}/terms` with `{"version"}` records acceptance of the current Terms.
 
-- **Stamp.** `exclusive` (boolean, default true) is sent with a registration and MAY be included in the `register` claim. A registry that refuses conflicting stamps answers 409 with `existing`, a list of the earlier stamps with their owners and the caller's `matched_files`, and stores nothing. From release 0.7.5, its search for other owners' stamps grades the newcomer's files as a check does, but leaves out the evidence of their `prose` layer (Section 4.7). Files that carry it still keep `winnow` out of their plain-text pairs, as in a check. A file's signed manifest, or a `manifest_hint`, refuses nothing, but in the search for the newcomer's own suspended stamps. Prose finds copies in checks, but does not by itself refuse a registration. The search for the newcomer's own suspended stamps keeps it. From release 0.7.7, a stamp found at `high` refuses a registration, or makes its owner a co-owner, only when a new file is a copy of one of its files. A copy is a pair of files of at least 1,024 bytes each, as their entries state, with the same SHA-256. A file of any size whose marker names the stamp counts as a copy when the stamp is at `high`. Files that only share features, in any layer, make no copy. A registry that makes them copies SHOULD decide it from the two files alone, the same way whichever was registered first. From release 0.7.7, each entry of `existing`, and of `co_owners`, also gives `copy_files` and `copy_idx`, the newcomer's files that refuse it, and `matched_files` and `matched_idx` list those first. Of those, the files that carry the stamp's marker and are no copy are also in `marker_files` and `marker_idx`. The exception for a newcomer's own signed files (Section 17.1) is decided on those files alone. Registration answers, dry runs, uploads of more files and moves (Section 15) list some other owners' stamps in `overlaps`. Those found at `high` with no copy have `via: similar`. Beside the newcomer's own signed copies (Section 17.1), such an entry also gives `signed_copies`, the number of signed files that would refuse it. Those found at `high` only through the prose layer, alone or with a marker or a signed manifest, have `via: prose`. A signed manifest is read as the `manifest_hint` a check sends. A stamp that an earlier upload of the same stamp found as a co-owner is listed in `co_owners` instead, while the registry keeps that upload's alerts. A registry decides each upload on its own. A refusal's `matched_files` also names the files whose marker names the stamp. A registry SHOULD refuse with 400 a file entry whose `markers` is not a list of strings or whose `kind` is not a string. The registry SHOULD tell each of their owners once for each such stamp of theirs. Uploads of more files also return `co_owners`, `third_party`, `signed_by_others`, `signed_only` and `in_dispute`, for the files of that upload.
+- **Stamp.** `exclusive` (boolean, default true) is sent with a registration and MAY be included in the `register` claim. A registry that refuses conflicting stamps answers 409 with `existing`, a list of the earlier stamps with their owners and the caller's `matched_files`, and stores nothing. From release 0.7.5, its search for other owners' stamps grades the newcomer's files as a check does, but leaves out the evidence of their `prose` layer (Section 4.7). Files that carry it still keep `winnow` out of their plain-text pairs, as in a check. A file's signed manifest, or a `manifest_hint`, refuses nothing, but in the search for the newcomer's own suspended stamps. Prose finds copies in checks, but does not by itself refuse a registration. The search for the newcomer's own suspended stamps keeps it. From release 0.7.7, a stamp found at `high` refuses a registration, or makes its owner a co-owner, only when a new file is a copy of one of its files. A copy is a pair of files of at least 1,024 bytes each, as their entries state, with the same SHA-256. A file of any size whose marker names the stamp counts as a copy when the stamp is at `high`. Files that only share features, in any layer, make no copy. A registry that makes them copies SHOULD decide it from the two files alone, the same way whichever was registered first. From release 0.7.7, each entry of `existing`, and of `co_owners`, also gives `copy_files` and `copy_idx`, the newcomer's files that refuse it, and `matched_files` and `matched_idx` list those first. Of those, the files that carry the stamp's marker and are no copy are also in `marker_files` and `marker_idx`. The exception for a newcomer's own signed files (Section 17.1) is decided on those files alone. Registration answers, dry runs, uploads of more files and moves (Section 15) list some other owners' stamps in `overlaps`. Those found at `high` with no copy have `via: similar`. Beside the newcomer's own signed copies (Section 17.1), such an entry also gives `signed_copies`, the number of signed files that would refuse it. Those found at `high` only through the prose layer, alone or with a marker or a signed manifest, have `via: prose`. A signed manifest is read as the `manifest_hint` a check sends. A stamp that an earlier upload of the same stamp found as a co-owner is listed in `co_owners` instead, while the registry keeps that upload's alerts. A registry decides each upload on its own. A refusal's `matched_files` also names the files whose marker names the stamp. A registry SHOULD refuse with 400 a file entry whose `markers` is not a list of strings or whose `kind` is not a string. The registry SHOULD tell each of their owners once for each such stamp of theirs. From release 0.7.8 it MAY tell an owner of the first 100 only. Each of these lists MAY hold only the first 500 stamps of its kind. Then `existing_total`, `co_owners_total` or `overlaps_total` says how many there are, and a refusal's `earlier_total` how many conflict. Uploads of more files also return `co_owners`, `third_party`, `signed_by_others`, `signed_only` and `in_dispute`, for the files of that upload.
 
     `dry_run: true` returns the same answer, or `co_owners`, `outranked` and `signed_by_others`, without registering. From release 0.7.2 it also returns `third_party` and `signed_only`, the counts the registration would store, and `outranked` is always empty.
 
@@ -357,7 +363,7 @@ These additions keep older clients working. A registry MAY require them.
     - a LinkedIn sign-in by the member on record
     - the operator
 
-    `GET /v1/recovery/{id}` gives its status. `POST /v1/recovery/{id}/cancel`, signed by a current owner key, cancels it.
+    `GET /v1/recovery/{id}` gives its status. `POST /v1/recovery/{id}/cancel`, signed by a current owner key, cancels it. A registry MAY let one that nobody proves lapse, as Grantstamp's does after 30 days from release 0.7.8.
 
     A proven recovery takes effect after a waiting period (`effective`): the owner's keys are revoked, the new key is added, and `owner.key_replaced` is logged with `{"jwk"}`. Auditors accept a key logged in `owner.created` or `owner.key_replaced`.
 
@@ -369,6 +375,8 @@ Recipes, publisher signatures and the evidence they give are defined in the [att
 ## 12. Discovery
 
 `GET /.well-known/grantstamp` returns the registry descriptor: version, JWKS, vocabularies, limits and endpoints. Its `purpose_uses` object gives the scope of each purpose. From version 0.2 it may also name `anchors` (Section 14), `peers`, `arbiters` (Section 17) and `appeal_days`. From 0.7.3, `site_url` names the website that shows the registry's stamp pages, or is null when the registry serves them itself. A stamp's page is `<site_url>/s/<id>`.
+
+From 0.7.8, `limits_per_request` says what one check, upload or move may take: `bytes`, `files`, `cost` and `memory`. The last two are in units of the registry's own. A registry refuses a request past any of them with 413, and stores nothing of it. A client then sends fewer files at a time. A registry that is busy with other requests answers 503 with `Retry-After`. It has stored nothing of such a request either, so a client MAY send it again.
 
 Domain verification uses either:
 

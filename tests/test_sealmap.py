@@ -367,6 +367,13 @@ def test_the_records_and_entries_keep_their_shape():
         bad[flags:flags + 33] = bytes([flag]) + field
         with pytest.raises(sealmap.SealedError, match="flags"):
             sealmap.decode_file_record(bytes(bad))
+    for count, reads in ((2 ** 31 - 1, True), (2 ** 31, False), (2 ** 32 - 1, False)):   # what matching can hold
+        odd = rec[:42] + count.to_bytes(4, "big") + rec[46:]
+        if reads:
+            assert sealmap.decode_file_record(odd)["layers"]["strings"] == (2, count)
+        else:
+            with pytest.raises(sealmap.SealedError, match="strings count"):
+                sealmap.decode_file_record(odd)
     # a record of a map from before 0.7.5 gives four layers, and its flags right after them
     old2 = rec[:56] + rec[61:] + bytes(5)
     assert sealmap.decode_file_record(old2, "sealed2") == {
@@ -391,7 +398,8 @@ def test_the_records_and_entries_keep_their_shape():
     assert len(sealmap.encode_stamp_record({**doc, "title": "x" * 250})) == 512
     for bad in ({"created": True}, {"policy": "open"}, {"status": None}, {"title": 5}, {"codesign_keys": None},
                 {"codesign_keys": ["Starfall"]}, {"codesign_keys": ["b" * 64, "a" * 64]}, {"codesign_keys": ["a" * 64] * 2},
-                {"codesign_keys": [f"{i:064x}" for i in range(257)]}, {"seq": None}, {"seq": -1}, {"seq": True}):
+                {"codesign_keys": [f"{i:064x}" for i in range(257)]}, {"seq": None}, {"seq": -1}, {"seq": True},
+                {"seq": 2 ** 63}, {"created": 2 ** 63}, {"created": -1}, {"title": "a\ud800b"}):
         with pytest.raises(sealmap.SealedError):
             sealmap.decode_stamp_record(sealmap.encode_stamp_record({**doc, **bad}))
     keyed = {**doc, "codesign_keys": ["a" * 64, "b" * 64]}                       # digests of keys, never names

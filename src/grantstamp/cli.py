@@ -663,6 +663,9 @@ def _load_policy(args) -> dict[str, Any]:
 
 
 def cmd_register(args):
+    import httpx
+
+    from .client import UNSENT, _lost
     from .fingerprint import REF_CAP, Options, fingerprint, summarize
     from .fingerprint.bundle import DEFAULT_EXCLUDES
 
@@ -720,6 +723,7 @@ def cmd_register(args):
                       "with --exclude. If they are yours, register and open a case about their stamp.\n")
                 _print_owners(similar, paths)
                 print()
+            _print_left_out(pre, "overlaps")
             if pre.get("in_dispute"):
                 print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed "
                       "with a key it proved. Copies that key did not sign are in dispute, so agents will ask about "
@@ -742,6 +746,7 @@ def cmd_register(args):
     if others:
         print("This content is already stamped by other owners, who share it under the same policy:\n")
         _print_owners(others, paths)
+        _print_left_out(pre, "co_owners")
         if not args.yes:
             yes = _ask("\nRegister as a co-owner? [y/N] ")
             if yes is None:
@@ -763,7 +768,24 @@ def cmd_register(args):
 
     try:
         res = c.register(b, keep=None if args.dry_run else keep, **kw)
-    except RegistryError as exc:
+    except (RegistryError, httpx.TransportError) as exc:
+        if getattr(exc, "part", None):
+            sid, n, of = exc.part   # type: ignore[union-attr]
+            maybe = getattr(exc, "maybe", 0)
+            if maybe:   # the registry may have stored the upload that was cut, so `grantstamp show` says which
+                said = (f"ONLY A PART MAY BE REGISTERED: stamp {sid} holds the first {n:,} of {of:,} files, or the "
+                        f"first {n + maybe:,} if the registry stored the upload whose answer was lost. Run `grantstamp "
+                        f"show {sid}` to see which.")
+            else:
+                said = (f"ONLY A PART IS REGISTERED: stamp {sid} holds the first {n:,} of {of:,} files. The registry "
+                        + ("refused the rest." if isinstance(exc, RegistryError) else "could not be reached for the "
+                           "rest."))
+            print(f"{said} To take it back, run `grantstamp withdraw {sid}`.\n", file=sys.stderr)
+        elif not args.dry_run and not isinstance(exc, UNSENT) and _lost(exc):   # a gateway's error too (fourteenth)
+            print("The registry may have stored the stamp before its answer was lost. `grantstamp owner show` lists "
+                  "your stamps.\n", file=sys.stderr)
+        if not isinstance(exc, RegistryError):
+            raise
         if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("needs"):
             sys.exit(_needs_text(exc.detail))
         if exc.status == 409 and isinstance(exc.detail, dict) and exc.detail.get("existing"):
@@ -778,6 +800,12 @@ def cmd_register(args):
     cfg.setdefault("stamps", {})[stamp["id"]] = {"title": stamp["title"], "version": stamp.get("version")}
     save_config(cfg)
     print(f"registered stamp {stamp['id']}  ({res['stored']['files']} files, {res['stored']['features']} features)")
+    if res.get("repeated"):
+        print(f"note: the registry had stored {res['repeated']} of the uploads when their answers were lost. Their "
+              "files are in the stamp, and their features are not counted above.")
+    if res.get("stamp_unread"):
+        print(f"note: the stamp could not be read back after its last upload. `grantstamp show {stamp['id']}` gives "
+              "its state.")
     print(f"public page: {res['page']}" + ("  (unlisted: not shown in search)" if args.unlisted else ""))
     if res.get("receipt"):
         print(f"signed receipt saved to {home_dir() / 'receipts' / (stamp['id'] + '.jws')}")
@@ -802,6 +830,7 @@ def cmd_register(args):
 def _refused(detail: dict[str, Any], paths: list[str] | None = None) -> None:
     print(f"NOT REGISTERED: {detail.get('error') or 'your claim conflicts with an earlier stamp'}.\n")
     _print_owners(detail["existing"], paths)
+    _print_left_out(detail, "existing")
     if detail.get("refusal"):  # the registry's signed refusal: proof of what was refused, when, and why
         rdir = home_dir() / "refusals"
         rdir.mkdir(parents=True, exist_ok=True)
@@ -813,6 +842,14 @@ def _refused(detail: dict[str, Any], paths: list[str] | None = None) -> None:
 
 def _needs_text(detail: dict[str, Any]) -> str:
     return "NOT REGISTERED: before you can stamp, this owner needs\n  - " + "\n  - ".join(detail["needs"])
+
+
+def _print_left_out(answer: dict[str, Any], name: str) -> None:
+    """How many stamps the registry left out of a list, when there are more than it lists (0.7.8). For a stamp of many
+    uploads, the most that there can be."""
+    left = (answer.get(f"{name}_total") or 0) - len(answer.get(name) or [])
+    if left > 0:
+        print(f"  The registry counts up to {left:,} more such stamps that it does not list.\n")
 
 
 def _print_owners(items: list[dict[str, Any]], paths: list[str] | None = None) -> None:
@@ -1141,6 +1178,7 @@ def cmd_policy(args):
               "when each of them asks for the same policy. Waiting for:")
         for w in res["waiting_for"]:
             print(f"  {w['stamp']}  {w['owner'].get('name')}  {w['owner'].get('public_contact') or ''}")
+        _print_left_out(res, "waiting_for")
         return
     if res.get("changed_together"):
         print(f"policy changed together with {', '.join(res['changed_together'])}")
@@ -1223,6 +1261,8 @@ def cmd_alerts(args):
                          "from yours, open a case")
         else:
             print(head + f"band={d.get('band')} use={d.get('use')} caller={d.get('ptype')}:{d.get('principal')}")
+    for kind, n in (res.get("more") or {}).items():
+        print(f"{n:,} earlier {kind} alerts in this window are not listed. Those above are the newest")
     if res["summary"]:
         print("\nchecks by stamp and band:")
         for row in res["summary"]:
@@ -2339,11 +2379,13 @@ def build_parser() -> argparse.ArgumentParser:
 RESTING = 75   # EX_TEMPFAIL: the registry rests to stay within its free plan. Try again when it opens.
 
 
-def _resting(until: int) -> None:
+def _resting(until: int, part: bool = False) -> None:
+    """``part``: a registration stopped halfway, as said above, so something was done, and a job that ran it again
+    would register a second stamp (sixteenth review of 0.7.8)."""
     at = time.strftime("%H:%M", time.gmtime(until))
-    print(f"The registry is resting to stay within its database's free plan. It opens again at {at} UTC. "
-          "Nothing was done. A job can leave this to its next run.", file=sys.stderr)
-    sys.exit(RESTING)
+    print(f"The registry is resting to stay within its database's free plan. It opens again at {at} UTC." + (
+        "" if part else " Nothing was done. A job can leave this to its next run."), file=sys.stderr)
+    sys.exit(1 if part else RESTING)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -2357,13 +2399,15 @@ def main(argv: list[str] | None = None) -> None:
         args.func(args)
     except RegistryError as exc:
         if exc.resting:
-            _resting(exc.resting)
+            _resting(exc.resting, bool(exc.part))
         sys.exit(f"registry error {exc.status}: {exc.detail}")
     except httpx.HTTPStatusError as exc:
         until = resting_until(exc.response)
         if until:
             _resting(until)
         raise
+    except httpx.TransportError as exc:   # with no traceback, which says nothing more (0.7.8)
+        sys.exit(f"the registry could not be reached, or its answer was lost: {exc or type(exc).__name__}")
     except FileNotFoundError as exc:
         sys.exit(f"not found: {exc}")
     except KeyboardInterrupt:

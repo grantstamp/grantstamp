@@ -2,6 +2,7 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -115,6 +116,7 @@ def test_only_a_tokens_issuer_can_revoke_it_and_no_one_can_stand_in_the_way(regi
     jti = __import__("grantstamp.tokens", fromlist=["peek"]).peek(token)["jti"]
     mallory = make_client(registry, generate_key())
     mallory.create_owner("Mallory", "m@mallory.example", "https://mallory.example")
+    mallory.register({"files": []}, title="Hers", policy=STANDARD)
     anyone = make_client(registry)
     mallory.revoke(jti)                                                   # someone else's revocation counts for nothing
     assert anyone.verify_token(token, game)["valid"] is True
@@ -466,6 +468,160 @@ def test_the_current_key_can_cancel_a_recovery_and_the_operator_can_approve_one(
     assert [x["id"] for x in admin.queue(store)["key_recoveries"]] == []
 
 
+def test_a_recovery_cancelled_while_its_proof_is_looked_up_stays_cancelled(registry, owner):
+    """The lookup of a domain's record takes seconds, and the current key can cancel meanwhile (0.7.8)."""
+    from grantstamp.crypto import generate_key
+
+    new = make_client(registry, generate_key())
+    opened = new.recovery_request(owner["id"])
+    rid, way = opened["recovery"]["id"], opened["ways"]["domain"][0]
+    registry["verifier"].ok["starfall.example"] = way["value"]
+    real = registry["verifier"].verify
+
+    def slow(domain, challenge):
+        owner["client"].recovery_cancel(rid)
+        return real(domain, challenge)
+    registry["verifier"].verify = slow
+    with pytest.raises(RegistryError) as e:
+        new.recovery_domain(rid, "starfall.example")
+    assert e.value.status == 409 and "It was cancelled" in e.value.detail
+    assert new.recovery(rid)["status"] == "cancelled"
+    with pytest.raises(RegistryError) as e:
+        owner["client"].recovery_cancel(rid)
+    assert e.value.status == 409 and e.value.detail == "the recovery is cancelled"
+    kinds = [e["kind"] for e in make_client(registry).log()]
+    assert kinds.count("owner.recovery_cancelled") == 1 and "owner.recovery_approved" not in kinds
+
+
+def test_a_recovered_key_takes_over_one_account_only(registry, owner):
+    """A key belongs to one account. So while a proven recovery waits, its new key cannot open another, and one that
+    was registered for another meanwhile proves no recovery (0.7.8)."""
+    from grantstamp.crypto import generate_key
+
+    store = registry["app"].state.store
+    registry["settings"].limits["anonymous"] = 10**6
+    first, second = make_client(registry, generate_key()), make_client(registry, generate_key())
+    rid = first.recovery_request(owner["id"])["recovery"]["id"]
+    admin.approve_recovery(store, rid, "checked", days=5)
+    for call in (lambda: first.create_owner("Another", "a@another.example", "https://another.example"),
+                 lambda: first.recovery_request(owner["id"])):
+        with pytest.raises(RegistryError) as e:
+            call()
+        assert e.value.status == 409 and "waits to take over an account" in e.value.detail
+    rid2 = second.recovery_request(owner["id"])["recovery"]["id"]
+    second.create_owner("Another", "a@another.example", "https://another.example")   # only asked for: it proves nothing
+    with pytest.raises(SystemExit, match="registered for another account"):
+        admin.approve_recovery(store, rid2, "checked")
+    assert second.recovery(rid2)["status"] == "pending"
+
+
+def test_a_recovery_that_cannot_take_effect_holds_up_nothing_else(registry, owner, monkeypatch):
+    """A recovery whose new key has an account of its own is cancelled when its time comes. The other recoveries take
+    effect, and the rest of the sweep goes on (0.7.8)."""
+    from grantstamp.crypto import generate_key, public_jwk
+
+    store = registry["app"].state.store
+    registry["settings"].limits["anonymous"] = 10**6
+    other = make_client(registry, generate_key())
+    oid2 = other.create_owner("Other", "o@other.example", "https://other.example")["owner"]["id"]
+    taken, good = make_client(registry, generate_key()), make_client(registry, generate_key())
+    rid, rid2 = taken.recovery_request(owner["id"])["recovery"]["id"], good.recovery_request(oid2)["recovery"]["id"]
+    admin.approve_recovery(store, rid, "checked", days=0)
+    admin.approve_recovery(store, rid2, "checked", days=0)
+    store.create_owner("Someone", None, None, public_jwk(taken.key))
+    registry["app"].state.sweep()
+    assert taken.recovery(rid)["status"] == "cancelled" and good.recovery(rid2)["status"] == "done"
+    owner["client"].set_contact(owner["id"], "legal@starfall.example")   # the account keeps its key
+
+    monkeypatch.setattr(store, "apply_due_recoveries", lambda: 1 / 0)   # whatever fails, the rest of a sweep goes on
+    store.create_alert(owner["id"], None, "key-contested", {})
+    registry["app"].state.sweep()
+    assert store.undelivered_alerts(0) == []
+
+
+def test_of_two_recoveries_due_at_once_the_first_takes_effect(registry, owner):
+    """Two people prove that an account is theirs, and both waits end before one sweep. The one whose wait ended first
+    gets the account, and the other recovery is superseded. Both took effect, one after the other (0.7.8)."""
+    store = registry["app"].state.store
+    registry["settings"].limits["anonymous"] = 10**6
+    late, early = make_client(registry, generate_key()), make_client(registry, generate_key())
+    rids = [c.recovery_request(owner["id"])["recovery"]["id"] for c in (late, early)]
+    for rid in rids:
+        admin.approve_recovery(store, rid, "checked", days=5)
+    store.db.execute("UPDATE recoveries SET effective = 20 WHERE id = ?", (rids[0],))
+    store.db.execute("UPDATE recoveries SET effective = 10 WHERE id = ?", (rids[1],))
+    assert store.apply_due_recoveries() == [rids[1]]
+    assert [store.recovery(r)["status"] for r in rids] == ["cancelled", "done"]
+    early.set_contact(owner["id"], "new@starfall.example")
+    with pytest.raises(RegistryError):
+        late.set_contact(owner["id"], "late@starfall.example")
+    assert [e["kind"] for e in make_client(registry).log()].count("owner.key_replaced") == 1
+
+
+def test_a_stamp_and_an_account_change_at_most_so_often_a_day(registry, owner, builds, monkeypatch):
+    """Each change of a policy, a listing or a contact stays in the public log for good, and every proof lists it. So
+    they are few in a day, whichever kind they are, and a change past that says when to come back (0.7.8)."""
+    from grantstamp_server import app as app_module
+
+    monkeypatch.setattr(app_module, "CHANGES_A_DAY", 3)
+    c, sid = owner["client"], stamp(owner, builds["release"])["id"]
+    other = c.register({"files": []}, title="Something else", policy=STANDARD)["stamp"]["id"]
+    c.set_policy(sid, {"preset": "open"})
+    c.set_listed(sid, False)
+    c.set_policy(sid, STANDARD)
+    entries = len(make_client(registry).log())
+    for call in (lambda: c.set_policy(sid, {"preset": "open"}), lambda: c.set_listed(sid, True), lambda: c.attest(sid)):
+        with pytest.raises(RegistryError) as e:
+            call()
+        assert e.value.status == 429 and "changed 3 times in the last 24 hours" in str(e.value.detail)
+    store = registry["app"].state.store
+    before = store.logged_since(owner["id"], app_module.OWNER_CHANGES, 0)   # its domain, for one, was proven today
+    monkeypatch.setattr(app_module, "CHANGES_A_DAY", before + 3)
+    for i in range(3):
+        c.set_contact(owner["id"], f"legal{i}@starfall.example")
+    with pytest.raises(RegistryError) as e:
+        c.set_contact(owner["id"], "legal@starfall.example")
+    assert e.value.status == 429 and len(make_client(registry).log()) == entries + 3
+    monkeypatch.setattr(app_module, "CHANGES_A_DAY", 3)
+    c.set_policy(other, {"preset": "open"})           # another stamp has changes of its own
+    c.withdraw(sid)                                   # and whoever has none left can still withdraw
+    assert store.logged_since(other, app_module.STAMP_CHANGES, 0) == 1
+    assert store.logged_since(sid, app_module.STAMP_CHANGES, app_module.now() + 1) == 0   # so a day later it may again
+
+
+def test_what_an_owner_adds_for_good_is_little_in_a_day(registry, owner, monkeypatch):
+    """A claim and a policy stay in the database after a stamp is withdrawn, and the quotas count neither. So what an
+    account adds counts by its size, over a day (0.7.8)."""
+    from grantstamp_server import app as app_module
+    from grantstamp_server import ratelimit
+
+    monkeypatch.setattr(app_module, "KEPT_A_DAY", 60_000)
+    c = owner["client"]
+    long = {"preset": "standard", "rsl": "r" * 2000, "aipref": "a" * 2000, "message": "m" * 500}
+    sids = []
+    with pytest.raises(RegistryError) as e:
+        for i in range(20):
+            sids.append(c.register({"files": []}, title=f"t{i}", policy=long)["stamp"]["id"])
+            c.withdraw(sids[-1])
+    assert e.value.status == 429 and "and no more may be added. Try again tomorrow" in str(e.value.detail)
+    assert 4 <= len(sids) <= 6                          # some 11 KB each
+    assert c.stamp(sids[-1])["status"] == "withdrawn"   # a withdrawal is never refused for it
+    later = time.monotonic() + 86_400
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(monotonic=lambda: later))
+    assert c.register({"files": []}, title="a day later", policy=long)["stamp"]["id"]
+
+
+def test_changes_have_a_rate_of_their_own(registry, owner, builds):
+    """An owner's changes count toward a rate of their own, per hour, beside every caller's (0.7.8)."""
+    c, sid = owner["client"], stamp(owner, builds["release"])["id"]
+    registry["settings"].limits["change"] = 2
+    c.set_policy(sid, {"preset": "open"})
+    c.set_listed(sid, False)
+    with pytest.raises(RegistryError) as e:
+        c.set_policy(sid, STANDARD)
+    assert e.value.status == 429 and c.stamp(sid)["listed"] is False
+
+
 def test_an_agents_key_directory_must_come_quickly_and_small(monkeypatch):
     """A Signature-Agent names a URL the registry fetches. A slow or endless answer must not hold the request."""
     import httpx
@@ -557,6 +713,23 @@ def test_a_server_that_sends_its_headers_a_byte_at_a_time_is_given_up_on_in_time
         assert time.monotonic() - t0 < 3
     finally:
         close()
+
+
+ODD_URLS = ["https://hooks.example:0/x", "https://hooks.example:99999/x", "https://hooks.example:x/", "https://[::1/x",
+            "https://a\x7fb.example/", "https:///x", "ftp://hooks.example/x"]
+
+
+@pytest.mark.parametrize("url", ODD_URLS)
+def test_an_address_that_no_server_can_have_is_refused_and_holds_up_nothing(registry, owner, url):
+    """An owner cannot set such a webhook. One that an older registry kept is given up on like any that does not
+    answer, and the next alert goes out (0.7.8)."""
+    from grantstamp_server import net
+
+    assert net.post_webhook(url, {"alert": 1}, {}, dev=True) is False
+    if "\x7f" not in url:
+        with pytest.raises(RegistryError) as e:
+            owner["client"].set_webhook(owner["id"], url)
+        assert e.value.status == 400
 
 
 def test_a_verification_file_is_read_only_as_far_as_it_needs(monkeypatch):

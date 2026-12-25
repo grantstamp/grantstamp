@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from conftest import make_client, sqlite_only
-from grantstamp import claims
+from grantstamp import claims, recipes
 from grantstamp.client import RegistryError
 from grantstamp.crypto import generate_key, jws_verify, jwk_to_public_key
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
@@ -258,9 +258,16 @@ def test_fair_use_limits(tmp_path, builds):
     c.register(b, title="Three", policy=POLICY)
 
 
+def _counted(bundle):
+    """What a stamp of this bundle counts as in the quotas: its features, its files and itself (0.7.8)."""
+    from grantstamp_server.store import STAMP_FEATURES, counted
+
+    return STAMP_FEATURES + counted(bundle["files"])
+
+
 def test_fair_use_counts_fingerprint_features_and_withdrawal_frees_them(tmp_path, builds):
     b = fingerprint(builds["release"], Options(cap=REF_CAP))
-    n = sum(len(b["files"][0][k]["h"]) for k in ("chunks", "strings", "winnow", "symbols") if b["files"][0].get(k))
+    n = _counted(b)
     settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True, require_identity=False,
                         quota_features_unverified=int(n * 1.5))
     app = create_app(settings)
@@ -280,9 +287,51 @@ def test_fair_use_counts_fingerprint_features_and_withdrawal_frees_them(tmp_path
     c.register(b, title="Two", policy=POLICY)
 
 
+def test_quotas_count_files_without_features_and_what_procedures_find(tmp_path):
+    """Files without a feature had no limit, and the features that an owner's procedures find counted only in the upload
+    that brought them (0.7.8)."""
+    from grantstamp_server.store import FILE_FEATURES, IMAGE_FEATURES, STAMP_FEATURES
+    from test_recipes import OWN
+
+    settings = Settings(db_url=f"sqlite:///{tmp_path}/r.db", public_url="http://testserver", dev=True,
+                        require_identity=False,
+                        quota_features_unverified=2 * STAMP_FEATURES + 10 * FILE_FEATURES + IMAGE_FEATURES + 60)
+    app = create_app(settings)
+    c = make_client({"http": TestClient(app)}, generate_key())
+    oid = c.create_owner("Unverified Co")["owner"]["id"]
+    doc = recipes.validate(OWN)
+    rid = recipes.digest(doc)
+
+    def files(first, count, found=0, images=0):
+        out = [{"path": f"f{i}", "sha256": "%064x" % (first + i), "size": 4096,
+                **({"dhash": "0123456789abcdef"} if i < images else {})} for i in range(count)]
+        if found:
+            out[0]["recipes"] = {rid: {"s": 0, "h": ["%016x" % (first * 1000 + i) for i in range(found)]}}
+        return {"files": out, "recipes": {rid: doc} if found else {}}
+    c.register(files(1, 5, 40), title="One", policy=POLICY)
+    assert app.state.store.owner_usage(oid)["features"] == STAMP_FEATURES + 5 * FILE_FEATURES + 40
+    with pytest.raises(RegistryError) as e:
+        c.register(files(100, 1, 80), title="Two", policy=POLICY)
+    assert e.value.detail["error"] == "fair-use limit reached" and "a file as 5" in e.value.detail["counted"]
+    with pytest.raises(RegistryError):
+        c.register(files(200, 10), title="Three", policy=POLICY)
+    with pytest.raises(RegistryError):
+        c.register(files(300, 5, 20, images=2), title="Four", policy=POLICY)
+    sid = c.register(files(300, 5, 20, images=1), title="Four", policy=POLICY)["stamp"]["id"]   # to the last one
+    assert app.state.store.owner_usage(oid)["features"] == settings.quota_features_unverified
+    quota = settings.quota_features_unverified
+    assert app.state.store.features_stored() == {"total": quota, "unverified": quota}
+    with pytest.raises(RegistryError):
+        c._request("POST", f"/v1/stamps/{sid}/files", files(400, 1), sign=True)
+    c.withdraw(sid)
+    assert app.state.store.owner_usage(oid)["features"] == STAMP_FEATURES + 5 * FILE_FEATURES + 40
+
+
 def test_throwaway_accounts_share_one_pool_and_the_registry_has_a_ceiling(tmp_path, builds):
+    from grantstamp_server.store import STAMP_FEATURES
+
     b = fingerprint(builds["release"], Options(cap=REF_CAP))
-    n = sum(len(b["files"][0][k]["h"]) for k in ("chunks", "strings", "winnow", "symbols") if b["files"][0].get(k))
+    n = _counted(b)
 
     class AnyDomain:
         def verify(self, domain, challenge):
@@ -318,7 +367,7 @@ def test_throwaway_accounts_share_one_pool_and_the_registry_has_a_ceiling(tmp_pa
     junk = make_client(reg).search("junk")["results"][0]["id"]
     out = admin.purge_stamp(app.state.store, junk, "spam")
     assert out["status"] == "suspended" and out["files"] == 0
-    assert app.state.store.features_stored()["total"] == 2 * n
+    assert app.state.store.features_stored()["total"] == 2 * n + STAMP_FEATURES   # the suspended stamp's row stays
     assert make_client(reg).verify_log()["ok"] and sid
 
 
@@ -385,12 +434,12 @@ def test_status_and_health(registry):
     h = http.get("/healthz").json()
     assert h["ok"] and h["version"] and "started" in h
     st = http.get("/v1/status").json()
-    engine = registry["app"].state.store.db.dialect   # Postgres gives its size, a SQLite file does not
+    engine = registry["app"].state.store.db.dialect
     assert st["ok"] and st["database"] == {"ok": True, "ms": st["database"]["ms"], "engine": engine,
-                                           "bytes": None if engine == "sqlite" else st["database"]["bytes"],
+                                           "bytes": st["database"]["bytes"], "bytes_limit": 900_000_000,
                                            "features": 0, "features_limit": 4_000_000,
                                            "checked": st["database"]["checked"]}
-    assert engine == "sqlite" or st["database"]["bytes"] > 0
+    assert 50_000 < st["database"]["bytes"] < 500_000_000
     assert st["now"] - 5 <= st["database"]["checked"] <= st["now"]   # when the registry last asked its database
     assert st["protocol"] and st["log"] is None
     assert http.get("/v1/docs").status_code == 200  # API reference moved here; /docs is the site's documentation

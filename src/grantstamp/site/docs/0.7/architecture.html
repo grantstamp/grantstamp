@@ -388,7 +388,7 @@
 <li><strong>files</strong>: place in its upload (no path since 0.6.7), size, kind, SHA-256, per-layer sampling rate and kept count, dHash, and the signer the registrant's client reported. From 0.7.2, whether it is a third-party file, the arbiter statement that confirmed its origin, and the key a signed-only file counts for.</li>
 <li><strong>recipes</strong>: fingerprint procedures that owners published.</li>
 <li><strong>feats</strong>: an inverted index <code>(layer, h, file_id)</code>, with hashes stored as signed 64-bit integers.</li>
-<li><strong>events</strong>: every match, with the caller as an id that differs per owner and changes daily. Deleted after 12 months.</li>
+<li><strong>events</strong>: every match, with the caller as an id that differs per owner and changes daily. The same caller, stamp, band and decision within one hour is one row, with the number of checks (0.7.8). Deleted after 12 months, or before when there are very many: the oldest go first, of the owners who have most.</li>
 <li><strong>alerts</strong>: match, probing, co-owner, prose-overlap, overlap, policy-proposed, signed-only, in-dispute, key-contested, dispute, notice and lapsed alerts. Deleted after 12 months.</li>
 <li><strong>codesign_keys</strong> (0.7.2): the code-signing keys each owner proved, by the SHA-256 of the public key. <strong>codesign_pins</strong>: keys whose holder the operator decided. <strong>origin_statements</strong>: arbiters' statements about the origin of exact files.</li>
 <li><strong>log</strong>: the transparency log. Each entry holds a digest, never the data itself. The same entries form a hash chain (0.3) and the leaves of a Merkle tree (0.4).</li>

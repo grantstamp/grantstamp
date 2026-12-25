@@ -2,13 +2,14 @@
 # Copyright 2026 The Grantstamp Authors
 """The registry's matcher as it was through 0.7.6, which grades one pair of files at a time, with the rules
 added since, such as the one for flat images. Kept as the reference for tests: grantstamp_server.matching.match()
-grades every pair at once and must give the same answer, element for element, the order of each stamp's layers
-included (0.7.7). It reads the module's tunables at call time, as match() does, so a test that changes one changes
-it for both."""
+grades pairs with arrays, a group of checked files at a time, and must give the same answer, element for element,
+the order of each stamp's layers included (0.7.7, 0.7.8). It reads the module's tunables at call time, as match()
+does, so a test that changes one changes it for both."""
 
 from __future__ import annotations
 
 import json
+import math
 from collections import defaultdict
 from typing import Any
 
@@ -17,20 +18,61 @@ from grantstamp.fingerprint.sampling import keep
 from grantstamp.util import i64_to_u64, u64_to_i64
 from grantstamp_server import matching as M
 from grantstamp_server.matching import (
-    PROSE_KINDS, RANK, SIM_LAYERS, _by_owner_and_key, _corroborated, _layer_band, _lower, _prose_short, _score,
-    held_and_more, informative, parse_query,
+    HOLDING, PROSE_KINDS, RANK, SIM_LAYERS, _score, first_holders, informative, parse_query,
 )
 from grantstamp_server.store import LAYER_COLUMNS, LAYER_IDS, Store
 
 
+# Rules the server's matcher now applies to arrays, one pair or one feature at a time as they were through 0.7.6
+def held_and_more(fids: Any, status: Any, statuses: tuple[str, ...], owner_of: dict[int, str], common_owners: int,
+                  cond_of: dict[int, str | None]) -> list[int]:
+    """first_holders() among the files of stamps that hold fingerprints (HOLDING), as every check counts them,
+    then of those the files whose stamp has one of ``statuses``, and besides them the files of stamps asked for
+    that hold nothing, such as suspended ones: at most MAX_HOLDERS of them, and in no one's place. Otherwise two
+    suspended stamps would take both places in a conflict check, and hide the live stamp behind them."""
+    holding = [f for f in fids if status(f) in HOLDING]
+    kept = [f for f in first_holders(holding, owner_of, common_owners, cond_of) if status(f) in statuses]
+    more = sorted({f for f in fids if status(f) in statuses and status(f) not in HOLDING})[:M.MAX_HOLDERS]
+    return kept + more
+
+
+def _lower(hits: int, p: float) -> float:
+    """A count kept at the rate p, less PROSE_MARGIN standard deviations of it (binomial), at least 0."""
+    return max(0.0, hits - M.PROSE_MARGIN * math.sqrt(hits * (1 - p)))
+
+
+def _prose_short(hits: int) -> bool:
+    """Whether a prose match rests on too little for the registered side to count in full (see PROSE_MIN_REF). hits
+    are counted at the rate compared. They are not scaled up by that rate: a registrant who knows which features it
+    keeps could choose a passage that the scaled count lifts over the line."""
+    return hits < M.PROSE_MIN_REF
+
+
+def _layer_band(layer: str, hits: int, c: float) -> str:
+    for band in ("high", "medium", "low"):
+        min_hits, min_c = M.THRESHOLDS[layer][band]
+        if hits >= min_hits and c >= min_c:
+            return band
+    return "none"
+
+
+def _corroborated(ev: dict[str, Any]) -> bool:
+    """Strings or chunks agree on this pair, so winnow may count in plain text (0.7.4)."""
+    return any(name in ev and ev[name]["hits"] >= hits and ev[name]["c"] >= c
+               for name, (hits, c) in M.CORROBORATE.items())
+
+
 def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int = 3,
           exclude_owner: str | None = None, statuses: tuple[str, ...] = ("active", "conflict"),
-          without: tuple[str, ...] = (), copies: bool = False) -> list[dict[str, Any]]:
+          without: tuple[str, ...] = (), copies: bool = False, alone: Any = None) -> list[dict[str, Any]]:
     """``without`` names layers whose evidence the search leaves out, while the files still count as carrying
     them. The search for conflicts at registration leaves prose out so, and still leaves winnow out of a plain-text
     pair whose files both carry prose, as a check does (0.7.5, eighteenth review)."""
     db = store.db
     qfiles = parse_query(bundle, presence=without)
+    for q in qfiles:   # features as Python's own numbers, as match() read them through 0.7.7
+        q.layers = {name: (s, hs.tolist()) for name, (s, hs) in q.layers.items()}
+        q.recipes = {rid: (s, hs.tolist()) for rid, (s, hs) in q.recipes.items()}
     if not qfiles:
         return []
 
@@ -344,10 +386,10 @@ def match_pairwise(store: Store, bundle: dict[str, Any], *, common_owners: int =
                     "high_idx": sorted({p["q"] for p in pairs if RANK[p["band"]] >= RANK["high"]})[:M.MAX_QUERY_FILES]}
                    if copies else {}),
             },
-            # strong files in dispute, with the owners and keys of the signed-only files that dispute them. The
-            # caller counts a dispute only while that owner holds the key alone. Never shown to callers.
-            "disputes": {q: sorted(disputes[(sid, q)], key=_by_owner_and_key) for q in sorted(strong_q)
-                         if disputes.get((sid, q))},
+            # whether a strong file is in dispute: through 0.7.7 matching gave the owners and keys of the signed-only
+            # files that dispute each, and its caller counted a dispute only while that owner held the key alone
+            "contested": alone is not None and any(o is None or k in alone({o}).get(o, ()) for q in strong_q
+                                                   for o, k in disputes.get((sid, q), ())),
         })
     results.sort(key=lambda r: (-RANK[r["band"]], -r["score"], r["created"], r["seq"], r["stamp_id"]))   # the same every time
     return results

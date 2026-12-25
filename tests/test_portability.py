@@ -18,10 +18,12 @@ from grantstamp.client import Client, RegistryError
 from grantstamp.crypto import (generate_key, jwk_to_public_key, jws_sign, jws_verify, private_key_to_pem, public_jwk,
                                thumbprint)
 from grantstamp.fingerprint import fingerprint
-from grantstamp.util import now
+from grantstamp.httpsig import sign_request
+from grantstamp.util import canonical_json, digest_json, now, sha256_hex
 
 try:
     from grantstamp_server import admin
+    from grantstamp_server import app as app_module
     from grantstamp_server.app import create_app
     from grantstamp_server.config import Settings
 except ImportError:  # pragma: no cover
@@ -434,7 +436,7 @@ def test_a_moved_stamp_that_only_prose_finds_is_stored_and_its_owner_told(pair):
     assert not b["store"].db.query("SELECT id FROM disputes WHERE stamp_id = ?", (local,))
 
 
-def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conflicts(pair):
+def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conflicts(pair, monkeypatch):
     from grantstamp_server.matching import MAX_QUERY_FILES
 
     a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
@@ -453,9 +455,13 @@ def test_a_moved_stamp_with_more_files_than_one_check_holds_still_meets_its_conf
     item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
     assert len(item["uploads"]) >= 2
     at_b, _ = owner_at(b, key)
+    may_cost, real = [], app_module.match
+    monkeypatch.setattr(app_module, "match", lambda *a, budget, **k: may_cost.append(budget.max_cost) or real(
+        *a, budget=budget, **k))
     with pytest.raises(RegistryError) as e:              # the matching file is in the second part
         at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
     assert e.value.status == 409 and e.value.detail["existing"][0]["stamp"] == local
+    assert may_cost == [2 * b["settings"].max_cost] * 2  # as much for each part of its files (0.7.8)
 
 
 def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, monkeypatch):
@@ -484,6 +490,70 @@ def test_a_case_cites_the_upload_that_holds_the_matching_files(pair, builds, mon
     assert f"in entry {second_seq} of" in reason and "no later than" in reason
 
 
+def test_a_case_cites_every_upload_of_a_conflict_however_short_its_list_is(pair, monkeypatch):
+    """An answer that names many stamps lists only the first files that match each. The case is for a person to
+    decide, so it names every log entry that holds one (0.7.8)."""
+    import grantstamp.client as client_mod
+    import grantstamp_server.app as app_module
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 25)
+    monkeypatch.setattr(app_module, "MAX_LISTED", 1)
+    files = [{"path": f"f{i}", "sha256": "%064x" % (i + 7), "size": 4096} for i in range(70)]
+
+    def keep(sid_, i, upload):
+        (bundles / sid_).mkdir(parents=True, exist_ok=True)
+        (bundles / sid_ / f"{i}.json").write_text(json.dumps(upload))
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = at_a.register({"files": files}, title="Big", policy={"preset": "standard"}, keep=keep)["stamp"]["id"]
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    early, _ = owner_at(b, generate_key(), "Early Bird")
+    early.register({"files": files[:24] + files[60:]}, title="Some", policy={"preset": "standard"})
+    at_b, _ = owner_at(b, key)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    assert e.value.detail["existing"][0]["copy_idx"] == list(range(20))   # the list is cut before the third upload
+    first, _second, third = (u["entry"]["seq"] for u in item["uploads"])
+    assert f"in entries {first}, {third} of" in b["store"].dispute(e.value.detail["cases"][0])["reason"]
+
+
+def test_a_refused_move_opens_a_few_cases_and_their_owners_are_told_later(pair, monkeypatch):
+    """A move that meets very many stamps would open a case about each, some statements for every one. It opens them
+    on the first few it names. A refusal runs no tasks after it, so the sweep sends the owners' alerts (0.7.8)."""
+    import grantstamp_server.app as app_module
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    monkeypatch.setattr(app_module, "MAX_CASES", 3)
+    sent = []
+    monkeypatch.setattr(app_module, "post_webhook",
+                        lambda url, payload, headers, dev=False: sent.append(payload["alert"]) or True)
+    files = [{"path": "f", "sha256": "%064x" % 7, "size": 4096}]
+
+    def keep(sid_, i, upload):
+        (bundles / sid_).mkdir(parents=True, exist_ok=True)
+        (bundles / sid_ / f"{i}.json").write_text(json.dumps(upload))
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    sid = at_a.register({"files": files}, title="Big", policy={"preset": "standard"}, keep=keep)["stamp"]["id"]
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    early, early_id = owner_at(b, generate_key(), "Early Bird")
+    early.set_webhook(early_id, "http://127.0.0.1/hook", "json")
+    here = [early.register({"files": files}, title=f"v{i}")["stamp"]["id"] for i in range(5)]
+    at_b, _ = owner_at(b, key)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], at_a.move_ticket(oid_a, b["url"], [sid])["ticket"], item)
+    detail = e.value.detail
+    assert [x["stamp"] for x in detail["existing"]] == here and len(detail["cases"]) == 3
+    assert [b["store"].dispute(c)["stamp_id"] for c in detail["cases"]] == here[:3]
+    assert not sent and len(b["store"].undelivered_alerts(0)) == 3
+    b["app"].state.sweep()
+    assert b["app"].state.alerts.idle()
+    assert sorted(x["stamp_id"] for x in sent) == sorted(here[:3]) and b["store"].undelivered_alerts(0) == []
+
+
 def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):
     lone = _registry(tmp_path, "lone")                              # a peer whose log no witness cosigns
     dest = _registry(tmp_path, "dest", peers=json.dumps([peer_entry(lone)]))
@@ -498,6 +568,69 @@ def test_a_case_says_when_no_witness_vouched_for_the_entry(tmp_path, builds):
         at_dest.import_stamp(lone["url"], at_lone.move_ticket(oid, dest["url"], [sid])["ticket"], item)
     reason = dest["store"].dispute(e.value.detail["cases"][0])["reason"]
     assert "no witness had cosigned" in reason and "unknown time" not in reason
+
+
+def _as_0_7_7_took_them(monkeypatch, c):
+    """The client signs claims that hold a text with a NUL, and a registry takes them, as 0.7.7 did."""
+    from grantstamp.util import b64url
+
+    def odd(act, **fields):
+        header = {"alg": "EdDSA", "kid": thumbprint(c.key), "typ": claims.CLAIM_TYP}
+        body = {"act": act, **fields, "iat": now(), "note": "a\0b"}
+        said = ".".join(b64url(json.dumps(x, separators=(",", ":")).encode()) for x in (header, body))
+        return f"{said}.{b64url(c.key.sign(said.encode()))}"
+    monkeypatch.setattr(c, "_claim", odd)
+    real = claims.verify
+    monkeypatch.setattr(claims, "verify", lambda *a, **k: real(*a, **{**k, "stored": True}))
+    return real
+
+
+def test_a_stamp_whose_claims_0_7_7_took_still_moves_and_passes_an_audit(pair, builds, monkeypatch):
+    """From 0.7.8 a signed statement holds no text with a NUL. Those that a registry took before stay readable, for a
+    move and an audit (0.7.8)."""
+    a, b = pair["a"], pair["b"]
+    key, bundles = generate_key(), pair["tmp"] / "bundles"
+    at_a, oid_a = owner_at(a, key)
+    real = _as_0_7_7_took_them(monkeypatch, at_a)
+    sid = register_and_keep(at_a, game_folder(pair["tmp"], builds), bundles, title="Courier")
+    at_a.set_policy(sid, {"preset": "open"})
+    monkeypatch.setattr(claims, "verify", real)
+    with pytest.raises(RegistryError) as e:                        # none is taken any more
+        at_a.set_listed(sid, False)
+    assert e.value.status == 400 and "claim rejected" in str(e.value.detail)
+    cosign(pair, a)
+    assert at_a.audit([sid], check_dns=False)["stamps"][0]["problems"] == []
+    at_b, oid_b = owner_at(b, key)
+    doc = portable.build_export(at_a, oid_a, bundles=bundles)
+    ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    moved = at_b.import_stamp(a["url"], ticket, doc["stamps"][0])["stamp"]
+    assert moved["policy"] == at_a.stamp(sid)["policy"] and at_b.audit([moved["id"]], check_dns=False)["ok"]
+
+
+def test_of_very_many_changes_the_newest_move_with_the_last_of_each_kind(monkeypatch):
+    """A destination takes 1,000 later claims at most. Where they end is how the stamp is now."""
+    listing = [{"act": "listing", "jws": f"l{i}"} for i in range(2)]
+    many = [{"act": "policy", "jws": f"p{i}"} for i in range(1500)]
+    rest = [{"act": act, "jws": act} for act in ("register", "files", "attest", "withdraw")]
+    got = portable.later_claims([*rest, *listing, *many])
+    assert got == ["l1", *(f"p{i}" for i in range(502, 1500))] and len(got) == 999
+    assert portable.later_claims([*rest, *listing, *many[:3]]) == ["l0", "l1", "p0", "p1", "p2"]
+    assert portable.later_claims([*many, *listing])[-3:] == ["p1499", "l0", "l1"] and portable.later_claims(rest) == []
+
+
+def test_what_a_move_adds_counts_in_the_day(pair, builds, monkeypatch):
+    a, b = pair["a"], pair["b"]
+    key, bundles = generate_key(), pair["tmp"] / "bundles"
+    at_a, oid_a = owner_at(a, key)
+    sid = register_and_keep(at_a, game_folder(pair["tmp"], builds), bundles, title="Courier")
+    cosign(pair, a)
+    at_b, oid_b = owner_at(b, key)
+    doc = portable.build_export(at_a, oid_a, bundles=bundles)
+    ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    monkeypatch.setattr(app_module, "KEPT_UNVERIFIED", 1)
+    with pytest.raises(RegistryError) as e:
+        at_b.import_stamp(a["url"], ticket, doc["stamps"][0])
+    assert e.value.status == 429 and at_b.owner_stamps(oid_b)["stamps"] == []
 
 
 def test_two_peers_for_one_log_are_refused(pair):
@@ -567,3 +700,85 @@ def test_the_cli_keeps_each_upload_and_asks_the_destination_first(pair, builds, 
     assert f"{sid} moved already" in capsys.readouterr().out
     moved = [s for s in b["store"].db.query("SELECT id, origin FROM stamps") if s["origin"]]
     assert len(moved) == 1 and json.loads(moved[0]["origin"])["stamp"] == sid
+
+
+def _places(value, at=()):
+    """Every place in a document, the first element standing for all of a list."""
+    yield at
+    if isinstance(value, dict):
+        for k in value:
+            yield from _places(value[k], (*at, k))
+    elif isinstance(value, list) and value:
+        yield from _places(value[0], (*at, 0))
+
+
+def _with(value, at, odd):
+    if not at:
+        return odd
+    value = json.loads(json.dumps(value))
+    inner = value
+    for k in at[:-1]:
+        inner = inner[k]
+    inner[at[-1]] = odd
+    return value
+
+
+def test_a_move_whose_values_are_odd_is_refused_and_is_never_an_error(pair):
+    """An owner with a valid ticket sends an export in which one value is of another kind, each value in turn. Where a
+    log entry's digest or hash covers it, it is made again too, since anyone can. The registry refuses the move, or
+    takes it where nothing rests on the value. In some two hundred ways it failed instead (0.7.8 review)."""
+    a, b = pair["a"], pair["b"]
+    for r in (a, b):
+        r["app"].state.cache["sweep"] = (float("inf"), [])
+        for k in r["settings"].limits:
+            r["settings"].limits[k] = 10**9
+    for quota in ("quota_stamps_unverified", "quota_features_unverified", "quota_features_unverified_total"):
+        object.__setattr__(b["settings"], quota, 0)
+    key = generate_key()
+    at_a, oid = owner_at(a, key)
+    files = [{"path": f"f{i}", "sha256": f"{i + 7:064x}", "size": 4096,
+              "chunks": {"s": 0, "h": [f"{j + 99:016x}" for j in range(12)]}} for i in range(3)]
+    bundles = pair["tmp"] / "bundles"
+
+    def keep(sid, i, upload):
+        (bundles / sid).mkdir(parents=True, exist_ok=True)
+        (bundles / sid / f"{i}.json").write_text(json.dumps(upload))
+    sid = at_a.register({"files": files}, title="t", policy={"preset": "standard"}, keep=keep)["stamp"]["id"]
+    at_a.set_policy(sid, {"preset": "open"})
+    cosign(pair, a)
+    export = portable.build_export(at_a, oid, bundles=bundles)["stamps"][0]
+    owner_at(b, key)
+    ticket = at_a.move_ticket(oid, b["url"], [sid])["ticket"]
+    whole = {"registry": a["url"], "ticket": ticket, "stamp": export}
+
+    def sealed(doc):
+        """The digest of each entry's payload, where the payload changed, and the hash of each entry, made again."""
+        for up, was in zip(doc["stamp"]["uploads"], export["uploads"]):
+            e = up["entry"]
+            if up["opening"] != was["opening"]:
+                e["digest"] = digest_json(up["opening"])
+            e["hash"] = sha256_hex(canonical_json({k: e[k] for k in portable.LEAF_FIELDS if k != "hash"}))
+        return doc
+    seen, tried = {}, 0
+    for place in _places(whole):
+        for odd in (None, "x", 1.5, [1], {"a": 1}):
+            if place == ("ticket",):
+                continue
+            doc = _with(whole, place, odd)
+            docs = [doc]
+            try:
+                docs.append(sealed(json.loads(json.dumps(doc))))
+            except (KeyError, TypeError, ValueError, AttributeError, IndexError):   # nothing there to seal any more
+                pass
+            for x in docs:
+                raw = json.dumps(x).encode()
+                signed = sign_request("POST", b["url"] + "/v1/stamps/import", raw, key)
+                r = b["http"].post("/v1/stamps/import", content=raw,   # an error in the registry is raised here
+                                   headers={"content-type": "application/json", **signed})
+                assert r.status_code in (201, 400, 403, 409), (place, odd, r.status_code, r.text[:200])
+                seen[r.status_code] = seen.get(r.status_code, 0) + 1
+                tried += 1
+                if r.status_code == 201:
+                    b["store"].db.execute("DELETE FROM moves")
+    assert tried > 500 and seen[400] > 300, seen
+    assert at(b, key).import_stamp(a["url"], ticket, export)["stamp"]["title"] == "t"

@@ -222,6 +222,7 @@ def test_webhook_delivery(registry, owner, builds, monkeypatch):
     owner["client"].set_webhook(owner["id"], "https://hooks.slack.example/T000", "slack")
     register_game(owner, builds)
     make_client(registry).check(fingerprint(builds["release"]), use="port")
+    assert registry["app"].state.alerts.idle()
     assert sent and "text" in sent[0][1] and "Grantstamp-Signature" in sent[0][2]
 
 
@@ -457,7 +458,8 @@ def test_with_sqlite_every_request_but_a_health_check_sweeps(registry, monkeypat
 
 
 def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
-    """The sweep reads the database and counts stamps. On the event loop it would hold up every other request."""
+    """The sweep reads the database and counts stamps. On the event loop it would hold up every other request. It has
+    a thread of its own, so the request that finds it due waits for no other's work (0.7.8)."""
     import threading
     app, http = registry["app"], registry["http"]
     where = []
@@ -465,4 +467,72 @@ def test_the_sweep_runs_off_the_event_loop(registry, monkeypatch):
                         lambda: where.append(threading.current_thread().name) or [])
     app.state.cache.pop("sweep", None)
     http.get("/v1/log/head")
-    assert len(where) == 1 and where[0].startswith("AnyIO worker thread")
+    assert len(where) == 1 and where[0].startswith("grantstamp-sweep")
+    http.get("/v1/log/head")
+    assert len(where) == 1   # not due again for a minute
+
+
+def test_a_request_waits_for_the_sweeps_thread_only_where_it_finds_the_sweep_due(registry, monkeypatch):
+    """Asked of every request, the sweep's one thread made each wait in its line for no sweep at all (eighteenth
+    review). One that finds it done within the minute, or held by another, goes on, however busy that thread is."""
+    import threading
+    import time as t
+    app, http = registry["app"], registry["http"]
+    swept = []
+    monkeypatch.setattr(app.state.store, "lapse_overdue_notices", lambda: swept.append(1) or [])
+    app.state.cache.pop("sweep", None)
+    http.get("/v1/log/head")
+    assert swept == [1]                                        # done now
+    go = threading.Event()
+    app.state.sweep_thread.submit(go.wait, 20)                 # its thread at work for a while
+    try:
+        t0 = t.monotonic()
+        assert http.get("/v1/log/head").status_code == 200 and t.monotonic() - t0 < 5
+        app.state.cache.pop("sweep", None)                     # due again, but held where another runs it
+        with app.state.sweep_lock:
+            t0 = t.monotonic()
+            assert http.get("/v1/log/head").status_code == 200 and t.monotonic() - t0 < 5
+    finally:
+        go.set()
+    assert swept == [1]
+
+
+def test_requests_that_find_the_sweep_due_while_it_runs_go_on_without_it(registry, monkeypatch):
+    """Else a burst of requests that found it due at once waited for it, one after another, in its thread's line."""
+    import threading
+    import time as t
+    app, http = registry["app"], registry["http"]
+    started, go, calls = threading.Event(), threading.Event(), []
+
+    def slow():
+        calls.append(1)
+        started.set()
+        assert go.wait(20)
+        return []
+    monkeypatch.setattr(app.state.store, "lapse_overdue_notices", slow)
+    app.state.cache.pop("sweep", None)
+    first = threading.Thread(target=lambda: http.get("/v1/log/head"))
+    first.start()
+    try:
+        assert started.wait(10)
+        t0 = t.monotonic()
+        assert http.get("/v1/log/head").status_code == 200 and t.monotonic() - t0 < 5   # without it
+    finally:
+        go.set()
+    first.join(20)
+    assert calls == [1]
+
+
+def test_an_owners_page_reads_no_policy(registry, owner, monkeypatch):
+    """The list of an owner's stamps is public, and says of each only what it is called and its status. It read every
+    whole policy, of up to 25 KB each, for thousands of stamps (0.7.8)."""
+    store = registry["app"].state.store
+    c = owner["client"]
+    sids = [c.register({"files": []}, title=f"t{i}", version="1", listed=i != 1)["stamp"]["id"] for i in range(3)]
+    c.withdraw(sids[2])
+    asked, real = [], store.db.query
+    monkeypatch.setattr(store.db, "query", lambda sql, *a, **k: asked.append(sql) or real(sql, *a, **k))
+    got = registry["http"].get(f"/v1/owners/{owner['id']}").json()
+    assert got["stamps"] == [{"id": sids[0], "title": "t0", "version": "1", "status": "active"}]
+    assert asked and not any("policy" in sql or "*" in sql.split(" FROM ")[0].replace("COUNT(*)", "")
+                             for sql in asked), asked
