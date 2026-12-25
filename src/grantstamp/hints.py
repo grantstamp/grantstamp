@@ -9,7 +9,8 @@ or a font that a project ships is not claimed by mistake. These are the hints:
 - the file carries a signature that does not count, as one made with SHA-1, but still names someone
 - the file has the name of a part that an engine or a tool puts in every project that uses it
 - the file is a font that names nobody, or that cannot be read here
-- the licence that lies nearest to the file, in its folder or above, names someone
+- the licence that lies nearest to the file, in its folder or above, names someone, or is one of that folder's own that
+  names nobody
 - the file lies in a folder that projects keep for other people's code, or in a package
 
 The names come from the files, so they are untrusted text: they are cut, and control characters are taken out.
@@ -23,6 +24,8 @@ import unicodedata
 import zlib
 from functools import lru_cache
 from typing import Any, Iterable
+
+from .util import sha256_hex
 
 HEAD = 8192          # bytes of a text's start that are read: a copyright line stands at the top
 MAX_NAMES = 6        # names kept for one file
@@ -38,7 +41,7 @@ _MARK = re.compile(r"(?:SPDX-File)?copyright(?:text)?\b(?!-\s?[^\W\d_]):?|\(c\)|
 _CALL = re.compile(r"\s*[:=]\s*[\w.$]+\(")   # what code gives something called copyright
 _YEARS = re.compile(
     rf"\b{YEAR}\b(?:\s*(?:-|to|until|through|\u2013|\u2014|/)\s*(?:\d\d(?:\d\d)?\b|present\b|now\b|today\b))?"
-    r"|\b(?:19|20)XX\b|\bpresent\b", re.I)
+    r"|\b(?:19|20)(?:XX|YY)\b|\bpresent\b", re.I)
 
 
 def _words(*groups: str) -> str:
@@ -216,11 +219,16 @@ def names_in_text(head: bytes) -> list[str]:
     return _names_in_lines(_text(head).splitlines())[0]
 
 
-def _names_in_lines(lines: list[str]) -> tuple[list[str], str]:
+def _shown(line: str) -> str:
+    """A line of a text as its owner is shown it, without the marks of a comment."""
+    return tidy(line[:400], MAX_LINE).removesuffix("-->").removesuffix("*/").lstrip(" */#;-|<!%").rstrip(" *#;|")
+
+
+def _names_in_lines(lines: list[str]) -> tuple[list[str], str, dict[str, str]]:
     """The names in the lines of a text, and the line by which its owner can judge it: the first that names someone, or
-    else the first with some words."""
+    else the first with some words. And for each name that stands in another line, that one."""
     out: dict[str, str] = {}
-    said = ""
+    said, says = "", {}
     for i, line in enumerate(lines):
         if not _MARK.search(line):
             continue
@@ -232,20 +240,22 @@ def _names_in_lines(lines: list[str]) -> tuple[list[str], str]:
             if left in ("", "by") and re.match(r"[^\W\d_a-z]", follows) and not _NOTICE.match(follows):
                 got = _split(follows[:200])
         for name in got:
-            out.setdefault(name_key(name), tidy(name))
+            if out.setdefault(name_key(name), tidy(name)) not in says:
+                says[out[name_key(name)]] = line
             said = said or line
         if len(out) >= MAX_NAMES:
             break
     if not said:
         said = next((x for x in lines[:200] if _WORDS.search(x[:400]) and not x.startswith("#!")), "")
-    said = tidy(said[:400], MAX_LINE).removesuffix("-->").removesuffix("*/").lstrip(" */#;-|<!%").rstrip(" *#;|")
+    said = _shown(said)
     if not out and (by := _author(lines)):
-        return by
+        return *by, {}
     if not out and re.match(r"\s*/\*[*!]", "\n".join(lines[:3])) and any(_GRANTED.search(x[:400]) for x in lines[:6]):
         banner = next((m for x in lines[:3] if (m := _BANNER.match(x[:400]))), None)
         if banner and name_key(banner[1]):
-            return [tidy(banner[1])], said
-    return list(out.values())[:MAX_NAMES], said
+            return [tidy(banner[1])], said, {}
+    names = list(out.values())[:MAX_NAMES]
+    return names, said, {n: line for n in names if (line := _shown(says[n])) != said}
 
 
 _COMMENT = re.compile(r"/\*|\*|//|#|--|;|<!--|%|\"\"\"|'''")
@@ -272,14 +282,15 @@ def _author(lines: list[str]) -> tuple[list[str], str] | None:
     if said is None or not any(map(_LICENSED.search, top)):
         return None
     names = _split(_BY.match(said)[1])   # type: ignore[index]
-    return ([tidy(n) for n in names[:MAX_NAMES]], tidy(said, MAX_LINE).lstrip(" */#;-|<!%")) if names else None
+    return ([tidy(n) for n in names[:MAX_NAMES]], _shown(said)) if names else None
 
 
 # ---------------------------------------------------------------- licences
 _LICENCE = re.compile(r"^(?:licen[cs]es?|copying|copyright|unlicen[cs]e)(?:[.\-_].*)?$", re.I)
 _NO_LICENCE = re.compile(r"\.(?:svg|png|json|ya?ml|xml|html?|js|ts|go|php|py|rb|java|cs|c|h|sh|tmpl|css|lock)$", re.I)
 _README = re.compile(r"^readme(?:\.\w+)?$", re.I)
-README = 64 << 10    # bytes of one that are read
+_SAID = re.compile(r"^this (?:software|library|program|package|module|work|project) is (?=copyright)", re.I)
+LONG = 64 << 10      # bytes of a licence or a README that are read: the Apache License names its holder at its end
 _LICENCES = re.compile(r"(?:^|[/_-])(?:licen[cs]es?|legal|copyrights?|notices?)$", re.I)
 # whom the texts of licences name themselves, which is not who granted them
 _AUTHORS = {"free software foundation", "sam hocevar", "creative commons", "apache software foundation",
@@ -301,15 +312,28 @@ def is_licence(name: str, folder: str) -> bool:
 def licence_size(name: str, folder: str) -> int:
     """How many bytes of a file are read for the licence of the folder that it lies in, or 0 when it is none. The README
     of a folder in the project counts too, as that of a library often ends with its licence."""
-    if is_licence(name, folder):
-        return HEAD
-    return README if folder and _README.match(name) and not _NO_LICENCE.search(name) else 0
+    return LONG if is_licence(name, folder) or folder and _README.match(name) and not _NO_LICENCE.search(name) else 0
+
+
+# words that the texts of licences have. A page about licences, or a script that lists them, hardly has three of these
+_GRANTS = frozenset("warranty warranties permission permissions permitted redistribute redistribution redistributions "
+                    "licensor liability liable hereby granted grants merchantability infringement convey".split())
+
+
+def licence_text(head: bytes) -> str:
+    """What tells the text of one licence from another's: a digest of its words, without the lines that name whom it is
+    from. "" for a text that is no licence, such as a line that says where it is."""
+    lines = (line.strip(" \t*#/>-") for line in _text(head).splitlines())
+    words = re.findall(r"[a-z\d]+", " ".join(line for line in lines if not _MARK.match(line)).lower())
+    if head[:2] == b"#!" or len(words) < 50 or len(_GRANTS.intersection(words)) < 3:
+        return ""
+    return sha256_hex(" ".join(words).encode())[:16]
 
 
 def names_in_licence(head: bytes) -> list[str]:
     """Whom the licence of a folder names, in lines of their own that start with a copyright mark. A licence's text
     speaks of copyright too, and names who wrote that text."""
-    lines = (line.strip(" \t*#/>-") for line in _text(head).splitlines())
+    lines = (_SAID.sub("", line.strip(" \t*#/>-")) for line in _text(head).splitlines())
     named = (n for line in lines if _MARK.match(line) for n in _names_of_line(line[:400], strict=True))
     return list({name_key(n): tidy(n) for n in named if name_key(n) not in _AUTHORS}.values())[:MAX_NAMES]
 
@@ -436,22 +460,22 @@ def font_of(data: Any) -> Any:
 
 def read(data: Any, kind: str) -> dict[str, Any]:
     """What a file says of whose it is, by its content (bytes, a memoryview or a map of the file): ``names``, the
-    ``line`` of a text by which its owner can judge it, and ``font`` for a font that names nobody, or whose names cannot
-    be read here. Few projects draw their own."""
+    ``line`` of a text by which its owner can judge it, the ``lines`` of the names that stand in others, and ``font``
+    for a font that names nobody, or whose names cannot be read here. Few projects draw their own."""
     names: list[str] = []
-    font, line = None, ""
+    font, line, lines = None, "", {}
     try:
         if kind == "pe":
             names = names_in_program(data)
         elif kind in ("code", "text"):
-            names, line = _names_in_lines(_text(bytes(data[:HEAD])).splitlines())
+            names, line, lines = _names_in_lines(_text(bytes(data[:HEAD])).splitlines())
         elif kind == "binary" and len(data) <= MAX_FONT:
             font = font_of(data)
             names = names_in_font(font) if font else []
     except (struct.error, ValueError, IndexError, zlib.error):   # a file that is not what it seems says nothing
         pass
     return {**({"names": names} if names else {}), **({"font": True} if font is not None and not names else {}),
-            **({"line": line} if line else {})}
+            **({"line": line} if line else {}), **({"lines": lines} if lines else {})}
 
 
 # ---------------------------------------------------------------- places and names of files

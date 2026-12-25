@@ -496,7 +496,7 @@ def _ask(question: str) -> bool | None:
     if not _terminal():
         return None
     try:
-        return input(question).strip().lower() == "y"
+        return input(question).strip().lower() in ("y", "yes")
     except (EOFError, OSError, ValueError, RuntimeError):   # an answer that ends, or cannot be read, is no
         return False
 
@@ -686,15 +686,20 @@ def _report_options(args, answers, **more):
 
 def _print_not_read(args, b: dict[str, Any], opts) -> None:
     """What the person should know of how the project was read."""
+    from .fingerprint.bundle import FETCHED
     from .hints import tidy
 
     for p in opts.idle:
         if p in (args.exclude or ()):
             print(f"note: --exclude {json.dumps(p)} leaves out nothing")
-    if opts.made:
-        more = f" and {len(opts.made) - 8:,} more" if len(opts.made) > 8 else ""
-        print(f"note: passed over {', '.join(tidy(p, 80) + '/' for p in opts.made[:8])}{more}, since tools make what "
-              f"is in {'it' if len(opts.made) == 1 else 'them'}. Add --no-default-excludes to read all files")
+    fetched = [p for p in opts.made if p.rpartition("/")[2] in FETCHED]
+    for some, why in ((fetched, "since a package manager fetches what is in {it}"),
+                      ([p for p in opts.made if p not in fetched], "since tools make what is in {it}. Add "
+                       "--no-default-excludes to read all files")):
+        if some:
+            more = f" and {len(some) - 8:,} more" if len(some) > 8 else ""
+            print(f"note: passed over {', '.join(tidy(p, 80) + '/' for p in some[:8])}{more}, "
+                  + why.format(it="it" if len(some) == 1 else "them"))
     if n := b["stats"]["skipped"]:
         print(f"note: {n:,} more files were not read. A stamp holds at most {opts.max_files:,}, and the files in an "
               f"archive are read up to {human_bytes(opts.max_member_bytes)} each")
@@ -715,6 +720,20 @@ def _report_of(b: dict[str, Any], opts, answers, proven: set[str] | None):
         if isinstance(by, dict) and by.get("key") not in proven:
             signed.setdefault(str(by.get("publisher") or ""), []).append(i)
     return report_mod.make(b["files"], answers.ours, signed, opts.known_paths)
+
+
+def _was_out(args, rep, b: dict[str, Any], opts, answers):
+    """Note in a report the files that --exclude left out at an earlier release and that nothing leaves out now: nobody
+    has said whose they are. And keep what it leaves out now."""
+    from .fingerprint.bundle import _in_project, called
+
+    root, paths = _project(args), [e["path"] for e in b["files"]]
+    for p in answers.excluded:
+        for i in called(p, paths, root):
+            rep.was_out.setdefault(i, p)
+    typed = [x for p in args.exclude or () for x in _in_project((p,), root) if x in opts.used]
+    answers.excluded = list(dict.fromkeys([*answers.excluded, *typed]))
+    return rep
 
 
 def _load_answers(args, c=None, *, ask: bool, needed: bool):
@@ -788,12 +807,20 @@ def _yes_or_no(question: str) -> bool | None:
 
 NAMES_FIRST = ("The files name these people and companies. Which of them are {who}, or people that {who} act{s} for, "
                "such as a team? That settles the files that name nobody else.")
-OPEN_QUESTIONS = """They are questions for the owner: is this theirs, or someone else's?
+OPEN_NAMES = """1. Answer about the names first, in {path}
+   Under "names", put "mine" beside each name that is the owner or somebody they act for, and "not mine" beside the
+   others. Then run the same command again. That settles many of the questions above.
+2. Then answer the questions that are left, in the same file: "mine", "not mine" or "not sure", or "open" to get one
+   in smaller pieces at the next run. And run the command again.
+"""
+OPEN_LINES = """They are questions for the owner: is this theirs, or someone else's?
 The answers go in {path}
-For each question: "mine", "not mine" or "not sure", or "open" to get it in smaller pieces at the next run. Under
-names, "mine" beside each name that is the owner or somebody they act for. Then run the same command again.
-At a terminal, the command asks the questions itself.
-An AI agent has to put them to its user, and not answer them alone.
+For each question: "mine", "not mine" or "not sure", or "open" to get it in smaller pieces at the next run. Then run
+the same command again.
+"""
+OPEN_ANYWAY = """At a terminal, the command asks the questions itself.
+An AI agent has to put them to its user, and not answer them alone."""
+LEAVE_OUT = """
 To leave out the files of every question without an answer, add --leave-out-open."""
 
 
@@ -812,7 +839,7 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
         by = e.get("signed_by") or {}
         return {"names": (e.get("local") or {}).get("names") or [n for n in (by.get("publisher"),) if n],
                 "sha256": e["sha256"]}
-    rep = _report_of(b, opts, answers, proven)
+    rep = _was_out(args, _report_of(b, opts, answers, proven), b, opts, answers)
     says = settle_mod.part_names(rep, answers, read)
     try:
         if ask:
@@ -826,7 +853,7 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
             b["files"].sort(key=lambda e: e["path"])
             _nearest_licence(b["files"], opts.licences)
             read_parts = rep.part_files
-            rep = _report_of(b, opts, answers, proven)
+            rep = _was_out(args, _report_of(b, opts, answers, proven), b, opts, answers)
             rep.part_files = {p: v for p, v in read_parts.items() if p in rep.parts}
         answers.apply(rep, unsure=not ask)
         if ask:
@@ -842,14 +869,14 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
     return rep
 
 
-def _ask_in_file(args, rep, answers) -> None:
+def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
     """Where nobody can be asked: write the open questions down, and stop before anything is sent. With
-    --leave-out-open, leave their files out and go on."""
+    --leave-out-open, leave their files out and go on. ``registers``: not so for `grantstamp report --settle`."""
     from . import settle as settle_mod
     from .util import AnswersError
 
     still = rep.open
-    if not args.dry_run:   # which keeps nothing
+    if not getattr(args, "dry_run", False):   # which keeps nothing
         for n in answers.new_names(rep):
             answers.names.setdefault(n, "")
         for p in rep.parts:
@@ -859,12 +886,12 @@ def _ask_in_file(args, rep, answers) -> None:
             if answers.kept or answers.parts:
                 answers.save()
         except AnswersError as exc:   # as on a build machine that keeps nothing: only needed for new answers
-            if still and not args.leave_out_open:
+            if still and not getattr(args, "leave_out_open", False):
                 raise
             print(f"note: {exc}\n")
     if not still:
         return
-    if args.leave_out_open:
+    if getattr(args, "leave_out_open", False):
         n = sum(len(line.at) for line in still)
         print(f"left out, since nobody has answered for {'it' if n == 1 else 'them'} yet: {settle_mod.count(n)}\n")
         settle_mod.in_words(rep, answers, print, still)
@@ -872,15 +899,18 @@ def _ask_in_file(args, rep, answers) -> None:
         settle_mod.leave_out(still)
         return
     n = len(still)
-    print(f"NOT REGISTERED: {settle_mod.count(n, 'question')} about files that may not be the owner's "
+    print(("NOT REGISTERED: " if registers else "")
+          + f"{settle_mod.count(n, 'question')} about files that may not be the owner's "
           f"{'needs' if n == 1 else 'need'} an answer first. Nothing about the project was sent.\n")
-    if names := settle_mod.names_left(rep, answers):
+    names = settle_mod.names_left(rep, answers)
+    if names:
         print(f"{NAMES_FIRST.format(who='the owner', s='s')}\n    {names}\n")
     settle_mod.in_words(rep, answers, print, still)
     if followed := settle_mod.followed(rep):   # they are not new at the next run, so they are shown now
         print(f"\nleft out without asking: {followed}.")
-    print("\n" + (f"A dry run asks nothing. To answer now: {_to_settle(args)}"
-                  if args.dry_run else OPEN_QUESTIONS.format(path=answers.path)))
+    print("\n" + (f"A dry run asks nothing. To answer now: {_to_settle(args)}" if getattr(args, "dry_run", False) else
+                  (OPEN_NAMES if names else OPEN_LINES).format(path=answers.path) + OPEN_ANYWAY
+                  + (LEAVE_OUT if registers else "")))
     sys.exit(EXIT_ASK)
 
 
@@ -909,20 +939,27 @@ def cmd_report(args):
     from .fingerprint import fingerprint
     from .report import as_kept, document, settled
 
-    if args.settle and not _person(args):
-        sys.exit("there is no terminal to ask the questions, or CI is set, which says that nobody is there")
-    answers = _load_answers(args, ask=args.settle, needed=False)
+    asks = args.settle and _person(args)
+    answers = _load_answers(args, ask=asks, needed=False)
     cfg = load_config()   # the account's names and keys, as the registry last said
     answers.known = [str(n) for n in cfg.get("names") or []]
     opts = _report_options(args, answers, layers=frozenset())
     b = fingerprint(args.path, opts)
-    rep = _settled(args, b, opts, answers, set(cfg.get("codesign_keys") or []), ask=args.settle)
+    rep = _settled(args, b, opts, answers, set(cfg.get("codesign_keys") or []), ask=asks)
+    if args.settle and not asks and not args.json and rep.open and answers.path is not None:
+        # nobody can be asked here, so the questions go into the file
+        _ask_in_file(args, rep, answers, registers=False)
+    stand = settled(rep)
     if args.json:
-        sys.stdout.write(as_kept(document(rep, answers, "")).decode("utf-8"))
+        yours = [[rep.files[i]["path"], rep.files[i]["sha256"]] for i in stand.ours]
+        sys.stdout.write(as_kept({**document(rep, answers, ""), "yours": yours}).decode("utf-8"))
         return
     n = len(rep.open)
-    print(f"read {settle_mod.count(len(b['files']))}. Nothing was sent.")
+    print(f"read {settle_mod.count(len(b['files']))}. {b['stats']['excluded']} more are left out by name, as licence "
+          "texts and well-known parts are. Nothing was sent.")
     _print_not_read(args, b, opts)
+    if said := settle_mod.names_kept(rep, answers):
+        print("\n" + said)
     if names := settle_mod.names_left(rep, answers):
         print(f"\n{NAMES_FIRST.format(who='you', s='')}\n    {names}\n")
     print((f"{settle_mod.count(n, 'question')} {'needs' if n == 1 else 'need'} an answer before a registration"
@@ -933,7 +970,7 @@ def cmd_report(args):
         settle_mod.in_words(rep, answers, print, rest="which --json shows as well")
     said = settle_mod.outcome(rep, answers)
     if not n:
-        said += settle_mod.about_to_claim(rep, set(settled(rep).ours), signs=False)
+        said += settle_mod.about_to_claim(rep, set(stand.ours), signs=False)
     if said:
         print("\n" + "\n".join(said))
     _print_unasked(rep, answers)
@@ -1049,11 +1086,107 @@ def _who_was_first(args, c, b: dict[str, Any], theirs: list[dict[str, Any]], rep
         raise
 
 
-def _print_claimed_before(theirs: set[str]) -> None:
-    """Tell of the owner's earlier stamps that claim files which the owner now says are someone else's: another
-    registration does not end them. By what is kept here of the newest two hundred. ``theirs``: the hashes of those
-    files, without what the owner claims now in another file."""
+def _room(c) -> dict[str, Any] | None:
+    """How much more this owner can register, where the registry says it (0.7.9)."""
+    from .client import ROOM, RegistryError
+
+    try:
+        return c.room() if c.supports(ROOM) else None
+    except RegistryError:   # the registration will say it, then
+        return None
+
+
+def _more_room(room: dict[str, Any]) -> str:
+    return ("The registry's operator can raise the limit." if room.get("verified_domain") else
+            "An account with a verified domain has more room: `grantstamp owner domain example.com` begins that.")
+
+
+def _does_not_fit(room: dict[str, Any] | None, files: list[dict[str, Any]], shipped: int = 0) -> str:
+    """How much too large these files are for what the owner's account has left, in words, or ""."""
+    from .client import room_for
+
+    if room is None:
+        return ""
+    if room["stamps"]["left"] == 0:
+        return f"this account holds {room['stamps']['used']:,} stamps, as many as it can. {_more_room(room)}"
+    left = room["features"]["left"]
+    need = room_for(files, room["counted"], shipped)
+    if left is None or need <= left:
+        return ""
+    much = f"take {need / left:,.1f} times the room that this account has left" if left * 100 > need else \
+        "do not fit, as this account has no room left"
+    return f"these files {much}. {_more_room(room)}"
+
+
+def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
+                   claimed: set[int], before: list[dict[str, Any]], what: str):
+    """Say what is about to be signed, and ask once more. The owner can look through the files, and take out what is not
+    theirs after all. That is kept as an answer, so that the next release leaves it out too. Returns the files that are
+    left, those that are someone else's, and what the stamp lists of them."""
+    from . import settle as settle_mod
+    from .client import SHIPPED
+    from .fingerprint.bundle import called
+    from .report import settled, shipped
+
+    def save() -> None:
+        answers.keep(rep)
+        answers.save()
+    asks = _person(args) and not args.yes
+    while True:
+        for text in settle_mod.about_to_claim(rep, claimed, asks=asks):
+            print(text)
+        listed = shipped(b["files"], theirs) if not args.no_shipped_list and c.supports(SHIPPED) else []
+        if len(listed) > MOST_LISTED:
+            print(f"The stamp will not list the {len(listed):,} files that you ship and do not claim, since it can "
+                  f"list {MOST_LISTED:,} at most.")
+            listed = []
+        if listed:
+            print(f"The SHA-256 of {settle_mod.count(len(listed))} that you ship and do not claim goes with them. To "
+                  "leave that out, add --no-shipped-list.")
+        if not asks:
+            return b, theirs, listed
+        places = sorted(claimed)
+        while True:
+            word = (_typed(f"\nRegister {what}? [y/N, s to see the files, or the name of what is not yours] ")
+                    or "").strip()
+            if word.lower() in ("y", "yes"):
+                return b, theirs, listed
+            if word.lower() in ("", "n", "no"):
+                _print_cases(before)
+                sys.exit("nothing was registered")
+            if word.lower() == "s" or word[:2].lower() == "s ":
+                settle_mod.show_files(rep, claimed, print, word[1:].strip().strip("/"))
+                continue
+            at = [places[k] for k in called(word, [read[i]["path"] for i in places], _project(args))]
+            if at:
+                break
+            print("Nothing here is called that. Type the name of a file or a folder as the list shows it, or y or n.")
+        settle_mod.take_out(rep, answers, at, word)
+        print(f"    Left out as not yours: {settle_mod.count(len(at))}.")
+        try:
+            settle_mod.ask_more(rep, answers, print, _typed, save, told=True)
+        except settle_mod.Stopped:
+            save()
+            sys.exit(f"\nStopped. Nothing was registered. The answers so far are in {answers.path}")
+        save()
+        stand = settled(rep)
+        gone = claimed - set(stand.ours)
+        claimed -= gone
+        theirs = theirs + [read[i] for i in sorted(gone.intersection(stand.theirs))]
+        b = {**b, "files": [read[i] for i in sorted(claimed)]}
+        if not claimed:
+            sys.exit("nothing was registered: no file is left to register")
+        print()
+
+
+def _print_claimed_before(c, theirs: dict[str, str], own: set[str]) -> None:
+    """Tell of the owner's earlier stamps that claim files which the owner now says are someone else's, or an earlier
+    version of them: another registration does not end them. By what is kept here of the newest two hundred.
+    ``theirs``: those files by their paths, with their hashes. ``own``: the hashes of what the owner claims now."""
+    from .client import RegistryError
     from .hints import tidy
+
+    shas = set(theirs.values()) - own
 
     found = []
     try:
@@ -1063,13 +1196,23 @@ def _print_claimed_before(theirs: set[str]) -> None:
     for path in kept[:200] if theirs else ():
         try:
             doc = json.loads(path.read_bytes())
-            if doc["stamp"] and (names := [p for p, sha in doc["files"].values() if sha in theirs]):
+            if doc["stamp"] and (names := [p for p, sha in doc["files"].values() if sha in shas or p in theirs and (
+                    sha not in own)]):
                 found.append((str(doc["stamp"]), names))
         except (OSError, ValueError, KeyError, TypeError):   # no file of ours
             continue
+    live = []
+    for sid, names in found[:20]:   # one that was withdrawn claims nothing
+        try:
+            if c.stamp(sid).get("status") != "withdrawn":
+                live.append((sid, names))
+        except RegistryError as exc:
+            if exc.status != 404:   # of another registry
+                live.append((sid, names))
+    found = live + found[20:]
     if found:
-        print("\nEarlier stamps of yours claim files that you now say are not yours. A new stamp does not end them. "
-              "`grantstamp withdraw <stamp>` takes one back:")
+        print("\nEarlier stamps of yours claim files that you now say are not yours, or earlier versions of them. A "
+              "new stamp does not end them. `grantstamp withdraw <stamp>` takes one back:")
         for sid, names in found[:8]:
             some = ", ".join(tidy(p, 100) for p in names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3
                                                                  else "")
@@ -1095,9 +1238,9 @@ def _register(args, sending: list[bool]) -> None:
     from . import recipes as recipes_mod
     from . import settle as settle_mod
     from .claims import files_digest
-    from .client import SHIPPED, UNSENT, RegistryError, _lost
+    from .client import UNSENT, RegistryError, _lost
     from .fingerprint import REF_CAP, fingerprint, summarize
-    from .report import as_kept, document, settled, shipped, summary
+    from .report import as_kept, document, settled, summary
 
     try:
         own = tuple(recipes_mod.load(r) for r in args.recipe or ())
@@ -1129,6 +1272,10 @@ def _register(args, sending: list[bool]) -> None:
               description=args.description, listed=not args.unlisted, exclusive=not args.shared)
     signed = sorted({e["signed_by"]["publisher"] for e in b["files"] if isinstance(e.get("signed_by"), dict)})
     answers.known = names
+    room = _room(c)
+    if said := _does_not_fit(room, b["files"]):   # before anybody answers a question
+        print(f"note: if all of it is yours, {said}\nWhat is not yours takes next to no room, and your answers are "
+              "kept.\n")
     rep = _settled(args, b, opts, answers, proven, ask=True)
     if not person:
         _ask_in_file(args, rep, answers)
@@ -1148,18 +1295,12 @@ def _register(args, sending: list[bool]) -> None:
     for text in settle_mod.outcome(rep, answers, claimed):
         print(text)
     _print_unasked(rep, answers, shown=person)
-    _print_claimed_before({read[i]["sha256"] for i in stand.theirs if rep.asks(i)} - {e["sha256"] for e in b["files"]})
+    _print_claimed_before(c, {rep.path_of(read[i]["path"]): read[i]["sha256"] for i in stand.theirs if rep.asks(i)},
+                          {e["sha256"] for e in b["files"]})
     print()
     if not b["files"]:
         _print_cases(before)
         sys.exit("nothing was registered: no file is left to register")
-    doc = {**document(rep, answers, files_digest(b["files"])), "registered_before": before}
-    listed = shipped(b["files"], theirs) if not args.no_shipped_list and c.supports(SHIPPED) else []
-    if len(listed) > MOST_LISTED:
-        print(f"The stamp will not list the {len(listed):,} files that you ship and do not claim, since it can list "
-              f"{MOST_LISTED:,} at most.\n")
-        listed = []
-    b = {**b, "shipped": listed}
     paths = [e["path"] for e in b["files"]]   # kept here: a registration sends each file's place, not its path
     others = pre.get("co_owners") or []
     overlaps = pre.get("overlaps") or []
@@ -1197,6 +1338,8 @@ def _register(args, sending: list[bool]) -> None:
         s = summarize({**b, "stats": {**b["stats"], "bytes": size}})
         print(json.dumps({**s, "co_owners": [x["stamp"] for x in others], "overlaps": [x["stamp"] for x in overlaps]},
                          indent=2))
+        if said := _does_not_fit(room, b["files"]):
+            print(f"note: {said}")
         print("dry run: nothing was registered")
         return
     if others:
@@ -1204,17 +1347,14 @@ def _register(args, sending: list[bool]) -> None:
         _print_owners(others, paths)
         _print_left_out(pre, "co_owners")
         print()
-    for text in settle_mod.about_to_claim(rep, claimed):
-        print(text)
-    if listed:
-        print(f"The SHA-256 of {settle_mod.count(len(listed))} that you ship and do not claim goes with them. To leave "
-              "that out, add --no-shipped-list.")
     if others and not args.yes and not person:
         sys.exit("nothing was registered: there is nobody to ask. To register as a co-owner, run again with --yes")
-    if person and not args.yes and not _ask("\nRegister " + (
-            "as a co-owner" if others else "anyway" if overlaps else "them") + "? [y/N] "):
-        _print_cases(before)
-        sys.exit("nothing was registered")
+    b, theirs, listed = _last_question(args, c, rep, answers, read, b, theirs, claimed, before,
+                                       "as a co-owner" if others else "anyway" if overlaps else "them")
+    if said := _does_not_fit(room, b["files"], len(listed)):
+        sys.exit(f"nothing was registered: {said}\nYour answers are kept in {answers.path}, so nothing is asked twice.")
+    doc = {**document(rep, answers, files_digest(b["files"])), "registered_before": before}
+    b = {**b, "shipped": listed}
     if overlaps and not person and not args.yes:   # an overlap refuses nothing, so with no one to ask it registers
         print("there is nobody to ask, so it registers. Use --dry-run first to see overlaps.")
     print()
@@ -1335,6 +1475,8 @@ def _explained(exc, files: list[dict[str, Any]]) -> None:
             _refused(exc.detail, [e["path"] for e in files])
         if exc.status == 403 and exc.detail.get("needs"):
             sys.exit(_needs_text(exc.detail))
+        if exc.status in (403, 507) and exc.detail.get("this_upload"):
+            sys.exit(f"NOT REGISTERED: {_in_words(exc.detail)}")
 
 
 def _refused(detail: dict[str, Any], paths: list[str] | None = None) -> None:
@@ -1363,6 +1505,22 @@ def _print_cases(before: list[dict[str, Any]]) -> None:
         if x["answer"] == "mine":
             print(f"to open a case about {x['stamp']}, which holds files that you say are yours: grantstamp dispute "
                   f"{x['stamp']} --help")
+
+
+def _in_words(detail: Any) -> str:
+    """What a registry says of an error, without the form it came in."""
+    if not isinstance(detail, dict):
+        return str(detail)
+    out = [str(detail[k]).rstrip(".") for k in ("error", "detail", "next") if isinstance(detail.get(k), str)]
+    for name, of in ((detail.get("usage"), detail.get("limits")),):
+        if isinstance(name, dict) and isinstance(of, dict):
+            out.append("the account holds " + " and ".join(f"{name[k]:,} of {of[k]:,} {k}" for k in name if k in of))
+    if isinstance(detail.get("this_upload"), dict) and detail["this_upload"].get("features"):
+        out.append(f"this upload needs {detail['this_upload']['features']:,} features")
+    if isinstance(detail.get("hint"), str):
+        out.append("`grantstamp owner domain example.com` begins to verify a domain, which raises the limit"
+                   if "verify a domain" in detail["hint"] else detail["hint"])
+    return ". ".join(x[:1].upper() + x[1:] for x in out if x) + "." if out else json.dumps(detail)
 
 
 def _needs_text(detail: dict[str, Any]) -> str:
@@ -2956,7 +3114,10 @@ def main(argv: list[str] | None = None) -> None:
     except RegistryError as exc:
         if exc.resting:
             _resting(exc.resting, bool(exc.part))
-        sys.exit(f"registry error {exc.status}: {exc.detail}")
+        sys.exit(f"registry error {exc.status}: {_in_words(exc.detail)}")
+    except BrokenPipeError:   # whoever read the output has gone, as `head` does. Nothing more can be said there
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)
     except httpx.HTTPStatusError as exc:
         until = resting_until(exc.response)
         if until:

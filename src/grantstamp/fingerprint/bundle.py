@@ -42,12 +42,13 @@ from .. import recipes as recipes_mod
 from .. import manifest as manifest_mod
 from ..markers import find_markers
 from . import cdc, prose, strings, winnow
-from .filetypes import detect, reads_as_text
+from .filetypes import CODE_EXTENSIONS, detect, reads_as_text
 from .image import HAVE_PIL, IMAGE_EXTENSIONS, dhash_path
 from .background import filter_layer
 from .sampling import subsample
 
 FORMAT = "grantstamp.bundle/1"
+Licences = dict[str, tuple[list[str], list[str]]]   # by folder: whom its licences name, and what tells texts apart
 REF_CAP = 262_144     # features kept per layer per file when registering
 QUERY_CAP = 65_536    # features sent per layer per file when checking
 WINNOW_MAX_BYTES = 8 * 1024 * 1024
@@ -56,6 +57,7 @@ SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", ".id
 # What tools make from a project's files, and make again when it is gone. A registration passes over it and says so,
 # and a check reads it as before (0.7.9)
 MADE = {".godot", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".dart_tool"}
+FETCHED = {"node_modules"}   # which every fingerprint of a folder passes over. A registration says so too
 UNITY_MADE = {"Library", "Temp", "Logs", "Obj", "obj", "UserSettings"}   # beside Assets and ProjectSettings
 UNREAL_MADE = {"Intermediate", "DerivedDataCache", "Saved"}              # beside a .uproject file
 ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "prose", "dhash", "markers"})
@@ -85,7 +87,7 @@ class Options:
     made: list[str] = field(default_factory=list)  # with hints: folders of what tools make, which were passed over
     used: set[str] = field(default_factory=set)  # the patterns of exclude that left something out
     idle: list[str] = field(default_factory=list)  # and those that left out nothing
-    licences: dict[str, list[str]] = field(default_factory=dict)  # with hints: whom the licence of each folder names
+    licences: Licences = field(default_factory=dict)   # with hints: what the licences in each folder say
     excluded: int = field(default=0)
     skipped: int = field(default=0)
     truncated: int = field(default=0)
@@ -223,12 +225,12 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
         entry["local"] = {"part": True}
     if size == 0:
         return out
-    licences: dict[str, list[str]] = {}
+    licences: Licences = {}
     members = _archive_members(path, rel, kind, opts, licences) if kind in ("zip", "tar") and opts.archives else None
     if members is not None:
         # the container gets exact identity and markers; members get every layer
         out.extend(members)
-        if licences:   # whom the licences in it name, by their folders there
+        if licences:   # what the licences in it say, by their folders there
             entry.setdefault("local", {})["licences"] = licences
         with open(path, "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
@@ -260,7 +262,7 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
 
 
 def _archive_members(path: Path, rel: str, kind: str, opts: Options,
-                     licences: dict[str, list[str]]) -> list[dict[str, Any]] | None:
+                     licences: Licences) -> list[dict[str, Any]] | None:
     """The members of an archive, as entries, or None if it does not open as one, or if no member with any bytes in
     it can be read: then it is fingerprinted as the file it is, so that a text that starts with an archive's magic
     bytes, or ends with an empty archive's directory, or follows the header of an empty member, is read with it
@@ -276,13 +278,12 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options,
         return _typed_out(f"{rel}!/{name}", opts) or opts.boilerplate and is_boilerplate(name)
 
     def licence(name: str, head: Callable[[int], bytes]) -> None:
-        """With hints: whom a licence among the members names (hints.py)."""
+        """With hints: what a licence among the members says (hints.py)."""
         folder, _, base = name.rpartition("/")
         if opts.hints and (size := hints_mod.licence_size(base, folder)):
             try:
-                if names := hints_mod.names_in_licence(head(size)):
-                    licences.setdefault(folder, []).extend(names)
-            except Exception:  # noqa: BLE001  (a corrupt member names nobody)
+                _note_licence(licences, folder, base, head(size))
+            except Exception:  # noqa: BLE001  (a corrupt member says nothing)
                 return
 
     def add(name: str, data: bytes) -> None:
@@ -367,8 +368,18 @@ BOILERPLATE = (
 )
 
 
+# besides the kinds that are fingerprinted as code
+_MORE_CODE = frozenset(".mts .cts .vue .svelte .astro .css .scss .sass .less .ex .exs .erl .hs .ml .clj .jl .fs .vb "
+                       ".pas .groovy .gradle .tmpl .tpl .ejs .erb .twig .bat .cmd .psm1 .bash .fish .lisp .el .cr "
+                       ".sol".split())
+
+
 def is_boilerplate(rel: str) -> bool:
-    return _excluded(rel.rsplit("/", 1)[-1], BOILERPLATE) or hints_mod.in_licences(rel)
+    """Whether a file is one of those, by its name. Code called "license.py" is a project's own (0.7.9)."""
+    name = rel.rsplit("/", 1)[-1]
+    ending = Path(name).suffix.lower()
+    return (_excluded(name, BOILERPLATE) and ending not in CODE_EXTENSIONS and ending not in _MORE_CODE
+            or hints_mod.in_licences(rel))
 
 
 # Third-party runtime files that ship inside many builds. Registering them would
@@ -446,11 +457,18 @@ def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+def called(typed: str, paths: list[str], root: Path) -> list[int]:
+    """The places, among these paths of a project, of what a person typed, as --exclude reads it (0.7.9)."""
+    patterns = _patterns(_in_project((typed,), root))
+    return [i for i, p in enumerate(paths) if _excluded("/" + p, patterns)]
+
+
 def _made(folders: list[str], files: list[str]) -> set[str]:
-    """The folders beside these that hold only what tools make from a project."""
+    """The folders beside these that hold only what tools make from a project, or what a package manager fetches."""
+    made = MADE | FETCHED
     if "Assets" in folders and "ProjectSettings" in folders:
-        return MADE | UNITY_MADE
-    return MADE | UNREAL_MADE if any(f.endswith(".uproject") for f in files) else MADE
+        return made | UNITY_MADE
+    return made | UNREAL_MADE if any(f.endswith(".uproject") for f in files) else made
 
 
 def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]:
@@ -469,7 +487,7 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
         todo: list[tuple[Path, str]] = []
         total = 0
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            made = _made(dirnames, filenames) if opts.hints and opts.boilerplate else set()
+            made = _made(dirnames, filenames) if opts.hints and opts.boilerplate else FETCHED if opts.hints else set()
             opts.made += [(Path(dirpath) / d).relative_to(root).as_posix() for d in sorted(made.intersection(dirnames))]
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d not in made)
             for fname in sorted(filenames):
@@ -483,8 +501,7 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                 folder = rel.rpartition("/")[0]
                 if opts.hints and (size := hints_mod.licence_size(fname, folder)):
                     with open(p, "rb") as fh:
-                        if names := hints_mod.names_in_licence(fh.read(size)):
-                            opts.licences.setdefault(folder, []).extend(names)
+                        _note_licence(opts.licences, folder, fname, fh.read(size))
                 if _typed_out(rel, opts) or opts.boilerplate and is_boilerplate(rel):
                     opts.excluded += 1
                     continue
@@ -505,8 +522,8 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
     files.sort(key=lambda e: e["path"])
     if opts.hints:
         for e in files:   # those in an archive, by their folders in it
-            for d, names in e.get("local", {}).pop("licences", {}).items():
-                opts.licences.setdefault(f"{e['path']}!" + (f"/{d}" if d else ""), []).extend(names)
+            for d, said in e.get("local", {}).pop("licences", {}).items():
+                opts.licences[f"{e['path']}!" + (f"/{d}" if d else "")] = said
         _nearest_licence(files, opts.licences)
     opts.idle = [p for p in typed if opts.used.isdisjoint(_in_project((p,), root))]
     used = {rid for e in files for rid in e.get("recipes", {})}
@@ -538,16 +555,32 @@ def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], 
     return entries, o.skipped, o.truncated, o.excluded, o.used
 
 
-def _nearest_licence(files: list[dict[str, Any]], licences: dict[str, list[str]]) -> None:
-    """Note with each file whom the licence nearest to it names, in its folder or above it, down to 64 folders deep."""
-    found = {d: {"of": d, "names": list(dict.fromkeys(names))} for d, names in licences.items()}
+def _note_licence(licences: Licences, folder: str, name: str, head: bytes) -> None:
+    """Keep whom a licence names, and what tells its text from another's (hints.py)."""
+    names = hints_mod.names_in_licence(head)
+    text = hints_mod.licence_text(head) if hints_mod.is_licence(name, folder) else ""
+    if names or text:
+        held = licences.setdefault(folder, ([], []))
+        held[0].extend(names)
+        held[1].extend([text] if text else [])
+
+
+def _nearest_licence(files: list[dict[str, Any]], licences: Licences) -> None:
+    """Note with each file whom the licence nearest to it names, in its folder or above it, down to 64 folders deep. One
+    that names nobody counts when its text is not that of a licence above it, as in a library that somebody copied. Then
+    it is noted with no names. A project's packages often hold the project's own licence each."""
+    def above(folder: str) -> list[str]:
+        parts = folder.split("/")[:64] if folder else []
+        return ["/".join(parts[:k]) for k in range(len(parts), -1, -1)]
+    found = {}
+    for d, (names, texts) in licences.items():
+        if names or d and not set(texts) <= {t for up in above(d)[1:] for t in licences.get(up, ([], []))[1]}:
+            found[d] = {"of": d, "names": list(dict.fromkeys(names))}
     near: dict[str, Any] = {}   # by folder
     for e in files if found else ():
         folder = e["path"].rpartition("/")[0]
         if folder not in near:
-            parts = folder.split("/")[:64] if folder else []
-            above = ("/".join(parts[:k]) for k in range(len(parts), -1, -1))
-            near[folder] = next((found[d] for d in above if d in found), None)
+            near[folder] = next((found[d] for d in above(folder) if d in found), None)
         if near[folder] is not None:
             e.setdefault("local", {})["licence"] = near[folder]
 

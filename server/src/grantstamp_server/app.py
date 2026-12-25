@@ -189,7 +189,7 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
             "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves", "origin",
-            "uploads-once", "shipped-files")
+            "uploads-once", "shipped-files", "room")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -1899,6 +1899,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return files_in(ev["query_idx"], marking[sid] if ev["marker"] else [],
                             listing[sid] if ev["manifest"] else [])
 
+        def near(sid: str, ev: dict[str, Any]) -> Any:
+            """Of these, the ones that a check would find too, at medium or above. The others share a little, as many
+            files do, and naming them told a newcomer of matches that no check shows (0.7.9)."""
+            some = files_in(ev["support_idx"], marking[sid] if ev["marker"] else [],
+                            listing[sid] if ev["manifest"] else [])
+            return some if len(some) else places(sid, ev)
+
         def decisive(sid: str, ev: dict[str, Any]) -> Any:
             """The newcomer's files that can refuse it over this stamp: copies of its files, and files that carry its
             marker (0.7.7)."""
@@ -2010,7 +2017,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     # found those high: in the lab, 119 of 151 unrelated repositories could not register as exclusive
                     # stamps. A copier can leave any layer out anyway. Such a stamp is listed, and its owner told.
                     if overlaps is not None:
-                        overlaps.append(note(d, r["band"], places(sid, ev), via="similar"))
+                        overlaps.append(note(d, r["band"], near(sid, ev), via="similar"))
                     continue
                 # Signed by the newcomer's own key, which the earlier owner has not proven: the newcomer's copies count
                 # only for copies it signed (0.7.2). Decided on the files that refuse, the copies and those with its
@@ -2335,6 +2342,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         except (ValueError, RecursionError) as exc:   # nesting too deep for canonical JSON too (twenty-second review)
             raise HTTPException(400, f"the upload cannot be digested: {str(exc) or 'nested too deeply'}") from exc
 
+    def most_of(verified: bool) -> tuple[int, int]:
+        """The stamps and the features that one owner may store, with a verified domain or without. 0: no limit."""
+        return (s.quota_stamps_verified, s.quota_features_verified) if verified else (
+            s.quota_stamps_unverified, s.quota_features_unverified)
+
     def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None, shipped: int = 0) -> None:
         """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
 
@@ -2346,8 +2358,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         # every upload checked its files with check_leaves before anything else (seventh review: a dry run answered
         # before this point, so it accepted what the registration then refused)
         verified = store.owner_verified(oid)
-        max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
-        max_feats = s.quota_features_verified if verified else s.quota_features_unverified
+        max_stamps, max_feats = most_of(verified)
         new = counted(files or []) + STAMP_FEATURES * stamps + FILE_FEATURES * shipped
         use = store.owner_usage(oid)
         hint = ("ask the registry operator to raise the limit" if verified
@@ -3571,6 +3582,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         store.set_webhook(oid, url, fmt)
         sender.moved(oid)
         return {"webhook": url, "format": fmt}
+
+    @app.get("/v1/room")
+    async def room_left(request: Request):
+        """How much more an owner can register, for the owner alone, so that a project that does not fit is known before
+        anybody answers a question about it (0.7.9). ``left`` is what every ceiling of fair_use() leaves, or None."""
+        p = await principal(request, await request.body())
+        oid = require_owner(p)
+        verified, use = store.owner_verified(oid), store.owner_usage(oid)
+        most_stamps, most = most_of(verified)
+        left = [most - use["features"]] if most else []
+        if s.quota_features_total or s.quota_features_unverified_total:
+            held = store.features_stored()
+            left += [s.quota_features_total - held["total"]] if s.quota_features_total else []
+            if not verified and s.quota_features_unverified_total:
+                left.append(s.quota_features_unverified_total - held["unverified"])
+        return {"verified_domain": verified,
+                "stamps": {"used": use["stamps"], "most": most_stamps or None,
+                           "left": max(0, most_stamps - use["stamps"]) if most_stamps else None},
+                "features": {"used": use["features"], "most": most or None,
+                             "left": max(0, min(left)) if left else None},
+                "counted": {"file": FILE_FEATURES, "image": IMAGE_FEATURES, "stamp": STAMP_FEATURES}}
 
     @app.get("/v1/alerts")
     async def alerts(request: Request, since: int = 0):

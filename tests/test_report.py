@@ -59,16 +59,16 @@ def test_files_are_grouped_by_what_points_at_them():
         entry("third_party/zlib/Makefile"),
         entry("locales/de.pak"),
         entry("bin/old.dll", old_signer="Starfall Studio, Inc."),
-        entry("small.txt", size=200),
-        entry("third_party/tiny.h", size=200),
-        entry("poem.txt", "Ann Bolt", size=200),
+        entry("small.txt", size=R.SMALL - 1),
+        entry("vendor/tiny.h", size=R.SMALL - 1),
+        entry("poem.txt", "Ann Bolt", size=R.SMALL - 1),
     ]
     rep = R.make(files, ["Moon Harbor Inc."])
     assert [x[:3] for x in lines(rep)] == [
         ("folder", "third_party/zlib", ["third_party/zlib/inflate.c", "third_party/zlib/Makefile"]),
         ("names", rep.lines[1].what, ["src/shade.glsl", "src/deep/scale.glsl"]),  # one name in two spellings
         ("engine", "Chromium", ["locales/de.pak"]),
-        # a file under 1 KiB is no copy of another in a check. So it is asked about only when it names someone
+        # a check finds next to no file under 128 bytes. So one is asked about only when it names someone
         ("names", "Ann Bolt", ["poem.txt"]),
         ("signer", "Starfall Studio, Inc.", ["bin/old.dll"]),
     ]
@@ -1213,10 +1213,9 @@ def test_the_rest_of_a_librarys_folder_is_asked_about_after_not_mine(tmp_path):
         assert "lie beside" not in talk([*files, *more], typed)[2]
     two = [entry(f"tests/unity/{n}.c", "Mike Karlesky") for n in "ab"]
     assert "lie beside" not in talk([two[0], *plain, *own], ["", "y", "n"])[2]
-    # nor for a big folder with a few such files: two of forty are enough, and two of forty-one are not
-    for n, asked in ((38, True), (39, False)):
-        big = [*two, *(entry(f"tests/unity/{i}.h") for i in range(n)), *own]
-        assert ("lie beside" in talk(big, ["", "y", "n", *["n"] * asked])[2]) is asked
+    # two files are enough, however many lie beside them
+    big = [*two, *(entry(f"tests/unity/{i}.h") for i in range(69)), *own]
+    assert "tests/unity/ (69 of its 71 files)" in talk(big, ["", "y", "n", "n"])[2]
     # a release later, it covers what is new there, and "mine" is not asked for twice
     a.path = tmp_path / "answers.json"
     a.keep(rep)
@@ -1487,8 +1486,9 @@ def test_a_slip_can_be_taken_back_and_each_key_says_what_it_did():
     assert [(x.what, x.answer) for x in rep.lines] == [("Ann Bolt", NOT_MINE), ("Bo Chen", MINE), ("Cy Diaz", NOT_SURE)]
     assert "This is the first question." in shown and [x.answer for x in a.kept] == [NOT_MINE, MINE, NOT_SURE]
     # nor is there a way back from the questions that the answers give rise to
-    files = [entry("lib/a.c", "Ann Bolt"), entry("b.c"), entry("c.c", sha=entry("lib/a.c")["sha256"]), entry("d.c")]
-    then = talk(files, ["", "y", "b", "n", "b", "n"])[2]
+    files = [entry("vendor/a.c"), entry("vendor/e.c", "Ann Bolt"), entry("b.c"),
+             entry("c.c", sha=entry("vendor/a.c")["sha256"]), entry("d.c")]
+    then = talk(files, ["b", "n", "b", "n"])[2]
     assert then.count("This is the first question. What you said of the names can be changed in the answers file") == 1
     assert then.count("An earlier answer can be changed in the answers file") == 1
     assert shown.count("Kept as yours.") == 2 and shown.count("Left out as not yours.") == 2
@@ -1524,13 +1524,15 @@ def test_what_is_about_to_be_signed_is_said():
     files = [*art, entry("src/a.c"), entry("lib/b.c", "Bo Chen"), entry("lib/c.c", "Bo Chen"), entry("lib/d.txt")]
     rep, a, _ = talk(files, ["", "y", "m"])
     assert S.about_to_claim(rep, set(R.settled(rep).ours)) == [
-        "10 files will be registered as yours, with your signature.",
+        "10 files will be registered as yours, with your signature: 2 are yours as you said and 8 say nothing "
+        "themselves of whose they are.",
         "You said that these are yours, though something in them or around them points elsewhere:",
         "  2 files, such as lib/b.c",
-        "5 pictures and 1 sound among them say nothing of whose they are, most of them in art/hero/. What you did not "
-        "make, you can leave out with --exclude.",
+        "Among those are 5 pictures and 1 sound, most of them in art/hero/. What you did not make, you can leave out "
+        "with --exclude.",
     ]
-    assert S.about_to_claim(rep, {6}) == ["1 file will be registered as yours, with your signature."]
+    assert S.about_to_claim(rep, {6}) == [
+        "1 file will be registered as yours, with your signature: 1 says nothing itself of whose it is."]
 
 
 def test_archives_that_stay_shut_and_who_else_the_licence_names_are_told_before_signing():
@@ -1710,9 +1712,10 @@ def test_the_claim_says_how_many_files_are_listed_as_shipped(registry):
 
 
 def test_the_list_holds_no_small_file_and_none_twice():
-    """A smaller file is no copy of another in a check, and its hash says what an empty or a common one holds."""
-    big, small = entry("lib/a.c"), entry("lib/b.txt", size=R.SMALL - 1)
-    assert R.shipped([], [big, small, {**big, "path": "lib/c.c"}, entry("lib/d", size=R.SMALL)]) == sorted(
+    """The same bytes of a smaller file make no copy in a check, and its hash says what an empty or a common one
+    holds."""
+    big, small = entry("lib/a.c"), entry("lib/b.txt", size=R.COPY - 1)
+    assert R.shipped([], [big, small, {**big, "path": "lib/c.c"}, entry("lib/d", size=R.COPY)]) == sorted(
         [big["sha256"], R.sha256_hex(b"lib/d")])
 
 
@@ -1824,6 +1827,197 @@ def test_the_registry_is_asked_with_digests_alone_who_was_first(registry, monkey
     first.register({"files": [shared]}, title="Shared", policy=pol, exclusive=False)
     assert c.registered_before({"files": [shared]}, title="M", policy=pol, exclusive=False) == ([], None)
     assert len(c.registered_before({"files": [shared]}, title="M", policy=pol)[0]) == 1
+
+
+# ---------------------------------------------------------------- what a tester found who used it for the first time
+def test_small_files_of_others_are_asked_about_too():
+    """Nearly 300 icons of a few hundred bytes were claimed unasked, though the licence beside them named their maker. A
+    check finds such files: only the same bytes alone make no copy under 1 KiB."""
+    icons = under("vendor/feather", "Cole Bemis", files=[entry(f"icons/{i}.svg", size=300) for i in range(9)])
+    rep, _, _ = talk([*icons, entry("main.js", "Moon Harbor")], ["2", "y", "n"])
+    assert [(x.what, len(x.at), x.answer) for x in rep.lines] == [("icons", 9, NOT_MINE)]
+    assert claimed(rep) == ["main.js"]
+    # and small files that say nothing hide no folder of others' code, nor do they make one
+    small = [entry(f"lib/z/t{i}", size=300) for i in range(30)]
+    named = [entry(f"lib/z/{i}.c", "Mark Adler") for i in range(4)]
+    assert [x[:2] for x in lines(R.make([*named, *small]))] == [("folder", "lib/z")] and R.make(small).lines == []
+
+
+def test_a_licence_that_names_nobody_points_at_the_files_beside_it():
+    """The files under it counted as the owner's, by the project's own licence further up."""
+    lib = under("libs/apache", files=[entry(f"libs/apache/{n}.py") for n in "abc"])
+    own = under("", "Mira Okafor", files=[entry("src/a.py"), entry("src/b.py")])
+    rep = R.make([*lib, *own], ["Mira Okafor"])
+    assert lines(rep) == [("folder", "libs/apache", [f"libs/apache/{n}.py" for n in "abc"], None)]
+    assert R.describe(rep, rep.lines[0]) == ("libs/apache/ (3 files)", [
+        "They lie under a licence of their own, in libs/apache, that names nobody."])
+    assert R.describe(R.make(lib[:1]), R.make(lib[:1]).lines[0])[1] == [
+        "It lies under a licence of its own, in libs/apache, that names nobody."]
+
+
+def test_a_library_is_the_folder_above_one_with_an_everyday_name():
+    """Its own folder is often called "src". Answers about what lies there left the rest of the library claimed."""
+    lib = [entry(f"code/zstuff/src/{n}.c", "Mark Adler") for n in "ab"]
+    rest = [entry(f"code/zstuff/{n}") for n in ("src/c.h", "src/d.h", "Makefile", "tool/run.py")]
+    rep, _, shown = talk([*lib, *rest, entry("main.c", "Moon Harbor")], ["2", "y", "n", "n"])
+    assert "code/zstuff/ (4 of its 6 files)" in shown and claimed(rep) == ["main.c"]
+    # but not the owner's program, where a few files in its "src" are somebody else's
+    app = [entry(f"code/moonrise/src/{i}.c") for i in range(9)]
+    app += [entry(f"code/moonrise/src/x{i}.c", "Bo Chen") for i in "ab"]
+    rep, _, shown = talk([*app, entry("code/moonrise/run.py"), entry("main.c", "Moon Harbor")], ["2", "y", "n"])
+    assert "lie beside" not in shown and len(claimed(rep)) == 11
+
+
+def test_mine_for_a_folder_keeps_no_file_that_names_somebody_else(tmp_path):
+    """A font and a copied script were claimed with the folder of the owner's pictures that they lay in."""
+    art = under("art", "Art House", files=[entry(f"art/{i}.png") for i in range(9)])
+    files = [*art, entry("art/noise.js", "Jonas Wagner"), entry("art/title.ttf", "Google")]
+    files.append(entry("main.py", "Moon Harbor"))
+    rep, a, shown = talk(files, ["4", "y", "m", "n", "n"])
+    assert "But not 2 files there that point at somebody else by themselves. They come next." in shown
+    assert claimed(rep) == [*(f"art/{i}.png" for i in range(9)), "main.py"]
+    assert [(x.kind, x.what, x.answer) for x in rep.lines] == [
+        ("folder", "art", MINE), ("names", "Google", NOT_MINE), ("names", "Jonas Wagner", NOT_MINE)]
+    # the same when "mine" is written into the file: those two are asked about by themselves
+    a, rep = R.Answers(path=tmp_path / "answers.json", known=["Moon Harbor"]), R.make(files, ["Moon Harbor"])
+    a.apply(rep)
+    a.keep(rep)
+    a.save()
+    path = a.path
+    for said, still in ((MINE, ["art/noise.js", "art/title.ttf"]), (NOT_MINE, [])):
+        doc = json.loads(path.read_text())
+        for x in doc["questions"]:
+            x["answer"] = x["answer"] or said
+        path.write_text(json.dumps(doc))
+        a, rep = R.Answers.load(path), R.make(files, ["Moon Harbor"])
+        a.known = ["Moon Harbor"]
+        a.apply(rep)
+        assert sorted(paths(rep, [i for x in rep.open for i in x.at])) == still, said
+        a.keep(rep)
+        a.save()
+    assert len(claimed(rep)) == 10
+    # where most of the folder names one other person, the question said so, and "mine" is an answer to that
+    named = [entry(f"kit/{i}.c", "Bo Chen") for i in range(9)] + [entry("kit/run.sh")]
+    rep, _, shown = talk(named, ["", "y", "m"])
+    assert "But not" not in shown and len(claimed(rep)) == 10
+
+
+def test_a_file_that_moved_waits_also_when_something_new_took_its_place(tmp_path):
+    old = entry("vendor/z.c")["sha256"]
+    release([entry("vendor/z.c"), entry("own.c")], tmp_path)   # and nobody answers
+    rep, _ = release([entry("vendor/z.c", sha="2" * 64), entry("src/z.c", sha=old), entry("own.c")], tmp_path)
+    assert claimed(rep) == ["own.c"] and "src/z.c" in paths(rep, [i for x in rep.open for i in x.at])
+
+
+def test_a_folder_that_is_the_owners_stays_so_when_a_new_file_there_is_too(tmp_path):
+    kit = under("kit", "Kit Works", files=[entry(f"kit/{i}.c") for i in range(9)])
+    kit += [entry(f"src/{i}.c") for i in range(9)]
+    release(kit, tmp_path, {"kit": MINE})
+    two = [*kit, entry("kit/x.c", "Bo Chen")]
+    rep, _ = release(two, tmp_path, {"kit": MINE})
+    assert [(x.what, len(x.at)) for x in rep.lines if not x.before] == [("kit", 1)]
+    rep, _ = release([*two, entry("kit/new.c")], tmp_path)
+    assert not rep.open and len(claimed(rep)) == 20
+    # when that file is not the owner's, what the older answer covered stays theirs, by name
+    rep, _ = release([*two, entry("kit/new.c"), entry("kit/y.c", "Cy Diaz")], tmp_path, {"kit": NOT_MINE})
+    assert "kit/y.c" not in claimed(rep) and len(claimed(rep)) == 20
+    rep, _ = release([*two, entry("kit/new.c"), entry("kit/y.c", "Cy Diaz")], tmp_path)
+    assert not rep.open and len(claimed(rep)) == 20
+
+
+def test_what_is_taken_out_at_the_end_has_one_answer(tmp_path):
+    files = [entry("lib/a.c", "Bo Chen"), entry("lib/b.c", "Bo Chen"), entry("c.c")]
+    rep, a, _ = talk(files, ["", "y", "m"], R.Answers(path=tmp_path / "answers.json"))
+    S.take_out(rep, a, [1], "lib/b.c")
+    assert [(x.answer, paths(rep, x.at)) for x in rep.lines] == [(MINE, ["lib/a.c"]), (NOT_MINE, ["lib/b.c"])]
+    assert [sorted(x.files) for x in a.kept] == [["lib/a.c"], ["lib/b.c"]] and claimed(rep) == ["lib/a.c", "c.c"]
+    S.take_out(rep, a, [0], "lib/a.c")   # and an answer with no file left goes
+    assert [x.answer for x in rep.lines] == [NOT_MINE, NOT_MINE] and claimed(rep) == ["c.c"]
+
+
+def test_a_question_that_was_opened_can_be_closed_again():
+    icons = under("icons", "Lucide", files=[entry(f"icons/{i:03}.svg") for i in range(400)])
+    files = [*icons, entry("b.c", "Bo Chen")]
+    rep, _, shown = talk(files, ["", "y", "o", "b", "o", "o", "b", "b", "n", "n"])
+    assert [(x.what, len(x.at), x.answer) for x in rep.lines] == [("icons", 400, NOT_MINE), ("Bo Chen", 1, NOT_MINE)]
+    # a large one is opened into a few parts, by their names, and each part again
+    assert "\n1 of 13\n34 files, from icons/000.svg to icons/033.svg\n" in shown and "1 of 401" not in shown
+    rep = R.make(files)
+    parts = R.split(rep, rep.lines[0])
+    assert len(parts) <= R.PIECES and sorted(i for x in parts for i in x.at) == sorted(rep.lines[0].at)
+    again = R.split(rep, parts[0])
+    assert 1 < len(again) <= R.PIECES and sorted(i for x in again for i in x.at) == parts[0].at
+    # after an answer to a part, that answer is taken back first
+    rep, _, _ = talk(files, ["", "y", "o", "n", "b", "b", "m", "n"])
+    assert [(x.what, x.answer) for x in rep.lines] == [("icons", MINE), ("Bo Chen", NOT_MINE)]
+
+
+def test_the_line_shown_is_the_one_that_names_somebody_else():
+    text = b"/*\n * Copyright (c) 2026 Lucide Icons\n * Copyright (c) 2013 Cole Bemis\n */\nlet a = 1;\n"
+    e = entry_from_bytes(text * 30, "a.js", Options(hints=True))
+    assert e["local"]["names"] == ["Lucide Icons", "Cole Bemis"]
+    for ours, said in ((["Lucide Icons"], "Copyright (c) 2013 Cole Bemis"), ([], "Copyright (c) 2026 Lucide Icons")):
+        rep = R.make([e], ours)
+        assert R.describe(rep, rep.lines[0])[1][-1] == f'It says: "{said}"', ours
+
+
+def test_what_was_excluded_before_is_asked_about_once_it_is_not(tmp_path):
+    files = [entry("a.c"), entry("docs/x.md"), entry("docs/y.md"), entry("lib/slider.js")]
+    a = R.Answers(path=tmp_path / "answers.json", excluded=["/docs", "/lib/slider.js"])
+    a.save()
+
+    def again(files, said):
+        a, rep = R.Answers.load(a_path), R.make(files)
+        rep.was_out = {i: p for p in a.excluded for i, e in enumerate(files) if ("/" + e["path"]).startswith(p)}
+        a.apply(rep)
+        asked = [(x.kind, x.what, len(x.at)) for x in rep.open]
+        for x in rep.open:
+            x.answer = said
+        a.keep(rep)
+        a.save()
+        return asked, claimed(rep), R.describe(rep, rep.lines[0]) if rep.lines else None
+    a_path = a.path
+    asked, own, said = again(files, NOT_SURE)
+    assert asked == [("excluded", "/docs", 2), ("excluded", "/lib/slider.js", 1)] and own == ["a.c"]
+    assert said == ("2 files, such as docs/x.md", ["They were left out before, with --exclude docs."])
+    asked, own, _ = again(files, NOT_MINE)
+    assert len(asked) == 2 and own == ["a.c"]
+    assert again([*files, entry("docs/new.md")], None)[:2] == ([], ["a.c"])   # it covers what is new there
+    a_path.unlink()
+    a.save()
+    assert again(files, MINE)[1] == [e["path"] for e in files] and again(files, None)[0] == []
+
+
+def test_the_room_that_is_left_is_told_to_the_owner_alone(registry):
+    c, _ = own(registry)
+    got = c.room()
+    assert got["features"]["left"] == got["features"]["most"] == registry["settings"].quota_features_unverified
+    c.register({"files": [made(1, "a.py")]}, title="Moonrise")
+    now = c.room()
+    from grantstamp.client import room_for
+    assert got["features"]["left"] - now["features"]["left"] == room_for([made(1, "a.py")], got["counted"])
+    assert now["stamps"]["used"] == 1 and now["verified_domain"] is False
+    assert registry["http"].get("/v1/room").status_code == 401
+    # what all owners without a domain share, and the whole registry's, count too
+    registry["settings"].quota_features_unverified_total = now["features"]["used"] + 7
+    assert c.room()["features"]["left"] == 7
+    registry["settings"].quota_features_total = now["features"]["used"] + 3
+    assert c.room()["features"]["left"] == 3
+
+
+def test_a_match_that_no_check_shows_is_not_named(registry):
+    """Eight files were named as matching another owner's stamp, and a check found one of them."""
+    def story(first, last, more=""):
+        words = [R.sha256_hex(b"%d" % i) for i in range(first, last)]
+        text = "\n".join(" ".join(h[k : k + 6] for k in range(0, 60, 6)) for h in words)
+        return entry_from_bytes((text + more).encode(), f"{first}.txt", Options(cap=REF_CAP))
+    rival, _ = own(registry, "Rival Works")
+    rival.register({"files": [story(0, 300)]}, title="Engine")
+    c, _ = own(registry)
+    near, far = story(0, 300, "\nand a line more\n"), story(285, 585)   # and 15 lines of 300
+    pre = c.register({"files": [far, near]}, title="Moonrise", dry_run=True)
+    assert [x["matched_files"] for x in pre["overlaps"]] == [["#1"]]
+    assert [c.check({"files": [x]})["verdict"]["band"] for x in (near, far)] == ["high", "low"]
 
 
 # ---------------------------------------------------------------- the command
@@ -1977,7 +2171,8 @@ def test_nothing_is_asked_where_nobody_is_there_though_there_is_a_terminal(shell
     assert shell["register"]("--batch", typed=[])[0] == 3
     monkeypatch.setenv("CI", "true")  # as build services set it, some of which give a job a terminal
     assert shell["register"](typed=[])[0] == 3
-    assert "CI is set" in shell["run"]("report", str(shell["game"]), "--settle", typed=[])[0]
+    done, out = shell["run"]("report", str(shell["game"]), "--settle", typed=[])   # so they go into the file
+    assert done == 3 and "2 questions about files" in out and "NOT REGISTERED" not in out and "--leave-out" not in out
     monkeypatch.setenv("CI", "false")
     done, out = shell["register"]("--leave-out-open", typed=[])
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
@@ -2166,11 +2361,14 @@ def test_the_report_alone_sends_nothing_and_settles_on_request(shell, registry):
     assert "steam_api64.dll" in out and not shell["answers"].exists() and "would be registered" not in out
     done, out = shell["run"]("report", path, "--settle", typed=THEIRS)
     assert done == 0 and shell["asked"] == [] and "Moon Harbor Games" not in out  # the account's own name
-    assert "3 files would be registered as yours.\n" in out and "will be registered" not in out
+    assert "3 files would be registered as yours: 1 names you and 2 say nothing themselves of " \
+           "whose they are.\n" in out
+    assert "will be registered" not in out
     assert json.loads(shell["answers"].read_text())["names"]["Lior Halphon"] == NOT_MINE
-    assert "no terminal" in shell["run"]("report", path, "--settle")[0]
+    assert shell["run"]("report", path, "--settle")[0] == 0   # with nobody there, and nothing to ask
     done, out = shell["run"]("report", path, "--json")
     assert json.loads(out)["format"] == R.REPORT_FORMAT
+    assert [p for p, _ in json.loads(out)["yours"]] == ["src/c.py", "src/main.py", "src/util.py"]
     assert shell["register"]()[0] == 0  # settled ahead of a build job
 
 
@@ -2313,14 +2511,14 @@ def test_nothing_is_signed_before_the_owner_has_seen_what(shell, registry):
     (shell["game"] / "art" / "hero.png").write_bytes(code(90))
     done, out = shell["register"](typed=["", "", "n", "m"], last="n")
     assert done == "nothing was registered" and stamps(registry) == 0
-    assert "5 files will be registered as yours, with your signature.\nYou said that these are yours, though " \
-           "something in them or around them points elsewhere:\n  src/shade.py\n" in out
-    assert "1 picture among them says nothing of whose they are." in out
+    assert "5 files will be registered as yours, with your signature: 1 names you, 1 is yours as you said and 3 say " \
+           "nothing themselves of whose they are.\nYou said that these are yours, though something in them or " \
+           "around them points elsewhere:\n  src/shade.py\nAmong those are 1 picture." in out
     assert "The SHA-256 of 2 files that you ship" in out
     done, out = shell["register"](typed=[], last="y")          # the answers were kept, so this is all that is asked
-    assert done == 0 and out.count("? [y/N]") == 1 and "Register them? [y/N]" in out
+    assert done == 0 and out.count("? [y/N") == 1 and "Register them? [y/N, s to see the files" in out
     done, out = shell["register"]("--version", "2", "--yes", typed=[], last="")
-    assert done == 0 and "? [y/N]" not in out and "with your signature." in out
+    assert done == 0 and "? [y/N" not in out and "with your signature: " in out
 
 
 def test_nothing_waits_for_a_person_who_is_not_there(shell, registry, monkeypatch):
@@ -2337,6 +2535,13 @@ def test_nothing_waits_for_a_person_who_is_not_there(shell, registry, monkeypatc
     for how in ("--batch", "--leave-out-open"):
         done, out = shell["register"](how, "--version", how[2:], typed=[])
         assert done == 0 and typed == [] and "there is nobody to ask, so it registers" in out, out
+
+
+def test_yes_is_an_answer_too(shell, monkeypatch):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    for typed, said in (("yes", True), (" Y ", True), ("n", False), ("", False), ("yess", False)):
+        monkeypatch.setattr(sys, "stdin", Terminal(typed + "\n"))
+        assert shell["cli"]._ask("Do you accept the Terms? [y/N] ") is said, typed
 
 
 def test_a_question_that_nobody_sees_is_not_asked(shell, registry, monkeypatch):
@@ -2475,7 +2680,7 @@ def test_an_earlier_stamp_that_claims_what_is_not_the_owners_is_told_of(shell, r
     (shell["home"] / "reports" / "odd.files.json").write_text("[1]")
     done, out = shell["register"]("--version", "2")
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
-    assert "Earlier stamps of yours claim files that you now say are not yours." in out
+    assert "Earlier stamps of yours claim files that you now say are not yours, or earlier versions of them." in out
     assert f"\n  {first}  1 file: src/shade.py\n" in out and out.count("  1 file: ") == 1
     assert "grantstamp withdraw <stamp>" in out
     # not a file that the owner claims still, though a copy of it lies in a folder that is not theirs
@@ -2527,3 +2732,109 @@ def test_the_folders_that_tools_fill_are_passed_over_and_named(shell, registry):
 def test_the_command_that_a_dry_run_names_has_the_answers_file(shell, registry, tmp_path):
     done, out = shell["register"]("--dry-run", "--answers", str(tmp_path / "a.json"))
     assert done == 3 and f'--settle --answers "{tmp_path / "a.json"}"' in out
+
+
+# ---------------------------------------------------------------- the command, as that tester used it
+def test_the_last_question_shows_the_files_and_takes_one_out(shell, registry):
+    (shell["game"] / "art").mkdir()
+    for n in ("hero", "tree"):
+        (shell["game"] / "art" / f"{n}.png").write_bytes(code(ord(n[0])))
+    (shell["game"] / "build").mkdir()
+    (shell["game"] / "build" / "hero.png").write_bytes((shell["game"] / "art" / "hero.png").read_bytes())
+    done, out = shell["register"](typed=[*THEIRS, "s", "s art", "nothing", "art/hero.png"], last="YES")
+    assert done == 0 and last_stamp(shell, registry)["files"] == 4, out
+    assert "\n5 files that say nothing themselves of whose they are:\n    art/hero.png\n" in out
+    assert "\n1 file that names you:\n    src/main.py\n" in out and "Nothing here is called that." in out
+    assert out.count("    art/tree.png\n") == 2 and out.count("    src/util.py\n") == 1       # "s art" shows that alone
+    assert "    Left out as not yours: 1 file.\n" in out
+    assert "Left out too, as it holds the same bytes as what is not yours: build/hero.png" in out
+    # it is kept as an answer. Given for a folder, it covers what comes there later
+    done, out = shell["register"]("--version", "2", typed=["art"])
+    assert done == 0 and last_stamp(shell, registry)["files"] == 3
+    (shell["game"] / "art" / "new.png").write_bytes(code(77))
+    done, out = shell["register"]("--version", "3")
+    assert done == 0 and last_stamp(shell, registry)["files"] == 3 and "1 file new since you last answered" in out
+    # nothing left is nothing registered
+    done, out = shell["register"]("--version", "4", typed=["src", "."])
+    assert done == "nothing was registered: no file is left to register" and stamps(registry) == 3
+
+
+def test_what_exclude_left_out_is_not_claimed_later_without_a_word(shell, registry):
+    assert shell["register"]("--exclude", "src/util.py", "--exclude", "nowhere", typed=THEIRS)[0] == 0
+    assert last_stamp(shell, registry)["files"] == 2
+    assert json.loads(shell["answers"].read_text())["excluded"] == ["/src/util.py"]
+    done, out = shell["register"]("--version", "2")
+    assert done == 3 and "src/util.py\n    It was left out before, with --exclude src/util.py." in out
+    assert shell["register"]("--version", "2", "--exclude", "src/util.py")[0] == 0
+    done, out = shell["register"]("--version", "3", typed=["m"])
+    assert done == 0 and last_stamp(shell, registry)["files"] == 3
+    assert shell["register"]("--version", "4")[0] == 0
+
+
+def test_an_earlier_version_that_is_claimed_is_told_of_until_it_is_withdrawn(shell, registry):
+    shade = shell["game"] / "src" / "shade.py"
+    assert shell["register"](typed=["", "", "n", "m"])[0] == 0
+    first = shell["last"][-1]
+    shade.write_bytes(shade.read_bytes() + b"# one line more\n")
+    answer(shell, folder="not mine", names="not mine")
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and f"\n  {first}  1 file: src/shade.py\n" in out
+    assert shell["run"]("withdraw", first)[0] == 0
+    done, out = shell["register"]("--version", "3")
+    assert done == 0 and "Earlier stamps of yours" not in out
+
+
+def test_a_project_too_large_for_the_account_is_told_before_any_question(shell, registry, monkeypatch):
+    settings = registry["settings"]
+    monkeypatch.setattr(settings, "quota_features_unverified", 60)
+    done, out = shell["register"](typed=THEIRS)
+    told = out.index("note: if all of it is yours, these files take ")
+    assert told < out.index("Did you make any of them?") and "grantstamp owner domain" in out
+    assert str(done).startswith("nothing was registered: these files take ") and "nothing is asked twice" in str(done)
+    assert stamps(registry) == 0 and "Whose is it?" not in shell["register"]("--dry-run")[1]
+    monkeypatch.setattr(settings, "quota_features_unverified", 20_000)
+    done, out = shell["register"]()   # with the answers from before
+    assert done == 0 and "room" not in out
+    monkeypatch.setattr(settings, "quota_stamps_unverified", 1)
+    done, out = shell["register"]("--version", "2")
+    assert "this account holds 1 stamps, as many as it can" in str(done) + out and stamps(registry) == 1
+    # a registry that does not say it refuses, and that is told in words
+    monkeypatch.setattr(shell["cli"], "_room", lambda c: None)
+    done, out = shell["register"]("--version", "2")
+    assert str(done).startswith("NOT REGISTERED: Fair-use limit reached. The account holds 1 of 1 stamps and "), done
+    assert "{" not in str(done) and "grantstamp owner domain" in str(done)
+
+
+def test_where_nobody_is_there_the_names_are_to_be_answered_first(shell, registry):
+    done, out = shell["register"]()
+    assert done == 3 and "1. Answer about the names first, in " in out and "That settles many" in out
+    doc = json.loads(shell["answers"].read_text())
+    doc["names"] = {"Lior Halphon": "not mine"}
+    shell["answers"].write_text(json.dumps(doc))
+    done, out = shell["register"]()
+    assert done == 3 and "1. Answer about the names first" not in out and "The answers go in " in out
+    # what was said of names before is said again, as it settles much
+    done, out = shell["run"]("report", str(shell["game"]))
+    assert done == 0 and "You said before that Lior Halphon is not yours." in out
+
+
+def test_output_that_nobody_reads_to_its_end_gives_no_traceback(shell, monkeypatch):
+    class Gone(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError
+
+        def fileno(self):
+            return os.open(os.devnull, os.O_WRONLY)
+    monkeypatch.setattr(sys, "stdout", Gone())
+    with pytest.raises(SystemExit) as end:
+        shell["cli"].main(["report", str(shell["game"])])
+    assert end.value.code == 1
+
+
+def test_a_folder_that_a_package_manager_fills_is_named(shell, registry):
+    (shell["game"] / "web" / "node_modules" / "left").mkdir(parents=True)
+    (shell["game"] / "web" / "node_modules" / "left" / "index.js").write_bytes(code(5))
+    done, out = shell["run"]("report", str(shell["game"]))
+    assert "note: passed over web/node_modules/, since a package manager fetches what is in it\n" in out
+    done, out = shell["run"]("report", str(shell["game"]), "--no-default-excludes")
+    assert "web/node_modules/" in out and "index.js" not in out

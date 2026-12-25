@@ -220,7 +220,7 @@ def test_no_text_makes_the_search_for_names_slow():
     for w in words:
         for head in ("Copyright 2020 ", "(c) ", "/*! ", "# License: MIT\n# Author: ", ""):
             H.names_in_text((head + w * (H.HEAD // len(w))).encode())
-            H.names_in_licence((head + w * (H.README // len(w))).encode())
+            H.names_in_licence((head + w * (H.LONG // len(w))).encode())
     for path in ("a/" * 4000 + "x.c", "x" * 9000 + ".pak", "jquery" + "-min" * 2000 + ".jsx", "." * 5000):
         H.engine_of(path), H.place_of(path), H.is_package("a.zip", [path]), H.everyday(path), H.java_maker(path)
     H.is_package("a" * 1000 + "-1.1" * 100_000 + ".tar.gz"), H.in_licences("licence/" * 20_000)
@@ -450,7 +450,7 @@ The above copyright notice and this permission notice shall be included in all c
 """
 GPL = """GNU GENERAL PUBLIC LICENSE
  Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
- Everyone is permitted to copy and distribute verbatim copies
+ Everyone is permitted to copy and distribute verbatim copies, to convey them, and gives no warranty.
 "Copyright" also means copyright-like laws that apply to other kinds of works.
   the party's obligations under article 11 of the WIPO copyright treaty adopted on 20 December 1996, or
   similar laws. Those thus making or running the covered works for you must do so exclusively on your behalf.
@@ -506,7 +506,7 @@ def test_the_readme_of_a_folder_can_hold_its_licence(tmp_path):
     assert files["mock/a.rb"] == {"of": "mock", "names": ["Tom Wesley"]}
     assert files["main.py"] is files["docs/b.rb"] is None
     assert [H.licence_size(*x) for x in (("README.md", ""), ("README", "a"), ("readme.go", "a"), ("LICENSE", ""),
-                                         ("readme2.md", "a"))] == [0, H.README, 0, H.HEAD, 0]
+                                         ("readme2.md", "a"))] == [0, H.LONG, 0, H.LONG, 0]
 
 
 def test_each_file_knows_the_licence_nearest_to_it(tmp_path):
@@ -519,6 +519,10 @@ def test_each_file_knows_the_licence_nearest_to_it(tmp_path):
         "addons/own.gd": "extends Node\n",
         "lib/COPYING": GPL,
         "lib/z.py": "y = 2\n",
+        "lib/deep/LICENSE": GPL,
+        "lib/deep/z.py": "y = 3\n",
+        "docs/LICENSE": "The same as in the folder above.\n",
+        "docs/a.md": "# A\n",
     }.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text)
@@ -526,10 +530,26 @@ def test_each_file_knows_the_licence_nearest_to_it(tmp_path):
     assert {e["path"]: e["local"]["licence"] for e in b["files"]} == {
         "main.py": {"of": "", "names": ["Moon Harbor"]},
         "addons/own.gd": {"of": "", "names": ["Moon Harbor"]},
-        "lib/z.py": {"of": "", "names": ["Moon Harbor"]},  # a licence that names nobody says nothing
+        "docs/a.md": {"of": "", "names": ["Moon Harbor"]},   # a line that says where the licence is, is none
+        "lib/z.py": {"of": "lib", "names": []},              # one of its own, though it names nobody
+        "lib/deep/z.py": {"of": "lib", "names": []},         # and the same again
         "addons/gut/gut.gd": {"of": "addons/gut", "names": ["Tom Wesley"]},
         "addons/gut/deep/a.gd": {"of": "addons/gut", "names": ["Tom Wesley"]},
     }
+
+
+def test_the_text_of_a_licence_is_told_from_a_page_about_licences():
+    grant = "Permission is hereby granted to anybody, without warranty of any kind. No one is liable. " * 5
+    text = H.licence_text(grant.encode())
+    assert text and text == H.licence_text(("Copyright (c) 2020 Ann Bolt\n" + grant.upper()).encode())
+    assert text != H.licence_text((grant + "And no redistribution.").encode())
+    for other in ("#!/bin/sh\n" + grant, "See ../LICENSE.\n",
+                  "Our tool complies with the software licenses of its dependencies. This page says how. " * 9):
+        assert H.licence_text(other.encode()) == ""
+    # whom it is from can stand in a sentence, and at the end of a long one
+    assert H.names_in_licence(b"This software is copyright (c) 2013 by Ann Bolt.\n") == ["Ann Bolt"]
+    assert H.names_in_licence(b"Copyright (C) 19yy  <name of author>\n") == []
+    assert H.names_in_licence(b"   Copyright [yyyy] [name of copyright owner]\n") == []
 
 
 # ---------------------------------------------------------------- beside a fingerprint

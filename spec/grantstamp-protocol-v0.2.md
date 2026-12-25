@@ -374,6 +374,7 @@ These additions keep older clients working. A registry MAY require them.
 
     A proven recovery takes effect after a waiting period (`effective`): the owner's keys are revoked, the new key is added, and `owner.key_replaced` is logged with `{"jwk"}`. Auditors accept a key logged in `owner.created` or `owner.key_replaced`.
 
+- **Room.** From release 0.7.9, a registry that names the feature `room` answers `GET /v1/room`, signed by an owner, with how much more that owner can register: `stamps` and `features`, each with `used`, `most` and `left`, where null means no limit. `counted` says what a file, an image's hash and a stamp count as, in features.
 - **Agents.** An operator MAY give an agent its own rate limit. `GET /v1/whoami` reports the limit that applies.
 - **Cases.** `POST /v1/disputes/{id}/response` records the owner's answer to a notice. `GET /v1/disputes/{id}` returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's `case` is `{"status":"under_review",...}` while a notice is open, and then a deny is returned as `ask` via `case`. Case statuses are `open`, `noticed`, `answered`, `appealed`, `lapsed`, `upheld`, `rejected` and `withdrawn`.
 

@@ -35,6 +35,7 @@ GONE_WAIT, GONE_TRIES = 5.0, 12
 # way too, and after a gateway's answer for a registry that went away (0.7.8)
 UPLOADS_ONCE = "uploads-once"
 SHIPPED = "shipped-files"   # lists files that the owner ships and does not claim, from 0.7.9
+ROOM = "room"               # says how much more an owner can register, from 0.7.9
 
 
 class RegistryError(Exception):
@@ -178,6 +179,15 @@ def local_path(name: str, paths: list[str] | None) -> str:
     return name
 
 
+def room_for(files: list[dict[str, Any]], counted: dict[str, int], shipped: int = 0) -> int:
+    """What one stamp with these files counts as, in the features that a registry's quotas count (0.7.9). ``counted``:
+    what a file, an image's hash and a stamp count as, as the registry says."""
+    return counted["stamp"] + counted["file"] * (len(files) + shipped) + sum(
+        (counted["image"] if e.get("dhash") else 0)
+        + sum(len(e[k]["h"]) for k in ("chunks", "strings", "winnow", "prose", "symbols") if e.get(k))
+        + sum(len(x["h"]) for x in (e.get("recipes") or {}).values()) for e in files)
+
+
 def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     """What a check sends: hashes, sizes, file types, embedded markers, and the key and publisher of a signature
     that this copy of grantstamp verified. Not the folder's name and not file names or paths, which are often the
@@ -307,6 +317,10 @@ class Client:
 
     def whoami(self) -> dict[str, Any]:
         return self._request("GET", "/v1/whoami")
+
+    def room(self) -> dict[str, Any]:
+        """How much more this owner can register, from release 0.7.9."""
+        return self._request("GET", "/v1/room", sign=True)
 
     def stamp(self, stamp_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/stamps/{stamp_id}", sign=False)

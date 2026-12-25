@@ -474,8 +474,9 @@
 <p>A proven recovery takes effect after a waiting period (<code>effective</code>): the owner's keys are revoked, the new key is added, and <code>owner.key_replaced</code> is logged with <code>{"jwk"}</code>. Auditors accept a key logged in <code>owner.created</code> or <code>owner.key_replaced</code>.</p>
 </li>
 <li>
-<p><strong>Agents.</strong> An operator MAY give an agent its own rate limit. <code>GET /v1/whoami</code> reports the limit that applies.</p>
+<p><strong>Room.</strong> From release 0.7.9, a registry that names the feature <code>room</code> answers <code>GET /v1/room</code>, signed by an owner, with how much more that owner can register: <code>stamps</code> and <code>features</code>, each with <code>used</code>, <code>most</code> and <code>left</code>, where null means no limit. <code>counted</code> says what a file, an image's hash and a stamp count as, in features.</p>
 </li>
+<li><strong>Agents.</strong> An operator MAY give an agent its own rate limit. <code>GET /v1/whoami</code> reports the limit that applies.</li>
 <li><strong>Cases.</strong> <code>POST /v1/disputes/{id}/response</code> records the owner's answer to a notice. <code>GET /v1/disputes/{id}</code> returns a case's status. Signed by the stamp's owner after a notice, it also returns the claim. A stamp's <code>case</code> is <code>{"status":"under_review",...}</code> while a notice is open, and then a deny is returned as <code>ask</code> via <code>case</code>. Case statuses are <code>open</code>, <code>noticed</code>, <code>answered</code>, <code>appealed</code>, <code>lapsed</code>, <code>upheld</code>, <code>rejected</code> and <code>withdrawn</code>.</li>
 </ul>
 <p>Recipes, publisher signatures and the evidence they give are defined in the <a href="attestation.html">attestation protocol</a>.</p>
