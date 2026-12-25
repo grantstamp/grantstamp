@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.8 (2026-12-25)
 
 This release bounds what one check or upload can take from a registry. No fingerprint changes. A check or a registration within the limits below gets the same answer as in 0.7.7, but for long lists that are cut, as told below.
 
