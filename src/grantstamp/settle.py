@@ -13,13 +13,12 @@ from collections import Counter, deque
 from typing import Any, Callable
 
 from . import hints
-from .report import (MINE, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report, apart, by_reason, describe, make,
-                     part_of, settled, split, why_of)
+from .report import (FILES_SHOWN, MINE, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report, apart, by_reason,
+                     describe, in_folders, make, part_of, settled, split, why_of)
 
 Say = Callable[[str], None]
 Ask = Callable[[str], "str | None"]   # a question, and the words typed. None when the input has ended
 NAMES_SHOWN = 20
-FILES_SHOWN = 30
 PARTS_SHOWN = 100
 LINES_SHOWN = 40
 LISTED = 8       # names of files in one sentence
@@ -50,10 +49,13 @@ def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
         """Where a name stands: in the licence of a folder, or in a file."""
         key = hints.name_key(name)
         for i in at[:200]:
-            licence = (report.files[i].get("local") or {}).get("licence") or {}
+            local = report.files[i].get("local") or {}
+            licence, made = local.get("licence") or {}, local.get("maker") or {}
             if key in map(hints.name_key, licence.get("names") or []):
                 return f"in the licence of {hints.tidy(licence['of'], 60)}/" if licence["of"] else \
                     "in the project's licence"
+            if key in map(hints.name_key, made.get("names") or []):
+                return f"in {hints.tidy(made['of'], 60)}/{hints.tidy(made['in'], 40)}"
         return hints.tidy(report.files[at[0]]["path"], 60) if len(at) <= 3 else ""
 
     def show(some: list[tuple[int, tuple[str, list[int]]]]) -> None:
@@ -74,8 +76,16 @@ def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
             show(numbered[shown:])
             shown = len(new)
             continue
-        chosen = _numbers(got, shown)
-        if chosen is None:
+        chosen: set[int] = set()
+        for part in re.split(r"[,;]", got) if got.strip().lower() not in ("none", "0") else ():
+            some = _numbers(part, shown)
+            if some is None:   # or a name itself
+                some = {k for k, (n, _) in numbered[:shown] if hints.name_key(n) == hints.name_key(part)}
+            if not some and part.strip():
+                chosen = {0}
+                break
+            chosen |= some
+        if 0 in chosen:
             say(f"Type numbers from 1 to {shown}, each by itself and with a space between them, or nothing.")
             continue
         if chosen:
@@ -289,11 +299,22 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
             where["/".join(e["path"].split("/")[:-1][:3])] += 1
     if kinds:
         some = [count(n, what) for what, n in kinds.most_common()]
-        folder, _ = where.most_common(1)[0]
         said = " and ".join([", ".join(some[:-1]), some[-1]] if len(some) > 1 else some)
-        out.append(f"Among those are {said}" + (
-            f", most of them in {hints.tidy(folder, 100)}/" if folder and len(where) > 1 else "")
-            + f". What you did not make, {drop}")
+        most = where.most_common(3 if len(where) > 4 else 4)
+        top = [f"{n:,} in {hints.tidy(folder, 100) + '/' if folder else 'the top folder'}" for folder, n in most]
+        if len(where) > len(most):
+            top.append(f"{sum(where.values()) - sum(n for _, n in most):,} in {len(where) - len(most):,} more folders")
+        out.append(f"Among those {'is' if sum(kinds.values()) == 1 else 'are'} {said}"
+                   + (f": {', '.join(top[:-1])} and {top[-1]}" if len(top) > 1 else "")
+                   + f". What you did not make, {drop}")
+    authors = Counter(hints.tidy(n) for i in silent for n in (report.files[i].get("local") or {}).get("author") or ()
+                      if n not in report.ours)
+    if authors:
+        n = sum(any(x not in report.ours for x in (report.files[i].get("local") or {}).get("author") or ())
+                for i in silent)
+        more = f" and {len(authors) - LISTED:,} more" if len(authors) > LISTED else ""
+        out.append(f"{count(n)} of those give{'s' * (n == 1)} an author, and no more: "
+                   + ", ".join(f"{who} ({k:,})" for who, k in authors.most_common(LISTED)) + f"{more}.")
     shut = [i for i in sorted(claimed - asked) if i not in report.wraps and report.files[i]["size"] and (
         report.files[i].get("kind") in ("zip", "tar") or report.files[i]["path"].lower().endswith(_PACKED))]
     if shut:
@@ -323,38 +344,46 @@ def show_files(report: Report, claimed: set[int], say: Say, folder: str = "") ->
         if not paths:
             continue
         say(f"\n{count(len(paths))} that {words[len(paths) > 1]}:")
-        for text in _in_folders(paths, folder):
+        for text in in_folders(paths, folder):
             say("    " + hints.tidy(text, 160))
 
 
-def _in_folders(paths: list[str], within: str = "") -> list[str]:
-    """These paths, or the folders that they lie in when there are more than FILES_SHOWN, as deep as so many allow."""
-    if len(paths) <= FILES_SHOWN:
-        return paths
-    best: Counter[str] = Counter()
-    for deep in range(1 + (within.count("/") + 1 if within else 0), 12):
-        some = Counter("/".join(p.split("/")[:deep]) + "/" * (p.count("/") >= deep) for p in paths)
-        if best and len(some) > FILES_SHOWN:
-            break
-        best = some
-    top = [(d, n) for d, n in sorted(best.items(), key=lambda x: (not x[0].endswith("/"), -x[1], x[0]))]
-    return [f"{d}  {count(n)}" if d.endswith("/") else d for d, n in top[:FILES_SHOWN]] + (
-        [f"and {len(top) - FILES_SHOWN:,} more"] if len(top) > FILES_SHOWN else [])
-
-
-def take_out(report: Report, answers: Answers, at: list[int], called: str) -> None:
-    """Leave out files that the owner named at the last question, as not theirs. A folder covers what is new in it."""
+def take_out(report: Report, answers: Answers, at: list[int], called: str, folders: set[str]) -> str:
+    """Leave out files that the owner named at the last question, as not theirs. ``folders``: those that are called so.
+    An answer about a folder covers what is new in it, also when only its name was typed. Returns how many files go,
+    with what a tool made from them, and which folders they are, in words."""
+    before = set(settled(report).ours)
     gone = set(at)
     for x in report.lines:
         if x.answer == MINE:
             x.at = [i for i in x.at if i not in gone]
     report.lines = [x for x in report.lines if x.at]
-    folder = called.replace("\\", "/").removeprefix("./").strip("/")
-    whole = bool(report.held.get(folder)) and all(folder in report.inside[i] for i in at)
-    what = folder if whole or len(at) > 1 else report.files[at[0]]["path"]
-    report.lines.append(Line("folder" if whole else "files", what, sorted(gone), Counter(), wide=whole,
-                             answer=NOT_MINE))
+    groups: dict[str, list[int]] = {}
+    for i in sorted(gone):
+        groups.setdefault(next((d for d in report.inside[i] if d in folders), ""), []).append(i)
+    for d, some in groups.items():
+        what = d or (called if len(some) > 1 else report.files[some[0]]["path"])
+        report.lines.append(Line("folder" if d else "files", what, some, Counter(), wide=bool(d), answer=NOT_MINE))
     answers.keep(report)
+    some = [hints.tidy(d, 100) + "/" for d in groups if d]
+    alone = count(len(groups.get("", ()))) if some and "" in groups else ""
+    return count(len(before - set(settled(report).ours))) + (
+        f", in {', '.join(some[:LISTED])}" + f" and {len(some) - LISTED:,} more folders" * (len(some) > LISTED)
+        + f", and {alone} called so elsewhere" * bool(alone) if some else "")
+
+
+def new_folders(report: Report, answers: Answers, claimed: set[int]) -> str:
+    """The folders of files to register that were not there when the owner last looked, and that say nothing of whose
+    they are, in words, or ""."""
+    _, _, silent = _by_what(report, claimed)
+    if not answers.looked:
+        return ""
+    seen = {"/".join(p.split("/")[:k]) for p in answers.looked for k in range(p.count("/") + 2)}
+    new = Counter(d for i in silent if (d := next((d for d in report.inside[i] if d and d not in seen), "")))
+    some = [f"{hints.tidy(d.removesuffix('!'), 100)}{'/' * (d[-1:] != '!')} ({count(n)})"
+            for d, n in new.most_common(LISTED)]
+    return (f"New since you last looked: {', '.join(some)}"
+            + (f" and {len(new) - LISTED:,} more folders" if len(new) > LISTED else "") + ".") if new else ""
 
 
 # ---------------------------------------------------------------- well-known parts, left out by name
@@ -399,10 +428,13 @@ def part_names(report: Report, answers: Answers, read: Callable[[str], dict[str,
     is the owner's own by its own words, as any other file is. One that the owner said is theirs is asked about again
     once its bytes are others. ``read`` gives what a file says (hints.read), and its SHA-256."""
     ours, says = Ours(answers.ours), {}
+    before = {answers.part_files.get(p, ""): said for p, said in answers.parts.items() if said}
     for p in report.parts:
         got = read(p)
         sha = got["sha256"]
         says[p], report.part_files[p] = list(got.get("names") or []), sha
+        if not answers.parts.get(p) and sha[:SHORT] in before:   # it moved
+            answers.parts[p] = before[sha[:SHORT]]
         if says[p] and all(n in ours for n in says[p]):
             answers.own_parts.add(p)
         elif answers.parts.get(p) == MINE and answers.part_files.get(p, sha)[:SHORT] != sha[:SHORT]:

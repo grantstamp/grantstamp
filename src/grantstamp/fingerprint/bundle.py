@@ -48,7 +48,6 @@ from .background import filter_layer
 from .sampling import subsample
 
 FORMAT = "grantstamp.bundle/1"
-Licences = dict[str, tuple[list[str], list[str]]]   # by folder: whom its licences name, and what tells texts apart
 REF_CAP = 262_144     # features kept per layer per file when registering
 QUERY_CAP = 65_536    # features sent per layer per file when checking
 WINNOW_MAX_BYTES = 8 * 1024 * 1024
@@ -61,6 +60,33 @@ FETCHED = {"node_modules"}   # which every fingerprint of a folder passes over. 
 UNITY_MADE = {"Library", "Temp", "Logs", "Obj", "obj", "UserSettings"}   # beside Assets and ProjectSettings
 UNREAL_MADE = {"Intermediate", "DerivedDataCache", "Saved"}              # beside a .uproject file
 ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "prose", "dhash", "markers"})
+
+
+@dataclass
+class Notes:
+    """What the folders of a project say of whose they are, by their paths."""
+
+    licences: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)   # whom they name, and their texts
+    makers: dict[str, tuple[str, str]] = field(default_factory=dict)   # who made the add-on, and the file that says so
+
+    def add(self, folder: str, name: str, head: bytes) -> None:
+        """Keep whom a licence names, and what tells its text from another's, or who made an add-on (hints.py)."""
+        if hints_mod.addon_size(name, folder):
+            if maker := hints_mod.maker_of(name, head):
+                self.makers.setdefault(folder, (maker, name))
+            return
+        names = hints_mod.names_in_licence(head)
+        text = hints_mod.licence_text(head) if hints_mod.is_licence(name, folder) else ""
+        if names or text:
+            held = self.licences.setdefault(folder, ([], []))
+            held[0].extend(names)
+            held[1].extend([text] if text else [])
+
+    def of_archive(self, path: str, inner: "Notes") -> None:
+        """Take over what the folders in an archive say."""
+        for mine, theirs in ((self.licences, inner.licences), (self.makers, inner.makers)):
+            for d, said in theirs.items():
+                mine[f"{path}!" + (f"/{d}" if d else "")] = said   # type: ignore[index]
 
 
 @dataclass
@@ -87,7 +113,7 @@ class Options:
     made: list[str] = field(default_factory=list)  # with hints: folders of what tools make, which were passed over
     used: set[str] = field(default_factory=set)  # the patterns of exclude that left something out
     idle: list[str] = field(default_factory=list)  # and those that left out nothing
-    licences: Licences = field(default_factory=dict)   # with hints: what the licences in each folder say
+    notes: Notes = field(default_factory=Notes)   # with hints: what each folder says
     excluded: int = field(default=0)
     skipped: int = field(default=0)
     truncated: int = field(default=0)
@@ -225,13 +251,13 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
         entry["local"] = {"part": True}
     if size == 0:
         return out
-    licences: Licences = {}
-    members = _archive_members(path, rel, kind, opts, licences) if kind in ("zip", "tar") and opts.archives else None
+    notes = Notes()
+    members = _archive_members(path, rel, kind, opts, notes) if kind in ("zip", "tar") and opts.archives else None
     if members is not None:
         # the container gets exact identity and markers; members get every layer
         out.extend(members)
-        if licences:   # what the licences in it say, by their folders there
-            entry.setdefault("local", {})["licences"] = licences
+        if notes != Notes():
+            entry.setdefault("local", {})["notes"] = notes
         with open(path, "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -261,8 +287,7 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     return out
 
 
-def _archive_members(path: Path, rel: str, kind: str, opts: Options,
-                     licences: Licences) -> list[dict[str, Any]] | None:
+def _archive_members(path: Path, rel: str, kind: str, opts: Options, notes: Notes) -> list[dict[str, Any]] | None:
     """The members of an archive, as entries, or None if it does not open as one, or if no member with any bytes in
     it can be read: then it is fingerprinted as the file it is, so that a text that starts with an archive's magic
     bytes, or ends with an empty archive's directory, or follows the header of an empty member, is read with it
@@ -277,12 +302,12 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options,
         """Whether a member is left out: by a name that a person typed, or as a text that many projects carry."""
         return _typed_out(f"{rel}!/{name}", opts) or opts.boilerplate and is_boilerplate(name)
 
-    def licence(name: str, head: Callable[[int], bytes]) -> None:
-        """With hints: what a licence among the members says (hints.py)."""
+    def note(name: str, head: Callable[[int], bytes]) -> None:
+        """With hints: what a member says of the folder that it lies in."""
         folder, _, base = name.rpartition("/")
-        if opts.hints and (size := hints_mod.licence_size(base, folder)):
+        if opts.hints and (size := hints_mod.note_size(base, folder)):
             try:
-                _note_licence(licences, folder, base, head(size))
+                notes.add(folder, base, head(size))
             except Exception:  # noqa: BLE001  (a corrupt member says nothing)
                 return
 
@@ -305,7 +330,7 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options,
                     opts.skipped += 1
                     held += info.file_size > 0
                     continue
-                licence(info.filename, lambda n: zf.open(info).read(n))
+                note(info.filename, lambda n: zf.open(info).read(n))
                 if unwanted(info.filename):
                     opts.excluded += 1
                     held += info.file_size > 0
@@ -338,7 +363,7 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options,
                     opts.skipped += 1
                     held += member.size > 0
                     continue
-                licence(member.name, lambda n: tf.extractfile(member).read(n))   # type: ignore[union-attr]
+                note(member.name, lambda n: tf.extractfile(member).read(n))   # type: ignore[union-attr]
                 if unwanted(member.name):
                     opts.excluded += 1
                     held += member.size > 0
@@ -499,9 +524,9 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                     continue
                 rel = p.relative_to(root).as_posix()
                 folder = rel.rpartition("/")[0]
-                if opts.hints and (size := hints_mod.licence_size(fname, folder)):
+                if opts.hints and (size := hints_mod.note_size(fname, folder)):
                     with open(p, "rb") as fh:
-                        _note_licence(opts.licences, folder, fname, fh.read(size))
+                        opts.notes.add(folder, fname, fh.read(size))
                 if _typed_out(rel, opts) or opts.boilerplate and is_boilerplate(rel):
                     opts.excluded += 1
                     continue
@@ -521,10 +546,10 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                 files.extend(entry_from_file(p, rel, opts))
     files.sort(key=lambda e: e["path"])
     if opts.hints:
-        for e in files:   # those in an archive, by their folders in it
-            for d, said in e.get("local", {}).pop("licences", {}).items():
-                opts.licences[f"{e['path']}!" + (f"/{d}" if d else "")] = said
-        _nearest_licence(files, opts.licences)
+        for e in files:
+            if inner := e.get("local", {}).pop("notes", None):
+                opts.notes.of_archive(e["path"], inner)
+        whose(files, opts.notes)
     opts.idle = [p for p in typed if opts.used.isdisjoint(_in_project((p,), root))]
     used = {rid for e in files for rid in e.get("recipes", {})}
     return {
@@ -555,34 +580,40 @@ def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], 
     return entries, o.skipped, o.truncated, o.excluded, o.used
 
 
-def _note_licence(licences: Licences, folder: str, name: str, head: bytes) -> None:
-    """Keep whom a licence names, and what tells its text from another's (hints.py)."""
-    names = hints_mod.names_in_licence(head)
-    text = hints_mod.licence_text(head) if hints_mod.is_licence(name, folder) else ""
-    if names or text:
-        held = licences.setdefault(folder, ([], []))
-        held[0].extend(names)
-        held[1].extend([text] if text else [])
+def whose(files: list[dict[str, Any]], notes: Notes) -> None:
+    """Note with each file what others say of it: the file that it says holds its notice, and what lies nearest to it,
+    in its folder or above it, down to 64 folders deep. That is a licence that names somebody, or the file of an add-on
+    that says who made it. A licence that names nobody counts when its text is not that of one above it, as in a library
+    that somebody copied. Then it is noted with no names. A project's packages often hold the project's own licence."""
+    holds: dict[str, list[dict[str, Any]]] = {}
+    for e in files:
+        if (e.get("local") or {}).get("names"):
+            holds.setdefault(e["path"].rpartition("/")[2].lower(), []).append(e)
+    for e in files:
+        if see := (e.get("local") or {}).pop("see", None):
+            if there := holds.get(see[0].lower()):   # the nearest one
+                e["local"] |= {"names": max(there, key=lambda x: len(os.path.commonprefix(
+                    [x["path"], e["path"]])))["local"]["names"], "line": see[1]}
 
-
-def _nearest_licence(files: list[dict[str, Any]], licences: Licences) -> None:
-    """Note with each file whom the licence nearest to it names, in its folder or above it, down to 64 folders deep. One
-    that names nobody counts when its text is not that of a licence above it, as in a library that somebody copied. Then
-    it is noted with no names. A project's packages often hold the project's own licence each."""
     def above(folder: str) -> list[str]:
         parts = folder.split("/")[:64] if folder else []
         return ["/".join(parts[:k]) for k in range(len(parts), -1, -1)]
-    found = {}
+    licences, found = notes.licences, {}
     for d, (names, texts) in licences.items():
         if names or d and not set(texts) <= {t for up in above(d)[1:] for t in licences.get(up, ([], []))[1]}:
             found[d] = {"of": d, "names": list(dict.fromkeys(names))}
-    near: dict[str, Any] = {}   # by folder
-    for e in files if found else ():
+    near: dict[str, dict[str, Any]] = {}   # by folder
+    for e in files if found or notes.makers else ():
         folder = e["path"].rpartition("/")[0]
         if folder not in near:
-            near[folder] = next((found[d] for d in above(folder) if d in found), None)
-        if near[folder] is not None:
-            e.setdefault("local", {})["licence"] = near[folder]
+            of = next((found[d] for d in above(folder) if d in found), None)
+            near[folder] = {"licence": of} if of is not None else {}
+            made = next((d for d in above(folder) if d in notes.makers), None)
+            if made is not None and (of is None or len(made) > len(of["of"]) or not of["names"]):
+                maker, name = notes.makers[made]
+                near[folder] = {"maker": {"of": made, "names": [maker], "in": name}}
+        if near[folder]:
+            e.setdefault("local", {}).update(near[folder])
 
 
 def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list[dict[str, Any]]:

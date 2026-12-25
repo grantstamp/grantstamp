@@ -11,7 +11,8 @@ or a font that a project ships is not claimed by mistake. These are the hints:
 - the file is a font that names nobody, or that cannot be read here
 - the licence that lies nearest to the file, in its folder or above, names someone, or is one of that folder's own that
   names nobody
-- the file lies in a folder that projects keep for other people's code, or in a package
+- the file is part of an add-on for a game engine, which says who made it
+- the file lies in a folder that projects keep for other people's code, in one with a version number, or in a package
 
 The names come from the files, so they are untrusted text: they are cut, and control characters are taken out.
 """
@@ -23,14 +24,17 @@ import struct
 import unicodedata
 import zlib
 from functools import lru_cache
-from typing import Any, Iterable
+from itertools import islice
+from typing import Any, Collection, Iterable
 
 from .util import sha256_hex
 
-HEAD = 8192          # bytes of a text's start that are read: a copyright line stands at the top
+HEAD = 8192          # bytes of a text's start that are read in full: a copyright line stands at the top
+PAST = 1000          # copyright marks past them that are looked at. Some libraries have their notice at the end
 MAX_NAMES = 6        # names kept for one file
 MAX_NAME = 80        # characters of one name
 MAX_LINE = 120       # characters of the line of a file that is shown to its owner
+MAX_LONG = 400       # characters of a line that are read, and bytes before such a mark in which its line has to begin
 MAX_FONT = 64 << 20  # bytes of a font that is read
 MAX_RESOURCES = 64 << 20   # bytes of a program's resources that are looked through for its version block
 
@@ -40,8 +44,9 @@ YEAR = r"(?:19|20)\d\d"
 _MARK = re.compile(r"(?:SPDX-File)?copyright(?:text)?\b(?!-\s?[^\W\d_]):?|\(c\)|&copy;|\u00a9", re.I)
 _CALL = re.compile(r"\s*[:=]\s*[\w.$]+\(")   # what code gives something called copyright
 _YEARS = re.compile(
-    rf"\b{YEAR}\b(?:\s*(?:-|to|until|through|\u2013|\u2014|/)\s*(?:\d\d(?:\d\d)?\b|present\b|now\b|today\b))?"
-    r"|\b(?:19|20)(?:XX|YY)\b|\bpresent\b", re.I)
+    rf"\b{YEAR}\b(?:\s*(?:-|to|until|through|\u2013|\u2014|/)\s*(?:\d\d(?:\d\d)?\b|(?:present|now|today|current)\b))?"
+    r"|\b(?:19|20)(?:XX|YY)\b|\bpresent\b"   # and what a build puts one in for, as "@CURRENT_YEAR@" and "{{ year }}"
+    r"|@\w{0,20}year\w{0,20}@|\$?\{{1,2}[\s\w.]{0,30}year[\s\w.()]{0,30}\}{1,2}", re.I)
 
 
 def _words(*groups: str) -> str:
@@ -52,15 +57,17 @@ def _words(*groups: str) -> str:
 # where the holder's name ends: the licence, a sentence, an address
 _CUT = re.compile(
     r"\b(?:" + _words(
-        r"all_rights? some_rights licen[sc]ed? licen[sc]es? released permission distributed used_with used_under",
+        r"all_rights? some_rights (?:(?:multi|dual|dually)[_-])?licen[sc]ed? licen[sc]es? released permission",
+        r"distributed used_with used_under",
         r"with_reserved see published for_more for_details portions_of based_on visit contact") + r")\b"
     r"|\bthis (?:" + _words(
         "file program software code library work font source project document is") + r")\b"
     r"|\bunder (?:the|an?|GNU|A?GPL|LGPL|MIT|BSD|Apache|Creative|CC)\b"
-    r"|https?:|\bwww\.|[<>{}|\\\"]|\*/|\s-{2,}|\s{3,}|\t", re.I)
+    r"|\b(?:MIT|BSD|ISC|X11|zlib|Apache|Boost|A?GPL|LGPL|MPL)(?:[ -][\w.]+){0,2} licen[cs]ed?\b"
+    r"|https?:|\bwww\.|[<>{}|\\\"\u201c\u201d]|\*/|\s-{2,}|\s{3,}|\t", re.I)
 # an abbreviation before a full stop, which ends no sentence: one letter, or one of these
 _SHORT = re.compile(r"(?:\b\w|\b(?:" + _words(
-    r"inc ltd co corp llc jr sr dr st mr mrs ms prof bros dept univ intl s\.a e\.v b\.v") + r"))$", re.I)
+    r"inc ltd co corp llc jr sr dr st mr mrs ms md prof bros dept univ intl s\.a e\.v b\.v") + r"))$", re.I)
 # words after a name that say what kind of holder it is, not who. Two names that differ only by them are one
 _KIND = re.compile(r"\b(?:" + _words(
     "inc incorporated corp corporation ltd limited llc llp lp plc gmbh kg ag ab as aps oy oyj bv nv sa sas sarl srl",
@@ -68,25 +75,37 @@ _KIND = re.compile(r"\b(?:" + _words(
     "project projects others et al its respective original individual various owners? holders? copyright credits?",
     "file members? affiliates subsidiaries or of by a an per") + r")\b")
 _LEAD = re.compile(r"^(?:(?:" + _words(
-    "and by to from portions? parts? the a an to_the held_by owned_by assigned_to of or and/or") + r")\s+)+", re.I)
+    "and by to from portions? parts? the a an to_the held_by owned_by assigned_to of or and/or",
+    "(?:edited|modified|adapted|remixed|arranged|composed)_by") + r")\s+)+", re.I)
 # what kind of company it is stands after a comma, and is no name of its own, as in "Foo, Inc."
 _KIND_AFTER = re.compile(r",\s*(?=(?:" + _words(
     r"Inc LLC L\.L\.C Ltd Limited Corp Corporation Co GmbH S\.A B\.V PBC LLP LP Pty") + r")\b)", re.I)
-# what ends a list of names, as in "Foo and others". Taken off word by word: as a pattern that repeats, it could take
-# hours on one odd line (0.7.9 review)
+# the town and the state of a company in the United States, as in "VA Linux Systems, Inc., Sunnyvale, California"
+_TOWN = re.compile(r"(?<=\w)[.,]*,\s*[A-Z][\w.' -]{1,30},\s*(?:" + _words(
+    "Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida Georgia Hawaii Idaho Illinois",
+    "Indiana Iowa Kansas Kentucky Louisiana Maine Maryland Massachusetts Michigan Minnesota Mississippi Missouri",
+    "Montana Nebraska Nevada New_Hampshire New_Jersey New_Mexico New_York North_Carolina North_Dakota Ohio Oklahoma",
+    "Oregon Pennsylvania Rhode_Island South_Carolina South_Dakota Tennessee Texas Utah Vermont Virginia Washington",
+    "West_Virginia Wisconsin Wyoming AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT",
+    "NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY") +
+    r")\b\.?(?:\s\d{5})?(?:,\s*(?:USA|U\.S\.A|US|United States)\b)?")
+# what ends a list of names, as in "Foo and others", or stood before a year, as in "written by Foo in 1993". Taken off
+# word by word: as a pattern that repeats, it could take hours on one odd line (0.7.9 review)
 _ENDS = [e.split() for e in ("and/or its affiliates", "and its affiliates", "and affiliates", "et al", "and others",
-                             "others", "and")]
+                             "others", "and", "in", "since", "from")]
 # several words in small letters are a phrase, but for one that says so, such as "fd developers"
 _GROUP = re.compile(r"\b(?:contributors|authors|developers|maintainers|team|project|community|foundation)$|\s@\s\S+$")
 # what a template leaves open names nobody, and neither does a sentence about copyright
 _NOBODY = re.compile(r"^(?:" + _words(
     "your_name yourname full_?name author_name company_name insert_.* yyyy year name todo.* none unknown n/?a foo bar",
     "foobar baz blah.* lorem.* acme example organi[sz]ation person_or_organization package_s?_?.* true false null nil",
+    "public(?:_domain)? copyleft.* please_.* hand me us",
     r"undefined content value com\.example\S* example\.\w+ john_doe jane_doe open_source dictionary",
     "(?:original|modified|derived|derivative)_works? modifications? additions? changes?",
     "(?:the_)?gnu_(?:lesser_|affero_|library_)?general_public(?:_licen[cs]e)?",
     r"string self text html title const var let return function auto default") +
-    r"|name of (?:the )?(?:copyright |author|owner).*|.*\bcopyright holder\b.*|cc[ -]?(?:by|0)\b.*)$", re.I)
+    r"|name of (?:the )?(?:copyright |author|owner).*|.*\bcopyright holder\b.*"
+    r"|cc[ -]?(?:(?:by|0|zero)\b|attribution|share).*)$", re.I)
 _CONSTANT = re.compile(r"[A-Z\d]+(?:_[A-Z\d]+)+")   # a name in code, such as IDC_STATIC
 _NOTICE = re.compile(r"^(?:" + _words(
     "notice and or & in on is are laws? license licence information info holders? owners? headers? text date years?",
@@ -157,8 +176,8 @@ def _split(s: str) -> list[str]:
     """The names in the text after a copyright mark and its years."""
     s = re.sub(r"\[([^\]]*)\]\([^)]*\)?", r"\1", s)   # a link in Markdown is its text
     s = re.sub(r"\([^)]*\)|\[[^\]]*\]|(?<=\w)\s\([^)]*$|\S+@\S+|\S+\s(?:at|AT)\s\S+\s(?:dot|DOT)\s\S+", " ", s)
-    s = re.sub(r"(?<=\w )\"([\w.' -]{1,30})\"(?= \w)", r"\1", s)   # a nickname, as in: Tom "Butch" Wesley
-    s = _KIND_AFTER.sub(" ", _sentence_end(_CUT.split(s, maxsplit=1)[0]))
+    s = re.sub(r"(?<=\w )[\"\u201c]([\w.' -]{1,30})[\"\u201d](?= [^\W\d_a-z])", r"\1", s)   # Tom "Butch" Wesley
+    s = _TOWN.sub("", _KIND_AFTER.sub(" ", _sentence_end(_CUT.split(s, maxsplit=1)[0])))
     s = re.sub(r"\son\s[\s\d/.-]*$", "", s)   # and a day
     out = []
     for part in re.split(r"[,;/]|\s+-\s+|\s[\u2013\u2014\u2022\u00b7]\s", s):
@@ -219,43 +238,94 @@ def names_in_text(head: bytes) -> list[str]:
     return _names_in_lines(_text(head).splitlines())[0]
 
 
+# what a notice past the start of a text has: the word, or the sign before a year. Code is full of "(c)"
+_PAST = re.compile(rb"copyright|(?:\(c\)|\xa9|&copy;)\s?(?:\w+\s){0,3}(?:19|20)\d\d", re.I)
+_STARTS = re.compile(r"[\s\"'*_#>\[(|-]{0,12}(?:copyright|\(c\)|\u00a9|&copy;)", re.I)
+
+
+def _past(data: Any) -> list[tuple[str, str]]:
+    """The notices past the start of a text, each with the line after it: lines of a comment, and those that a notice
+    starts. In a long line, as a build writes, the comment that holds it. The word in a sentence, or in what a program
+    prints, is none."""
+    out, end = [], 0
+    for m in islice(_PAST.finditer(data, HEAD), PAST):
+        at, low = m.start(), max(0, m.start() - MAX_LONG)
+        if at < end:   # in the line before
+            continue
+        part, here = bytes(data[low:at + 2 * MAX_LONG]), at - low
+        start = max(part.rfind(b"\n", 0, here), part.rfind(b"\r", 0, here)) + 1
+        if not start:
+            start = part.rfind(b"/*", 0, here)
+            if start < 0:
+                continue
+        lines = part[start:].splitlines()
+        said = lines[0].partition(b"*/")[0]
+        if start + len(said) <= here:   # the comment ends before it
+            continue
+        line, end = _text(said), low + start + len(said)
+        if _COMMENT.match(line.lstrip()) or _STARTS.match(line):
+            out.append((line, _text(lines[1]) if len(lines) > 1 else ""))
+    return out
+
+
+# where a file says that its notice stands, as "see copyright notice in zlib.h"
+_SEE = re.compile(r"\b(?:copyright|licen[cs]e|notice|disclaimer)s?\b[^\n.]{0,50}?\b(?:in|see)\s+(?:the\s+)?(?:file\s+)?"
+                  r"[\"'`<(]?([\w+-][\w./+-]{0,80}\.[a-z]\w{0,7})\b", re.I)
+
+
+def _elsewhere(start: str) -> list[str]:
+    """The file that a text says holds its notice, and the line that says so. Lua and zlib say it in most of theirs."""
+    m = _SEE.search(start)
+    if m is None:
+        return []
+    line = start[start.rfind("\n", 0, m.start()) + 1:].partition("\n")[0]
+    return [m[1].rpartition("/")[2], _shown(line)]
+
+
 def _shown(line: str) -> str:
     """A line of a text as its owner is shown it, without the marks of a comment."""
     return tidy(line[:400], MAX_LINE).removesuffix("-->").removesuffix("*/").lstrip(" */#;-|<!%").rstrip(" *#;|")
 
 
-def _names_in_lines(lines: list[str]) -> tuple[list[str], str, dict[str, str]]:
+def _names_in_lines(lines: list[str], past: Iterable[tuple[str, str]] = ()) -> tuple[list[str], str, dict[str, str]]:
     """The names in the lines of a text, and the line by which its owner can judge it: the first that names someone, or
-    else the first with some words. And for each name that stands in another line, that one."""
+    else the first with some words. And for each name that stands in another line, that one. ``past``: what stands past
+    these lines (_past), where a notice needs a year, or the word with its sign."""
     out: dict[str, str] = {}
-    said, says = "", {}
-    for i, line in enumerate(lines):
-        if not _MARK.search(line):
-            continue
-        got = _names_of_line(line[:400])
-        if not got and i + 1 < len(lines) and _YEARS.search(line) and _MARK.search(line):
+    says: dict[str, str] = {}   # by the name, the line as it is shown
+
+    def add(names: list[str], line: str) -> None:
+        for name in names:
+            says.setdefault(out.setdefault(name_key(name), tidy(name)), _shown(line))
+
+    def take(line: str, follows: str, strict: bool = False) -> None:
+        got = _names_of_line(line[:MAX_LONG], strict)
+        if not got and _YEARS.search(line):
             # the holder on the next line, as in "Copyright 1996-2018 by" and then the names
             left = _YEARS.sub(" ", _MARK.sub(" ", line)).strip(" ,.:;-*/#\t'\"%|=").lower()
-            follows = lines[i + 1].strip(" \t*/#;-|'\"")
+            follows = follows.strip(" \t*/#;-|'\"")
             if left in ("", "by") and re.match(r"[^\W\d_a-z]", follows) and not _NOTICE.match(follows):
                 got = _split(follows[:200])
-        for name in got:
-            if out.setdefault(name_key(name), tidy(name)) not in says:
-                says[out[name_key(name)]] = line
-            said = said or line
+        add(got, line)
+    for line, follows in zip(lines, [*lines[1:], ""]):
         if len(out) >= MAX_NAMES:
             break
-    if not said:
-        said = next((x for x in lines[:200] if _WORDS.search(x[:400]) and not x.startswith("#!")), "")
-    said = _shown(said)
-    if not out and (by := _author(lines)):
-        return *by, {}
-    if not out and re.match(r"\s*/\*[*!]", "\n".join(lines[:3])) and any(_GRANTED.search(x[:400]) for x in lines[:6]):
-        banner = next((m for x in lines[:3] if (m := _BANNER.match(x[:400]))), None)
+        if _MARK.search(line):
+            take(line, follows)
+    if not out and (by := _author(lines)) and by[2]:
+        add(*by[:2])
+    if not out and re.match(r"\s*/\*[*!]", "\n".join(lines[:3])) and any(
+            _GRANTED.search(x[:MAX_LONG]) for x in lines[:6]):
+        banner = next((m for x in lines[:3] if (m := _BANNER.match(x[:MAX_LONG]))), None)
         if banner and name_key(banner[1]):
-            return [tidy(banner[1])], said, {}
+            add([banner[1]], banner.string)
+    for line, follows in past:
+        if len(out) < MAX_NAMES:
+            take(line, follows, True)
     names = list(out.values())[:MAX_NAMES]
-    return names, said, {n: line for n in names if (line := _shown(says[n])) != said}
+    said = says[names[0]] if names else _shown(next((
+        x for x in lines[:200] if _WORDS.search(x[:MAX_LONG]) and not x.startswith("#!")), ""))
+    return names, said, {n: says[n] for n in names if says[n] != said}
 
 
 _COMMENT = re.compile(r"/\*|\*|//|#|--|;|<!--|%|\"\"\"|'''")
@@ -264,10 +334,14 @@ _LICENSED = re.compile(r"@licen[cs]e\b|\blicen[cs]ed? (?:under|:)|\blicen[cs]e:|
                        r"\b(?:MIT|BSD|Apache|A?GPL|LGPL|ISC|zlib) licen[cs]e", re.I)
 
 
-def _author(lines: list[str]) -> tuple[list[str], str] | None:
-    """Whom the first comment of a script gives as its author, where the same comment grants a licence, and the line
-    that says so. An author line alone names people of the project itself."""
-    some = [x[:400].strip() for x in lines[:80]]
+_MADE_BY = re.compile(r"\b(?i:written|created|ported|adapted|made|designed|drawn|composed|converted) by\s+"
+                      r"([^\W\d_a-z].*)")
+
+
+def _author(lines: list[str]) -> tuple[list[str], str, bool] | None:
+    """Whom the first comment of a script gives as its author, the line that says so, and whether the same comment
+    grants a licence. An author line alone mostly names people of the project itself."""
+    some = [x[:MAX_LONG].strip() for x in lines[:80]]
     start = next((i for i, x in enumerate(some[:20]) if x and not x.startswith("#!")), None)
     if start is None or not _COMMENT.match(some[start]):
         return None
@@ -278,11 +352,12 @@ def _author(lines: list[str]) -> tuple[list[str], str] | None:
         top.append(x)
         if "*/" in x or "-->" in x or len(top) > 1 and block and x.endswith(('"""', "'''")):
             break
-    said = next((x for x in top if _BY.match(x)), None)
-    if said is None or not any(map(_LICENSED.search, top)):
-        return None
-    names = _split(_BY.match(said)[1])   # type: ignore[index]
-    return ([tidy(n) for n in names[:MAX_NAMES]], _shown(said)) if names else None
+    for said in top:
+        if m := _BY.match(said) or _MADE_BY.search(said):
+            names = [n for n in _split(_YEARS.sub(" ", m[1])) if " " not in n or _NAME.match(n)]
+            if names:
+                return names[:MAX_NAMES], said, bool(_BY.match(said)) and any(map(_LICENSED.search, top))
+    return None
 
 
 # ---------------------------------------------------------------- licences
@@ -334,13 +409,45 @@ def names_in_licence(head: bytes) -> list[str]:
     """Whom the licence of a folder names, in lines of their own that start with a copyright mark. A licence's text
     speaks of copyright too, and names who wrote that text."""
     lines = (_SAID.sub("", line.strip(" \t*#/>-")) for line in _text(head).splitlines())
-    named = (n for line in lines if _MARK.match(line) for n in _names_of_line(line[:400], strict=True))
+    named = (n for line in lines if _MARK.match(line) for n in _names_of_line(line[:MAX_LONG], strict=True))
     return list({name_key(n): tidy(n) for n in named if name_key(n) not in _AUTHORS}.values())[:MAX_NAMES]
 
 
 def _plain(value: str) -> list[str]:
     """The names in a field that holds nothing else, such as a program's company."""
-    return _names_of_line(value) or _split(_YEARS.sub(" ", _MARK.sub(" ", value)))
+    return _names_of_line(value) or _split(tidy(_YEARS.sub(" ", _MARK.sub(" ", value)), len(value)))
+
+
+# ---------------------------------------------------------------- add-ons for game engines
+# the file of an add-on that says who made it, for Godot, Unreal and Unity. Other packages say it too, but in the lab
+# those in a project's folders were nearly all its own (0.7.9)
+_ADDON = re.compile(r"plugin\.cfg|.+\.uplugin|package\.json", re.I)
+_MAKER = re.compile(r"^\s*author\s*=\s*\"([^\"\n]+)\"|\"CreatedBy\"\s*:\s*\"([^\"\n]+)\"", re.M | re.I)
+_UNITY = re.compile(r"\"unity\"\s*:\s*\"\d")   # which version of Unity a package is for. Those of npm have none
+_AUTHOR = re.compile(r"\"author\"\s*:\s*(?:\{[^{}]*?\"name\"\s*:\s*)?\"([^\"\n]+)\"")
+_NAMED_SO = re.compile(r"\"name\"\s*:\s*\"([\w-]+\.[\w-]+)\.[^\"\n]+\"")
+
+
+def addon_size(name: str, folder: str) -> int:
+    """How many bytes of a file are read for who made the add-on in its folder, or 0 when it says nothing of that."""
+    return LONG if folder and _ADDON.fullmatch(name) else 0
+
+
+def note_size(name: str, folder: str) -> int:
+    """How many bytes of a file are read for what it says of the folder that it lies in."""
+    return licence_size(name, folder) or addon_size(name, folder)
+
+
+def maker_of(name: str, head: bytes) -> str:
+    """Who made an add-on, as its own file says, in one piece: some name a whole team there. For a package of Unity that
+    does not, the start of its name, as "com.unity" in "com.unity.timeline"."""
+    text = _text(head)
+    if name.lower().endswith(".json"):
+        said = (_AUTHOR.search(text) or _NAMED_SO.search(text)) if _UNITY.search(text) else None
+    else:
+        said = _MAKER.search(text)
+    maker = tidy(next(filter(None, said.groups()), "")) if said else ""
+    return maker if name_key(maker) and not _NOBODY.match(maker) else ""
 
 
 # ---------------------------------------------------------------- Windows programs
@@ -428,7 +535,7 @@ def names_in_font(data: Any) -> list[str]:
         platform, _, _, kind, length, at = struct.unpack_from(">6H", table, 6 + 12 * j)
         if kind in (0, 8, 9) and kind not in said:
             raw = table[text + at:text + at + length]
-            got = raw.decode("utf-16-be" if platform in (0, 3) else "latin-1", "replace").strip()
+            got = raw.decode("utf-16-be" if platform in (0, 3) else "mac-roman", "replace").strip()
             if got:
                 said[kind] = got[:400]
     for kind in (0, 8, 9):
@@ -436,6 +543,154 @@ def names_in_font(data: Any) -> list[str]:
         if names:
             return list({name_key(n): tidy(n) for n in names}.values())[:MAX_NAMES]
     return []
+
+
+# ---------------------------------------------------------------- pictures and sounds
+# Some say who made them, as most tools for sounds let their users do. In the lab's games those are the sounds and the
+# music of others, while of 48,000 pictures in other projects next to none says it (0.7.9)
+MAX_MEDIA = 1 << 20   # bytes of one part of such a file that are read
+_RDF = re.compile(rb"<dc:(creator|rights)\b[^>]*>(.{1,1500}?)</dc:\1>", re.S)
+_ITEM = re.compile(rb"<(rdf:li|dc:title)\b[^>]*>([^<]{1,300})</\1>")
+_SOUND = re.compile(rb"(ARTIST|PERFORMER|COPYRIGHT|ORGANIZATION)=", re.I)
+_RIGHTS = ("rights", "copyright", "tcop", "tcr", "icop", "cprt")   # the fields that hold a notice, and no bare name
+
+
+Fields = list[tuple[str, str]]   # what a file says of itself: the name of a field, and its text
+
+
+def _in_rdf(data: Any) -> Fields:
+    """Of a picture, as Adobe's tools and Inkscape write it."""
+    out = []
+    for m in islice(_RDF.finditer(data), 4):
+        item = _ITEM.search(m[2])
+        if item or b"<" not in m[2]:
+            out.append((m[1].decode(), (item[2] if item else m[2]).decode("utf-8", "replace")))
+    return out
+
+
+def _in_exif(data: Any) -> Fields:
+    order = {b"II": "<", b"MM": ">"}[bytes(data[:2])]
+    at, out = struct.unpack_from(order + "I", data, 4)[0], []
+    for i in range(min(struct.unpack_from(order + "H", data, at)[0], 200)):
+        tag, kind, count, value = struct.unpack_from(order + "HHII", data, at + 2 + 12 * i)
+        if tag in (0x013B, 0x8298) and kind == 2 and 4 < count < 2000:
+            text = bytes(data[value:value + count]).split(b"\0")[0].decode("utf-8", "replace")
+            out.append(("artist" if tag == 0x013B else "copyright", text))
+    return out
+
+
+def _in_png(data: Any) -> Fields:
+    out, at = [], 8
+    for _ in range(10_000):
+        if at + 12 > len(data):
+            break
+        size, kind = struct.unpack_from(">I4s", data, at)
+        if kind in (b"tEXt", b"zTXt", b"iTXt", b"eXIf") and size <= MAX_MEDIA:
+            field, _, text = bytes(data[at + 8:at + 8 + size]).partition(b"\0")
+            if kind == b"eXIf":
+                out += _in_exif(bytes(data[at + 8:at + 8 + size]))
+            packed = kind == b"zTXt" or kind == b"iTXt" and text[:1] == b"\1"
+            text = {b"zTXt": text[1:], b"iTXt": text[2:].split(b"\0", 2)[-1]}.get(kind, text)
+            text = zlib.decompressobj().decompress(text, MAX_MEDIA) if packed else text
+            if b"<dc:" in text:
+                out += _in_rdf(text)
+            elif field.lower() in (b"author", b"artist", b"copyright", b"creator"):
+                out.append((field.decode().lower(), text.decode("utf-8", "replace")))
+        at += 12 + size
+    return out
+
+
+def _in_jpeg(data: Any) -> Fields:
+    out, at = [], 2
+    while at + 4 <= len(data) and data[at] == 0xFF and data[at + 1] not in (0xD9, 0xDA):
+        size = max(2, struct.unpack_from(">H", data, at + 2)[0])
+        if data[at + 1] == 0xE1:
+            part = bytes(data[at + 4:at + 2 + size])
+            out += _in_exif(part[6:]) if part[:6] == b"Exif\0\0" else _in_rdf(part)
+        at += 2 + size
+    return out
+
+
+def _in_mp3(data: Any) -> Fields:
+    def number(raw: bytes, bits: int) -> int:
+        return sum(b << bits * k for k, b in enumerate(reversed(raw)))
+    version, out = data[3], []
+    at, end, short = 10, min(len(data), 10 + number(bytes(data[6:10]), 7)), version == 2
+    for _ in range(1000):
+        head = bytes(data[at:at + (6 if short else 10)])
+        name = head[:3 if short else 4]
+        size = number(head[3:6], 8) if short else number(head[4:8], 7 if version == 4 else 8)
+        if at + len(head) >= end or not name.strip(b"\0") or not size:
+            break
+        if name in (b"TPE1", b"TCOP", b"TP1", b"TCR") and 1 < size < 2000:
+            raw = bytes(data[at + len(head):at + len(head) + size])
+            text = raw[1:].decode({1: "utf-16", 2: "utf-16-be", 3: "utf-8"}.get(raw[0], "latin-1"), "replace")
+            out.append((name.decode().lower(), text.strip("\0\ufeff ").split("\0")[0]))
+        at += len(head) + size
+    return out
+
+
+def _in_wav(data: Any) -> Fields:
+    out, at = [], 12
+    for _ in range(1000):
+        if at + 12 > len(data):
+            break
+        name, size, kind = struct.unpack_from("<4sI4s", data, at)
+        inner, end = at + 12, min(len(data), at + 8 + size)
+        while name == b"LIST" and kind == b"INFO" and inner + 8 <= end:
+            field, length = struct.unpack_from("<4sI", data, inner)
+            if field in (b"IART", b"ICOP"):
+                text = bytes(data[inner + 8:inner + 8 + min(length, 400)]).split(b"\0")[0]
+                out.append((field.decode().lower(), text.decode("utf-8", "replace")))
+            inner += 8 + length + (length & 1)
+        at += 8 + size + (size & 1)
+    return out
+
+
+def _in_ogg(data: Any) -> Fields:
+    """Of an Ogg or FLAC file. Each field stands behind its length."""
+    head, out = bytes(data[:MAX_MEDIA]), []
+    for m in islice(_SOUND.finditer(head), 20):
+        size = struct.unpack_from("<I", head, m.start() - 4)[0]
+        if len(m[0]) < size < 2000:
+            out.append((m[1].decode().lower(), head[m.end():m.start() + size].decode("utf-8", "replace")))
+    return out
+
+
+def _in_model(data: Any) -> Fields:
+    """Of a model in glTF's binary form."""
+    m = re.search(rb"\"copyright\"\s*:\s*\"([^\"]{2,300})\"", bytes(data[:MAX_MEDIA]))
+    return [("copyright", m[1].decode("utf-8", "replace"))] if m else []
+
+
+_MEDIA = ((b"\x89PNG\r\n\x1a\n", _in_png), (b"\xff\xd8\xff", _in_jpeg), (b"ID3", _in_mp3), (b"RIFF", _in_wav),
+          (b"OggS", _in_ogg), (b"fLaC", _in_ogg), (b"glTF", _in_model), (b"8BPS", _in_rdf), (b"GIF8", _in_rdf),
+          (b"II*\0", _in_exif), (b"MM\0*", _in_exif))
+_TOOL = re.compile(r"\bv?\d+\.\d|^(?:unknown|various|untitled|artist|author|creator|copyright|admin|user|default)\b",
+                   re.I)
+
+
+def _by_fields(fields: Fields) -> tuple[list[str], str]:
+    """The names in what a file says of itself, and the words of the first. A tool that puts itself there, with its
+    version, is nobody."""
+    out: dict[str, str] = {}
+    line = ""
+    for field, text in fields:
+        text = tidy(text, 300)
+        for name in _plain(text):
+            if not _TOOL.search(name):
+                out.setdefault(name_key(name), tidy(name))
+                line = line or tidy(("copyright" if field in _RIGHTS else "artist") + ": " + text, MAX_LINE)
+    return list(out.values())[:MAX_NAMES], line
+
+
+def names_in_media(data: Any) -> tuple[list[str], str]:
+    """Who made a picture, a sound or a model, or holds the rights, as it says itself, and the words that say so."""
+    head = bytes(data[:12])
+    look = next((look for start, look in _MEDIA if head.startswith(start)), None)
+    if look is None or look is _in_wav and head[8:] != b"WAVE":
+        return [], ""
+    return _by_fields(look(data))
 
 
 FONTS = (b"\0\1\0\0", b"OTTO", b"true", b"ttcf", b"wOFF")
@@ -459,23 +714,33 @@ def font_of(data: Any) -> Any:
 
 
 def read(data: Any, kind: str) -> dict[str, Any]:
-    """What a file says of whose it is, by its content (bytes, a memoryview or a map of the file): ``names``, the
-    ``line`` of a text by which its owner can judge it, the ``lines`` of the names that stand in others, and ``font``
-    for a font that names nobody, or whose names cannot be read here. Few projects draw their own."""
+    """What a file says of whose it is, by its content (bytes or a map of the file): ``names``, the ``line`` by which
+    its owner can judge it, the ``lines`` of the names that stand in others, ``see`` for a text that says where its
+    notice stands instead, ``author`` for one that gives an author and no more, and ``font`` for a font that names
+    nobody, or whose names cannot be read here. Few projects draw their own."""
     names: list[str] = []
-    font, line, lines = None, "", {}
+    font, line, lines, see, author = None, "", {}, [], []
     try:
         if kind == "pe":
             names = names_in_program(data)
         elif kind in ("code", "text"):
-            names, line, lines = _names_in_lines(_text(bytes(data[:HEAD])).splitlines())
-        elif kind == "binary" and len(data) <= MAX_FONT:
-            font = font_of(data)
+            start = _text(bytes(data[:HEAD]))
+            names, line, lines = _names_in_lines(start.splitlines(), _past(data) if len(data) > HEAD else ())
+            see = _elsewhere(start) if not names else []
+            if not names and (by := _author(start.splitlines())):
+                author, line = list(map(tidy, by[0])), _shown(by[1])
+            if "<svg" in start and (drawn := _by_fields(_in_rdf(data)))[0]:
+                line = line if names else drawn[1]
+                names, author = list({name_key(n): n for n in (*names, *drawn[0])}.values())[:MAX_NAMES], []
+        elif kind == "binary" and len(data) <= MAX_FONT and (font := font_of(data)) is not None:
             names = names_in_font(font) if font else []
-    except (struct.error, ValueError, IndexError, zlib.error):   # a file that is not what it seems says nothing
+        elif kind in ("binary", "image"):
+            names, line = names_in_media(data)
+    except (struct.error, ValueError, IndexError, KeyError, zlib.error):   # not what it seems, so it says nothing
         pass
     return {**({"names": names} if names else {}), **({"font": True} if font is not None and not names else {}),
-            **({"line": line} if line else {}), **({"lines": lines} if lines else {})}
+            **({"line": line} if line else {}), **({"lines": lines} if lines else {}), **({"see": see} if see else {}),
+            **({"author": author} if author else {})}
 
 
 # ---------------------------------------------------------------- places and names of files
@@ -507,6 +772,9 @@ ENGINES = (
 _OTHERS = re.compile(r"(?i:node_modules|bower_components|vendors?|vendored|_vendor|third[_-]?part(?:y|ies)|"
                      r"3rd[_-]?part(?:y|ies)|externals?|extern|extlibs?|site-packages)|Carthage|Pods")
 _OTHERS_AT_TOP = re.compile(r"deps|dependencies", re.I)   # deeper down, these are mostly a project's own code
+# a folder with the version of a library in its name, as "zlib-1.2.11". In the lab's 206 projects 31 folders count for
+# this alone: 19 with 2,146 files of others, and 12 with 23 files of the owners (0.7.9)
+_RELEASE = re.compile(r"[a-z][\w .+()-]*?[-_ ]v?\d+(?:\.\d+)+[a-z]?(?:[-_ .][a-z]\w*)*", re.I)
 _PACKAGES = (".whl", ".jar", ".aar", ".gem", ".nupkg", ".egg", ".crate", ".tgz")
 # archives that are not opened here. One with a version in its name is a release, as "six-1.16.0.tar.gz" is
 _PACKED = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz", ".7z", ".rar")
@@ -523,16 +791,30 @@ def engine_of(path: str) -> str:
     return next((name for name, names in ENGINES if names.search(path)), "") if len(path) <= MAX_PATH else ""
 
 
-@lru_cache(maxsize=1 << 17)   # asked about the same ones many times
-def place_of(path: str) -> str:
-    """The folder for other people's code that a file lies in, as the start of its path, or ""."""
+def place_of(path: str, games: Collection[str] = (), whole: str = "") -> str:
+    """The folder for other people's code that a file lies in, as the start of its path, or "". ``games``: the folders
+    that hold a project of the Godot engine, which keeps its add-ons in one beside it. Unity has one for plug-ins.
+    ``whole``: what all paths of the project start with. A folder that holds all of it is not called as a library is."""
     if len(path) > MAX_PATH:
         return ""
     parts = path.split("/")
     for k, part in enumerate(parts[:-1]):
-        if _OTHERS.fullmatch(part) or (k == 0 or parts[k - 1].endswith("!")) and _OTHERS_AT_TOP.fullmatch(part):
-            return "/".join(parts[:k + 1])
+        above, here = "/".join(parts[:k]), "/".join(parts[:k + 1])
+        if (_OTHERS.fullmatch(part) or (k == 0 or parts[k - 1].endswith("!")) and _OTHERS_AT_TOP.fullmatch(part)
+                or part == "addons" and above in games or part == "Plugins" and parts[k - 1:k] == ["Assets"]
+                or "!" not in above and _RELEASE.fullmatch(part) and not whole.startswith(here + "/")):
+            return here
     return ""
+
+
+# a file that an engine or a tool makes from another one and keeps beside it, as Unity and Godot do for each of theirs
+_TIED = re.compile(r"(.+)\.(?:meta|import|uid|map|asc|sig|sha1|sha256|sha512|md5)", re.I)
+
+
+def made_from(path: str) -> str:
+    """The file that this one was made from by a tool and belongs to, by its name, or ""."""
+    m = _TIED.fullmatch(path) if len(path) <= MAX_PATH else None
+    return m[1] if m else ""
 
 
 def is_package(archive: str, members: Iterable[str] = ()) -> bool:

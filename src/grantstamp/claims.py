@@ -66,7 +66,7 @@ def report_of(payload: dict[str, Any]) -> dict[str, Any] | None:
     digest, mine = said.get("digest"), said.get("mine")
     n = {k: said.get(k) for k in ("questions", "open", "names")}
     if not (isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and isinstance(mine, dict)
-            and len(mine) <= 16 and all(isinstance(k, str) and re.fullmatch(r"[a-z_]{1,20}", k) for k in mine)
+            and len(mine) <= 32 and all(isinstance(k, str) and re.fullmatch(r"[a-z_]{1,20}", k) for k in mine)
             and all(type(x) is int and 0 <= x <= 1_000_000 for x in (*n.values(), *mine.values()))
             and sum(mine.values()) <= n["questions"]):
         return None

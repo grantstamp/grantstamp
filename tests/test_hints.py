@@ -134,14 +134,12 @@ def test_a_holder_on_the_next_line_is_found():
     assert H.names_in_text(b"# Copyright 2020\n# notice of nothing in particular\n") == []
 
 
-def test_a_text_is_read_in_its_encoding_and_no_further_than_its_start():
+def test_a_text_is_read_in_its_encoding():
     line = "Copyright \u00a9 2010 \u00c9mile Dubois"
     for raw in (line.encode(), line.encode("cp1252"), line.encode("utf-16"), b"\xef\xbb\xbf" + line.encode()):
         assert H.names_in_text(raw) == ["\u00c9mile Dubois"]
     cut = (line + "\n" + "x" * 5000).encode() + "\u00e9".encode()[:1]  # the head ends inside a character
     assert H.names_in_text(cut) == ["\u00c9mile Dubois"]
-    far = b"\n" * (H.HEAD + 10) + line.encode()
-    assert H.read(far, "text") == {}
     assert H.read(line.encode(), "text") == {"names": ["\u00c9mile Dubois"], "line": line}
 
 
@@ -592,3 +590,252 @@ def test_a_program_signed_in_the_old_way_names_its_signer():
     old = P.sign_pe(plain, key, cert, [ca.mid], "sha1")
     assert entry_from_bytes(old, "a.dll", Options(hints=True))["local"] == {"old_signer": "Starfall Studio, Inc."}
     assert "local" not in entry_from_bytes(plain, "a.dll", Options(hints=True))
+
+
+# ---------------------------------------------------------------- after the second first-time tester
+def test_a_notice_past_the_start_of_a_file_names_its_holder():
+    """Lua and stb end with theirs, and what esbuild puts together does too. Only the first 8 KiB were read."""
+    far = b"int f(int c) { return toupper(c); }\n" * 400
+    lua = far + b"/*\n* Copyright (C) 1994-2015 Lua.org, PUC-Rio.\n*\n* Permission is hereby granted, free of\n*/\n"
+    assert H.read(lua, "code") == {
+        "names": ["Lua.org", "PUC-Rio"], "line": "Copyright (C) 1994-2015 Lua.org, PUC-Rio."}
+    stb = (b"// stb_image, public domain\n" + far
+           + b"/*\nALTERNATIVE A - MIT License\nCopyright (c) 2017 Sean Barrett\n*/")
+    assert H.read(stb, "code")["names"] == ["Sean Barrett"]
+    # in the middle too, and in one long line. What stands at the start comes first, with the line that says it
+    both = (b"// Copyright 2015 Ann Bolt\n" + far
+            + b"// Adapted from Bo's code (copyright 2026 Bo Chen, MIT license)\n" + far)
+    assert H.read(both, "code") == {"names": ["Ann Bolt", "Bo Chen"], "line": "Copyright 2015 Ann Bolt", "lines": {
+        "Bo Chen": "Adapted from Bo's code (copyright 2026 Bo Chen, MIT license)"}}
+    built = b"var a=1;" * 2000 + b"/*! tabs v2 | (c) 2013 Cy Diaz | MIT */" + b"var b=2;" * 2000
+    assert H.read(built, "code")["names"] == ["Cy Diaz"]
+    more = b"/* a */f('(c) 2011 Bo Chen');/*! (c) 2014 Gus Hart */f('(c) 2012 Bo Chen');/*! (c) 2015 Ida Jones */"
+    assert H.read(built + more, "code")["names"] == ["Cy Diaz", "Gus Hart", "Ida Jones"]
+    assert "names" not in H.read(far + b"/* 2010 */ f('(c) 2011 x');\nFoo Works;\n", "code")
+    below = b"/* Copyright 1996-2018 by\n   Di Evans and Ed Fox. */\n"
+    assert H.read(far + below, "code")["names"] == ["Di Evans and Ed Fox"]
+    for text in (b'if (line == "Copyright (C) 1999 Foo Works") skip();\n',         # what a program looks for or prints
+                 b'  "sources": ["// Copyright (C) 2016 Bo Chen"]\n',
+                 b"// a name like Copyright Bo, with no year, says too little here\n",
+                 b"toupper(c) 2019\n", b"var a=1;" * 100 + b"Copyright (c) 2013 Cy Diaz;" + b"var b=2;" * 100):
+        assert "names" not in H.read(far + text + far, "code"), text
+    # the licence of a README stands at its end, and so does the foot of a page
+    page = b"words of a manual, line by line\n" * 400
+    assert H.read(page + b"Copyright 2017 Donne Martin\n", "text")["names"] == ["Donne Martin"]
+    assert "names" not in H.read(page + b"The copyright of 2017 belongs to Somebody Else, they say.\n", "text")
+
+
+def test_reading_past_the_start_takes_little_time():
+    for line in (b"/* Copyright (c) 2010 Ann Bolt */\n", b"copyright ", b"// (c) 2010 ", b"/*", b"(c) a b 2010 ",
+                 b"\xa9 " * 9, b"/* (c) 2010 Ann Bolt */"):
+        text = b"x\n" * H.HEAD + line * (4_000_000 // len(line))
+        start = time.monotonic()
+        H.read(text, "code")
+        assert time.monotonic() - start < 3, line
+
+
+def test_a_file_that_says_where_its_notice_stands_is_whose_that_file_is(tmp_path):
+    """"See Copyright Notice in lua.h" stands in 57 of Lua's 59 files, and nobody was asked about them."""
+    notice = "/* Copyright (C) 1994-2015 Lua.org, PUC-Rio. */\n"
+    files = {"lib/lua/lua.h": notice, "lib/lua/lapi.c": "/*\n** Lua API\n** See Copyright Notice in lua.h\n*/\n",
+             "old/lua.h": "/* Copyright 1990 Ed Fox */\n", "lib/lua/sub/x.c": "/* see copyright notice in LUA.H */\n",
+             "png/png.h": "/* Copyright (c) 2018 Cosmin Truta */\n",
+             "png/pngread.c": "/* For conditions of use, see the disclaimer\n * and license in png.h */\n",
+             "dist/a.js": "/*! For license information please see a.js.LICENSE.txt */\nx()\n",
+             "dist/a.js.LICENSE.txt": "/*! Copyright 2016 Twitter, Inc. */\n",
+             "own/lua.c": "// Copyright 2020 Moon Harbor. See copyright notice in lua.h\n",
+             "own/b.c": "// see copyright notice in nowhere.h\n", "own/c.h": "// see the notice in c.h\n",
+             "own/d.c": "// licensed, see https://example.org/license.html\n"}
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    got = {e["path"]: e.get("local") or {} for e in fingerprint(tmp_path, Options(hints=True))["files"]}
+    assert {p: x["names"] for p, x in got.items() if "names" in x} == {
+        "lib/lua/lua.h": ["Lua.org", "PUC-Rio"], "lib/lua/lapi.c": ["Lua.org", "PUC-Rio"], "old/lua.h": ["Ed Fox"],
+        "lib/lua/sub/x.c": ["Lua.org", "PUC-Rio"], "png/png.h": ["Cosmin Truta"], "png/pngread.c": ["Cosmin Truta"],
+        "dist/a.js": ["Twitter Inc"], "dist/a.js.LICENSE.txt": ["Twitter Inc"], "own/lua.c": ["Moon Harbor"]}
+    assert got["lib/lua/lapi.c"]["line"] == "See Copyright Notice in lua.h"
+    assert not any("see" in x for x in got.values())
+
+
+def test_the_file_of_an_add_on_says_who_made_it(tmp_path):
+    for name, text, maker in (
+        ("plugin.cfg", '[plugin]\nname="Talk"\nauthor="Ada, Bo & more!"\n', "Ada, Bo & more!"),
+        ("Cam.uplugin", '{"FriendlyName": "Cam", "CreatedBy": "Epic Games, Inc."}', "Epic Games, Inc."),
+        ("package.json", '{"name": "com.foo.bar", "unity": "2021.3", "author": {"email": "a@b", "name": "Foo Works"}}',
+         "Foo Works"),
+        ("package.json", '{"name": "com.foo.bar", "unity": "2021.3", "author": "Bo Chen"}', "Bo Chen"),
+        ("package.json", '{"name": "com.unity.timeline", "unity": "2019.3"}', "com.unity"),
+        ("package.json", '{"name": "left-pad", "author": "Bo Chen"}', ""),          # npm's: mostly the project's own
+        ("plugin.cfg", 'author="Your Name"\n', ""), ("plugin.cfg", "author=\n", ""), ("plugin.cfg", "", "")):
+        assert H.maker_of(name, text.encode()) == maker, (name, text)
+    assert H.addon_size("plugin.cfg", "addons/talk") and not H.addon_size("plugin.cfg", "") \
+        and not H.addon_size("my-plugin.cfg", "a")
+    files = {"addons/talk/plugin.cfg": 'author="Ada"\n', "addons/talk/a.gd": "x", "addons/talk/in/LICENSE":
+             "Copyright 2020 Bo Chen\n", "addons/talk/in/b.gd": "y", "addons/talk/c.gd": "# Copyright 2020 Cy Diaz\n",
+             "own.gd": "z", "LICENSE": "Copyright 2020 Moon Harbor\n"}
+    with zipfile.ZipFile(tmp_path / "game.zip", "w") as z:
+        for path, text in files.items():
+            z.writestr(path, text)
+    (tmp_path / "game").mkdir()
+    zipfile.ZipFile(tmp_path / "game.zip").extractall(tmp_path / "game")
+    for root, start in (("game", ""), ("game.zip", "game.zip!/")):
+        got = {e["path"].removeprefix(start): e.get("local") or {}
+               for e in fingerprint(tmp_path / root, Options(hints=True))["files"]}
+        made = {"of": (start + "addons/talk"), "names": ["Ada"], "in": "plugin.cfg"}
+        assert got["addons/talk/a.gd"]["maker"] == made and "licence" not in got["addons/talk/a.gd"]
+        inner = got["addons/talk/in/b.gd"]
+        assert inner["licence"]["names"] == ["Bo Chen"] and "maker" not in inner
+        assert got["own.gd"]["licence"]["names"] == ["Moon Harbor"] and got["addons/talk/c.gd"]["names"] == ["Cy Diaz"]
+
+
+def _png(*chunks: tuple[bytes, bytes]) -> bytes:
+    return b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I4s", len(d), t) + d + b"\0\0\0\0" for t, d in (
+        (b"IHDR", b"\0" * 13), *chunks, (b"IDAT", b"\1" * 40), (b"IEND", b"")))
+
+
+def _exif(tag: int, text: bytes, order: str = "<") -> bytes:
+    head = (b"II" if order == "<" else b"MM") + struct.pack(order + "HI", 42, 8) + struct.pack(order + "H", 1)
+    return head + struct.pack(order + "HHII", tag, 2, len(text) + 1, 26) + b"\0\0\0\0" + text + b"\0"
+
+
+def _id3(version: int, *frames: tuple[bytes, bytes]) -> bytes:
+    def size(n: int) -> bytes:
+        if version == 2:
+            return n.to_bytes(3, "big")
+        return bytes((n >> 7 * k) & 127 for k in (3, 2, 1, 0)) if version == 4 else n.to_bytes(4, "big")
+    body = b"".join(t + size(len(d)) + (b"" if version == 2 else b"\0\0") + d for t, d in frames)
+    long = bytes((len(body) >> 7 * k) & 127 for k in (3, 2, 1, 0))
+    return b"ID3" + bytes([version, 0, 0]) + long + body + b"\xff\xfb" * 99
+
+
+def _sound(kind: bytes, *said: bytes) -> bytes:
+    fields = b"".join(struct.pack("<I", len(x)) + x for x in said)
+    return kind + b"\0" * 30 + struct.pack("<I", len(said)) + fields + b"\1" * 99
+
+
+def _wav(field: bytes, text: bytes) -> bytes:
+    info = b"INFO" + struct.pack("<4sI", field, len(text)) + text + b"\0" * (len(text) & 1)
+    parts = struct.pack("<4sI", b"fmt ", 16) + b"\0" * 16 + struct.pack("<4sI", b"LIST", len(info)) + info
+    return b"RIFF" + struct.pack("<I", 4 + len(parts)) + b"WAVE" + parts
+
+
+XMP = b"<x:xmpmeta><dc:creator><rdf:Seq><rdf:li>Ann Bolt</rdf:li></rdf:Seq></dc:creator></x:xmpmeta>"
+
+
+@pytest.mark.parametrize("data, names, line", [
+    (_png((b"tEXt", b"Author\0Ann Bolt")), ["Ann Bolt"], "artist: Ann Bolt"),
+    (_png((b"tEXt", b"Copyright\0(c) 2019 Bo Chen")), ["Bo Chen"], "copyright: (c) 2019 Bo Chen"),
+    (_png((b"zTXt", b"Author\0\0" + zlib.compress(b"Ann Bolt"))), ["Ann Bolt"], "artist: Ann Bolt"),
+    (_png((b"iTXt", b"Author\0\0\0en\0\0Ann B\xc3\xb6lt")), ["Ann B\u00f6lt"], "artist: Ann B\u00f6lt"),
+    (_png((b"iTXt", b"XML:com.adobe.xmp\0\1\0\0\0" + zlib.compress(XMP))), ["Ann Bolt"], "artist: Ann Bolt"),
+    (_png((b"eXIf", _exif(0x8298, b"2020 Cy Diaz"))), ["Cy Diaz"], "copyright: 2020 Cy Diaz"),
+    (_png((b"tEXt", b"Software\0Paint 3"), (b"tEXt", b"Comment\0by Ann Bolt")), [], ""),
+    (b"\xff\xd8\xff\xe1" + struct.pack(">H", 2 + 6 + 41) + b"Exif\0\0" + _exif(0x013B, b"Di Evans, Bonn", ">")
+     + b"\xff\xd9", ["Di Evans", "Bonn"], "artist: Di Evans, Bonn"),
+    (b"\xff\xd8\xff\xe1" + struct.pack(">H", 2 + len(XMP)) + XMP + b"\xff\xd9", ["Ann Bolt"], "artist: Ann Bolt"),
+    (_id3(3, (b"TIT2", b"\0Song"), (b"TPE1", b"\0Zane Little")), ["Zane Little"], "artist: Zane Little"),
+    (_id3(4, (b"TPE1", b"\3Zo\xc3\xab Little\0"), (b"TCOP", b"\1" + "2020 Foo Works".encode("utf-16"))),
+     ["Zo\u00eb Little", "Foo Works"], "artist: Zo\u00eb Little"),
+    (_id3(2, (b"TP1", b"\0Zane Little")), ["Zane Little"], "artist: Zane Little"),
+    (_sound(b"OggS", b"TITLE=chop", b"ARTIST=Kenney"), ["Kenney"], "artist: Kenney"),
+    (_sound(b"fLaC", b"artist=Kenney", b"COPYRIGHT=(c) 2010 Foo Works"), ["Kenney", "Foo Works"], "artist: Kenney"),
+    (_wav(b"IART", b"Ann Bolt"), ["Ann Bolt"], "artist: Ann Bolt"), (_wav(b"ISFT", b"Paint 3"), [], ""),
+    (b"glTF" + b"\2\0\0\0" * 4 + b'{"asset": {"copyright": "2017 (c) Damaged Helmet Works"}}', ["Damaged Helmet Works"],
+     "copyright: 2017 (c) Damaged Helmet Works"),
+    (b"8BPS" + b"\0" * 90 + XMP, ["Ann Bolt"], "artist: Ann Bolt"), (b"II*\0" + _exif(0x013B, b"Ann Bolt")[4:],
+                                                                     ["Ann Bolt"], "artist: Ann Bolt"),
+    # a tool that puts itself there, with its version, and what a tool puts where nobody typed a name
+    (_png((b"tEXt", b"Author\0Matplotlib v3.11.2, https://matplotlib.org/")), [], ""),
+    (_id3(3, (b"TPE1", b"\0Unknown Artist")), [], ""), (_sound(b"OggS", b"ARTIST="), [], ""),
+])
+def test_a_picture_or_a_sound_can_say_who_made_it(data, names, line):
+    kind = entry_from_bytes(data, "x.bin")["kind"]
+    assert H.names_in_media(data) == (names, line)
+    assert H.read(data, kind if kind in ("image", "binary") else "binary") == (
+        {"names": names, "line": line} if names else {})
+
+
+def test_a_drawing_in_svg_says_it_too_and_a_damaged_picture_says_nothing():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><metadata><dc:creator><cc:Agent>' \
+          b"<dc:title>Lapo Calamandrei</dc:title></cc:Agent></dc:creator>" \
+          b"<dc:rights>Copyright 2010 Bo Chen</dc:rights></metadata><g/></svg>"
+    assert H.read(svg, "code")["names"] == ["Bo Chen", "Lapo Calamandrei"]
+    assert "names" not in H.read(svg.replace(b"Lapo Calamandrei", b"").replace(b"Copyright 2010 Bo Chen", b""), "code")
+    whole = [_png((b"tEXt", b"Author\0Ann Bolt")), _png((b"zTXt", b"Author\0\0\1\2\3")), _id3(4, (b"TPE1", b"\0A B")),
+             _wav(b"IART", b"Ann Bolt"), _sound(b"OggS", b"ARTIST=Kenney"), _exif(0x013B, b"Ann Bolt")]
+    for data in whole:
+        for cut in range(0, len(data), 3):
+            H.read(data[:cut], "image")
+            H.read(data[:cut] + b"\xff" * 40, "binary")
+    start = time.monotonic()
+    for data in (b"\x89PNG\r\n\x1a\n" + b"\0" * 3_000_000, b"RIFF\0\0\0\0WAVE" + b"\0" * 3_000_000,
+                 b"ID3\4\0\0\x7f\x7f\x7f\x7f" + b"A\0" * 1_500_000, b"OggS" + b"\1\0\0\0ARTIST=" * 200_000,
+                 b"\xff\xd8" + b"\xff\xe1\0\2" * 700_000, b"8BPS" + b"<dc:creator>" * 200_000):
+        H.read(data, "image")
+    assert time.monotonic() - start < 5
+
+
+def test_an_author_with_no_licence_is_told_apart():
+    text = b"/**\n * Moon theme.\n * Author: Achim Staebler\n */\na { }\n"
+    assert H.read(text, "code") == {"author": ["Achim Staebler"], "line": "Author: Achim Staebler"}
+    style = b"/* Monokai style - ported by Luigi Maselli - http://grigio.org */\n"
+    assert H.read(style, "code")["author"] == ["Luigi Maselli"]
+    assert H.read(b"# written by hand in 2010\n", "code") == {"line": "written by hand in 2010"}
+    md5 = b"/*\n * This code was\n * written by Colin Plumb in 1993, no copyright is claimed.\n" \
+          b" * This code is in the public domain.\n */\n"
+    assert H.read(md5, "code")["names"] == ["Colin Plumb"]
+    assert H.read(text.replace(b"Moon", b"MIT license. Moon"), "code")["names"] == ["Achim Staebler"]
+
+
+@pytest.mark.parametrize("line, names", [
+    ("Copyright (c) 2022 Kobalte Contributors \u2014 MIT License", ["Kobalte Contributors"]),
+    ("Copyright (c) 2012 Bar Works, BSD-3-Clause license", ["Bar Works"]), ("Copyright 1987 by MIT", ["MIT"]),
+    ("Copyright 2000 VA Linux Systems, Inc., Sunnyvale, California.", ["VA Linux Systems Inc"]),
+    ("Copyright (c) 2007-2008 Tungsten Graphics, Inc., Cedar Park, TX., USA", ["Tungsten Graphics Inc"]),
+    ("Copyright (c) 2011 Zynga Inc., San Francisco, CA 94103", ["Zynga Inc"]),
+    ("Copyright (c) 2010 Washington Post", ["Washington Post"]),
+    ("Copyright 2020-CURRENT Rafael Lima, Carlos Silva.", ["Rafael Lima", "Carlos Silva"]),
+    ("Copyright \u00a9 2010 Tom \u201cButch\u201d Wesley", ["Tom Butch Wesley"]),
+    ("Copyright 2013 Kenney \u201cKenney Pixel\u201d is a trademark", ["Kenney"]),
+    ("Copyright 2013 by Iwan Gabovitch, multi-licensed under Creative Commons Attribution", ["Iwan Gabovitch"]),
+    ("Copyright (c) 2015 Ann Bolt. Dual-licensed MIT and GPL", ["Ann Bolt"]),
+    ("Copyright 2010 Foo Works, modified by Bo Chen", ["Foo Works", "Bo Chen"]),
+    ("Copyright 2012 Md. Touhidur Rahman", ["Md. Touhidur Rahman"]),
+    ("Copyright (C) @CURRENT_YEAR@ Lite XL Team", ["Lite XL Team"]), ("Copyright (c) ${year} ${author}", []),
+    ("Copyright &copy; {currentYear} The Cheerio contributors", ["Cheerio contributors"]),
+    ("Copyright (c) {{ year }} Foo Works", ["Foo Works"]), ("Copyright (c) [year] [full name]", []),
+    ("Copyright: Copyleft 2012 :-)", []), ("Copyright 2010 Public Domain", []), ("Copyright 2019 CC BY-SA", []),
+    ("Copyright 2019 CC Attribution-ShareAlike", []), ("Copyright 2012 CC Byrne", ["CC Byrne"]),
+])
+def test_a_town_and_a_licence_are_no_holders(line, names):
+    assert H.names_in_text(line.encode()) == names
+
+
+def test_a_font_made_on_a_mac_is_read_in_its_own_letters():
+    table = "Copyright Kenney 2012\u201cKenney Pixel\u201d".encode("mac-roman")
+    names = struct.pack(">3H", 0, 1, 18) + struct.pack(">6H", 1, 0, 0, 0, len(table), 0) + table
+    data = b"\0\1\0\0" + struct.pack(">4H", 1, 0, 0, 0) + struct.pack(">4s3I", b"name", 0, 28, len(names)) + names
+    assert H.names_in_font(data) == ["Kenney"]
+
+
+def test_folders_for_libraries_and_add_ons_are_known_by_name():
+    games = {"", "game"}
+    for path, place in (("code/zlib-1.2.11/a.c", "code/zlib-1.2.11"),
+                        ("a/Farseer Physics Engine 3.5/x.cs", "a/Farseer Physics Engine 3.5"),
+                        ("mad-0.15.1b/a.c", "mad-0.15.1b"), ("opus-1.3.1-stripped/a.c", "opus-1.3.1-stripped"),
+                        ("addons/x/a.gd", "addons"), ("game/addons/x/a.gd", "game/addons"), ("src/addons/x/a.gd", ""),
+                        ("Assets/Plugins/X/a.dll", "Assets/Plugins"), ("src/Plugins/a.c", ""),
+                        ("docs/v1.2/a.md", ""), ("docs/1.2.3/a.md", ""), ("0.14.0_to_1.0.0_mdx/a", ""),
+                        ("win-x64/a", ""),
+                        ("x.zip!/game-1.2/a.c", "")):          # an archive of a release has one such folder
+        assert H.place_of(path, games) == place, path
+    assert H.place_of("game-1.2/src/a.c", (), "game-1.2/") == "" and H.place_of("addons/x/a.py") == ""
+    start = time.monotonic()
+    H.place_of("a-1.1" * 390 + "/x"), H.place_of("a " * 990 + "/x"), H.made_from("a.meta" * 300)
+    assert time.monotonic() - start < 1
+
+
+def test_what_a_tool_made_from_a_file_is_known_by_its_name():
+    assert [H.made_from(p) for p in ("art/b.png.meta", "b.PNG.import", "x.gd.uid", "a.js.map", "kit.meta", "robots.txt",
+                                     ".meta", "metadata")] == ["art/b.png", "b.PNG", "x.gd", "a.js", "kit", "", "", ""]
