@@ -58,7 +58,11 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     out = [(stamp, log)]
     s = copy.deepcopy(stamp)          # a case under review, and everything a stamp can list
     s["case"] = {"id": "dsp_0000000000000001", "status": "under_review", "respond_by": now + 9 * DAY, "answered": False}
+    s["files"] = 2345678
     s["third_party"] = {"files": 1234567, "publishers": ["Other Co", "Third & Sons <ltd>"]}
+    s["shipped"] = 1200
+    s["report"] = {"digest": "sha256:" + "a" * 64, "questions": 1234, "open": 1, "names": 1,
+                   "mine": {"folder": 1000, "names": 7}}
     s["origin_confirmed_files"] = 1
     s["signed_only_files"] = 2048
     s["recipes"] = [{"digest": "a" * 64, "name": "unity-assets", "about": "Unity asset bundles, by asset"}]
@@ -78,6 +82,8 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     s["case"]["answered"] = True
     s["owner"]["identity"] = {"level": "operator", "label": "Checked by the registry operator", "name": "Jane Q. Owner"}
     s["bytes"] = 5 * 1024 ** 3 + 7
+    s["shipped"] = 1                     # on the owner's word (0.7.9)
+    s["report"] = {"digest": "sha256:" + "a" * 64, "questions": 1, "open": 1200, "names": 0, "mine": {}}
     out.append((s, None))                # the log is still loading
     s = copy.deepcopy(stamp)             # suspended after a case, unlisted, shared, by an account not on record
     s["status"] = "suspended"
@@ -90,6 +96,7 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
                              {"domain": "old.example", "new": False, "registered_at": 1700000000},
                              {"domain": "hidden.example", "registered_at": None}]
     s["owner_signed"] = False
+    s["report"] = {"digest": "sha256:" + "a" * 64, "questions": 0, "open": 0, "names": 2000, "mine": {}}
     s["title"] = 'Odd <title> & "quotes" \u00e9\u00e8 \U0001F680'
     s["version"] = None
     s["owner"]["name"] = "\u00c9mile's very long studio name with \U0001F680 rockets in it"
@@ -101,8 +108,12 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     s = copy.deepcopy(stamp)             # lapsed: the owner did not answer a notice
     s["status"] = "suspended"
     s["case"] = {"id": "dsp_0000000000000003", "status": "lapsed", "resolved": now - DAY}
+    s["report"] = {"digest": "sha256:" + "a" * 64, "questions": 0, "open": 1, "names": 0, "mine": {}}
     s["owner"]["verified_domains"] = []
     s["owner"]["domains"] = [{"domain": "fresh.example", "new": True, "registered_at": now - int(1.5 * DAY)}]
+    out.append((s, []))
+    s = copy.deepcopy(stamp)             # one that claims nothing: all of its files are signed by others
+    s["third_party"] = {"files": s["files"], "publishers": ["Other Co"]}
     out.append((s, []))
     for n in (100, 101, 250):            # a stamp that changed very often: the first entry, and the newest (0.7.8)
         out.append((stamp, [{"seq": 5000 + i, "ts": now - 9000 + i, "kind": "stamp.policy" if i else "stamp.registered",

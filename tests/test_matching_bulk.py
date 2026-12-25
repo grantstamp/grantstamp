@@ -127,7 +127,7 @@ def _world(seed: int, tmp_path, large: bool = False):
         if rng.random() < 0.2:
             e["signed_by"] = {"key": rng.choice(keys)}
         query.append(e)
-    bundle = {"files": query, **({"signers": "read"} if rng.random() < 0.5 else {})}
+    bundle = {"files": query, **({"signers": "all"} if rng.random() < 0.5 else {})}
     alone: dict[str, set[str]] = {}   # which owner holds each key alone, if any
     for k in keys:
         if rng.random() < 0.8:

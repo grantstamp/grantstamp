@@ -226,6 +226,12 @@ CREATE TABLE IF NOT EXISTS feats (
 CREATE INDEX IF NOT EXISTS feats_lh ON feats (layer, h);
 CREATE INDEX IF NOT EXISTS feats_file ON feats (file_id);
 
+CREATE TABLE IF NOT EXISTS shipped (
+  stamp_id TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  PRIMARY KEY (stamp_id, sha256)
+);
+
 CREATE TABLE IF NOT EXISTS stamp_markers (
   stamp_id TEXT NOT NULL,
   file_id BIGINT NOT NULL
@@ -493,6 +499,8 @@ COLUMNS = [
     ("events", "n", "INTEGER"),            # how many checks a row stands for, one when empty, and when the last of them
     ("events", "last", "BIGINT"),          # came (0.7.8, Store.record_events)
     ("agents", "directory", "BIGINT"),     # when a key directory at its address showed that it is its own (0.7.8)
+    ("stamps", "shipped", "INTEGER"),      # how many files it lists as shipped and not claimed, in the table shipped
+    ("stamps", "report", "TEXT"),          # what the owner's claim says of the report that they answered (0.7.9)
 ]
 
 # Indexes made after the columns that they need, of which some came later

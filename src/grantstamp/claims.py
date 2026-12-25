@@ -13,8 +13,9 @@ names the action (``act``) and the facts it covers:
 ==========  =================================================================
 ``act``     payload fields
 ==========  =================================================================
-register    title, version, policy, files, n, listed, exclusive
-files       stamp, files, n
+register    title, version, policy, files, n, listed, exclusive, sent,
+            report, shipped
+files       stamp, files, n, sent
 policy      stamp, policy
 listing     stamp, listed
 withdraw    stamp
@@ -24,11 +25,20 @@ attest      stamp, title, version, policy, n  (for stamps registered
 
 ``policy`` is the digest of the normalized policy, so it can be compared with
 the policy the registry publishes. ``files`` is the digest of the sorted
-SHA-256 list of the files in that upload. Every payload carries ``iat``.
+SHA-256 list of the files in that upload. ``sent`` is the digest of the upload
+as sent. ``shipped`` is how many files the upload lists as shipped with the
+owner's and not claimed (0.7.9). Every payload carries ``iat``.
+
+``report`` is the owner's word on what they were asked before registering
+(0.7.9): the ``digest`` of the report's file, how many ``questions`` the owner
+answered and how many stayed ``open``, how many of each kind the owner kept
+(``mine``), and how many ``names`` in the files the owner said are theirs. A
+registry shows it and cannot check it. The report itself stays with the owner.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -45,6 +55,28 @@ DECISION_TYP = "grantstamp-decision+jws"  # an arbiter's signed statement about 
 ACTS = ("register", "files", "policy", "listing", "withdraw", "attest")
 MAX_SKEW = 600  # seconds a claim's iat may differ from the registry's clock
 MAX_CLAIM = 4096   # characters: a registry takes no longer one
+
+
+def report_of(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """What a registration's claim says of the owner's report, or None when it says nothing well formed: a claim can
+    carry any words. Registries, mirrors and audits read it the same way (0.7.9)."""
+    said = payload.get("report")
+    if not isinstance(said, dict):
+        return None
+    digest, mine = said.get("digest"), said.get("mine")
+    n = {k: said.get(k) for k in ("questions", "open", "names")}
+    if not (isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and isinstance(mine, dict)
+            and len(mine) <= 16 and all(isinstance(k, str) and re.fullmatch(r"[a-z_]{1,20}", k) for k in mine)
+            and all(type(x) is int and 0 <= x <= 1_000_000 for x in (*n.values(), *mine.values()))
+            and sum(mine.values()) <= n["questions"]):
+        return None
+    return {"digest": digest, **n, "mine": dict(sorted(mine.items()))}
+
+
+def shipped_in(payload: dict[str, Any]) -> int:
+    """How many files a registration's claim says are shipped and not claimed (0.7.9)."""
+    n = payload.get("shipped")
+    return n if type(n) is int and n > 0 else 0
 
 
 def files_digest(files: list[dict[str, Any]]) -> str:
@@ -91,7 +123,8 @@ def verify(token: str, resolve_key: Callable[[str], Ed25519PublicKey | None], *,
     if payload.get("act") not in ACTS or (act is not None and payload.get("act") != act):
         raise SignatureError(f"claim is for {shown(payload.get('act'))}, expected {act!r}")
     for k, v in (expect or {}).items():
-        if payload.get(k) != v:
+        got = payload.get(k)
+        if got != v or not stored and type(got) is not type(v):   # to Python, true is 1 (0.7.9)
             raise SignatureError(f"claim field {k!r} does not match the request")
     if at is not None:
         iat = payload.get("iat")

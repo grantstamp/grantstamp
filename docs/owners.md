@@ -73,9 +73,10 @@ grantstamp register ./build --title "Starfall Courier" --version 0.9.4 \
 What happens:
 
 1. Every file in `./build` is fingerprinted locally. Common third-party runtimes are skipped.
-2. The registry is asked whether anyone has stamped this content already (see "First come, first served" below). Nothing is stored at this step.
-3. You sign a claim: the title, version, policy and the list of file hashes.
-4. The registry stores the fingerprints, your policy and your signed claim, adds an entry to the public log, and returns a receipt.
+2. You are asked about files that may not be yours (see "Which files are yours" below). Nothing about the project is sent before you have answered.
+3. The registry is asked whether anyone has stamped this content already (see "First come, first served" below). Nothing is stored at this step.
+4. You sign a claim: the title, version, policy and the list of file hashes.
+5. The registry stores the fingerprints, your policy and your signed claim, adds an entry to the public log, and returns a receipt.
 
 The command prints the stamp id and its public page, and saves the registry's receipt in `~/.grantstamp/receipts/`.
 
@@ -85,13 +86,65 @@ From version 0.4, the public log names an unlisted stamp by a hash of its id, so
 
 Change it later with `grantstamp list <stamp>` and `grantstamp unlist <stamp>`.
 
+### Which files are yours
+
+You sign a claim over every file of a stamp. But most projects also ship files that others made, such as fonts, libraries and parts of an engine. Claimed by mistake, such a file makes agents ask about it wherever it turns up. It also refuses the next project that ships it.
+
+So from release 0.7.9, `register` first asks you about the files that may not be yours. It does this on your machine. These things point at a file:
+
+- **It names someone else**, in a copyright line, in the details of a Windows program, or in a font. So does a script whose first comment gives an author and a licence.
+- **It carries a signature with someone else's name that does not count**, such as one made with SHA-1.
+- **It has the name of a part that an engine or a tool puts into many projects**, such as Chromium's `chrome_100_percent.pak`.
+- **It is a font whose maker cannot be read**, such as a WOFF 2 file. Few projects draw their own.
+- **The licence nearest to it names someone else**, such as the `LICENSE` or the README in the folder of a library that you copied. When your project's own licence names others beside you, as that of a fork does, you are told so before anything is signed.
+- **It lies in a folder for other people's code**, such as `third_party`, or in a package, such as a `.whl` or `.jar` file.
+
+First you say which of the names in the files are you or your team. Your choice is shown again before it counts. A file that names nobody else needs no question then. A longer name that holds yours is another name, such as that of two people in one line. Each question that is left is about a folder, or about files with one reason. There are three answers:
+
+| Answer | What happens |
+| --- | --- |
+| mine | The files are registered as yours. It is also the answer for files whose owner you act for. |
+| not mine | The files carry no claim. The stamp lists them as shipped and not claimed. |
+| not sure | The files are left out for now, and you are asked again at the next release. |
+
+Say "not mine" also for a file that somebody else wrote and you changed. Your changes are yours, but the file is not yours alone, and a claim on it would match the original too.
+
+You can show the files behind a question, open it to answer piece by piece, or go back to the question before. A question about a folder says how many of its files nothing points at. They may be yours, so open it to answer about them by themselves. One key leaves out all that is left. No key keeps all that is left, since a wrong "mine" harms others. Files that name more than three people cannot be kept in one go, so open such a question first.
+
+Your answers can lead to more questions. When two or more files of a library are not yours, you are asked about the rest of its folder, unless its name is an everyday word such as `src`. When a file is the same, byte for byte, as one that is not yours, you are asked about it too.
+
+**Before anything is signed**, `register` says how many files it will register as yours, and which of them you kept though something points elsewhere. It counts the pictures, sounds, videos and models among them, since those seldom say whose they are, and names archives that it cannot open. Then it asks once more.
+
+**Your answers** are kept beside the folder, in `build.grantstamp-answers.json`. When the folder is a checkout, they are in it, in `.grantstamp-answers.json`. So the next release asks only about what is new:
+
+- "Mine" holds for the files that you gave it for, while nothing new points at them. A file that named you too has to go on naming you.
+- "Not mine" holds for its files, whatever their next version says. Given for a folder, a name or an engine, it holds for new files there too. `register` tells you how many, and names the first of them.
+- "Not sure", or no answer, leaves a file out until you say whose it is, also when nothing points at it any more. Its exact copies wait with it, and so does the rest of a library's folder.
+- When you say later that a name is yours, that settles the files that were asked about for that name alone.
+
+To change an answer, change it in that file, and run the command again. Leave the rest of the file as it was written. An earlier stamp keeps its claim, so withdraw one that claims what you now say is not yours. `register` names such stamps and files, by what is kept on your machine.
+
+Keep that file with your project. It holds the names of your files, so keep it as private as the project. It says whose answers it holds, by the owner's key, so in a copy of your project they do not count for someone else. When the name of your build folder changes with each version, give the file a name of its own with `--answers`.
+
+**Left out without a question.** Some files are left out by their name, such as `SDL2.dll` and other well-known parts. If you made one yourself, say so when you are shown them. Files signed with a key you have not proven are left out too. The command lists both. It also passes over folders that tools fill and can fill again, such as `.gradle` and Unity's `Library`, and names them. With `--no-default-excludes`, it reads all of these.
+
+**Someone was first.** Next the registry is asked whether someone registered one of your files before you. It gets each file's digest, size and type, with its marker and its signer, your title and your policy, and no fingerprints. An earlier stamp stands, so those files are left out, and the rest registers. You are asked whether they are yours all the same. If so, open a case about that stamp. The registry's signed refusal is kept for it, in `~/.grantstamp/refusals/`. Then the whole registration is tried once, without a signed claim and with nothing stored. That also finds a changed copy that carries an earlier stamp's marker. In a build job, a registration with such a file is refused as a whole, unless you add `--leave-out-open`.
+
+**Build jobs and AI agents.** Where nobody can be asked, `register` stops at an open question. It sends nothing about the project, writes the open questions into the answers file, and exits with code 3. Answer them there, or run `grantstamp report ./build --settle` at a terminal. An AI agent has to put the questions to you, and not answer them alone. With `--leave-out-open`, files without an answer are left out and listed, so that a release is not held up. Where a job has a terminal and nobody at it, add `--batch`, or set the variable `CI` as build services do. When you send the output to a file or another program, nothing is asked either.
+
+**What the stamp says.** The report stays with you, in `~/.grantstamp/reports/`. Your signed claim holds the SHA-256 of that file, how many questions you answered, and how many stayed open. For each kind of question, it holds how many you answered with "mine". It also holds how many names in the files you said are yours, besides that of your account. In a case you can show the report, and anyone can check that it is the one you answered. Beside it lies the list of the files that you registered, with their numbers and paths. The registry knows a file only by its number in that list, such as "#3".
+
+The stamp lists the files that you say are not yours, and those that others signed, by their SHA-256 alone. It leaves out files under 1 KiB, those that you are not sure about, and those left out by their name or with `--exclude`. Nothing is matched with the list, and the stamp's page shows how many files it has. A later release will use the list to ask an earlier owner of such a file whether it is theirs, without saying who lists it. With `--no-shipped-list` the stamp lists none. It lists none either when there are more than 2,000.
+
+`grantstamp report ./build` shows the report at any time, and sends nothing. The report helps an owner who wants to get it right. It does not stop one who lies, and it finds no work that names nobody and that nobody registered.
+
 ### First come, first served
 
 If another owner stamped the same content first, your registration is refused before anything is stored. You are shown their stamps, how to reach them, and which of your files matched. Through release 0.7.6, the registry never held two stamps that disagree over similar content.
 
 From release 0.7.7, only a copy refuses: a file that is one of their files byte for byte, of 1 KiB or more. Unrelated projects share generated files, notebook structure and stock text, so files that are only similar do not refuse. Nor does a near copy: a file with a line added or its names changed, an excerpt, a copy padded with new text, a program built again, or an image encoded again or resized. Rules that refused near copies let a file registered later get its first owner's own file refused. So they wait for a rule that reads both files the same way whichever is new. Stamps found high with no copy are listed under `overlaps`, and their owners are told. Checks find both stamps, and a case decides which one stands. A file of any size that carries their stamp's marker still refuses when anything else matches. The refusal names it apart, as a file that carries its marker.
 
-So someone can stamp a version of your files that you have not stamped yet, such as a build of your next version. It is listed against your earlier stamp, and you are told. When you register that version, you are refused over their copies. Open a case about their stamp, since yours came first. A rule that spares an earlier owner's versions is planned. The refusal names your copies first. They are often files neither of you wrote, such as a vendored library or a public data set. Leave them out with `--exclude` and register again.
+So someone can stamp a version of your files that you have not stamped yet, such as a build of your next version. It is listed against your earlier stamp, and you are told. When you register that version, you are refused over their copies. Open a case about their stamp, since yours came first. A rule that spares an earlier owner's versions is planned. The refusal names your copies first. They are often files neither of you wrote, such as a vendored library or a public data set. From release 0.7.9, `register` leaves them out and registers the rest, when it can ask you. Otherwise leave them out with `--exclude` and register again.
 
 From release 0.7.5, one layer does not refuse on its own: prose, which finds a text whatever its line breaks and case. Texts that many files carry match through it too. So a registration whose text matches another owner's stamp only through prose is stored. The answer lists those stamps under `overlaps`. The client shows them and asks before it registers, at a terminal. Without one, as in a script, it registers and says so. Each of their owners is told once for each such stamp of theirs. If such a stamp copies your text, open a case.
 
@@ -116,7 +169,7 @@ Your stamp makes an agent refuse a use only when something ties the file it chec
 
 Without origin, a match makes agents ask the user instead of refusing. An allow still allows.
 
-When you register, your copy of grantstamp reads every signature, offline. A file signed with a key you have not proven, such as a runtime you ship, is listed as a third-party file. It carries no claim: it matches nothing and blocks no one. `register` tells you before anything is stored. If the key is yours, prove it and register the files again. If the files are someone else's, you can leave them out with `--exclude`.
+When you register, your copy of grantstamp reads every signature, offline. A file signed with a key you have not proven, such as a runtime you ship, carries no claim: it matches nothing and blocks no one. From release 0.7.9, it is left out, and listed as shipped and not claimed. Before, it was listed as a third-party file. Some files were signed twice, with a newer signature inside an old one. From release 0.7.9, the newer one is read too. `register` tells you of all such files before anything is stored. If the key is yours, prove it and register the files again.
 
 A key that another account also proved shows origin for neither account. You are told if that happens. Write to the operator.
 
@@ -243,14 +296,14 @@ grantstamp owner move --to https://other.example                # move your acti
 
 ## Fair-use limits
 
-Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features. A file counts as 5 features too, an image as 4 more and a stamp as 50 (0.7.8):
+Registration is free. To keep one account from filling the registry, each owner has a fair-use ceiling on stored fingerprint features. A file counts as 5 features too, an image as 4 more and a stamp as 50 (0.7.8). Each file that a stamp lists as shipped and not claimed counts as 5 too (0.7.9):
 
 | | Features | About as much as |
 | --- | --- | --- |
 | Before you verify a domain | 250,000 | 110 MB of executables, or 1.4 GB of art and data files |
 | After you verify a domain | 2,000,000 | 880 MB of executables, or 11 GB of art and data files |
 
-Executables carry many more features per megabyte than textures or audio, because their strings and symbols are fingerprinted too. `grantstamp register --dry-run` shows what a build would use. Owners who have not verified a domain also share one pool of 1,000,000 features between them, so verify early. If you need more room, write to contact@grantstamp.io.
+Executables carry many more features per megabyte than textures or audio, because their strings and symbols are fingerprinted too. `grantstamp register --dry-run` shows what a build would use, once its questions are answered. With `--leave-out-open`, it counts the files that need no answer. Owners who have not verified a domain also share one pool of 1,000,000 features between them, so verify early. If you need more room, write to contact@grantstamp.io.
 
 ## Lost your key?
 

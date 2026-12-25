@@ -210,6 +210,36 @@ def test_a_stamp_moves_as_it_is_now_with_every_upload_once(pair, builds, monkeyp
     assert e.value.status == 400 and "differs" in str(e.value.detail)
 
 
+def test_a_stamp_moves_with_what_it_lists_as_shipped_and_what_it_says_of_the_report(pair, builds):
+    """Both stand on the owner's word (0.7.9): the list is in the upload that they signed, and the claim counts it."""
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    said = {"digest": "sha256:" + "a" * 64, "questions": 2, "open": 0, "mine": {"names": 1}, "names": 0}
+
+    def keep(sid, i, upload):
+        (bundles / sid).mkdir(parents=True, exist_ok=True)
+        (bundles / sid / f"{i}.json").write_text(json.dumps(upload))
+    bundle = {**fingerprint(game_folder(pair["tmp"], builds)), "shipped": ["b" * 64, "c" * 64]}
+    sid = at_a.register(bundle, title="Starfall Courier", report=said, keep=keep)["stamp"]["id"]
+    cosign(pair, a)
+    item = portable.build_export(at_a, oid_a, bundles=bundles)["stamps"][0]
+    assert item["uploads"][0]["bundle"]["shipped"] == ["b" * 64, "c" * 64]
+    at_b, _ = owner_at(b, key)
+    ticket = at_a.move_ticket(oid_a, b["url"], [sid])["ticket"]
+    for wrong in (["b" * 64], ["b" * 64, "d" * 64], None):         # taken from, or changed, on the way
+        odd = json.loads(json.dumps(item))
+        odd["uploads"][0]["bundle"]["shipped"] = wrong
+        with pytest.raises(RegistryError) as e:
+            at_b.import_stamp(a["url"], ticket, odd)
+        assert e.value.status == 400
+    moved = at_b.import_stamp(a["url"], ticket, item)["stamp"]
+    assert moved["shipped"] == 2 and moved["report"] == said and moved["files"] == 3
+    rows = b["store"].db.query("SELECT sha256 FROM shipped ORDER BY sha256")
+    assert [r["sha256"] for r in rows] == ["b" * 64, "c" * 64]
+    assert at_b.audit([moved["id"]], witness=None, check_dns=False)["ok"]
+
+
 def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_upload(pair, builds):
     a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
     key = generate_key()

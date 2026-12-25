@@ -27,7 +27,7 @@ Grantstamp lets content owners publish verifiable ownership claims and per-use p
 {
   "format": "grantstamp.bundle/1",
   "generator": "grantstamp-py/0.1.0",
-  "signers": "read",
+  "signers": "all",
   "root": "release",
   "kind": "file | directory",
   "files": [ FileEntry, ... ],
@@ -50,11 +50,15 @@ A FileEntry has these fields:
 | `markers` | [string] | no | stamp IDs found in embedded markers |
 | `manifest_hint` | object | no | `{"stamp", "owner"}` from a signed sidecar manifest |
 | `truncated` | boolean | no | similarity layers cover only a prefix of the file |
-| `signed_by` | object | no | from release 0.7.2, `{"key", "publisher"}`: the SHA-256 of the public key that signs the file, as the client read the signature offline, and the name in its certificate, shown only |
+| `signed_by` | object | no | from release 0.7.2, `{"key", "publisher"}`: the SHA-256 of the public key that signs the file, as the client read the signature offline, and the name in its certificate, shown only<br>without `key`, the file carries a signature that the client does not count (0.7.9) |
 
 A Layer is `{"s": rate, "n": distinct_features, "h": [hex16, ...]}`, where `h` is sorted ascending and contains only hashes whose top `s` bits are zero.
 
-From release 0.7.2, a bundle MAY say `"signers": "read"`: the client read the signature of every Windows executable (`kind` `pe`) it read in full, so such a file that is not `truncated` and has no `signed_by` carries no signature. A client that does not read them MUST leave it out.
+From release 0.7.9, a bundle MAY say `"signers": "all"`: the client read every signature of each Windows executable (`kind` `pe`) it read in full, also one that stands inside another made with SHA-1. So such a file that is not `truncated` and has no `signed_by` carries no signature. When a file carries a signature that the client does not count, such as one made with SHA-1, a check MUST send a `signed_by` without `key` for it. Then nobody knows who signed it. A client that does not read signatures MUST leave `signers` out. Clients from release 0.7.2 to 0.7.8 said `"signers": "read"` and read the outer signature alone, so a registry MUST NOT take that as proof that a file carries none.
+
+A client MUST take a file for signed only when its signature table is the last part of the file and holds the signature alone.
+
+From release 0.7.9, the bundle of a stamp's first upload MAY hold `shipped`. It lists the SHA-256 of files that the owner ships and does not claim: at most 2,000 different ones, in lowercase hex. A client leaves it out for a registry that does not list the feature `shipped-files`. Such a registry passes over it. A registry that lists the feature MUST refuse with 400 a list of any other shape, and one whose length is not what the `register` claim says (Section 11.1). It MUST NOT use the list in a check, a map, a range lookup or the search for earlier stamps. It MAY show how many files the list has, as the stamp's `shipped`. Where it has no count, as for a stamp from an earlier release, it shows null.
 
 A client never sends a registry the folder's name or the files' names and paths. To check or to register, it sends the bundle without `root` and `stats`. Each file's `path` is its place in the bundle instead, such as `#3`. A file from an archive carries `"member": true`, and a registry leaves it out of a stamp's byte count. A registry keeps no paths, whatever a client sends.
 
@@ -317,7 +321,7 @@ An owner MAY attach a **claim** to each management request, and clients SHOULD. 
 
 | `act` | Sent with | Other payload fields |
 | --- | --- | --- |
-| `register` | `POST /v1/stamps` | `title`, `version`, `policy`, `files`, `n`, `listed`, `exclusive`, `sent` |
+| `register` | `POST /v1/stamps` | `title`, `version`, `policy`, `files`, `n`, `listed`, `exclusive`, `sent`, `shipped`, `report` |
 | `files` | `POST /v1/stamps/{id}/files` | `stamp`, `files`, `n`, `sent` |
 | `policy` | `PUT /v1/stamps/{id}/policy` | `stamp`, `policy` |
 | `listing` | `PUT /v1/stamps/{id}/listing` | `stamp`, `listed` |
@@ -325,6 +329,8 @@ An owner MAY attach a **claim** to each management request, and clients SHOULD. 
 | `attest` | `POST /v1/stamps/{id}/attest` | `stamp`, `title`, `version`, `policy`, `n` |
 
 `policy` is the digest (`sha256:` + hex of SHA-256 over canonical JSON) of the normalized policy. `files` is `sha256:` + hex of SHA-256 over the upload's file SHA-256 values, lower-case, sorted and joined with `\n`. `n` is the number of files.
+
+From release 0.7.9, a `register` claim MUST carry `shipped`, the length of the list of files that the owner ships and does not claim (Section 3), when the bundle holds one. It MAY carry `report`, which says what the owner was asked before registering: `{"digest", "questions", "open", "mine", "names"}`. `digest` is `sha256:` and the SHA-256 of the report's file, which stays with the owner. `questions` is how many questions about files that may be someone else's the owner answered, and `open` is how many had no answer, so that their files were left out. `mine` gives, for each kind of question, how many the owner answered with "mine". `names` is how many names in the files the owner said are theirs, besides those of the account. A registry MAY show it as the stamp's `report`, and shows null when a claim has none, or one of another shape. It cannot check what the report says, and SHOULD say that it is the owner's word. An audit MUST report a problem when a stamp's `report` or `shipped` is not what the claim says. One that is missing or null is no problem, since older registries keep neither.
 
 A registry MUST reject a claim whose signature fails, whose key is not the owner's, whose fields differ from the request, or whose `iat` is more than 600 seconds from its clock. From release 0.7.8, a registry that lists the feature `uploads-once` stores a `files` upload once when its claim's `sent` equals that of one of the stamp's eight newest uploads. It answers such an upload with `repeated: true`, and stores nothing of it. So a client MAY send an upload again when its answer was lost.
 
@@ -356,6 +362,7 @@ These additions keep older clients working. A registry MAY require them.
     On a shared stamp, `PUT /v1/stamps/{id}/policy` with a policy that differs for some use answers 202 with `pending` and `waiting_for`, and the change applies when every co-owner has asked for the same policy. The co-owners asked are those whose stamps hold exact copies of the stamp's files, since the change names the files by their SHA-256 and size.
 
 - **File entry.** `recipes` maps a recipe digest to a layer `{s, n, h}`. The bundle's `recipes` maps each digest to the recipe document. `signature` is the base64 Authenticode signature of a signed PE file, sent when registering by clients before 0.7.2. `signed_by` is what a client read from the file it holds: from 0.7.2 `{"key","publisher","issuer"}`, sent when registering and when checking. `key` is the SHA-256 of the signer's public key, in lowercase hex.
+
 - **Match.** `matched_recipes`, `origin` and `publisher_mismatch` MAY appear in a match.
 - **Recovery.** `POST /v1/owners/{id}/recovery` with `{"jwk"}`, signed with that new key, opens a recovery and returns the ways to prove it:
 
@@ -450,7 +457,7 @@ When registering, a signer reported for a file that is not a Windows executable 
 
 An earlier stamp does not block a newcomer's files that the newcomer reports as signed with a key it proved. No other owner may have proved that key, the earlier stamp's owner included. And those files must be all of the newcomer's files that match the earlier stamp at `medium` or above. From release 0.7.7, those are all of its files that can refuse it: its copies of the stamp's files and its files that carry the stamp's marker (Section 11.3). Its other files that match the stamp are graded on their own, as a stamp is. The stamp is listed in `overlaps`, with `via: similar`, only when they reach `high`. A registry MUST then store them as *signed-only* files: each counts, for matching and for conflicts, only with a checked file reported as signed with the same key. Registration answers report their count as `signed_only`, and a stamp as `signed_only_files`. The registry MUST tell the earlier stamp's owner.
 
-A stamp's file is *in dispute* when another owner registered the same bytes (the same SHA-256) as a signed-only file, with a key that owner holds alone. A match that shows no origin, through checked files that match such a file at `medium` or above, MUST NOT allow: it asks, via `contested`, keeping how the owner allowed as `owner_via`. A checked copy signed with that key is not in dispute: the key holder's stamp decides it. Neither is an exact copy of the file when the caller's bundle says `"signers": "read"`, the file is a Windows executable (`pe`) that is not `truncated`, and it reports either no signer or a signer's key: such a client read the signature, so those bytes carry no such signature. A registration answer counts the newcomer's files in dispute as `in_dispute`, and the registry MUST tell the key holder. In a `sealed2` or `sealed3` check map, a file record with flag 4 names the disputing key, whose standing the registry checked when it made the map.
+A stamp's file is *in dispute* when another owner registered the same bytes (the same SHA-256) as a signed-only file, with a key that owner holds alone. A match that shows no origin, through checked files that match such a file at `medium` or above, MUST NOT allow: it asks, via `contested`, keeping how the owner allowed as `owner_via`. A checked copy signed with that key is not in dispute: the key holder's stamp decides it. Neither is an exact copy of the file when the caller's bundle says `"signers": "all"`, the file is a Windows executable (`pe`) that is not `truncated`, and it reports either no signer or a signer's key: such a client read every signature, so those bytes carry no such one. A registration answer counts the newcomer's files in dispute as `in_dispute`, and the registry MUST tell the key holder. In a `sealed2` or `sealed3` check map, a file record with flag 4 names the disputing key, whose standing the registry checked when it made the map.
 
 A feature or exact hash counts only for the live files of the first two owners who registered it, in the order the files came, and for at most the first 1,024 of those files. Signed-only files are counted apart: the first 64 signed-only files of each key that hold it, and at most 256 of all keys together, whoever else holds it. They take no place from the first two owners, whose files fill the rest of the 1,024 places. The map (Section 13 of the 0.7 design) names the same files.
 
@@ -464,7 +471,7 @@ An arbiter confirms origin with a statement signed as in Section 17, sent to `PO
 
 Clients MUST NOT send file content, and SHOULD NOT send the names or paths of the files or folder checked (send a placeholder such as `#0` as the path). Clients SHOULD send a licence token only with checks of content the token's stamps cover.
 
-Registries SHOULD store callers only as keyed hashes, SHOULD show owners a caller id that differs per owner and changes daily, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (`GET /v1/range/{5 hex}`).
+Registries SHOULD store callers only as keyed hashes, SHOULD show owners a caller id that differs per owner and changes daily, MUST NOT expose fingerprints, and SHOULD offer prefix-based exact lookup (`GET /v1/range/{5 hex}`). From release 0.7.9, its answer lists the claimed files whose SHA-256 starts so, and no file that carries no claim. An answer that cannot list them all MUST say so with `"more": true`. Then a client cannot tell whether a hash that is not in it is claimed, and MUST NOT read the answer as a no. A client MUST NOT send more than five digits of a hash, since more would tell the registry which file it is. A registry refuses a prefix of any other length with 400.
 
 ## 20. Security considerations
 

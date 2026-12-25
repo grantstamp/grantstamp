@@ -166,6 +166,38 @@ def test_range_lookup(registry, owner, builds):
     assert not anon.exact_range("0" * 64)
 
 
+def test_the_lookup_by_first_digits_lists_what_is_claimed_and_says_when_it_does_not_list_all(registry, owner):
+    """It names no file that carries no claim, and small files too, since a check can find those by their text. Where
+    made-up hashes crowd an answer, it says so, and a client then says that it cannot tell. It never sends more of the
+    hash (0.7.9)."""
+    from grantstamp_server.store import Store
+
+    def entry(sha, size=4096, **more):
+        return {"path": sha[:9], "sha256": sha, "size": size, "kind": "text", **more}
+    claimed, small, theirs, shipped, late = (f"abcde{c}" + "0" * 58 for c in "12349")
+    signed = entry(theirs, kind="pe", signed_by={"key": "9" * 64, "publisher": "Someone Else"})
+    owner["client"].register({"files": [entry(claimed), entry(small, 700), signed, entry(late)], "shipped": [shipped]},
+                             title="Mine")
+    owner["client"].register({"files": [entry(claimed)]}, title="Mine", version="2")
+    anon, seen = make_client(registry), []
+    real, ask = Store.exact_suffixes, anon._request
+    anon._request = lambda method, path, **kw: seen.append(path) or ask(method, path, **kw)
+    every = (claimed, small, theirs, shipped, late)
+    assert [anon.exact_range(h) for h in every] == [True, True, False, False, True]
+    assert anon.claimed_like("abcde") == {"suffixes": [h[5:] for h in (claimed, small, late)], "more": False}
+    try:
+        Store.exact_suffixes = lambda self, prefix: real(self, prefix, 2)
+        assert anon.exact_range(claimed) and anon.exact_range(small)
+        for h in (late, theirs):
+            with pytest.raises(RegistryError, match="does not list all"):
+                anon.exact_range(h)
+    finally:
+        Store.exact_suffixes = real
+    assert set(seen) == {"/v1/range/abcde"}
+    for prefix in ("abcd", "abcdef", "ABCDE", "abcdg"):
+        assert registry["http"].get(f"/v1/range/{prefix}").status_code == 400
+
+
 def test_odd_fields_in_a_check_are_ignored_or_refused_never_an_error(registry):
     http = registry["http"]
     base = {"path": "#0", "sha256": "ab" * 32, "size": 4096}

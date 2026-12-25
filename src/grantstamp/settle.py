@@ -1,0 +1,462 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Grantstamp Authors
+"""The questions of the owner's report, asked at a terminal, and the report in words where nobody can be asked (0.7.9).
+
+What a question says comes from grantstamp.report. Names and paths come from the project's files, so they are untrusted
+text: they are cut and cleaned before they are shown.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, deque
+from typing import Any, Callable
+
+from . import hints
+from .report import (MINE, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report, describe, make, settled, split,
+                     why_of)
+
+Say = Callable[[str], None]
+Ask = Callable[[str], "str | None"]   # a question, and the words typed. None when the input has ended
+NAMES_SHOWN = 20
+FILES_SHOWN = 30
+PARTS_SHOWN = 100
+LINES_SHOWN = 40
+LISTED = 8       # names of files in one sentence
+
+
+class Stopped(Exception):
+    """The owner stopped before every question had an answer. What was answered is kept."""
+
+
+def count(n: int, what: str = "file") -> str:
+    return f"{n:,} {what}" + ("" if n == 1 else "s")
+
+
+# ---------------------------------------------------------------- which names are the owner's
+def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
+    """Ask which of the names in the files are the owner, or people whom the owner acts for. Those shown and not chosen
+    are kept as someone else's. A file that names nobody but them needs no question then. The choice is said back, since
+    it settles many files, and so is "none of them", as pressing Enter once too often would say it."""
+    new = list(answers.new_names(report).items())
+    if not new:
+        return
+    say("The files name these people and companies. Which of them are you, or people that you act for, such as your "
+        "team?\n" if len(new) > 1 or not answers.names else
+        "The files name someone new. Is it you, or somebody that you act for?\n")
+    shown = len(new) if len(new) <= NAMES_SHOWN + 5 else NAMES_SHOWN
+
+    def where(name: str, at: list[int]) -> str:
+        """Where a name stands: in the licence of a folder, or in a file."""
+        key = hints.name_key(name)
+        for i in at[:200]:
+            licence = (report.files[i].get("local") or {}).get("licence") or {}
+            if key in map(hints.name_key, licence.get("names") or []):
+                return f"in the licence of {hints.tidy(licence['of'], 60)}/" if licence["of"] else \
+                    "in the project's licence"
+        return hints.tidy(report.files[at[0]]["path"], 60) if len(at) <= 3 else ""
+
+    def show(some: list[tuple[int, tuple[str, list[int]]]]) -> None:
+        wide = max(len(hints.tidy(n)) for _, (n, _) in some)
+        for k, (n, at) in some:
+            say(f"  {k:4}  {hints.tidy(n):{min(wide, 48)}}  {count(len(at)):>12}   {where(n, at)}".rstrip())
+
+    numbered = list(enumerate(new, 1))
+    show(numbered[:shown])
+    while True:
+        left = len(new) - shown
+        if left:
+            say(f"\n  and {left:,} more, in {count(len(new[shown][1]))} or fewer each. Type all to see them.")
+        got = ask("\nType their numbers, such as 1 3, or press Enter if none is: ")
+        if got is None:
+            raise Stopped
+        if left and got.strip().lower() == "all":
+            show(numbered[shown:])
+            shown = len(new)
+            continue
+        chosen = _numbers(got, shown)
+        if chosen is None:
+            say(f"Type numbers from 1 to {shown}, each by itself and with a space between them, or nothing.")
+            continue
+        if chosen:
+            say("\nThese are you, or people that you act for. A file that names nobody else is registered as yours:\n")
+            show([x for x in numbered if x[0] in chosen])
+            if not yes_or_no("\nIs that right? [y/n] ", ask):
+                continue
+        elif not any(n in report.ours for n in report.names):   # then every file with a name is asked about
+            if not yes_or_no("\nSo none of the names in these files is you, or somebody that you act for? [y/n] ", ask):
+                continue
+        break
+    for k, (n, _) in numbered[:shown]:
+        answers.names[n] = MINE if k in chosen else NOT_MINE
+
+
+def yes_or_no(question: str, ask: Ask) -> bool:
+    """An answer that has to be given, y or n."""
+    while True:
+        got = ask(question)
+        if got is None:
+            raise Stopped
+        if got.strip().lower() in ("y", "yes", "n", "no"):
+            return got.strip().lower()[0] == "y"
+
+
+def _numbers(text: str, most: int) -> set[int] | None:
+    """The numbers in "1 3, 5", or None when it holds anything else, or a number that is not on the list. No range, so
+    that nobody keeps a long list in one go."""
+    words = [w for w in re.split(r"[\s,;]+", text.strip()) if w]
+    if not all(re.fullmatch(r"\d{1,6}", w) and 1 <= int(w) <= most for w in words):
+        return None
+    return {int(w) for w in words}
+
+
+# ---------------------------------------------------------------- the questions
+KEYS = ("  m  mine, or I act for its owner     n  not mine, someone else's     u  not sure, leave it out for now\n"
+        "  s  show the files                   o  open it, and answer in smaller pieces\n"
+        "  b  back to the question before      x  leave out this and all that is left, for now\n"
+        "  q  stop here, and keep the answers")
+TAKEN = {MINE: "Kept as yours.", NOT_MINE: "Left out as not yours.", NOT_SURE: "Left out for now."}
+
+
+def show_line(report: Report, line: Line, say: Say) -> None:
+    head, said = describe(report, line)
+    say(head)
+    for text in said:
+        say("    " + text)
+
+
+def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callable[[], None],
+              told: bool = False) -> None:
+    """Ask each question that is open. A question can be opened up, and then its pieces are asked about. ``told``:
+    whether the keys were shown before."""
+    todo = deque(report.open)
+    done: list[Line] = []
+    later = told   # these questions follow from the answers to others
+    while todo:
+        line = todo.popleft()
+        say(f"\n{len(done) + 1} of {len(done) + 1 + len(todo)}")
+        show_line(report, line, say)
+        if not told:
+            say("\n" + KEYS)
+            told = True
+        while True:
+            got = ask("\nWhose is it? [m n u s o b x q] ")
+            if got is None:
+                raise Stopped
+            key = got.strip().lower()
+            if key in ("m", "mine"):
+                if line.mixed:
+                    say("These files name more than three people or companies, so they cannot be kept in one go. "
+                        "Type o to answer in smaller pieces.")
+                    continue
+                line.answer = MINE
+            elif key in ("n", "not mine"):
+                line.answer = NOT_MINE
+            elif key in ("u", "not sure"):
+                line.answer = NOT_SURE
+            elif key == "s":
+                for i in line.at[:FILES_SHOWN]:
+                    say("    " + hints.tidy(report.files[i]["path"], 160))
+                if len(line.at) > FILES_SHOWN:
+                    say(f"    and {count(len(line.at) - FILES_SHOWN)} more. Open the question to see them in parts.")
+                continue
+            elif key == "o":
+                pieces = split(report, line) if len(line.at) > 1 and line.kind != "copy" else []
+                if len(pieces) < 2:
+                    say("There is nothing to open: it is one file." if len(line.at) == 1 else
+                        "There is nothing smaller in it to ask about.")
+                    continue
+                report.lines[report.lines.index(line):report.lines.index(line) + 1] = pieces
+                todo.extendleft(reversed(pieces))
+                break
+            elif key == "b":
+                if not done:
+                    say(("An earlier answer" if later else "This is the first question. What you said of the names")
+                        + " can be changed in the answers file, once you stop here.")
+                    continue
+                back = done.pop()
+                back.answer = None
+                todo.extendleft((line, back))
+                save()
+                break
+            elif key == "x":
+                leave_out([line, *todo])
+                todo.clear()
+            elif key in ("q", "quit"):
+                raise Stopped
+            else:
+                say(KEYS)
+                continue
+            say("    " + TAKEN[line.answer])
+            done.append(line)
+            save()
+            break
+
+
+def ask_yours(paths: list[str], say: Say, ask: Ask) -> dict[int, bool]:
+    """Whether files that somebody registered first are the owner's all the same: for all of them, or for each by
+    itself. The answers by the places in the list."""
+    many = len(paths) > 1
+    while True:
+        got = ask(f"\n{'Are they' if many else 'Is it'} yours all the same? Then you can open a case about that stamp. "
+                  + ("[y n, s to see all, o for one by one] " if many else "[y/n] "))
+        if got is None:
+            raise Stopped
+        key = got.strip().lower()
+        if key in ("y", "yes", "n", "no"):
+            return dict.fromkeys(range(len(paths)), key[0] == "y")
+        if many and key == "s":
+            for p in paths:
+                say("    " + hints.tidy(p, 160))
+        elif many and key == "o":
+            out = {}
+            for k, p in enumerate(paths):
+                say(f"\n{k + 1} of {len(paths)}: {hints.tidy(p, 160)}")
+                out[k] = ask_yours([p], say, ask)[0]
+            return out
+
+
+# ---------------------------------------------------------------- what is about to be signed
+MEDIA = {"picture": "png jpg jpeg gif bmp tga dds psd kra xcf webp svg ico icns hdr exr tif tiff",
+         "sound": "wav ogg mp3 flac opus m4a aif aiff mid midi xm it mod s3m sf2 bank wem",
+         "video": "mp4 webm mkv avi mov ogv bik usm",
+         "model": "fbx obj blend dae gltf glb 3ds md2 md3 md5mesh max ma mb stl ply usd usdz onnx gguf safetensors pt "
+                  "pdmodel pdiparams"}
+_MEDIA = {ending: what for what, endings in MEDIA.items() for ending in endings.split()}
+_PACKED = tuple(f".{ending}" for ending in "gz tgz bz2 tbz2 xz txz zst lzma lz4 7z rar cab iso".split())
+
+
+def about_to_claim(report: Report, claimed: set[int], signs: bool = True) -> list[str]:
+    """What a registration will sign for, in words: how much, what the owner kept although something points elsewhere,
+    and how much of it is of a kind that says nothing of whose it is, as pictures and sounds do. And whom the project's
+    own licence names beside the owner, as that of a fork does. Without ``signs``, what one would sign for."""
+    out = [f"{count(len(claimed))} " + ("will be registered as yours, with your signature." if signs else
+                                        "would be registered as yours.")]
+    kept = [x for x in report.lines if x.answer == MINE and not claimed.isdisjoint(x.at)]
+    if kept:
+        out.append("You said that these are yours, though something in them or around them points elsewhere:")
+        out += ["  " + describe(report, x)[0] for x in kept[:LISTED]]
+        out += [f"  and {count(len(kept) - LISTED, 'more answer')}"] if len(kept) > LISTED else []
+    asked = {i for x in kept for i in x.at}
+    kinds: Counter[str] = Counter()
+    where: Counter[str] = Counter()
+    for i in claimed - asked:
+        e = report.files[i]
+        what = _MEDIA.get(e["path"].rpartition(".")[2].lower())
+        if what and not (e.get("local") or {}).get("names"):
+            kinds[what] += 1
+            where["/".join(e["path"].split("/")[:-1][:3])] += 1
+    if kinds:
+        some = [count(n, what) for what, n in kinds.most_common()]
+        folder, _ = where.most_common(1)[0]
+        said = " and ".join([", ".join(some[:-1]), some[-1]] if len(some) > 1 else some)
+        out.append(f"{said} among them {'says' if sum(kinds.values()) == 1 else 'say'} nothing of whose they are"
+                   + (f", most of them in {hints.tidy(folder, 100)}/" if folder and len(where) > 1 else "")
+                   + ". What you did not make, you can leave out with --exclude.")
+    shut = [i for i in sorted(claimed - asked) if i not in report.wraps and report.files[i]["size"] and (
+        report.files[i].get("kind") in ("zip", "tar") or report.files[i]["path"].lower().endswith(_PACKED))]
+    if shut:
+        out.append(f"{count(len(shut), 'archive')} among them {'is' if len(shut) == 1 else 'are'} not opened here, so "
+                   f"nobody asked about what is in {'it' if len(shut) == 1 else 'them'}: {_named(report, shut)}.")
+    beside: dict[str, str] = {}
+    for i in claimed:
+        licence = (report.files[i].get("local") or {}).get("licence") or {}
+        if not licence.get("of") and report.ours.among(licence.get("names") or ()):
+            beside.update((hints.name_key(n), n) for n in licence["names"] if n not in report.ours)
+    if beside:
+        out.append(f"The project's licence names {', '.join(map(hints.tidy, beside.values()))} beside you. A file that "
+                   "is all theirs is not yours to claim: leave such files out with --exclude.")
+    return out
+
+
+# ---------------------------------------------------------------- well-known parts, left out by name
+# folders of them, each shown as one
+_TOGETHER = re.compile(r"(?:^|.*/)(?:monobleedingedge|projectsettings)(?=/)", re.I)
+
+
+def ask_parts(report: Report, answers: Answers, says: dict[str, list[str]], say: Say, ask: Ask) -> None:
+    """Show the files left out by the name of a well-known part, and ask whether any is the owner's own, as for the
+    company that makes the part. ``says``: whom each names, by its path."""
+    groups: dict[str, list[str]] = {}
+    for p in answers.new_parts(report):
+        folder = _TOGETHER.match(p)
+        groups.setdefault(folder[0] + "/" if folder else p, []).append(p)
+    if not groups:
+        return
+    many = sum(map(len, groups.values())) > 1
+    say("Left out, since " + ("their names are those of well-known parts" if many else
+                              "its name is that of a well-known part") + " that many programs ship:\n")
+    for k, (name, some) in enumerate(list(groups.items())[:PARTS_SHOWN], 1):
+        who = ", ".join(hints.tidy(n) for n in says.get(name) or [])
+        say(f"  {k:4}  {hints.tidy(name, 160)}" + (f"   {count(len(some))}" if name.endswith("/") else "")
+            + (f"   it names {who}" if who else ""))
+    if len(groups) > PARTS_SHOWN:
+        say(f"  and {count(sum(map(len, list(groups.values())[PARTS_SHOWN:])))} more, all in the answers file")
+    most = min(len(groups), PARTS_SHOWN)
+    while True:
+        got = ask("\nDid you make any of them? Type their numbers, or press Enter if not: ")
+        if got is None:
+            raise Stopped
+        chosen = _numbers(got, most)
+        if chosen is not None:
+            break
+        say(f"Type numbers from 1 to {most}, each by itself and with a space between them, or nothing.")
+    for k, some in enumerate(groups.values(), 1):
+        answers.parts.update(dict.fromkeys(some, MINE if k in chosen else NOT_MINE))
+    say("")
+
+
+def part_names(report: Report, answers: Answers, read: Callable[[str], dict[str, Any]]) -> dict[str, list[str]]:
+    """Whom the files left out by their names name themselves, by their paths. One that names the owner and nobody else
+    is the owner's own by its own words, as any other file is. One that the owner said is theirs is asked about again
+    once its bytes are others. ``read`` gives what a file says (hints.read), and its SHA-256."""
+    ours, says = Ours(answers.ours), {}
+    for p in report.parts:
+        got = read(p)
+        sha = got["sha256"]
+        says[p], report.part_files[p] = list(got.get("names") or []), sha
+        if says[p] and all(n in ours for n in says[p]):
+            answers.own_parts.add(p)
+        elif answers.parts.get(p) == MINE and answers.part_files.get(p, sha)[:SHORT] != sha[:SHORT]:
+            del answers.parts[p]
+    return says
+
+
+# ---------------------------------------------------------------- all of it
+def settle(report: Report, answers: Answers, say: Say, ask: Ask) -> Report:
+    """Ask the owner everything that is open, and keep each answer as it is given. Returns the report with them. Raises
+    Stopped when the owner stops, or the input ends."""
+    def save() -> None:
+        answers.keep(report)
+        answers.save()
+    try:
+        ask_names(report, answers, say, ask)
+        answers.save()   # as the terminal can close at the first question
+        report = make(report.files, answers.ours, like=report)
+        answers.apply(report)
+        told = bool(report.open)
+        if told:
+            say(f"\n{count(len(report.open), 'question')} about files that may not be yours. What you keep as yours, "
+                "you claim with your signature,\nand it can hold up others who ship the same files. What you leave out "
+                "is not claimed. \"Not mine\" for a folder\nor a name counts for new files there too, and a later "
+                "release lists those.")
+            ask_lines(report, answers, say, ask, save)
+        while more := answers.more(report):   # each answer can point at other files
+            report.lines, n = [*more, *report.lines], sum(len(x.at) for x in more)
+            say(f"\nOf the files that are left, {count(n)} " + (
+                ("is a copy" if n == 1 else "are copies") + " of what is not yours." if more[0].kind == "copy" else
+                ("lies" if n == 1 else "lie") + " beside what you said is not yours."))
+            ask_lines(report, answers, say, ask, save, told)
+            told = True
+        save()
+    except (Stopped, KeyboardInterrupt):
+        save()
+        raise Stopped from None
+    return report
+
+
+def leave_out(lines: list[Line]) -> None:
+    """Leave out the files of questions that nobody has answered. That is no answer, so they are asked about again."""
+    for line in lines:
+        line.answer, line.unanswered = NOT_SURE, True
+
+
+def _named(report: Report, places: list[int], most: int = LISTED) -> str:
+    """The names of some files, a package once for all that is in it."""
+    names: dict[str, int] = {}
+    for i in places:
+        path = report.files[i]["path"]
+        box = path.split("!/", 1)[0]
+        names[box if box in report.packages else path] = names.get(box, 0) + 1
+    some = [hints.tidy(p, 100) for p in list(names)[:most]]
+    return ", ".join(some) + (f" and {len(names) - most:,} more" if len(names) > most else "")
+
+
+def followed(report: Report) -> str:
+    """New files that an earlier answer leaves out, which nobody was asked about, in words, or ""."""
+    n = len(report.follow)
+    if not n:
+        return ""
+    return (f"{count(n)} new since you last answered, as what you said was not yours covers "
+            f"{'it' if n == 1 else 'them'}: {_named(report, report.follow)}")
+
+
+def left_out(report: Report, answers: Answers) -> list[str]:
+    """What carries no claim though nobody was asked about it, in words."""
+    out = [followed(report)] if report.follow else []
+    waits = [i for x in report.lines if x.before and x.answer == NOT_SURE for i in x.at]
+    if waits:
+        out.append(f"{count(len(waits))} that you were not sure about: {_named(report, waits)}")
+    ours = Ours(answers.ours)
+    named = [i for x in report.lines if x.before and x.answer == NOT_MINE for i in x.at
+             if (who := (report.files[i].get("local") or {}).get("names")) and all(n in ours for n in who)]
+    if named:
+        out.append(f"{count(len(named))} that you said {'is' if len(named) == 1 else 'are'} not yours, though "
+                   f"{'it names' if len(named) == 1 else 'they name'} nobody but you now: {_named(report, named)}")
+    out += [f"{count(len(at))} signed by {hints.tidy(who) or 'a publisher with no name'}, with a key that you have not "
+            "proven" for who, at in sorted(report.signed.items(), key=lambda x: (-len(x[1]), x[0]))]
+    parts = [p for p in report.parts if not answers.is_part(p)]
+    if parts:
+        names = sorted({p.rsplit("/", 1)[-1] for p in parts})
+        out.append(f"{count(len(parts))} with the name of a well-known part: "
+                   + ", ".join(hints.tidy(n, 60) for n in names[:LISTED])
+                   + (f" and {len(names) - LISTED} more" if len(names) > LISTED else ""))
+    return out
+
+
+def outcome(report: Report, answers: Answers, claimed: set[int] | None = None) -> list[str]:
+    """What the answers come to, in a few sentences. ``claimed``: the places of the files that are registered, where
+    not all that are the owner's are."""
+    said, stand = [], settled(report)
+    claimed = set(stand.ours) if claimed is None else claimed
+    account, ours = Ours(answers.known), Ours(answers.ours)
+    by_name = sum(1 for i in claimed if answers.chosen and why_of(report.files[i], account, report.packages)
+                  and not why_of(report.files[i], ours, report.packages))
+    if by_name:
+        names = [hints.tidy(n) for n in answers.chosen]
+        rest = f" and {len(names) - LISTED} more" if len(names) > LISTED else ""
+        said.append(f"{count(by_name)} {'is' if by_name == 1 else 'are'} yours by the names that you chose: "
+                    f"{', '.join(names[:LISTED])}{rest}.")
+    unsure = {i for x in report.lines if x.said == NOT_SURE for i in x.at}
+    waits = {i for x in report.lines if x.unanswered or x.answer is None for i in x.at}
+    near = set(stand.near) - unsure - waits
+    folders = [d for d, _ in Counter(stand.near[i] for i in near).most_common()]
+    where = ", ".join(hints.tidy(d.removesuffix("!"), 100) + "/" * (d[-1:] != "!") for d in folders[:LISTED]) + (
+        f" and {len(folders) - LISTED:,} more folders" if len(folders) > LISTED else "")
+    for n, one, many in (
+            (len(claimed.intersection(report.places(MINE))), "stays in as yours, as you said",
+             "stay in as yours, as you said"),
+            (len(set(stand.theirs) - report.aside), "is left out as someone else's", "are left out as someone else's"),
+            (len(unsure.intersection(stand.later)), "is left out for now, since you are not sure",
+             "are left out for now, since you are not sure"),
+            (len(waits.intersection(stand.later)), "is left out for now, since nobody has answered",
+             "are left out for now, since nobody has answered"),
+            (len(set(stand.later) - unsure - waits - near),
+             "is left out for now with those, as it holds the same bytes",
+             "are left out for now with those, as they hold the same bytes"),
+            (len(near), f"is left out for now with those, as it lies beside them in {where}",
+             f"are left out for now with those, as they lie beside them in {where}")):
+        if n:
+            said.append(f"{count(n)} {one if n == 1 else many}.")
+    return said
+
+
+def names_left(report: Report, answers: Answers, most: int = NAMES_SHOWN) -> str:
+    """The names in the files that can settle a question and that nobody has settled, or ""."""
+    new = list(answers.new_names(report).items())
+    return ", ".join(f"{hints.tidy(n)} ({len(at):,})" for n, at in new[:most]) + (
+        f" and {len(new) - most:,} more" if len(new) > most else "")
+
+
+def in_words(report: Report, answers: Answers, say: Say, lines: list[Line] | None = None,
+             rest: str = "which the answers file holds") -> None:
+    """The report where nobody is asked: its questions, and what was said before. ``rest``: where the others are."""
+    lines = report.lines if lines is None else lines
+    for n, line in enumerate(lines[:LINES_SHOWN]):
+        if n:
+            say("")
+        show_line(report, line, say)
+        if line.said:
+            say(f"    You said{' before' if line.before else ''}: {line.said}.")
+    if len(lines) > LINES_SHOWN:
+        say(f"\nand {count(len(lines) - LINES_SHOWN, 'more question')}, {rest}")

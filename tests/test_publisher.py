@@ -1,7 +1,11 @@
 """0.3: publisher signatures. Who signed a file is one fact; holding the signing key is another. From 0.7.2 keys are
 compared by the digest of the public key, never by name, and only the checker's own reading of its own file's
 signature counts (docs/design/0.7.2-origin.md, and test_origin.py)."""
+import struct
+
 import pytest
+from asn1crypto import x509 as ax509
+from cryptography.hazmat.primitives import serialization
 
 import pubtools as P
 from conftest import make_client
@@ -59,6 +63,179 @@ def test_reading_a_signed_executable(ca, studio):
     blob = publisher.pe_signature(signed)
     assert publisher.signer_key(blob) == who["key"]                              # read, not checked: for marking only
     assert publisher.signer_key(b"not a signature") is None and publisher.signer_key(blob[:40]) is None
+
+
+def test_a_file_signed_twice_is_read_by_the_newer_signature_inside_the_older(ca, studio):
+    """For old versions of Windows, a file was signed with SHA-1, which proves nothing now, and again with SHA-256,
+    inside the first signature. 16 of 288 signed public libraries were (0.7.9)."""
+    plain, roots = P.minimal_pe(b"game code " * 400), ca.roots()
+    older, newer, other = studio, ca.issue("Starfall Studio, Inc."), ca.issue("Moon Tools GmbH")
+
+    def sha1(*nested):
+        return P.sign_pe(plain, *older, [ca.mid], "sha1", nested)
+
+    inner = P.signature_of(plain, *newer, [ca.mid])
+    who = publisher.read_pe(sha1(inner), roots=roots)
+    key = publisher.read_pe(P.sign_pe(plain, *newer, [ca.mid]), roots=roots)["key"]
+    assert who["publisher"] == "Starfall Studio, Inc." and who["key"] == key     # the key of the one that holds
+    assert publisher.read_pe(sha1(), roots=roots) is None                        # SHA-1 alone is no proof, as before
+    blob = publisher.pe_signature(sha1())
+    assert publisher.signer_name(blob) == "Starfall Studio, Inc."                # but it still names someone
+    assert publisher.signer_name(b"not a signature") == ""
+
+    elsewhere = P.signature_of(P.minimal_pe(b"another program " * 300), *newer, [ca.mid])
+    assert publisher.read_pe(sha1(elsewhere), roots=roots) is None               # a signature of some other file
+    assert publisher.read_pe(sha1(inner)) is None                                # our test CA is not a trusted root
+    assert publisher.read_pe(sha1(elsewhere, inner), roots=roots)["key"] == key  # the first one that holds
+    many = publisher.pe_signature(sha1(*[inner] * (publisher.MAX_NESTED + 2)))
+    assert len(publisher.nested_signatures(many)) == publisher.MAX_NESTED        # so many are read, and no more
+
+    # the outer signature decides when it holds, so nobody becomes the signer of a file by adding one inside it
+    outer = P.sign_pe(plain, *older, [ca.mid], nested=[P.signature_of(plain, *other, [ca.mid])])
+    assert publisher.read_pe(outer, roots=roots)["publisher"] == "Starfall Studio, Inc."
+
+
+def test_a_signature_counts_only_when_its_table_holds_nothing_else(ca, studio):
+    """The table that holds a signature is the end of the file and holds the signature alone. All 748 signed programs
+    and libraries that were looked at are made so (0.7.9)."""
+    from asn1crypto import cms, core
+
+    signed, roots = P.sign_pe(P.minimal_pe(b"game code " * 400), *studio, [ca.mid]), ca.roots()
+    lay = publisher._pe_layout(signed)
+    off, table, extra = lay[2], signed[lay[2]:], b"someone else's engine " * 800
+
+    def with_table(new, at=off, size=None):
+        out = bytearray(signed[:at] + new + signed[at:off])
+        struct.pack_into("<II", out, lay[1], at, len(new) if size is None else size)
+        return bytes(out)
+
+    def entry(blob):
+        blob += b"\0" * (-len(blob) % 8)
+        return struct.pack("<IHH", len(blob) + 8, 0x200, 2) + blob
+
+    def changed(change):
+        """The signature with something in it that it does not cover."""
+        info = cms.ContentInfo.load(publisher.pe_signature(signed))
+        change(info["content"])
+        return with_table(entry(info.dump(force=True)))
+
+    blob = publisher.pe_signature(signed)
+    assert publisher.read_pe(with_table(table), roots=roots)["publisher"] == "Starfall Studio, Inc."
+    pad = b"\0" * (-len(extra) % 8)
+    for what, data in {
+        "after the signature, in the table": with_table(table + extra + pad),
+        "in the signature's own entry": with_table(entry(blob + extra)),
+        "a second entry": with_table(table + entry(extra)),
+        "a table in the middle of the file": with_table(table, at=0x400),
+        "with bytes in it": with_table(table + extra + pad, at=0x400),
+        "after the table": signed + extra + pad,
+        "a few bytes that are not zero": with_table(entry(blob + b"\1")),
+    }.items():
+        assert publisher.pe_signature(data) is None or publisher.read_pe(data, roots=roots) is None, what
+
+    def attribute(sd):
+        sd["signer_infos"][0]["unsigned_attrs"] = [{"type": "1.3.6.1.4.1.99999.1", "values": [core.OctetString(extra)]}]
+
+    def certificates(n):
+        def add(sd):
+            more = (P.Authority(f"Trust Services {i}").root for i in range(n))
+            sd["certificates"] = [*sd["certificates"], *(cms.CertificateChoices("certificate", ax509.Certificate.load(
+                c.public_bytes(serialization.Encoding.DER))) for c in more)]
+        return add
+    assert publisher.read_pe(changed(lambda sd: None), roots=roots) is not None
+    assert publisher.read_pe(changed(certificates(1)), roots=roots) is not None    # some room, as for a timestamp
+    assert publisher.read_pe(changed(attribute), roots=roots) is None
+    assert publisher.read_pe(changed(certificates(24)), roots=roots) is None
+
+    # an outer signature that cannot be read is not passed over for one inside it, unless it is made with SHA-1
+    other, plain = ca.issue("Moon Tools GmbH"), P.minimal_pe(b"game code " * 400)
+    inner = P.signature_of(plain, *other, [ca.mid])
+    for algorithm, who in (("sha256", None), ("sha1", "Moon Tools GmbH")):
+        data = P.sign_pe(plain, *studio, [ca.mid], algorithm, [inner])
+        at = data.rfind(studio[1].signature)   # the publisher's certificate, damaged. No signature covers it
+        got = publisher.read_pe(data[:at] + b"\0" * 40 + data[at + 40:], roots=roots)
+        assert (got and got["publisher"]) == who, algorithm
+
+
+def test_an_installer_with_room_for_a_tag_keeps_its_signature(ca, studio):
+    """Installers of browsers carry a certificate of 9 KB that only makes room for a tag, which the page that they are
+    downloaded from fills in. Their publishers' signatures count as before (0.7.9)."""
+    plain, key = P.minimal_pe(b"installer " * 400), studio[0]
+
+    def read(room):
+        who = P.name("Dummy certificate")
+        tag = P._cert(who, who, key.public_key(), key, ca=False, room=room)
+        got = publisher.read_pe(P.sign_pe(plain, *studio, [ca.mid, tag]), roots=ca.roots())
+        return got and got["publisher"]
+    assert read(8206) == "Starfall Studio, Inc." and read(17_000) is None
+
+
+def test_a_signature_that_does_not_count_is_told_to_the_owner_and_in_a_check(ca, studio, monkeypatch):
+    """So the file is not taken for one that nobody signed. To a registration it is a file like any other: the owner
+    said whose it is (0.7.9)."""
+    from grantstamp.client import private_bundle, registration_bundle
+    from grantstamp.fingerprint import Options
+    from grantstamp.fingerprint.bundle import entry_from_bytes
+
+    monkeypatch.setattr(publisher, "trusted_roots", lambda *a: ca.roots())
+    plain = P.minimal_pe(b"library " * 400)
+    signed = P.sign_pe(plain, *studio, [ca.mid])
+    _, entry, off, size = publisher._pe_layout(signed)
+    more = bytearray(signed + b"campaign")   # a tag after the signature, in its table
+    struct.pack_into("<I", more, entry + 4, size + 8)
+    struct.pack_into("<I", more, off, size + 8)
+    old = P.sign_pe(plain, *studio, [ca.mid], "sha1")
+    for data, signer, counts in ((signed, "Starfall Studio, Inc.", True), (bytes(more), "Starfall Studio, Inc.", False),
+                                 (old, "Starfall Studio, Inc.", False), (plain, None, None)):
+        e = entry_from_bytes(data, "lib.dll", Options(hints=True))
+        assert (e.get("signed_by") or {}).get("publisher") == (signer if counts else None)
+        assert e.get("signature_not_counted") is (True if counts is False else None)
+        assert (e.get("local") or {}).get("old_signer") == (signer if counts is False else None)
+        checked, sent = private_bundle({"files": [e]})["files"][0], registration_bundle({"files": [e]})["files"][0]
+        assert checked.get("signed_by") == ({"key": e["signed_by"]["key"], "publisher": signer} if counts else
+                                            {} if counts is False else None)
+        assert "signature_not_counted" not in {**checked, **sent} and ("signed_by" in sent) is bool(counts)
+
+
+def test_what_a_signature_may_hold_beside_what_its_publisher_signed(ca, studio, monkeypatch):
+    """Genuine signatures hold more certificates than their own chain: those of a timestamp, and those by which one
+    authority vouches for another. All that lead to a trusted root count, each once. What a copy of the signature holds
+    does not, nor what another key signed, nor certificates that are not for code or timestamps (0.7.9)."""
+    from asn1crypto import core
+    from cryptography.x509.oid import ExtendedKeyUsageOID as Use
+
+    monkeypatch.setattr(publisher, "MAX_SPARE", 8 * 1024)   # so that fewer certificates pass it
+    plain, roots, pub = P.minimal_pe(b"game code " * 400), ca.roots(), studio[0].public_key()
+    many = 1 + (publisher.MAX_SPARE * 2) // 800
+
+    def certificates(use, signer=None, **kw):
+        signer = signer or ca
+        return [P._cert(P.name(f"Holder {i}"), signer.mid.subject, pub, signer.mid_key, ca=use is None, eku=use, **kw)
+                for i in range(many)]
+
+    def read(*more, **kw):
+        got = publisher.read_pe(P.sign_pe(plain, *studio, [ca.mid, *more], **kw), roots=roots)
+        return got and got["publisher"]
+
+    me, stamps = "Starfall Studio, Inc.", certificates(Use.TIME_STAMPING)
+    assert sum(len(c.public_bytes(serialization.Encoding.DER)) for c in stamps) > publisher.MAX_SPARE * 2
+    assert read(*stamps) == read(*certificates(Use.CODE_SIGNING)) == read(*certificates(None)) == me
+    assert read(*certificates(Use.TIME_STAMPING, days=(-900, -500))) == me                # each when it was valid
+    assert read(timestamp=P.signature_of(plain, studio[0], stamps[0], [*stamps[1:], ca.mid])) == me
+    inside = P.signature_of(plain, *studio, [ca.mid], timestamp=P.signature_of(plain, studio[0], stamps[0], stamps[1:]))
+    assert read(nested=[inside]) == me                                                    # also in one inside it
+    assert read(*stamps[:1] * many) is None                                               # each counts once
+    assert read(*certificates(Use.SERVER_AUTH)) is None                                   # for a website
+    assert read(*certificates(Use.TIME_STAMPING, P.Authority("Honest Certificates"))) is None
+
+    # what the publisher signed may be of any size. Copies of it are not, nor what someone else signed
+    long = [{"type": "1.3.6.1.4.1.99999.1", "values": [core.OctetString(b"x" * publisher.MAX_SPARE * 2)]}]
+    other = ca.issue("Moon Tools GmbH")
+    assert read(says=long) == me
+    mine, theirs = (P.signature_of(plain, *who, [ca.mid], says=long) for who in (studio, other))
+    assert read(nested=[mine]) == me and read(nested=[mine, mine]) is None and read(nested=[theirs]) is None
+    small = [P.signature_of(plain, *who, [ca.mid]) for who in (studio, other)]
+    assert read(nested=small[:1]) == read(nested=small[1:]) == read(nested=small) == me   # some room, for a timestamp
 
 
 def test_proof_of_possession_needs_a_valid_certificate_and_the_exact_challenge(ca, studio):

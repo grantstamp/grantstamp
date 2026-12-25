@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+os.environ.pop("CI", None)   # a build service sets it, and then no command asks anything (0.7.9)
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "server" / "src"))
 

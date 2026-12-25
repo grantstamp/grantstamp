@@ -231,6 +231,14 @@ def test_an_earlier_stamps_allow_asks_on_copies_a_publisher_claims_and_did_not_s
         dec = res["matches"][0]["decision"]
         assert dec["via"] == "contested" and dec["owner_action"] == "allow"
         assert "in dispute" in res["verdict"]["guidance"] and receipt(res)["via"] == "contested"
+    # a client from 0.7.2 to 0.7.8 passes over a signature inside another, and says that it read the file's. So its
+    # word that there is none counts for nothing. That of a client that read them all does (0.7.9)
+    unsigned = {**fingerprint(build / "game.exe"), "signers": "read"}
+    unsigned["files"] = [{k: v for k, v in e.items() if k != "signed_by"} for e in unsigned["files"]]
+    assert c.check(unsigned, use="decompile")["verdict"]["decision"] == "ask"
+    assert c.check({**unsigned, "signers": "all"}, use="decompile")["verdict"]["decision"] == "allow"
+    unsigned["files"] = [{**e, "signature_not_counted": True} for e in unsigned["files"]]   # it has one, of whomever
+    assert c.check({**unsigned, "signers": "all"}, use="decompile")["verdict"]["decision"] == "ask"
     other = plain(tmp_path, "other", seed="other")          # the squatter's allow elsewhere is untouched
     squatter.register(fingerprint(other, Options(cap=REF_CAP)), title="Other", policy=OPEN)
     assert c.check(fingerprint(other / "tool.bin"), use="decompile")["verdict"]["decision"] == "allow"

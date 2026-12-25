@@ -34,6 +34,7 @@ GONE_WAIT, GONE_TRIES = 5.0, 12
 # A registry that says so stores a later upload sent again once. Then one is sent again after a connection lost on the
 # way too, and after a gateway's answer for a registry that went away (0.7.8)
 UPLOADS_ONCE = "uploads-once"
+SHIPPED = "shipped-files"   # lists files that the owner ships and does not claim, from 0.7.9
 
 
 class RegistryError(Exception):
@@ -161,7 +162,8 @@ def registration_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     is in it."""
     files = []
     for i, e in enumerate(bundle.get("files", [])):
-        e2 = {k: v for k, v in e.items() if k != "path"}
+        # what a file says of itself stays here
+        e2 = {k: v for k, v in e.items() if k not in ("path", "local", "signature_not_counted")}
         e2["path"] = f"#{i}"
         if "!/" in str(e.get("path", "")):
             e2["member"] = True
@@ -183,11 +185,14 @@ def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in bundle.items() if k in ("format", "generator", "kind", "signers")}
     files = []
     for i, e in enumerate(bundle.get("files", [])):
-        e2 = {k: v for k, v in e.items() if k not in ("path", "manifest", "manifest_hint", "signature", "signed_by")}
+        e2 = {k: v for k, v in e.items() if k not in ("path", "manifest", "manifest_hint", "signature", "signed_by",
+                                                      "signature_not_counted", "local")}
         e2["path"] = f"#{i}"
         sb = e.get("signed_by")
         if isinstance(sb, dict) and sb.get("key"):   # the key decides (0.7.2), the name is shown
             e2["signed_by"] = {"key": sb["key"], **({"publisher": sb["publisher"]} if sb.get("publisher") else {})}
+        elif e.get("signature_not_counted"):   # no key: nobody can say from here who signed it, or that nobody did
+            e2["signed_by"] = {}
         hint = e.get("manifest_hint") or ({"stamp": e["manifest"].get("stamp"), "owner": e["manifest"].get("owner")}
                                           if isinstance(e.get("manifest"), dict) else None)
         if hint:
@@ -195,6 +200,25 @@ def private_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         files.append(e2)
     out["files"] = files
     return out
+
+
+class NotAllListed(RegistryError):
+    """The registry holds more claimed files whose hashes start so than it lists, so it cannot say of one that is not
+    in its answer that nobody claims it (0.7.9)."""
+
+    def __init__(self) -> None:
+        super().__init__(200, "the registry does not list all claimed files whose hashes start like this one's")
+
+
+def is_among(sha256: str, listed: dict[str, Any]) -> bool:
+    """Whether an answer of Client.claimed_like holds this hash. Where it does not list all (0.7.9), a hash that is not
+    in it may still be claimed. To send more of the hash would tell the registry which file it is, so that is an
+    error, as when it does not answer."""
+    if sha256[5:] in listed["suffixes"]:
+        return True
+    if listed["more"]:
+        raise NotAllListed
+    return False
 
 
 def token_covers(token: str, stamp_id: str, owner_id: str) -> bool:
@@ -381,9 +405,17 @@ class Client:
         return res
 
     def exact_range(self, sha256: str) -> bool:
-        """k-anonymity lookup: sends only the first 5 hex chars of the hash."""
-        res = self._request("GET", f"/v1/range/{sha256[:5]}", sign=False)
-        return sha256[5:] in set(res.get("suffixes", []))
+        """Whether a stamp claims this exact file. Only the first 5 hex digits of its hash are sent, and never more, so
+        the registry does not learn which file it is. A RegistryError where it cannot tell."""
+        return is_among(sha256, self.claimed_like(sha256[:5]))
+
+    def claimed_like(self, prefix: str) -> dict[str, Any]:
+        """The hashes of claimed files that start with these 5 hex digits: ``suffixes``, each without them, and ``more``
+        where the registry does not list all."""
+        res = self._request("GET", f"/v1/range/{prefix}", sign=False)
+        found = res.get("suffixes")
+        return {"suffixes": [x for x in found if isinstance(x, str)] if isinstance(found, list) else [],
+                "more": res.get("more") is True}
 
     def verify_token(self, token: str, stamp: str | None = None) -> dict[str, Any]:
         return self._request("POST", "/v1/tokens/verify", {"token": token, "stamp": stamp}, sign=False)
@@ -544,6 +576,8 @@ class Client:
             if payload["act"] in ("register", "attest"):
                 res["owner_signed"] = True
                 state.update({k: payload[k] for k in ("title", "version", "policy") if k in payload})
+            if payload["act"] == "register":   # what it says of files not claimed, and of the owner's report (0.7.9)
+                state.update(shipped=claims.shipped_in(payload), report=claims.report_of(payload))
             if payload["act"] in ("register", "listing") and "listed" in payload:
                 state["listed"] = payload["listed"]
             if payload["act"] == "policy":
@@ -560,6 +594,12 @@ class Client:
                 res["problems"].append("the published policy differs from the one the owner signed")
             if "listed" in state and state["listed"] != pub.get("listed", True):
                 res["problems"].append("the listing differs from what the owner signed")
+            # a registry says nothing of these two for a stamp that it stored before 0.7.9
+            if pub.get("report") is not None and pub["report"] != state.get("report"):
+                res["problems"].append("what the stamp says of the owner's report differs from what the owner signed")
+            listed = pub.get("shipped")
+            if "shipped" in state and listed is not None and (type(listed) is not int or listed != state["shipped"]):
+                res["problems"].append("the number of files shipped and not claimed differs from what the owner signed")
             if pub["status"] == "withdrawn" and not withdrawn:
                 res["problems"].append("the stamp is withdrawn but the owner signed no withdrawal")
         if withdrawn and pub["status"] != "withdrawn":
@@ -724,16 +764,22 @@ class Client:
     def register(self, bundle: dict[str, Any], *, title: str, policy: dict[str, Any] | None = None,
                  version: str | None = None, kind: str | None = None,
                  description: str | None = None, listed: bool = True, exclusive: bool = True,
-                 dry_run: bool = False,
+                 dry_run: bool = False, report: dict[str, Any] | None = None,
                  keep: Callable[[str, int, dict[str, Any]], None] | None = None) -> dict[str, Any]:
         """Register a stamp. ``exclusive=False`` shares the content with other owners who use the same
         policy. ``dry_run=True`` stores nothing and returns who else already stamps this content; a
         conflicting earlier stamp raises RegistryError 409 either way. ``keep(stamp_id, i, upload)`` is
         called as each upload is accepted, so an upload that went in is kept even if a later one fails.
-        Files go without their names or paths: the registry names a file by its place, as "#3"."""
+        Files go without their names or paths: the registry names a file by its place, as "#3".
+
+        ``bundle["shipped"]``: the SHA-256 of files that the owner ships and does not claim, apart from its files. The
+        first upload carries them, to a registry that lists them, and the claim says how many they are. ``report``: what
+        the claim says of the report that the owner answered (report.summary) (0.7.9)."""
         if dry_run and not self.supports("dry-run"):
             # an older registry would ignore the flag and register for real
             raise RegistryError(501, "this registry does not support dry runs (it runs an older version)")
+        shipped = list(bundle.get("shipped") or ())
+        shipped = shipped if shipped and not dry_run and self.supports(SHIPPED) else []
         bundle = registration_bundle(bundle)   # no file names or paths leave this machine
         files = bundle["files"]
         parts: list[list[dict[str, Any]]] = []
@@ -748,6 +794,11 @@ class Client:
             size += esz
         if cur or not parts:
             parts.append(cur)
+
+        def first_upload(part: list[dict[str, Any]]) -> dict[str, Any]:
+            return {**{k: v for k, v in bundle.items() if k != "files"}, **({"shipped": shipped} if shipped else {}),
+                    "files": part}
+
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
             """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
             registry checks it before it stores anything, so a refused call stored nothing. Each try signs afresh. A
@@ -762,12 +813,15 @@ class Client:
             raise AssertionError("unreachable")
 
         def ask(part: list[dict[str, Any]], dry: bool) -> dict[str, Any]:
-            body = {**{k: v for k, v in bundle.items() if k != "files"}, "files": part}
+            body = first_upload(part)
 
             def send() -> dict[str, Any]:
-                claim = self._claim("register", title=title, version=version, policy=claims.policy_digest(policy),
-                                    files=claims.files_digest(part), n=len(part), listed=listed,
-                                    exclusive=exclusive, sent=digest_json(body))
+                # none for a dry run: whoever got one could store the stamp with it (0.7.9)
+                claim = None if dry else self._claim(
+                    "register", title=title, version=version, policy=claims.policy_digest(policy),
+                    files=claims.files_digest(part), n=len(part), listed=listed, exclusive=exclusive,
+                    sent=digest_json(body), **({"shipped": len(shipped)} if shipped else {}),
+                    **({"report": report} if report else {}))
                 return self._request("POST", "/v1/stamps", {
                     "title": title, "policy": policy, "version": version, "kind": kind, "description": description,
                     "bundle": body, "listed": listed, "exclusive": exclusive, "claim": claim, "dry_run": dry},
@@ -803,6 +857,7 @@ class Client:
                     self.sleep(GONE_WAIT)
                     waiting.appendleft(part)
                     continue
+                exc.start = start   # type: ignore[union-attr]   # the place of the first file of what failed
                 if sid is not None:
                     exc.part = (sid, start, len(files))   # type: ignore[union-attr]
                     exc.maybe = len(part) if reached or _lost(exc) and not unsent else 0   # type: ignore[union-attr]
@@ -819,7 +874,7 @@ class Client:
                 continue
             if sid is None:
                 sid = res["stamp"]["id"]
-                sent_parts.append({**{k: v for k, v in bundle.items() if k != "files"}, "files": part})
+                sent_parts.append(first_upload(part))
             else:
                 sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
                 res["stored"]["files"] += more["stored"]["files"]
@@ -844,6 +899,63 @@ class Client:
                 self.sleep(GONE_WAIT)
         res["sent"] = sent_parts
         return res
+
+    def registered_before(self, bundle: dict[str, Any], *, title: str, policy: dict[str, Any] | None = None,
+                          exclusive: bool = True, whole: bool = False, refused: RegistryError | None = None
+                          ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """The stamps of other owners that would refuse these files: they hold one of them byte for byte, or one of
+        them carries their marker. Each is as the registry's refusal names it, with ``places``: the places of the files
+        in the bundle, ``marked``: of those that only carry its marker, and ``refusal``: what the registry signed. It
+        stores nothing.
+
+        It sends each file's digest, size, kind, marker and signer, and no features, so it costs little for a large
+        project. A marker alone refuses nothing, so a changed copy that carries one is found only with ``whole``, which
+        sends all that a registration would. ``refused``: the refusal of such a dry run of all these files, so that they
+        are not sent again. With ``whole``, the second value is what the registry says of the files that are left, or
+        None when they went in more than one question (0.7.9)."""
+        light = bundle["files"] if whole else [{k: e[k] for k in ("path", "size", "kind", "sha256", "markers",
+                                                                  "signed_by") if k in e} for e in bundle["files"]]
+        out: dict[str, dict[str, Any]] = {}
+        alone, answer = whole and len(light) <= UPLOAD_MAX_FILES, None
+        for start in range(0, len(light), UPLOAD_MAX_FILES):
+            left = list(range(start, min(start + UPLOAD_MAX_FILES, len(light))))
+            while left:   # an answer lists so many stamps and files, so it is asked again without those
+                try:
+                    if alone and refused is not None:
+                        known, refused = refused, None
+                        raise known
+                    answer = self.register(
+                        {**{k: v for k, v in bundle.items() if k in ("format", "generator", "kind")},
+                         **({"recipes": bundle["recipes"]} if whole and bundle.get("recipes") else {}),
+                         "files": [light[i] for i in left]}, title=title, policy=policy, exclusive=exclusive,
+                        dry_run=True)
+                    break
+                except RegistryError as exc:
+                    found = exc.detail.get("existing") if isinstance(exc.detail, dict) else None
+                    found = [x for x in found if isinstance(x, dict)] if isinstance(found, list) else []
+                    here = [f"#{i}" for i in left]
+                    for x in found:   # named by their places in this question: here, by those in the bundle
+                        for k in ("matched_files", "copy_files", "marker_files"):
+                            x[k] = [local_path(n, here) for n in x.get(k) or [] if isinstance(n, str)]
+                    # an owner's own stamp that a case suspended refuses too, and names no other owner
+                    if exc.status != 409 or not found or not all("owner" in x for x in found):
+                        raise
+                    asked = left[getattr(exc, "start", 0):]   # the files of the upload that was refused, and after it
+                    gone: set[int] = set()
+                    for x in found:
+                        if not x.get("conflict", True):
+                            continue   # it shares the content under the same policy
+                        at, marked = ({asked[i] for i in x.get(k) or [] if isinstance(i, int) and 0 <= i < len(asked)}
+                                      for k in ("copy_idx", "marker_idx"))
+                        old = out.setdefault(str(x.get("stamp")), {**x, "places": [], "marked": [],
+                                                                  "refusal": exc.detail.get("refusal")})
+                        old["places"] = sorted({*old["places"], *at})
+                        old["marked"] = sorted({*old["marked"], *marked})
+                        gone |= at
+                    if not gone:
+                        raise
+                    left = [i for i in left if i not in gone]
+        return list(out.values()), answer if alone else None
 
     def set_policy(self, stamp_id: str, policy: dict[str, Any]) -> dict[str, Any]:
         claim = self._claim("policy", stamp=stamp_id, policy=claims.policy_digest(policy))

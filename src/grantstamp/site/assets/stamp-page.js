@@ -144,10 +144,28 @@
         ", key " + esc(str(k.key).slice(0, 16)) + "..., " + state + "</small>";
     }
     var third = stamp.third_party || {};
-    var thirdFiles = third.files === undefined ? 0 : third.files;
-    var thirdLine = commas(thirdFiles) + " file" + (third.files !== 1 ? "s" : "") + " signed with a key this owner " +
+    var thirdLine = commas(third.files || 0) + " file" + (third.files !== 1 ? "s" : "") + " signed with a key this owner " +
       "has not proven" + (third.publishers && third.publishers.length ? ", by " + esc(third.publishers.join(", ")) : "") +
       ", as the owner's copy of grantstamp read them. <small>Listed only. They carry no claim.</small>";
+    function some(n, what) { return commas(n) + " " + what + (n !== 1 ? "s" : ""); }
+    var shipped = int(stamp.shipped || 0);   // on the owner's word, as is what they were asked (0.7.9)
+    var rep = stamp.report || {};
+    var answered = int(rep.questions || 0), unanswered = int(rep.open || 0), named = int(rep.names || 0);
+    var kept = Object.keys(rep.mine || {}).reduce(function (n, k) { return n + int(rep.mine[k]); }, 0);
+    var about = "about files that may be someone else's";
+    var told = [];
+    if (answered) {
+      told.push("they answered " + some(answered, "question") + " " + about + ", " + (kept ? commas(kept) : "none") +
+        ' of them with "mine"');
+    }
+    if (unanswered) {
+      told.push((answered ? some(unanswered, "more question") : some(unanswered, "question") + " " + about) +
+        " stayed without an answer, so those files are not claimed");
+    }
+    if (!told.length) told.push("their copy of grantstamp had no question " + about);
+    if (named) told.push(some(named, "name") + " in the files " + (named !== 1 ? "are" : "is") + " theirs");
+    var beforeLine = "The owner says that " + told.join(". They say that ") + ". <small>The registry cannot check this. " +
+      "The owner keeps the report, and the signed claim holds its digest.</small>";
     var confirmed = int(stamp.origin_confirmed_files || 0);
     var signedOnly = int(stamp.signed_only_files || 0);
 
@@ -178,6 +196,11 @@
       facts.push(["Code-signing keys", owner.codesign_keys.map(keyLine).join("<br>")]);
     }
     if (third.files) facts.push(["Third-party files", thirdLine]);
+    if (shipped) {
+      facts.push(["Shipped, not claimed", some(shipped, "file") + " that the owner ships with this work and does not " +
+        "claim. <small>Listed only. They match nothing.</small>"]);
+    }
+    if (stamp.report) facts.push(["Before registering", beforeLine]);
     if (confirmed) {
       facts.push(["Origin confirmed", commas(confirmed) + " file" + (confirmed !== 1 ? "s" : "") + " confirmed by an arbiter to " +
         "come from this owner. <small>Exact copies only. See " +
@@ -190,6 +213,7 @@
     }
     facts.push(["Reach the owner", esc(owner.public_contact || "No public contact given")]);
     facts.push(["Claim", !inForce ? "No longer in force"
+      : nFiles <= int(third.files || 0) ? "None: this stamp claims no file"
       : stamp.exclusive !== false ? "Exclusive: no other owner may stamp this content"
       : "Shared: other owners may stamp this content under the same policy"]);
     facts.push(["Registered", esc(when(stamp.created))]);

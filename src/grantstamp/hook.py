@@ -286,18 +286,19 @@ def check_target(p: Path, use: str) -> dict[str, Any]:
 
 
 def exact_copy(sha: str, cache: dict[str, Any]) -> bool:
-    """Whether any stamp holds this exact file. Sends only the first five hex digits of its hash, so the
-    registry learns nothing about which file it is; the answer for a prefix is cached with the rest."""
-    from .client import Client
+    """Whether any stamp claims this exact file. Sends only the first five hex digits of its hash, so the registry
+    learns nothing about which file it is. The answer for a prefix is cached with the rest, for that registry."""
+    from .client import Client, is_among
     from .util import default_registry
 
-    prefix = sha[:5]
-    hit = cache.get(f"range:{prefix}")
-    if hit is None:
-        c = Client(os.environ.get(brand.ENV_PREFIX + "REGISTRY") or default_registry(), None, timeout=4, busy_tries=0)
-        suffixes = c._request("GET", f"/v1/range/{prefix}", sign=False).get("suffixes", [])
-        hit = cache[f"range:{prefix}"] = {"t": time.time(), "s": suffixes}
-    return sha[5:] in set(hit["s"])
+    registry = os.environ.get(brand.ENV_PREFIX + "REGISTRY") or default_registry()
+    key = f"range:{registry}:{sha[:5]}"
+    listed = cache.get(key)
+    if listed is None:
+        listed = Client(registry, None, timeout=4, busy_tries=0).claimed_like(sha[:5])
+        if not listed["more"]:
+            cache[key] = {"t": time.time(), **listed}
+    return is_among(sha, listed)
 
 
 def _cache_scope() -> str:
@@ -311,6 +312,8 @@ def _cache_scope() -> str:
 
 
 def decide(event: dict[str, Any]) -> dict[str, Any] | None:
+    from .client import NotAllListed
+
     found = plan(event)
     if not found:
         return None
@@ -336,6 +339,10 @@ def decide(event: dict[str, Any]) -> dict[str, Any] | None:
                 if os.environ.get(brand.ENV_PREFIX + "HOOK_FAIL_CLOSED") == "1":
                     res = {"decision": "deny", "band": "unknown",
                            "guidance": f"{brand.BRAND} could not check ownership ({exc}); blocked by policy."}
+                elif isinstance(exc, NotAllListed):   # the registry is there, and its answer is no "no" (0.7.9)
+                    res = {"decision": "ask", "band": "unknown",
+                           "guidance": "The registry cannot say whether this file is registered, since it holds too "
+                                       "many whose hashes start like its own. `grantstamp check` checks it in full."}
                 else:
                     continue
             else:

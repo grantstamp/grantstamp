@@ -39,16 +39,18 @@
 <p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
 <h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
 <pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
-                  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
+                  {keygen,fingerprint,check,owner,report,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
 
 Grantstamp: ownership registry for AI agents. Agents ask first.
 
 positional arguments:
-  {keygen,fingerprint,check,owner,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
+  {keygen,fingerprint,check,owner,report,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
     keygen              create an Ed25519 key (owner or agent)
     fingerprint         fingerprint a file or folder locally (no network)
     check               check a file or folder against the registry
     owner               owner account
+    report              list the files of a project that may not be its owner's, and why. It
+                        sends nothing
     register            fingerprint content and register a stamp
     policy              replace a stamp's policy
     withdraw            withdraw a stamp
@@ -329,6 +331,23 @@ options:
   --format {json,slack,discord}
   --owner OWNER
 </code></pre>
+<h3 id="grantstamp-report"><code>grantstamp report</code><a class="anchor" href="#grantstamp-report" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp report [-h] [--settle] [--answers FILE] [--exclude EXCLUDE]
+                         [--no-default-excludes] [--json]
+                         path
+
+positional arguments:
+  path
+
+options:
+  -h, --help            show this help message and exit
+  --settle              ask the questions now. The answers are kept for register
+  --answers FILE        as for register
+  --exclude EXCLUDE     glob of files to skip (repeatable)
+  --no-default-excludes
+                        as for register
+  --json
+</code></pre>
 <h3 id="grantstamp-register"><code>grantstamp register</code><a class="anchor" href="#grantstamp-register" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp register [-h] --title TITLE [--version VERSION] [--kind KIND]
                            [--description DESCRIPTION]
@@ -336,7 +355,9 @@ options:
                            [--policy POLICY] [--contact CONTACT] [--message MESSAGE]
                            [--license-url LICENSE_URL] [--request-url REQUEST_URL]
                            [--exclude EXCLUDE] [--no-default-excludes] [--manifest]
-                           [--unlisted] [--recipe RECIPE] [--shared] [--yes] [--dry-run]
+                           [--unlisted] [--recipe RECIPE] [--shared] [--answers FILE]
+                           [--leave-out-open] [--batch] [--no-shipped-list] [--yes]
+                           [--dry-run]
                            path
 
 positional arguments:
@@ -364,6 +385,15 @@ options:
                         recipe list`) or your own JSON file (repeatable)
   --shared              share the content with other owners who use the same policy (default:
                         exclusive)
+  --answers FILE        where your answers about files that may not be yours are kept.
+                        Default: beside the folder, as &lt;folder&gt;.grantstamp-answers.json, or in
+                        it when it is a checkout
+  --leave-out-open      ask nothing, and leave out and list the files of every question that
+                        has no answer yet. Without it, and without a terminal to ask, such a
+                        question stops the registration
+  --batch               ask nothing, though there is a terminal, as in a build job
+  --no-shipped-list     do not list in the stamp the files that you ship and said are not
+                        yours
   --yes                 do not ask before registering as a co-owner, or over text other stamps
                         hold. Without a terminal, registering as a co-owner needs it
   --dry-run

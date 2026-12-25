@@ -125,6 +125,6 @@ AI providers get a free API that reduces false refusals.
 ## Known limits (stated plainly)
 
 - A clean-room rewrite with new text, new assets and new code will not match, and is often lawful anyway.
-- Two products built on the same engine can match at medium until engine "background packs" exist. Owners should also exclude third-party files, which is done by default for common runtimes.
+- Two products built on the same engine can match at medium until engine "background packs" exist. Owners should also exclude third-party files, which is done by default for common runtimes. From release 0.7.9, `register` asks them about the others.
 - The background lists in v0.1 were built from Linux system binaries plus a curated Windows list. Windows, console and engine corpora come next.
 - A determined attacker who controls the whole pipeline can always avoid checking. Grantstamp raises the cost and shortens the owner's response time. It does not make anything uncrackable.

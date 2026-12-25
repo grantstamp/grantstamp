@@ -26,13 +26,17 @@ import hashlib
 import io
 import mmap
 import os
+import re
 import tarfile
 import zipfile
 from dataclasses import dataclass, field
+from functools import lru_cache
+from glob import escape
 from pathlib import Path
 from typing import Any, Callable
 
 from .. import __version__, brand
+from .. import hints as hints_mod
 from .. import publisher as publisher_mod
 from .. import recipes as recipes_mod
 from .. import manifest as manifest_mod
@@ -47,7 +51,13 @@ FORMAT = "grantstamp.bundle/1"
 REF_CAP = 262_144     # features kept per layer per file when registering
 QUERY_CAP = 65_536    # features sent per layer per file when checking
 WINNOW_MAX_BYTES = 8 * 1024 * 1024
+ANSWERS_SUFFIX = ".grantstamp-answers.json"   # an owner's answers about a project (report.py), and never part of one
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", ".idea", ".vs"}
+# What tools make from a project's files, and make again when it is gone. A registration passes over it and says so,
+# and a check reads it as before (0.7.9)
+MADE = {".godot", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".dart_tool"}
+UNITY_MADE = {"Library", "Temp", "Logs", "Obj", "obj", "UserSettings"}   # beside Assets and ProjectSettings
+UNREAL_MADE = {"Intermediate", "DerivedDataCache", "Saved"}              # beside a .uproject file
 ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "prose", "dhash", "markers"})
 
 
@@ -68,6 +78,14 @@ class Options:
     recipe_spent: float = field(default=0.0)
     recipes: tuple[dict[str, Any], ...] = ()  # owner-defined procedures to run on files they apply to
     boilerplate: bool = True  # leave out files that many projects carry word for word (BOILERPLATE)
+    known: tuple[str, ...] = ()  # names of well-known parts to leave out, as exclude does, and to list in known_paths
+    known_stay: bool = False  # leave none of them out. With hints, their files say that they are such parts
+    hints: bool = False  # note under "local" what each file says about whose it is, for the owner's report (0.7.9)
+    known_paths: list[str] = field(default_factory=list)
+    made: list[str] = field(default_factory=list)  # with hints: folders of what tools make, which were passed over
+    used: set[str] = field(default_factory=set)  # the patterns of exclude that left something out
+    idle: list[str] = field(default_factory=list)  # and those that left out nothing
+    licences: dict[str, list[str]] = field(default_factory=dict)  # with hints: whom the licence of each folder names
     excluded: int = field(default=0)
     skipped: int = field(default=0)
     truncated: int = field(default=0)
@@ -129,6 +147,15 @@ def _features(entry: dict[str, Any], data, size: int, kind: str, name: str, opts
                 import base64
 
                 entry["signature"] = base64.b64encode(publisher_mod.pe_signature(data) or b"").decode()
+        elif publisher_mod.first_signature(data):
+            entry["signature_not_counted"] = True   # a check says so, as the file is not one without a signature
+    if opts.hints:   # for the owner alone: registration_bundle() and private_bundle() send no "local"
+        local: dict[str, Any] = hints_mod.read(data, kind)
+        if kind == "pe" and "signed_by" not in entry:
+            if who := publisher_mod.signer_name(publisher_mod.first_signature(data)):
+                local["old_signer"] = hints_mod.tidy(who)
+        if local:
+            entry.setdefault("local", {}).update(local)
     for doc in opts.recipes:
         if opts.recipe_spent >= opts.recipe_budget:
             entry["recipes_skipped"] = True
@@ -192,12 +219,17 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     kind = detect(head, path.name)
     entry: dict[str, Any] = {"path": rel, "size": size, "kind": kind, "sha256": _sha256_file(path)}
     out = [entry]
+    if opts.hints and opts.known and _excluded(rel, opts.known):   # in a folder it would be left out by its name
+        entry["local"] = {"part": True}
     if size == 0:
         return out
-    members = _archive_members(path, rel, kind, opts) if kind in ("zip", "tar") and opts.archives else None
+    licences: dict[str, list[str]] = {}
+    members = _archive_members(path, rel, kind, opts, licences) if kind in ("zip", "tar") and opts.archives else None
     if members is not None:
         # the container gets exact identity and markers; members get every layer
         out.extend(members)
+        if licences:   # whom the licences in it name, by their folders there
+            entry.setdefault("local", {})["licences"] = licences
         with open(path, "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
@@ -227,7 +259,8 @@ def entry_from_file(path: Path, rel: str, opts: Options) -> list[dict[str, Any]]
     return out
 
 
-def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dict[str, Any]] | None:
+def _archive_members(path: Path, rel: str, kind: str, opts: Options,
+                     licences: dict[str, list[str]]) -> list[dict[str, Any]] | None:
     """The members of an archive, as entries, or None if it does not open as one, or if no member with any bytes in
     it can be read: then it is fingerprinted as the file it is, so that a text that starts with an archive's magic
     bytes, or ends with an empty archive's directory, or follows the header of an empty member, is read with it
@@ -237,6 +270,26 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
     boilerplate, counts as read."""
     out: list[dict[str, Any]] = []
     held = 0   # members with bytes in them, read or left out on purpose
+
+    def unwanted(name: str) -> bool:
+        """Whether a member is left out: by a name that a person typed, or as a text that many projects carry."""
+        return _typed_out(f"{rel}!/{name}", opts) or opts.boilerplate and is_boilerplate(name)
+
+    def licence(name: str, head: Callable[[int], bytes]) -> None:
+        """With hints: whom a licence among the members names (hints.py)."""
+        folder, _, base = name.rpartition("/")
+        if opts.hints and (size := hints_mod.licence_size(base, folder)):
+            try:
+                if names := hints_mod.names_in_licence(head(size)):
+                    licences.setdefault(folder, []).extend(names)
+            except Exception:  # noqa: BLE001  (a corrupt member names nobody)
+                return
+
+    def add(name: str, data: bytes) -> None:
+        e = entry_from_bytes(data, f"{rel}!/{name}", opts)
+        if opts.hints and opts.known and _excluded(name, opts.known):   # on disk it would be left out by its name
+            e.setdefault("local", {})["part"] = True
+        out.append(e)
     if kind == "zip":
         try:
             zf = zipfile.ZipFile(path)
@@ -245,11 +298,14 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
             return None
         with zf:
             for at, info in enumerate(infos):
+                if "/" not in info.filename:   # as some tools for Windows write them
+                    info.filename = info.filename.replace("\\", "/")
                 if at >= opts.max_archive_members or info.file_size > opts.max_member_bytes:
                     opts.skipped += 1
                     held += info.file_size > 0
                     continue
-                if opts.boilerplate and is_boilerplate(info.filename):
+                licence(info.filename, lambda n: zf.open(info).read(n))
+                if unwanted(info.filename):
                     opts.excluded += 1
                     held += info.file_size > 0
                     continue
@@ -260,7 +316,7 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
                     continue
                 if data:
                     held += 1
-                out.append(entry_from_bytes(data, f"{rel}!/{info.filename}", opts))
+                add(info.filename, data)
     else:
         try:
             tf = tarfile.open(path)
@@ -281,7 +337,8 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
                     opts.skipped += 1
                     held += member.size > 0
                     continue
-                if opts.boilerplate and is_boilerplate(member.name):
+                licence(member.name, lambda n: tf.extractfile(member).read(n))   # type: ignore[union-attr]
+                if unwanted(member.name):
                     opts.excluded += 1
                     held += member.size > 0
                     continue
@@ -295,7 +352,7 @@ def _archive_members(path: Path, rel: str, kind: str, opts: Options) -> list[dic
                     continue
                 if data:
                     held += 1
-                out.append(entry_from_bytes(data, f"{rel}!/{member.name}", opts))
+                add(member.name, data)
                 count += 1
     return out if held else None
 
@@ -311,8 +368,7 @@ BOILERPLATE = (
 
 
 def is_boilerplate(rel: str) -> bool:
-    name = rel.lower().rsplit("/", 1)[-1].rsplit("!/", 1)[-1]
-    return any(fnmatch.fnmatch(name, pat) for pat in BOILERPLATE)
+    return _excluded(rel.rsplit("/", 1)[-1], BOILERPLATE) or hints_mod.in_licences(rel)
 
 
 # Third-party runtime files that ship inside many builds. Registering them would
@@ -331,14 +387,70 @@ DEFAULT_EXCLUDES = (
     "libpng*.dll", "libjpeg*.dll", "libogg*.dll", "libvorbis*.dll", "ogg.dll", "vorbis*.dll", "bass*.dll",
     "lua5*.dll", "lua51.dll", "libcurl*.dll", "libiconv*", "libintl*", "steamclient*", "tier0*.dll",
     "gameoverlayrenderer*", "nvtt*.dll", "embree*.dll", "tbb*.dll", "oodle*.dll", "granny2*.dll",
+    # codecs, and what a program is linked with. Several games of the lab ship them, and they name nobody (0.7.9)
+    "libflac*.dll", "libopus*.dll", "libmad*.dll", "libmikmod*.dll", "libmpg123*.dll", "libxmp*.dll", "libvpx*.dll",
+    *(f"{name}.{kind}" for name in (
+        "sdl2", "sdl2main", "sdl3", "openal32", "steam_api", "steam_api64", "libcurl", "ogg", "vorbis", "vorbisfile",
+        "vorbisenc", "libogg", "libvorbis", "libvorbisfile", "libflac", "libopus", "libopusfile", "libmad",
+        "libmikmod", "libmpg123", "libxmp", "libvpx") for kind in ("lib", "a", "dll.a")),
+    # what Unity writes into each project. In 15 of 16 projects, some were as in another one, byte for byte (0.7.9)
+    "projectsettings/*.asset", "projectsettings/*.json",
 )
 
 
+@lru_cache(maxsize=64)
+def _matcher(patterns: tuple[str, ...]) -> Callable[[str], Any]:
+    """All of these patterns as one, for a path or the end of one after any slash. Tried one by one, those for
+    well-known parts took 2.8 seconds for 20,000 files (0.7.9)."""
+    return re.compile(r"(?s:.*/)?(?:" + "|".join(map(fnmatch.translate, patterns)) + ")").match
+
+
 def _excluded(rel: str, patterns: tuple[str, ...]) -> bool:
-    low = rel.lower()
-    name = low.rsplit("/", 1)[-1]
-    return any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(low, pat) or fnmatch.fnmatch(low, "*/" + pat)
-               for pat in patterns)
+    return bool(patterns) and _matcher(patterns)(rel.lower()) is not None
+
+
+@lru_cache(maxsize=64)
+def _patterns(typed: tuple[str, ...]) -> tuple[str, ...]:
+    """What a person typed to leave files out, in small letters as paths are compared. The name of a folder leaves out
+    all that is in it, and one that starts with a slash is a path from the project's own folder. Up to 0.7.8, a pattern
+    with a capital letter or for a folder alone left out nothing."""
+    bare = [p.lower().replace("\\", "/").removeprefix("./").rstrip("/") for p in typed]
+    return tuple(x for p in bare if p for x in (p, p + "/*"))
+
+
+def _typed_out(rel: str, opts: Options) -> bool:
+    """Whether a file is left out by what a person typed, in an archive too (0.7.9). Notes which pattern did it."""
+    if not opts.exclude or not _excluded("/" + rel, _patterns(opts.exclude)):
+        return False
+    opts.used.update(p for p in opts.exclude if _excluded("/" + rel, _patterns((p,))))
+    return True
+
+
+def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
+    """What a person typed to leave out. Where it has a slash and is the path of something in the project, as a shell
+    completes it, it means that alone. A name by itself means all that is called so (0.7.9)."""
+    out = []
+    for p in typed:
+        plain = p.replace("\\", "/")
+        slash = "/" in plain
+        for at in (Path(p).expanduser(), root / plain.lstrip("/")) if slash else (Path(p),):   # from here, or in it
+            try:
+                inner = at.resolve().relative_to(root.resolve()).as_posix() if at.exists() else "."
+            except (OSError, ValueError, RuntimeError):   # it lies elsewhere
+                continue
+            if inner != ".":
+                out += ["/" + escape(inner)] if slash else [p, "/" + escape(inner)]
+                break
+        else:
+            out.append(p)
+    return tuple(dict.fromkeys(out))
+
+
+def _made(folders: list[str], files: list[str]) -> set[str]:
+    """The folders beside these that hold only what tools make from a project."""
+    if "Assets" in folders and "ProjectSettings" in folders:
+        return MADE | UNITY_MADE
+    return MADE | UNREAL_MADE if any(f.endswith(".uproject") for f in files) else MADE
 
 
 def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]:
@@ -348,6 +460,7 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
     if not root.exists():
         raise FileNotFoundError(str(root))
     files: list[dict[str, Any]] = []
+    typed, opts.exclude = opts.exclude, _in_project(opts.exclude, root)
     if root.is_file():
         files.extend(entry_from_file(root, root.name, opts))
         kind = "file"
@@ -356,16 +469,27 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
         todo: list[tuple[Path, str]] = []
         total = 0
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            made = _made(dirnames, filenames) if opts.hints and opts.boilerplate else set()
+            opts.made += [(Path(dirpath) / d).relative_to(root).as_posix() for d in sorted(made.intersection(dirnames))]
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d not in made)
             for fname in sorted(filenames):
                 p = Path(dirpath) / fname
-                if p.is_symlink() or not p.is_file():
+                if p.is_symlink() or not p.is_file() or opts.hints and fname.endswith(ANSWERS_SUFFIX):
                     continue
                 if len(todo) >= opts.max_files:
                     opts.skipped += 1
                     continue
                 rel = p.relative_to(root).as_posix()
-                if (opts.exclude and _excluded(rel, opts.exclude)) or (opts.boilerplate and is_boilerplate(rel)):
+                folder = rel.rpartition("/")[0]
+                if opts.hints and (size := hints_mod.licence_size(fname, folder)):
+                    with open(p, "rb") as fh:
+                        if names := hints_mod.names_in_licence(fh.read(size)):
+                            opts.licences.setdefault(folder, []).extend(names)
+                if _typed_out(rel, opts) or opts.boilerplate and is_boilerplate(rel):
+                    opts.excluded += 1
+                    continue
+                if opts.known and not opts.known_stay and _excluded(rel, opts.known):
+                    opts.known_paths.append(rel)
                     opts.excluded += 1
                     continue
                 todo.append((p, rel))
@@ -379,14 +503,21 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                     opts.progress(rel)
                 files.extend(entry_from_file(p, rel, opts))
     files.sort(key=lambda e: e["path"])
+    if opts.hints:
+        for e in files:   # those in an archive, by their folders in it
+            for d, names in e.get("local", {}).pop("licences", {}).items():
+                opts.licences.setdefault(f"{e['path']}!" + (f"/{d}" if d else ""), []).extend(names)
+        _nearest_licence(files, opts.licences)
+    opts.idle = [p for p in typed if opts.used.isdisjoint(_in_project((p,), root))]
     used = {rid for e in files for rid in e.get("recipes", {})}
     return {
         **({"recipes": {recipes_mod.digest(d): d for d in opts.recipes if recipes_mod.digest(d) in used}} if used else {}),
         "format": FORMAT,
         "generator": f"grantstamp-py/{__version__}",
-        # this copy of grantstamp reads the signature of every Windows executable it reads in full (0.7.2): such a
-        # file it did not mark as truncated and reported no signer for carries none
-        "signers": "read",
+        # this copy of grantstamp reads every signature of each Windows executable it reads in full (0.7.2), also one
+        # that stands inside another (0.7.9). So such a file carries none when it is not marked as truncated, no
+        # signer is reported and none is said not to count. Copies from before said "read", and read the outer one alone
+        "signers": "all",
         "root": root.name,
         "kind": kind,
         "files": files,
@@ -400,11 +531,25 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
     }
 
 
-def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
+def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int, int, set[str]]:
     path, rel, cfg = args
     o = Options(**cfg)
     entries = entry_from_file(Path(path), rel, o)
-    return entries, o.skipped, o.truncated
+    return entries, o.skipped, o.truncated, o.excluded, o.used
+
+
+def _nearest_licence(files: list[dict[str, Any]], licences: dict[str, list[str]]) -> None:
+    """Note with each file whom the licence nearest to it names, in its folder or above it, down to 64 folders deep."""
+    found = {d: {"of": d, "names": list(dict.fromkeys(names))} for d, names in licences.items()}
+    near: dict[str, Any] = {}   # by folder
+    for e in files if found else ():
+        folder = e["path"].rpartition("/")[0]
+        if folder not in near:
+            parts = folder.split("/")[:64] if folder else []
+            above = ("/".join(parts[:k]) for k in range(len(parts), -1, -1))
+            near[folder] = next((found[d] for d in above if d in found), None)
+        if near[folder] is not None:
+            e.setdefault("local", {})["licence"] = near[folder]
 
 
 def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list[dict[str, Any]]:
@@ -412,16 +557,19 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
 
     cfg = {"cap": opts.cap, "layers": opts.layers, "max_similarity_bytes": opts.max_similarity_bytes,
            "archives": opts.archives, "max_archive_members": opts.max_archive_members,
-           "max_member_bytes": opts.max_member_bytes, "recipes": opts.recipes, "signatures": opts.signatures}
+           "max_member_bytes": opts.max_member_bytes, "recipes": opts.recipes, "signatures": opts.signatures,
+           "hints": opts.hints, "known": opts.known, "exclude": opts.exclude, "boilerplate": opts.boilerplate}
     out: list[dict[str, Any]] = []
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for (p, rel), (entries, skipped, truncated) in zip(
+        for (p, rel), (entries, skipped, truncated, excluded, used) in zip(
                 todo, pool.map(_work, [(str(p), rel, cfg) for p, rel in todo], chunksize=4)):
             if opts.progress:
                 opts.progress(rel)
             out.extend(entries)
             opts.skipped += skipped
             opts.truncated += truncated
+            opts.excluded += excluded
+            opts.used |= used
     return out
 
 
