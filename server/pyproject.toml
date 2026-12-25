@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grantstamp-server"
-version = "0.7.8"
+version = "0.7.9rc1"
 description = "The Grantstamp registry server: stores owners' stamps and answers AI agents' ownership checks."
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -22,7 +22,7 @@ classifiers = [
   "Topic :: Security",
 ]
 dependencies = [
-  "grantstamp==0.7.8",
+  "grantstamp==0.7.9rc1",
   "numpy>=2.0",
   "fastapi>=0.110",
   # The registry reads a request's body in its middleware and gives it to the route as the one that the route's own
