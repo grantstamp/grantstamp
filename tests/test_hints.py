@@ -1,6 +1,7 @@
 """0.7.9: what a file says about whose it is, for the owner's report (grantstamp.hints). A hint only asks a question, so
 these tests are about two things: a holder that is named is found, and a file that names nobody gives nothing."""
 
+import shutil
 import struct
 import time
 import zipfile
@@ -213,7 +214,8 @@ def test_the_first_comment_of_a_script_or_a_style_can_name_its_library():
 def test_no_text_makes_the_search_for_names_slow():
     """One odd line hung the command before 0.7.9's review: a pattern that repeats can try every way to cut a line."""
     words = "and |(c) |Copyright |Foo |of the |a, |(|[|\"|- |2020 |@|. |/*!".split("|")
-    words += ["Author: ", "* @license MIT\n", "# ", "(c) a\n"]
+    words += ["Author: ", "* @license MIT\n", "# ", "(c) a\n", "'copyright' => '", "This file is part of ", "a.b.c. - "]
+    words += ["Licensed to the ", "{{ year "]
     start = time.monotonic()
     for w in words:
         for head in ("Copyright 2020 ", "(c) ", "/*! ", "# License: MIT\n# Author: ", ""):
@@ -221,6 +223,7 @@ def test_no_text_makes_the_search_for_names_slow():
             H.names_in_licence((head + w * (H.LONG // len(w))).encode())
     for path in ("a/" * 4000 + "x.c", "x" * 9000 + ".pak", "jquery" + "-min" * 2000 + ".jsx", "." * 5000):
         H.engine_of(path), H.place_of(path), H.is_package("a.zip", [path]), H.everyday(path), H.java_maker(path)
+        H.source_of(path), H.is_main(path)
     H.is_package("a" * 1000 + "-1.1" * 100_000 + ".tar.gz"), H.in_licences("licence/" * 20_000)
     assert time.monotonic() - start < 10
 
@@ -501,7 +504,7 @@ def test_the_readme_of_a_folder_can_hold_its_licence(tmp_path):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text)
     files = {e["path"]: e.get("local", {}).get("licence") for e in fingerprint(tmp_path, Options(hints=True))["files"]}
-    assert files["mock/a.rb"] == {"of": "mock", "names": ["Tom Wesley"]}
+    assert files["mock/a.rb"] == {"of": "mock", "names": ["Tom Wesley"], "in": "README.md"}
     assert files["main.py"] is files["docs/b.rb"] is None
     assert [H.licence_size(*x) for x in (("README.md", ""), ("README", "a"), ("readme.go", "a"), ("LICENSE", ""),
                                          ("readme2.md", "a"))] == [0, H.LONG, 0, H.LONG, 0]
@@ -526,13 +529,14 @@ def test_each_file_knows_the_licence_nearest_to_it(tmp_path):
         (tmp_path / path).write_text(text)
     b = fingerprint(tmp_path, Options(hints=True))
     assert {e["path"]: e["local"]["licence"] for e in b["files"]} == {
-        "main.py": {"of": "", "names": ["Moon Harbor"]},
-        "addons/own.gd": {"of": "", "names": ["Moon Harbor"]},
-        "docs/a.md": {"of": "", "names": ["Moon Harbor"]},   # a line that says where the licence is, is none
-        "lib/z.py": {"of": "lib", "names": []},              # one of its own, though it names nobody
-        "lib/deep/z.py": {"of": "lib", "names": []},         # and the same again
-        "addons/gut/gut.gd": {"of": "addons/gut", "names": ["Tom Wesley"]},
-        "addons/gut/deep/a.gd": {"of": "addons/gut", "names": ["Tom Wesley"]},
+        "main.py": {"of": "", "names": ["Moon Harbor"], "in": "LICENSE"},
+        "addons/own.gd": {"of": "", "names": ["Moon Harbor"], "in": "LICENSE"},
+        # a line that says where the licence is, is none
+        "docs/a.md": {"of": "", "names": ["Moon Harbor"], "in": "LICENSE"},
+        "lib/z.py": {"of": "lib", "names": [], "in": "COPYING"},              # one of its own, though it names nobody
+        "lib/deep/z.py": {"of": "lib", "names": [], "in": "COPYING"},         # and the same again
+        "addons/gut/gut.gd": {"of": "addons/gut", "names": ["Tom Wesley"], "in": "LICENSE.md"},
+        "addons/gut/deep/a.gd": {"of": "addons/gut", "names": ["Tom Wesley"], "in": "LICENSE.md"},
     }
 
 
@@ -576,7 +580,7 @@ def test_what_lies_in_an_archive_is_looked_at_as_what_lies_beside_it(tmp_path):
     for workers in (1, 2):  # what a worker finds comes back as well
         b = fingerprint(tmp_path, Options(hints=True, known=DEFAULT_EXCLUDES, workers=workers))
         got = {e["path"]: e.get("local", {}) for e in b["files"]}
-        licence = {"of": "game.zip!/lib", "names": ["Tom Wesley"]}
+        licence = {"of": "game.zip!/lib", "names": ["Tom Wesley"], "in": "LICENSE"}
         assert got["game.zip!/lib/z.py"] == {"licence": licence}
         assert got["game.zip!/lib/SDL2.dll"] == {"part": True, "licence": licence}
         assert got["game.zip!/own.py"]["names"] == ["Ann Bolt"]
@@ -665,6 +669,8 @@ def test_the_file_of_an_add_on_says_who_made_it(tmp_path):
         ("package.json", '{"name": "com.foo.bar", "unity": "2021.3", "author": {"email": "a@b", "name": "Foo Works"}}',
          "Foo Works"),
         ("package.json", '{"name": "com.foo.bar", "unity": "2021.3", "author": "Bo Chen"}', "Bo Chen"),
+        ("package.json", '{"name": "a.b.c", "unity": "2021.3", "author": "Bo Chen <b@c.example> (https://c.example)"}',
+         "Bo Chen"),
         ("package.json", '{"name": "com.unity.timeline", "unity": "2019.3"}', "com.unity"),
         ("package.json", '{"name": "left-pad", "author": "Bo Chen"}', ""),          # npm's: mostly the project's own
         ("plugin.cfg", 'author="Your Name"\n', ""), ("plugin.cfg", "author=\n", ""), ("plugin.cfg", "", "")):
@@ -805,6 +811,7 @@ def test_an_author_with_no_licence_is_told_apart():
     ("Copyright (C) @CURRENT_YEAR@ Lite XL Team", ["Lite XL Team"]), ("Copyright (c) ${year} ${author}", []),
     ("Copyright &copy; {currentYear} The Cheerio contributors", ["Cheerio contributors"]),
     ("Copyright (c) {{ year }} Foo Works", ["Foo Works"]), ("Copyright (c) [year] [full name]", []),
+    ("Copyright &copy; {{ year }} Contributors to <a href='https://foo.example'>Foo</a>", []),
     ("Copyright: Copyleft 2012 :-)", []), ("Copyright 2010 Public Domain", []), ("Copyright 2019 CC BY-SA", []),
     ("Copyright 2019 CC Attribution-ShareAlike", []), ("Copyright 2012 CC Byrne", ["CC Byrne"]),
 ])
@@ -839,3 +846,145 @@ def test_folders_for_libraries_and_add_ons_are_known_by_name():
 def test_what_a_tool_made_from_a_file_is_known_by_its_name():
     assert [H.made_from(p) for p in ("art/b.png.meta", "b.PNG.import", "x.gd.uid", "a.js.map", "kit.meta", "robots.txt",
                                      ".meta", "metadata")] == ["art/b.png", "b.PNG", "x.gd", "a.js", "kit", "", "", ""]
+
+
+# ---------------------------------------------------------------- after the third first-time tester
+@pytest.mark.parametrize("line, names", [
+    # what something called copyright says, and not that word in another language
+    ("__copyright__ = 'Bo Chen'", ["Bo Chen"]), ('"copyright" => "Foo Works",', ["Foo Works"]),
+    ('<string name="app_copyright">Urheberrecht \u00a9 Kenny Root</string>', ["Kenny Root"]),
+    ('"copyright": "Urheberrecht (c) 2019 Ann Bolt"', ["Ann Bolt"]),
+    ("'copyright' => 'Urheberrecht (c) 2019 Ann Bolt'", ["Ann Bolt"]),
+    ("Copyright 2020 Todor Petrov", ["Todor Petrov"]), ("Copyright 2020 TODO: who", []),
+    ("<copyright>Phan An \u00a9 2024</copyright>", ["Phan An"]),   # but where the name stands before the sign
+    ("'copyright': " * 30 + "'Ann Bolt'", ["Ann Bolt"]),
+    # what a build puts the year in for
+    ("Copyright (C) @CURRENT_YEAR@ Lite XL Team", ["Lite XL Team"]),
+    ('// Copyright (c) 2010 "Cowboy" Ben Alman', ["Cowboy Ben Alman"]),
+    ("Copyright (c) 2010 for foo.js: by Ann Bolt", ["Ann Bolt"]),
+    ("Copyright (c) 1993 Colin Plumb in", ["Colin Plumb"]), ("Copyright 2020 the", []),
+    ("Copyright 2013-2020 Ann Bolt - bolt.example.com | @annbolt", ["Ann Bolt"]), ("(c) 2020 Xiph.Org", ["Xiph.Org"]),
+    ("Copyright (C) 1994-2008 Lua.org, PUC-Rio", ["Lua.org", "PUC-Rio"]), ("(c) 2020 - foo.example", ["foo.example"]),
+    ("Copyright (C) 1994-2008 PUC-Rio, Lua.org", ["PUC-Rio", "Lua.org"]), ("(c) 2020 Your Name - foo.example", []),
+    # words of notices, and names that begin as they do
+    ("Copyright URL", []), ("Copyright links", []), ("Copyright my own", []), ("Copyright Grant of Rights", []),
+    ("Copyright Grant Skinner", ["Grant Skinner"]), ("copyright = \"Will McGugan\"", ["Will McGugan"]),
+    ("Copyright Will be granted", []), ("Copyright 2010 Please keep this", []), ("Copyright 2010 GPL3", []),
+])
+def test_words_of_notices_and_of_other_languages_are_no_names(line, names):
+    assert H.names_in_text(line.encode()) == names
+
+
+def test_whom_a_file_was_given_to_or_what_it_is_part_of_counts_when_it_names_nobody_else():
+    """Nothing in them says whose they are, it said of files that begin with the notice of the Apache foundation."""
+    for text, names in (
+        ("/*\n * Licensed to the Apache Software Foundation (ASF) under one or more\n * agreements", ["Apache Software "
+                                                                                                    "Foundation"]),
+        ("// Licensed to the .NET Foundation under one or more agreements.\n", [".NET Foundation"]),
+        ("# This file is part of beets.\n#\n# beets is free software\n", ["beets"]),
+        ("#  This file is part of Headphones.\n", ["Headphones"]),
+        ("/* This file is part of the Moon Harbor package.\n", ["Moon Harbor"]),
+        ("/* This file is part of the KDE libraries */", ["KDE libraries"]),
+        (" * THIS FILE IS PART OF THE OggVorbis SOFTWARE CODEC SOURCE CODE.   *\n", ["OggVorbis"]),
+        (" * This file is part of the Independent JPEG Group's software.\n", ["Independent JPEG Group"]),
+        ("# This file is part of beets.\n# Copyright 2016, Adrian Sampson.\n", ["Adrian Sampson"]),
+        ("/* This file is part of the test suite. */", []), ("// This file is part of the project.", []),
+        ("// This module is part of a set of tools\n", []), ("// This file is part of <http://foo.example>", []),
+        ("// This code is part of our pipeline\n", []),
+    ):
+        assert H.names_in_text(text.encode()) == names, text
+    assert H.read(b"# Tool.\n# This file is part of beets.\n", "code")["line"] == "This file is part of beets."
+
+
+def test_a_blank_line_ends_no_comment_that_marks_each_line():
+    for text, names in (
+        ("# Foo\n#\n\n# @author Ann Bolt\n# @license MIT\n", ["Ann Bolt"]),
+        ("/**\n * Foo\n\n * @author Ann Bolt\n * @license MIT */", ["Ann Bolt"]),
+        ("# Foo\ncode()\n# Author: Bo Chen\n# License: MIT\n", []),
+        ("# Author: Bo Chen\n#\n# See the terms of the GNU General Public License\n", ["Bo Chen"]),
+    ):
+        assert H.names_in_text(text.encode()) == names, text
+
+
+def test_which_licences_at_the_top_are_the_projects_own():
+    """LICENSE-PLUGINS was about TIFF and WebP, and whoever made those was taken for the owner of the project."""
+    for names, own in (
+        (["LICENSE", "LICENSE-PLUGINS", "LICENSE-MIT", "LICENSE-GPL-3.0"], {"LICENSE"}),
+        (["LICENSE-MIT", "LICENSE-APACHE", "LICENSE-THIRD-PARTY.txt"], {"LICENSE-MIT", "LICENSE-APACHE"}),
+        (["COPYING", "UNLICENSE", "LICENSE-MIT"], {"COPYING", "UNLICENSE"}), (["license.md"], {"license.md"}),
+        (["LICENSE-CODE", "LICENSE-logo.md"], set()), (["LICENCE_3rdparty"], set()), ([], set()),
+    ):
+        assert H.own_licences(names) == own, names
+
+
+def test_the_licences_at_the_top_that_are_no_own_ones_are_noted_beside(tmp_path):
+    def nearest(**files):
+        shutil.rmtree(tmp_path / "p", ignore_errors=True)
+        for path, text in {"a.py": "x = 1\n", **files}.items():
+            path = tmp_path / "p" / path.replace("__", "/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        files = fingerprint(tmp_path / "p", Options(hints=True))["files"]
+        return next(e for e in files if e["path"] == "a.py").get("local", {}).get("licence")
+    own, bolt = MIT.replace("Tom Wesley", "Moon Harbor"), MIT.replace("Tom Wesley", "Ann Bolt")
+    assert nearest(LICENSE=own) == {"of": "", "names": ["Moon Harbor"], "in": "LICENSE"}
+    assert nearest(LICENSE=own, **{"LICENSE-PLUGINS": MIT}) == {
+        "of": "", "names": ["Moon Harbor"], "in": "LICENSE", "also": ["Tom Wesley"]}
+    # one that says which others count names nobody itself
+    assert nearest(COPYING="Dual-licensed, see the others.\n", **{"LICENSE-MIT": MIT}) == {
+        "of": "", "names": [], "in": "COPYING", "also": ["Tom Wesley"]}
+    assert nearest(**{"LICENSE-LOGO": MIT}) == {"of": "", "names": [], "in": "", "also": ["Tom Wesley"]}
+    # what stands behind the project's own text is about its parts
+    assert nearest(LICENSE=own + "\n" + MIT + "\n" + bolt) == {
+        "of": "", "names": ["Moon Harbor"], "in": "LICENSE", "also": ["Tom Wesley", "Ann Bolt"]}
+    # in a folder, all of them are about what lies there
+    assert nearest(**{"a.py": "x = 1\n", "LICENSE": own}) and [
+        e["local"]["licence"] for e in fingerprint(_tree(tmp_path / "q", {
+            "lib/z.py": "y = 2\n", "lib/LICENSE": own + "\n" + MIT, "lib/LICENSE-MORE": bolt}),
+            Options(hints=True))["files"]] == [
+        {"of": "lib", "names": ["Moon Harbor", "Tom Wesley", "Ann Bolt"], "in": "LICENSE"}]
+    # a licence that names somebody is the one to look into
+    two = fingerprint(_tree(tmp_path / "r", {"lib/z.py": "y = 2\n", "lib/COPYING": GPL, "lib/LICENSE": MIT}),
+                      Options(hints=True))["files"]
+    assert [e["local"]["licence"] for e in two] == [{"of": "lib", "names": ["Tom Wesley"], "in": "LICENSE"}]
+    # an archive in a project has a top too. One there about something else is no licence of the archive
+    for inner, licence in (
+        ({"LICENSE": own, "LICENSE-LOGO": MIT}, {"of": "x.zip!", "names": ["Moon Harbor"], "in": "LICENSE",
+                                                 "also": ["Tom Wesley"]}),
+        ({"LICENSE-LOGO": MIT}, None),
+    ):
+        root = _tree(tmp_path / f"z{len(inner)}", {"b.py": "z = 3\n"})
+        with zipfile.ZipFile(root / "x.zip", "w") as z:
+            for path, text in {"a.py": "x = 1\n", **inner}.items():
+                z.writestr(path, text)
+        got = {e["path"]: e.get("local", {}).get("licence") for e in fingerprint(root, Options(hints=True))["files"]}
+        assert got == {"b.py": None, "x.zip": None, "x.zip!/a.py": licence}
+
+
+def _tree(root, files):
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    return root
+
+
+def test_where_a_picture_or_a_sound_is_from_is_known_by_its_name():
+    """38 pictures in a theme for blogs were called "unsplash-gallery-image-1.jpg" and so on, and nobody was asked."""
+    for path, source in (
+        ("assets/unsplash-gallery-image-1.jpg", "Unsplash"), ("img/ann-bolt-aBcDeF-unsplash.jpg", "Unsplash"),
+        ("snd/174027__robinhood76__door.wav", "Freesound"), ("art/kenney_ui-pack/red.png", "Kenney"),
+        ("Assets/PolyHaven/rock.glb", "Poly Haven"), ("img/shutterstock_123456.jpg", "Shutterstock"),
+        ("img/AdobeStock_12.jpeg", "Adobe Stock"), ("fonts/font-awesome/fa.woff2", "Font Awesome"),
+        ("img/unsplash.png", ""), ("icons/unsplash-logo.svg", ""),           # a logo, and one that is drawn in code
+        ("src/unsplash/client.py", ""), ("docs/unsplash.md", ""), ("img/splash.png", ""), ("img/kenneys.png", ""),
+        ("a/" * 1100 + "unsplash-a-b.png", ""),
+    ):
+        assert H.source_of(path) == source, path
+
+
+def test_a_file_that_stands_for_its_folder():
+    for path in ("oauthlib/__init__.py", "a/tinyxml2/tinyxml2.cpp", "lib/zstd-1.5/zstd.h", "x/index.js", "x/index.mts",
+                 "crate/mod.rs", "src/lib.rs", "Lua/lua54.c"):
+        assert H.is_main(path), path
+    for path in ("__init__.py", "oauthlib/common.py", "a/index.html", "a/.a", "tinyxml2.cpp"):
+        assert not H.is_main(path), path

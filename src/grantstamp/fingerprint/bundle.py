@@ -66,7 +66,9 @@ ALL_LAYERS = frozenset({"chunks", "strings", "winnow", "prose", "dhash", "marker
 class Notes:
     """What the folders of a project say of whose they are, by their paths."""
 
-    licences: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)   # whom they name, and their texts
+    # for each folder its licences: the name of the file, whom it names, what tells its text, and whom the texts that
+    # follow the project's own name
+    licences: dict[str, list[tuple[str, list[str], str, list[str]]]] = field(default_factory=dict)
     makers: dict[str, tuple[str, str]] = field(default_factory=dict)   # who made the add-on, and the file that says so
 
     def add(self, folder: str, name: str, head: bytes) -> None:
@@ -75,12 +77,10 @@ class Notes:
             if maker := hints_mod.maker_of(name, head):
                 self.makers.setdefault(folder, (maker, name))
             return
-        names = hints_mod.names_in_licence(head)
+        names, every = hints_mod.names_in_licence(head, top=not folder), hints_mod.names_in_licence(head)
         text = hints_mod.licence_text(head) if hints_mod.is_licence(name, folder) else ""
-        if names or text:
-            held = self.licences.setdefault(folder, ([], []))
-            held[0].extend(names)
-            held[1].extend([text] if text else [])
+        if names or text or not folder:   # at the top, one that says neither can still be the project's own
+            self.licences.setdefault(folder, []).append((name, names, text, [n for n in every if n not in names]))
 
     def of_archive(self, path: str, inner: "Notes") -> None:
         """Take over what the folders in an archive say."""
@@ -584,7 +584,8 @@ def whose(files: list[dict[str, Any]], notes: Notes) -> None:
     """Note with each file what others say of it: the file that it says holds its notice, and what lies nearest to it,
     in its folder or above it, down to 64 folders deep. That is a licence that names somebody, or the file of an add-on
     that says who made it. A licence that names nobody counts when its text is not that of one above it, as in a library
-    that somebody copied. Then it is noted with no names. A project's packages often hold the project's own licence."""
+    that somebody copied. Then it is noted with no names. A project's packages often hold the project's own licence. At
+    the top, only the project's own counts (hints.own_licences). Whom the others there name is noted beside it."""
     holds: dict[str, list[dict[str, Any]]] = {}
     for e in files:
         if (e.get("local") or {}).get("names"):
@@ -599,9 +600,18 @@ def whose(files: list[dict[str, Any]], notes: Notes) -> None:
         parts = folder.split("/")[:64] if folder else []
         return ["/".join(parts[:k]) for k in range(len(parts), -1, -1)]
     licences, found = notes.licences, {}
-    for d, (names, texts) in licences.items():
-        if names or d and not set(texts) <= {t for up in above(d)[1:] for t in licences.get(up, ([], []))[1]}:
-            found[d] = {"of": d, "names": list(dict.fromkeys(names))}
+    for d, some in licences.items():
+        also: list[str] = []
+        if not d or d.endswith("!"):
+            own = hints_mod.own_licences(name for name, *_ in some)
+            also = [n for name, named, _, more in some for n in (*(named if name not in own else ()), *more)]
+            some = [x for x in some if x[0] in own]
+        names = list(dict.fromkeys(n for _, named, *_ in some for n in named))
+        upper = {t for up in above(d)[1:] for _, _, t, _ in licences.get(up, ())}
+        if names or also and not d or d and some and not {t for _, _, t, _ in some if t} <= upper:
+            said_in = next((name for name, named, *_ in some if named or not names), "")
+            also = list(dict.fromkeys(n for n in also if n not in names))
+            found[d] = {"of": d, "names": names, "in": said_in, **({"also": also} if also else {})}
     near: dict[str, dict[str, Any]] = {}   # by folder
     for e in files if found or notes.makers else ():
         folder = e["path"].rpartition("/")[0]

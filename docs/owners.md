@@ -92,12 +92,13 @@ You sign a claim over every file of a stamp. But most projects also ship files t
 
 So from release 0.7.9, `register` first asks you about the files that may not be yours. It does this on your machine. These things point at a file:
 
-- **It names someone else**, in a copyright line, in the details of a Windows program, or in a font. So does a picture, a sound or a 3D model that says who made it. So does a script whose first comment gives an author and a licence.
+- **It names someone else**, in a copyright line, in the details of a Windows program, or in a font. So does a picture, a sound or a 3D model that says who made it. So does a script whose first comment gives an author and a licence. A text that names nobody, but says which project it is part of, counts as that project's.
 - **It says that its notice stands in another file**, such as "See Copyright Notice in lua.h", and that file names someone else.
 - **It carries a signature with someone else's name that does not count**, such as one made with SHA-1.
 - **It has the name of a part that an engine or a tool puts into many projects**, such as Chromium's `chrome_100_percent.pak`.
+- **It is called as pictures or sounds from a well-known site are**, such as `hero-unsplash.jpg`. So is one in a folder called `kenney`.
 - **It is a font whose maker cannot be read**, such as a WOFF 2 file. Few projects draw their own.
-- **The licence nearest to it names someone else**, such as the `LICENSE` or the README in the folder of a library that you copied. A licence that names nobody counts too, when it lies in a folder of the project and is another one than the project's own. When your project's own licence names others beside you, as that of a fork does, you are told so before anything is signed.
+- **The licence nearest to it names someone else**, such as the `LICENSE` or the README in the folder of a library that you copied. A licence that names nobody counts too, when it lies in a folder of the project and is another one than the project's own. At the top of the project, only the project's own licence counts, as `LICENSE`, and not one called `LICENSE-PLUGINS`. When the licences there name others beside you, you are told so before anything is signed.
 - **It is part of an add-on of a game engine**, whose settings name its maker. Such files are Godot's `plugin.cfg`, Unreal's `.uplugin` and the `package.json` of a Unity package.
 - **It lies in a folder for other people's code**, such as `third_party`, Godot's `addons` or Unity's `Assets/Plugins`. A folder with a version in its name is one too, such as `zlib-1.2.11`. So is a package, such as a `.whl` or `.jar` file.
 
@@ -111,25 +112,27 @@ First you say which of the names in the files are you or your team. Your choice 
 
 Say "not mine" also for a file that somebody else wrote and you changed. Your changes are yours, but the file is not yours alone, and a claim on it would match the original too.
 
-You can show the files behind a question, open it to answer piece by piece, or go back to the question before. Going back from the first piece closes the question again. A question about a folder says how many of its files nothing points at. They may be yours, so open it to answer about them by themselves. When you say "mine" for a folder in which a few files name somebody else, those are asked about next. One key leaves out all that is left. No key keeps all that is left, since a wrong "mine" harms others. Files that name more than three people cannot be kept in one go, so open such a question first.
+You can show the files behind a question, open it to answer piece by piece, or go back to the question before. Going back from the first piece closes the question again. A question about a folder says how many of its files nothing points at. They may be yours, so open it to answer about them by themselves. When you say "mine" for a folder in which a few files name somebody else, those are asked about next. One key leaves out all that is left. No key keeps all that is left, since a wrong "mine" harms others. Files that name more than three people cannot be kept in one go, so open such a question first. A licence counts as one there, whoever it names. The question gives its path, so you can look into it.
 
 What a tool made from a file goes with that file, and gets no question. Such are Unity's `.meta` files, Godot's `.import` files, source maps and lists of checksums.
 
 Your answers can lead to more questions:
 
-- When two or more files of a library are not yours, you are asked about the rest of its folder, unless its name is an everyday word such as `src`.
-- When more than half of what lies in a folder for libraries is not yours, such as `lib` or `plugins`, you are asked about the rest of that folder. For any other folder it takes five or more such parts, and four fifths of what is in it.
+- When two or more files of a library are not yours, you are asked about the rest of its folder, unless its name is an everyday word such as `src`. One file is enough when it stands for the whole folder, such as `oauthlib/__init__.py` or `tinyxml2/tinyxml2.cpp`.
+- When most of the libraries in a folder such as `lib` or `plugins` hold something that is not yours, you are asked about the rest of that folder. In a folder called `packages` or `modules`, only those count that are not yours at all, since your own parts often lie there. For any other folder it takes five such parts, and four fifths of what is in it.
 - A file with the same bytes as one that you said is not yours is left out too, and named. When you said so of a whole folder, you are asked about such copies elsewhere, since a file of your own can lie in that folder.
 
 **Files that your build puts together.** An `app.js` that a bundler made holds your code and the libraries that it uses. You built that file, so it is yours to register. But a check of such a library can then lead to your stamp. So where your bundler can, let it write the libraries into a file of their own, often called `vendor.js`, and say "not mine" for that one. Or register your sources in place of the build.
 
-**Before anything is signed**, `register` says how many files it will register as yours. It says how many of them name you, how many you said are yours, and how many say nothing themselves of whose they are. It counts the pictures, sounds, videos and models among them, and names archives that it cannot open. It names the authors that files give with no word of a licence, and the folders that are new since you last looked. Then it asks once more.
+**Before anything is signed**, `register` says how many files it will register as yours. It says how many of them name you, how many you said are yours, and in how many no name was found. It says in which folders most of those lie. It counts the pictures, sounds, videos and models among them, and names archives that it cannot open. It names the authors that files give with no word of a licence. Then it asks once more.
 
-This is the one place that shows files which say nothing at all of whose they are, so take a moment for it:
+This is the one place that shows files in which no name was found, so take a moment for it:
 
-- Type `s` to see the files, or `s art` to see those in the folder `art`.
-- Type the name of a file or a folder that is not yours, and it is left out. For more than one, put commas between them. That is kept like any other answer. For a folder, it holds for what comes there later.
+- Type `s` to see the files, 40 lines at a time. `s art` shows those in the folder `art`, and `s *.png` those that are called so.
+- Type the name of a file or a folder that is not yours, or a pattern such as `*.png`, and it is left out. For more than one, put commas between them. That is kept like any other answer. For a folder, it holds for what comes there later.
 - Type `b` to take back the last thing that you left out.
+
+At a later release, it lists the files that are new since you last looked, and in which no name was found. A library that somebody put among your own files is found there.
 
 **Your answers** are kept beside the folder, in `build.grantstamp-answers.json`. When the folder is a checkout, they are in it, in `.grantstamp-answers.json`. So the next release asks only about what is new:
 
@@ -147,13 +150,15 @@ Keep that file with your project. It holds the names of your files, so keep it a
 
 What you leave out with `--exclude` is remembered with your answers. At a release without that option, you are asked about those files before they are registered.
 
-**Room.** An account holds only so much, and one with a verified domain holds more. When a project is too large for yours, `register` says so before its first question. It says so again at the last question, where you can leave something out. When what is yours does not fit, nothing is registered. You are also told when it fits this time, and another release of the same size would not.
+**Room.** An account holds only so much, and one with a verified domain holds more. When a project is too large for yours, `register` says so before its first question. It says so again at the last question, and which folders take most of the room. There you can leave out what is not yours. To leave out files of your own for now, use `--exclude`, since what you type there is kept as not yours. When what is yours does not fit, nothing is registered. You are also told when it fits this time, and another release of the same size would not.
 
 **Someone was first.** Next the registry is asked whether someone registered one of your files before you. It gets each file's digest, size and type, with its marker and its signer, your title and your policy, and no fingerprints. An earlier stamp stands, so those files are left out, and the rest registers. You are asked whether they are yours all the same. If so, open a case about that stamp. The registry's signed refusal is kept for it, in `~/.grantstamp/refusals/`. Then the whole registration is tried once, without a signed claim and with nothing stored. That also finds a changed copy that carries an earlier stamp's marker. In a build job, a registration with such a file is refused as a whole, unless you add `--leave-out-open`.
 
 **Build jobs and AI agents.** Where nobody can be asked, `register` stops at an open question. It sends nothing about the project, writes the open questions into the answers file, and exits with code 3. Answer them there, or run `grantstamp report ./build --settle` at a terminal. Answer about the names first and run the command again, since that settles many of the questions. An AI agent has to put the questions to you, and not answer them alone.
 
-When no question is left, a build job has one more. It lists the folders of the files that say nothing of whose they are, since nobody has looked through them yet. It is asked once, and again only for new folders. "Mine" there registers them, and "open" gives them in smaller pieces. `grantstamp report ./build --settle` shows you the same files at its end, so after it a build job asks nothing. To register without that look, add `--yes`.
+When no question is left, a build job has one more. It lists the files in which no name was found, since nobody has looked through them yet. It is asked once, and again only for new folders. "Mine" there registers them, and "open" gives them in smaller pieces. `grantstamp report ./build --settle` shows you the same files at its end, so after it a build job asks nothing. To register without that look, add `--yes`.
+
+New files in a folder that you have looked through are registered, and a build job names them in its output. So look at that output now and then, or run `grantstamp report ./build --settle` before a release. `register --dry-run` in a build job stops where the registration would.
 
 With `--leave-out-open`, files without an answer are left out and listed, so that a release is not held up. New folders of such files are left out too. It does not count before somebody has looked through the project once. Where a job has a terminal and nobody at it, add `--batch`, or set the variable `CI` as build services do. When you send the output to a file or another program, nothing is asked either.
 

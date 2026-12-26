@@ -911,7 +911,7 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
 
     dry, leaves = getattr(args, "dry_run", False), getattr(args, "leave_out_open", False)
     first = not answers.looked   # then --leave-out-open would leave out nearly all, or sign for what nobody has seen
-    if not dry and not getattr(args, "yes", False):
+    if not getattr(args, "yes", False) and not (dry and _terminal()):   # there, a registration asks it at its end
         new = answers.unseen(rep) if leaves or not rep.open else []
         leaves = leaves and not (new and first)
         if leaves or not rep.open:
@@ -948,7 +948,8 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
         print(f"{never}nobody has looked through {'the files that would be registered' if first else 'what is new'} "
               "yet. Nothing about the project was sent.\n")
         settle_mod.in_words(rep, answers, print, still)
-        print("\n" + OPEN_REST.format(path=answers.path) + OPEN_ANYWAY + (NO_LOOK if registers else "") + alone)
+        print("\n" + (f"A dry run asks nothing. To look through them now: {_to_settle(args)}" if dry else
+                      OPEN_REST.format(path=answers.path) + OPEN_ANYWAY + (NO_LOOK if registers else "")) + alone)
         sys.exit(EXIT_ASK)
     print(f"{never}{settle_mod.count(n, 'question')} about files that may not be the owner's "
           f"{'needs' if n == 1 else 'need'} an answer first. Nothing about the project was sent.\n")
@@ -960,7 +961,7 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
         print(f"\nleft out without asking: {followed}.")
     print("\n" + (f"A dry run asks nothing. To answer now: {_to_settle(args)}" if dry else
                   (OPEN_NAMES if names else OPEN_LINES).format(path=answers.path) + OPEN_ANYWAY
-                  + (LEAVE_OUT if registers and not alone else "") + alone))
+                  + (LEAVE_OUT if registers and not alone else "")) + alone)
     sys.exit(EXIT_ASK)
 
 
@@ -984,6 +985,13 @@ def _print_unasked(rep, answers, shown: bool = False) -> None:
 
 
 def cmd_report(args):
+    try:
+        _report(args)
+    except KeyboardInterrupt:
+        sys.exit("\nStopped. Nothing was sent." + " Your answers so far are kept." * bool(args.settle))
+
+
+def _report(args) -> None:
     """What of a project may not be its owner's. It reads the project and an answers file, and sends nothing."""
     from . import settle as settle_mod
     from .fingerprint import fingerprint
@@ -1182,6 +1190,13 @@ def _does_not_fit(room: dict[str, Any] | None, files: list[dict[str, Any]], ship
     return f"these files {much}. {_more_room(room)}"
 
 
+LAST_KEYS = """
+  y  yes                            Enter  no, and nothing is {done}
+  s  show the files. "s art" shows those in the folder art, and "s *.png" those that are called so
+  b  take back the last thing that you left out here
+  Or type what is not yours: a file, a folder or a pattern such as *.png. Put commas between several."""
+
+
 def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
                    claimed: set[int], before: list[dict[str, Any]], question: str, room: dict[str, Any] | None = None):
     """Say what is about to be signed, and ask once more. The owner can look through the files, take out what is not
@@ -1198,6 +1213,7 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
     asks = _person(args) and not getattr(args, "yes", False)
     root = _project(args)
     undo: list[Any] = []   # what there was before each thing that was left out here
+    told = False           # of the keys
 
     def back() -> None:
         nonlocal b, theirs, claimed
@@ -1213,8 +1229,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             continue
         for text in settle_mod.about_to_claim(rep, claimed, signs=c is not None, asks=asks):
             print(text)
-        if new := settle_mod.new_folders(rep, answers, claimed):
-            print(new)
+        if new := settle_mod.new_files(rep, answers, claimed):
+            print("\n".join(["", *new]))
         listed = shipped(b["files"], theirs) if c is not None and not args.no_shipped_list and c.supports(SHIPPED) \
             else []
         if len(listed) > MOST_LISTED:
@@ -1228,15 +1244,22 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             return b, theirs, listed
         full = _does_not_fit(room, b["files"], len(listed))
         if full:
-            print(f"They cannot be registered as they are: {full}")
+            print(f"\nThey cannot be registered as they are: {full}\n{_what_takes_room(room, b['files'])} To leave out "
+                  "files of your own for now, stop here and run this again with --exclude, as --exclude tests. You are "
+                  "asked about them later then. What you type here is kept as not yours.")
         elif room and room["features"]["left"] is not None and 2 * room_for(
                 b["files"], room["counted"], len(listed)) > room["features"]["left"]:
             print("After this, the account has no room left for another release of this size. " + _more_room(room))
-        keys = ("s to see the files, " + "b to take back the last one, " * bool(undo)
-                + "or the name of what is not yours")
+        if not told:
+            print(LAST_KEYS.format(done="kept" if c is None else "registered"))
+            told = True
+        some = {i: rep.files[i]["path"].replace("!/", "/").removesuffix("!") for i in sorted(claimed)}
+        paths, page = list(some.values()), iter(())   # what is left of a list that was begun
         while True:
-            word = (_typed(f"\nLeave something out? [Enter to stop, {keys}] " if full else
-                           f"\n{question} [y/N, {keys}] ") or "").strip()
+            more = "b, " * bool(undo)
+            word = _typed(f"\nLeave something out? [Enter to stop, s, {more}or its name] " if full else
+                          f"\n{question} [y/N, s, {more}or what is not yours] ")
+            word = (word or "").strip()
             low = word.lower()
             if low in ("y", "yes") and not full:
                 answers.look(rep, claimed)
@@ -1249,14 +1272,25 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
                 sys.exit("nothing was registered" + (
                     f": {full}\nYour answers are kept in {answers.path}, so nothing is asked twice." if full else ""))
             if low == "s" or low[:2] == "s ":
-                settle_mod.show_files(rep, claimed, print, word[1:].strip().strip("/"))
+                what = word[1:].strip().strip("/")
+                if what:   # a folder, or files that are called so
+                    lines = settle_mod.files_to_show(rep, claimed, what)
+                    if not lines:
+                        places = list(some)
+                        lines = settle_mod.files_to_show(rep, claimed, among={
+                            places[k] for k in called(what, paths, root)})
+                    page = iter(lines or ["Nothing here is called that."])
+                elif (first := next(page, None)) is None:
+                    page = iter(settle_mod.files_to_show(rep, claimed))
+                else:
+                    page = iter([first, *page])
+                page = _print_page(list(page))
                 continue
             if low == "b" and undo:
                 break
             # an archive is typed by its name, and so is a folder in it
-            some = {i: rep.files[i]["path"].replace("!/", "/").removesuffix("!") for i in sorted(claimed)}
-            words = [word] if called(word, list(some.values()), root) else [w for w in re.split(r"\s*,\s*", word) if w]
-            hits = {w: called(w, list(some.values()), root) for w in words}
+            words = [word] if called(word, paths, root) else [w for w in re.split(r"\s*,\s*", word) if w]
+            hits = {w: called(w, paths, root) for w in words}
             if words and all(hits.values()):
                 break
             print("Nothing here is called that. Type the name of a file or a folder as the list shows it, or "
@@ -1271,6 +1305,7 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w]], w,
                                        {folders[k] for k in called(w, names, root)})
             print(f"    Left out as not yours: {gone}.")
+        _keep(rep, answers)   # as the terminal can close at the question that follows
         try:
             settle_mod.ask_more(rep, answers, print, _typed, lambda: _keep(rep, answers), told=True)
         except settle_mod.Stopped:
@@ -1283,6 +1318,33 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         theirs = theirs + [read[i] for i in sorted(lost.intersection(stand.theirs))]
         b = {**b, "files": [read[i] for i in sorted(claimed)]}
         print()
+
+
+PAGE = 40   # lines of a list that are shown at once
+
+
+def _print_page(lines: list[str]) -> Any:
+    """Show the first lines of a list, and return the others. Its headings are not counted."""
+    for text in lines[:PAGE]:
+        print(text)
+    if more := sum(x.startswith("    ") for x in lines[PAGE:]):
+        print(f"    and {more:,} more. Type s again for the next.")
+    return iter(lines[PAGE:])
+
+
+def _what_takes_room(room: dict[str, Any], files: list[dict[str, Any]]) -> str:
+    """Which folders of a project take most of the room, in words."""
+    from .client import room_for
+    from .hints import tidy
+
+    held: dict[str, list[dict[str, Any]]] = {}
+    for e in files:
+        held.setdefault("/".join(e["path"].split("/")[:-1][:2]), []).append(e)
+    need = {d: room_for(some, room["counted"]) for d, some in held.items()}
+    top = sorted(need.items(), key=lambda x: -x[1])[:3]
+    whole = max(1, sum(need.values()))
+    return "Most room is taken by " + ", ".join(
+        f"{tidy(d, 80) + '/' if d else 'the top folder'} ({100 * n // whole}%)" for d, n in top) + "."
 
 
 def _keep(rep, answers) -> None:
@@ -1311,7 +1373,8 @@ def _print_claimed_before(c, theirs: dict[str, str], own: set[str]) -> None:
     found = live + found[20:]
     if found:
         print("\nEarlier stamps of yours claim files that you now say are not yours, or earlier versions of them. A "
-              "new stamp does not end them. `grantstamp withdraw <stamp>` takes one back:")
+              "new stamp does not end them. `grantstamp withdraw <stamp>` takes a whole stamp back, with all of its "
+              "files:")
         for sid, names in found[:8]:
             some = ", ".join(tidy(p, 100) for p in names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3
                                                                  else "")
@@ -1434,6 +1497,10 @@ def _register(args, sending: list[bool]) -> None:
               "key it proved. Copies that key did not sign are in dispute, so agents will ask about them, whatever "
               "your policy says. That owner will be told. If the files are yours, write to the registry operator.\n")
     if args.dry_run:
+        print("\n".join(settle_mod.about_to_claim(rep, claimed, signs=False)))
+        if new := settle_mod.new_files(rep, answers, claimed):
+            print("\n".join(["", *new]))
+        print()
         size = sum(e["size"] for e in b["files"] if "!/" not in e["path"])   # of what would be claimed
         s = summarize({**b, "stats": {**b["stats"], "bytes": size}})
         print(json.dumps({**s, "co_owners": [x["stamp"] for x in others], "overlaps": [x["stamp"] for x in overlaps]},
