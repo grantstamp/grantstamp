@@ -669,19 +669,25 @@ def _load_policy(args) -> dict[str, Any]:
 def _report_options(args, answers, **more):
     """How the files of a project are read for its owner's report: with what each says of itself, and with the names of
     well-known parts left out and listed. The answers file is no part of the project, wherever it is."""
-    from glob import escape
-
     from .fingerprint import Options
     from .fingerprint.bundle import DEFAULT_EXCLUDES
 
-    exclude = list(args.exclude or ())
+    passed = ""
     try:
         if answers.path is not None:
-            exclude.append("/" + escape(answers.path.resolve().relative_to(_project(args).resolve()).as_posix()))
+            passed = answers.path.resolve().relative_to(_project(args).resolve()).as_posix()
     except (OSError, ValueError):   # it lies elsewhere
         pass
-    return Options(exclude=tuple(exclude), known=DEFAULT_EXCLUDES, known_stay=args.no_default_excludes,
-                   boilerplate=not args.no_default_excludes, hints=True, **more)
+    return Options(exclude=tuple(args.exclude or ()), passed=passed, known=DEFAULT_EXCLUDES,
+                   known_stay=args.no_default_excludes, boilerplate=not args.no_default_excludes, hints=True, **more)
+
+
+def _by_name(stats: dict[str, int]) -> list[str]:
+    """How many files were left out by their names, in words, and how many of them by --exclude."""
+    typed = stats["typed"]
+    return [f"{n:,} more {'is' if n == 1 else 'are'} left out {why}" for n, why in (
+        (stats["excluded"] - typed, "by name, as licence texts and well-known parts are"),
+        (typed, "with --exclude")) if n]
 
 
 def _print_not_read(args, b: dict[str, Any], opts) -> None:
@@ -831,7 +837,7 @@ def _yes_or_no(question: str) -> bool | None:
 
 
 NAMES_FIRST = ("The files name these people and companies. Which of them are {who}, or people that {who} act{s} for, "
-               "such as a team? That settles the files that name nobody else.")
+               "such as a team? That settles the files that name no other copyright holder.")
 OPEN_NAMES = """1. Answer about the names first, in {path}
    Under "names", put "mine" beside each name that is the owner or somebody they act for, and "not mine" beside the
    others. Then run the same command again. That settles many of the questions above.
@@ -894,8 +900,8 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
         answers.save()
         followed = settle_mod.followed(rep)
         sys.exit("\nStopped. Nothing was registered." + (f" Left out: {followed}." if followed else "")
-                 + f" The answers so far are in {answers.path}. To change one, change it there. Then run the same "
-                   "command again, and it asks what is left")
+                 + f" The answers so far are in {answers.path}. {TO_CHANGE} Then run the same command again, and it "
+                   "asks what is left")
     while more := answers.more(rep):
         rep.lines = [*more, *rep.lines]
     return rep
@@ -941,13 +947,17 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
         print()
         settle_mod.leave_out(still)
         return
-    never = "NOT REGISTERED: " if registers else ""
+    never, followed = "NOT REGISTERED: " if registers else "", settle_mod.followed(rep)   # until a release is signed
     alone = "\n--leave-out-open counts once somebody has looked through what is registered." \
         if getattr(args, "leave_out_open", False) else ""
     if any(line.kind == REST for line in still):
         print(f"{never}nobody has looked through {'the files that would be registered' if first else 'what is new'} "
               "yet. Nothing about the project was sent.\n")
         settle_mod.in_words(rep, answers, print, still)
+        if came := settle_mod.from_elsewhere(rep, [i for line in still for i in line.at]):
+            print("\n".join(["", *came]))
+        if followed:
+            print(f"\nleft out without asking: {followed}.")
         print("\n" + (f"A dry run asks nothing. To look through them now: {_to_settle(args)}" if dry else
                       OPEN_REST.format(path=answers.path) + OPEN_ANYWAY + (NO_LOOK if registers else "")) + alone)
         sys.exit(EXIT_ASK)
@@ -957,7 +967,7 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
     if names:
         print(f"{NAMES_FIRST.format(who='the owner', s='s')}\n    {names}\n")
     settle_mod.in_words(rep, answers, print, still)
-    if followed := settle_mod.followed(rep):   # they are not new at the next run, so they are shown now
+    if followed:
         print(f"\nleft out without asking: {followed}.")
     print("\n" + (f"A dry run asks nothing. To answer now: {_to_settle(args)}" if dry else
                   (OPEN_NAMES if names else OPEN_LINES).format(path=answers.path) + OPEN_ANYWAY
@@ -975,7 +985,7 @@ def _print_unasked(rep, answers, shown: bool = False) -> None:
     """What carries no claim though nobody was asked about it. ``shown``: the new files among them were shown before."""
     from . import settle as settle_mod
 
-    left = settle_mod.left_out(rep, answers)[1 if shown and rep.follow else 0:]
+    left = settle_mod.left_out(rep, answers)[1 if shown and settle_mod.followed(rep) else 0:]
     if left:
         print("\nleft out without asking:")
         for text in left:
@@ -1008,21 +1018,24 @@ def _report(args) -> None:
         # nobody can be asked here, so the questions go into the file
         _ask_in_file(args, rep, answers, registers=False)
     stand = settled(rep)
+    yes = False
     if asks and stand.ours:   # and then a registration in a build job asks nothing
         print()
-        if _last_question(args, None, rep, answers, b["files"], {**b, "files": [b["files"][i] for i in stand.ours]},
-                          [b["files"][i] for i in stand.theirs], set(stand.ours), [], "Is all of that yours?") is None:
+        yes = _last_question(args, None, rep, answers, b["files"], {**b, "files": [
+            b["files"][i] for i in stand.ours]}, [b["files"][i] for i in stand.theirs], set(stand.ours), [],
+            "Is all of that yours?") is not None
+        if not yes:
             print("You did not say that these are yours, so a registration asks about them.")
         print()
         stand = settled(rep)
     if args.json:
         yours = [[rep.files[i]["path"], rep.files[i]["sha256"]] for i in stand.ours]
-        sys.stdout.write(as_kept({**document(rep, answers, ""), "yours": yours}).decode("utf-8"))
+        sys.stdout.write(as_kept({**document(rep, answers, ""), "yours": yours, "elsewhere": settle_mod.elsewhere(
+            rep, stand.ours)}).decode("utf-8"))
         return
     n, names, new = len(rep.open), "", []
-    more = b["stats"]["excluded"]
-    print(f"read {settle_mod.count(len(b['files']))}. " + (f"{more:,} more {'is' if more == 1 else 'are'} left out by "
-          "name, as licence texts and well-known parts are. " if more else "") + "Nothing was sent.")
+    print(f"read {settle_mod.count(len(b['files']))}. " + "".join(
+        f"{x[:1].upper()}{x[1:]}. " for x in _by_name(b["stats"])) + "Nothing was sent.")
     _print_not_read(args, b, opts)
     said = settle_mod.outcome(rep, answers)
     if not asks:   # else the owner has just seen it all
@@ -1048,7 +1061,10 @@ def _report(args) -> None:
     if n or new:
         print("\nTo answer now: " + _to_settle(args))
     if answers.path is not None and answers.path.exists():
-        print(f"\nThe answers are in {answers.path}. To change one, change it there.")
+        print(f"\nThe answers are in {answers.path}. {TO_CHANGE}")
+        _print_passed_over(answers.path)
+        if asks and yes:
+            answers.told(rep)   # of the files above that are left out without asking
 
 
 def _own_account(c) -> tuple[set[str] | None, list[str]]:
@@ -1191,7 +1207,7 @@ def _does_not_fit(room: dict[str, Any] | None, files: list[dict[str, Any]], ship
 
 
 LAST_KEYS = """
-  y  yes                            Enter  no, and nothing is {done}
+{yes}Enter  no, and {no}
   s  show the files. "s art" shows those in the folder art, and "s *.png" those that are called so
   b  take back the last thing that you left out here
   Or type what is not yours: a file, a folder or a pattern such as *.png. Put commas between several."""
@@ -1217,7 +1233,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
 
     def back() -> None:
         nonlocal b, theirs, claimed
-        (rep.lines, answers.kept, rep.moved, rep.within, rep.late), b, theirs, claimed = undo.pop()
+        state, b, theirs, claimed = undo.pop()
+        rep.lines, answers.kept, rep.moved, rep.within, rep.late, rep.follow, rep.told, rep.since = state
         answers.save()
         print("    Taken back.\n")
     while True:
@@ -1251,7 +1268,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
                 b["files"], room["counted"], len(listed)) > room["features"]["left"]:
             print("After this, the account has no room left for another release of this size. " + _more_room(room))
         if not told:
-            print(LAST_KEYS.format(done="kept" if c is None else "registered"))
+            print(LAST_KEYS.format(no="a registration asks again" if c is None else "nothing is registered",
+                                   yes="  " if full else f"  {'y  yes':34}"))
             told = True
         some = {i: rep.files[i]["path"].replace("!/", "/").removesuffix("!") for i in sorted(claimed)}
         paths, page = list(some.values()), iter(())   # what is left of a list that was begun
@@ -1286,6 +1304,9 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
                     page = iter([first, *page])
                 page = _print_page(list(page))
                 continue
+            if low in ("y", "yes"):
+                print("That does not fit, so it cannot be registered. Leave something out, or press Enter to stop.")
+                continue
             if low == "b" and undo:
                 break
             # an archive is typed by its name, and so is a folder in it
@@ -1293,16 +1314,27 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             hits = {w: called(w, paths, root) for w in words}
             if words and all(hits.values()):
                 break
-            print("Nothing here is called that. Type the name of a file or a folder as the list shows it, or "
+            odd = [json.dumps(w, ensure_ascii=False) for w in words if not hits[w]] if len(words) > 1 else []
+            print((f"Nothing here is called {' or '.join(odd)}, so nothing was left out." if odd else
+                   "Nothing here is called that.") + " Type the name of a file or a folder as the list shows it, or "
                   + ("press Enter to stop." if full else "y or n."))
         if low == "b":
             back()
             continue
-        undo.append((deepcopy((rep.lines, answers.kept, rep.moved, rep.within, rep.late)), b, theirs, set(claimed)))
         places, folders = list(some), [d for d in rep.held if d]
+        bound = settle_mod.stay(rep, {places[k] for w in words for k in hits[w]})
+        for i, main in list(bound.items())[:settle_mod.LISTED]:
+            print(f"    {settle_mod.hints.tidy(rep.files[i]['path'], 100)} stays, as a tool made it from "
+                  f"{settle_mod.hints.tidy(main, 100)} and it goes with that. --exclude leaves it out by itself.")
+        words = [w for w in words if any(places[k] not in bound for k in hits[w])]
+        if not words:
+            print()
+            continue
+        undo.append((deepcopy((rep.lines, answers.kept, rep.moved, rep.within, rep.late, rep.follow, rep.told,
+                               rep.since)), b, theirs, set(claimed)))
         names = [d.replace("!/", "/").removesuffix("!") for d in folders]
         for w in words:
-            gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w]], w,
+            gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w] if places[k] not in bound], w,
                                        {folders[k] for k in called(w, names, root)})
             print(f"    Left out as not yours: {gone}.")
         _keep(rep, answers)   # as the terminal can close at the question that follows
@@ -1315,9 +1347,37 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         stand = settled(rep)
         lost = claimed - set(stand.ours)
         claimed -= lost
-        theirs = theirs + [read[i] for i in sorted(lost.intersection(stand.theirs))]
+        gone = sorted(lost.intersection(stand.theirs))
+        theirs = theirs + [read[i] for i in gone]
         b = {**b, "files": [read[i] for i in sorted(claimed)]}
+        if c is not None:   # before anything is signed, as it was only at the next run once
+            _print_claimed_before(c, {rep.path_of(read[i]["path"]): read[i]["sha256"] for i in gone if rep.asks(i)},
+                                  {e["sha256"] for e in b["files"]})
         print()
+
+
+TO_CHANGE = "To change one, change it there. Write \"open\" there to answer about its files in smaller pieces."
+
+
+def _print_passed_over(path: Path) -> None:
+    """Tell of an answers file in a checkout that git passes over, so that a build elsewhere would ask it all again."""
+    from fnmatch import fnmatchcase
+
+    from .fingerprint.bundle import ANSWERS_SUFFIX
+
+    def read(name: str) -> bytes:
+        try:
+            return (path.parent / name).read_bytes()
+        except OSError:
+            return b""
+    found = ""
+    for rule in read(".gitignore").decode("utf-8", "replace").splitlines() if path.name == ANSWERS_SUFFIX else ():
+        rule = rule.strip()
+        if fnmatchcase(path.name, rule.removeprefix("!").removeprefix("/")):
+            found = "" if rule.startswith("!") else rule   # the last one that fits counts
+    if found and ANSWERS_SUFFIX.encode() not in read(".git/index"):   # one that was added by hand stays
+        print(f"note: git passes over that file, since .gitignore has {json.dumps(found)}. To keep it with the source, "
+              f"add a line there: !{ANSWERS_SUFFIX}")
 
 
 PAGE = 40   # lines of a list that are shown at once
@@ -1403,6 +1463,7 @@ def _register(args, sending: list[bool]) -> None:
     from .client import UNSENT, RegistryError, _lost
     from .fingerprint import REF_CAP, fingerprint, summarize
     from .report import as_kept, document, settled, summary
+    from .util import AnswersError
 
     try:
         own = tuple(recipes_mod.load(r) for r in args.recipe or ())
@@ -1422,8 +1483,7 @@ def _register(args, sending: list[bool]) -> None:
     b = fingerprint(args.path, opts)
     s = summarize(b)
     print(f"fingerprinted {s['files']} files ({human_bytes(s['bytes'])}) in {time.time() - t:.1f}s; "
-          f"{b['stats']['excluded']} more left out by name, as licence texts and well-known parts are; content stays "
-          "on this machine")
+          + "".join(f"{x}; " for x in _by_name(b["stats"])) + "content stays on this machine")
     _print_not_read(args, b, opts)
     if c is None:
         print(json.dumps(s, indent=2))
@@ -1441,8 +1501,8 @@ def _register(args, sending: list[bool]) -> None:
     rep = _settled(args, b, opts, answers, proven, ask=True)
     if not person:
         _ask_in_file(args, rep, answers)
-    elif rep.follow:   # shown before anything can fail, since they are not new at the next run
-        print(f"\nleft out without asking: {settle_mod.followed(rep)}.")
+    elif followed := settle_mod.followed(rep):   # shown before anything can fail
+        print(f"\nleft out without asking: {followed}.")
     stand, read = settled(rep), b["files"]
     theirs = [read[i] for i in stand.theirs]
     b = {**b, "files": [read[i] for i in stand.ours]}
@@ -1624,6 +1684,11 @@ def _register(args, sending: list[bool]) -> None:
     if answers.path is not None and (answers.kept or answers.chosen or answers.looked):
         print(f"your answers are kept in {answers.path}. Keep that file with the project: the next release asks only "
               "about what is new")
+        _print_passed_over(answers.path)
+        try:
+            answers.told(rep)
+        except AnswersError:   # as on a build machine that keeps nothing: the next run says it again
+            pass
     _print_cases(before)
     if res["conflicts"]:
         print("WARNING: this content overlaps another owner's stamp; it is marked as a conflict:")

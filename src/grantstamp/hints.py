@@ -326,17 +326,18 @@ def _names_in_lines(lines: list[str], past: Iterable[tuple[str, str]] = ()) -> t
             break
         if _MARK.search(line):
             take(line, follows)
-    if not out and (by := _author(lines)) and by[2]:
-        add(*by[:2])
+    by, licensed = _authors(lines) if not out else ([], False)
+    for name, line in by if licensed else ():
+        add([name], line)
     if not out and (m := next((m for x in lines[:60] for look in (_GIVEN, _PART_OF)
                                if (m := look.search(x[:MAX_LONG]))), None)):
         name = re.sub(r"['\u2019]s$", "", m[1])
         if name_key(name) and not _NOBODY.match(name) and not _NOTICE.match(name) and (
                 _NAME.match(name.lstrip(".")) if " " in name else not everyday(name)):
             add([name], m.string)
-    if not out and re.match(r"\s*/\*[*!]", "\n".join(lines[:3])) and any(
-            _GRANTED.search(x[:MAX_LONG]) for x in lines[:6]):
-        banner = next((m for x in lines[:3] if (m := _BANNER.match(x[:MAX_LONG]))), None)
+    top = [x for x in lines[:8] if not _OPENS.match(x[:MAX_LONG].strip())] if not out else []
+    if re.match(r"\s*/\*[*!]", "\n".join(top[:3])) and any(_GRANTED.search(x[:MAX_LONG]) for x in top[:6]):
+        banner = next((m for x in top[:3] if (m := _BANNER.match(x[:MAX_LONG]))), None)
         if banner and name_key(banner[1]):
             add([banner[1]], banner.string)
     for line, follows in past:
@@ -349,7 +350,15 @@ def _names_in_lines(lines: list[str], past: Iterable[tuple[str, str]] = ()) -> t
 
 
 _COMMENT = re.compile(r"/\*|\*|//|#|--|;|<!--|%|\"\"\"|'''")
-_BY = re.compile(r"[*/#;%-]*\s*(?:@author\b|authors?\b(?=\s?:)|(?:written|created) by\b)[\s:]*([^\s:].*)", re.I)
+# what can stand before the first comment of a text: how PHP, XML and a style begin, and notes for tools
+_OPENS = re.compile(r"#!|<\?(?:php|xml)?\b|<!doctype\b|@charset\b|[\"']use strict[\"']|declare\s*\(|namespace\s|"
+                    r"/\*\s*(?:(?:es|js|ts|css|style)lint|jshint|globals?|prettier|istanbul)\b[^*]*\*/$", re.I)
+_BY = re.compile(r"[<!*/#;%-]*\s*(?:@author\b|(?:original\s+)?authors?\b(?=\s?:)|"
+                 r"original(?:\s+(?:code|version|source|work|implementation))?(?:\s+written)?\s+by\b|"
+                 r"(?:originally\s+)?(?:written|created|coded|developed)"
+                 r"(?:\s+in\s+(?:19|20)\d\d(?:\s?[-,]\s?\d{2,4})?)?\s+by\b)[\s:]*([^\s:].*)", re.I)
+_AUTHOR_IS = re.compile(r"__author__\s*=\s*(.+)")   # in Python
+_LICENCE_IS = re.compile(r"__licen[cs]e__\s*=\s*[(\[]?[\"']+\w")
 # whom a work was given to by all who wrote it, as the Apache Software Foundation, the .NET Foundation and others say
 _GIVEN = re.compile(r"\blicensed to (?:the )?([^\n(]{2,60}?)\s*(?:\([^)\n]{1,30}\)\s*)?under one\b", re.I)
 # the program that a file belongs to, as the notice of the GNU licences has it
@@ -359,7 +368,7 @@ _PART_OF = re.compile(
         "and project program package suite library module plugin framework distribution open source software") +
     r")\b)", re.I)
 _LICENSED = re.compile(r"@licen[cs]e\b|\blicen[cs]ed? (?:under|:)|\blicen[cs]e:|\breleased under\b|\bpublic domain\b|"
-                       r"\bgeneral public licen[cs]e\b|"
+                       r"\bgeneral public licen[cs]e\b|\bpermission is (?:hereby )?granted\b|"
                        r"\b(?:MIT|BSD|Apache|A?GPL|LGPL|ISC|zlib) licen[cs]e", re.I)
 
 
@@ -367,14 +376,35 @@ _MADE_BY = re.compile(r"\b(?i:written|created|ported|adapted|made|designed|drawn
                       r"([^\W\d_a-z].*)")
 
 
-def _author(lines: list[str]) -> tuple[list[str], str, bool] | None:
-    """Whom the first comment of a script gives as its author, the line that says so, and whether the same comment
-    grants a licence. An author line alone mostly names people of the project itself. A blank line ends no comment that
-    marks each of its lines."""
+def _authors(lines: list[str]) -> tuple[list[tuple[str, str]], bool]:
+    """Whom the first comment of a script gives as its authors, each with the line that says so, and whether the same
+    comment grants a licence. Or what a module of Python has as its authors, and whether it has a licence. An author
+    line alone mostly names people of the project itself."""
+    for k, x in enumerate(lines):
+        if m := _AUTHOR_IS.match(x[:MAX_LONG]):
+            said, line = m[1], x
+            if said.lstrip()[:1] in ("[", "("):   # several, which can stand in lines of their own
+                said = re.split(r"[\])]\s*(?:#|$)", "\n".join([said, *(y[:MAX_LONG] for y in lines[k + 1:k + 12])]),
+                                maxsplit=1, flags=re.M)[0]
+                line = x if said in x else f"__author__ = {said}"
+            names = [n for some in re.findall(r"[\"']([^\"'\n]+)[\"']", said) for n in _split(some)]
+            if names:
+                return [(n, line) for n in names[:MAX_NAMES]], any(_LICENCE_IS.match(y[:MAX_LONG]) for y in lines)
+    top = _first_comment(lines)
+    for look in (_BY.match, _MADE_BY.search):
+        found = [(n, said) for said in top if (m := look(said)) for n in _split(_YEARS.sub(" ", m[1]))
+                 if " " not in n or _NAME.match(n)]
+        if found:
+            return found[:MAX_NAMES], look == _BY.match and any(map(_LICENSED.search, top))
+    return [], False
+
+
+def _first_comment(lines: list[str]) -> list[str]:
+    """The lines of the comment that a text begins with. A blank line ends none that marks each of its lines."""
     some = [x[:MAX_LONG].strip() for x in lines[:80]]
-    start = next((i for i, x in enumerate(some[:20]) if x and not x.startswith("#!")), None)
+    start = next((i for i, x in enumerate(some[:20]) if x and not _OPENS.match(x)), None)
     if start is None or not _COMMENT.match(some[start]):
-        return None
+        return []
     block, top = some[start].startswith(("/*", "<!--", '"""', "'''")), []
     for x in some[start:start + 60]:
         if not block and x and not _COMMENT.match(x):
@@ -382,12 +412,56 @@ def _author(lines: list[str]) -> tuple[list[str], str, bool] | None:
         top.append(x)
         if "*/" in x or "-->" in x or len(top) > 1 and block and x.endswith(('"""', "'''")):
             break
-    for said in top:
-        if m := _BY.match(said) or _MADE_BY.search(said):
-            names = [n for n in _split(_YEARS.sub(" ", m[1])) if " " not in n or _NAME.match(n)]
-            if names:
-                return names[:MAX_NAMES], said, bool(_BY.match(said)) and any(map(_LICENSED.search, top))
-    return None
+    return top
+
+
+# a file that says that something in it comes from elsewhere, by an address or a name, as "copied from https://..."
+# does. In the lab's 151 repositories, 281 files say so and name no holder, in 68 of them. Often it is about a part of
+# the file, so nobody is asked for this alone (0.7.9)
+_FROM = re.compile(
+    r"\b(?i:copied|copy|taken|borrowed|stolen|lifted|grabbed|imported|vendored|adapted|ported|converted|translated|"
+    r"rewritten|modified)\s+(?:(?i:directly|verbatim|mostly|largely|heavily|and|or|modified|adapted|over|with|minor|"
+    r"slight|some|changes|modifications|code|in|part|straight|shamelessly)\s+){0,4}(?i:from)\b[\s:]*"
+    r"(?:(?i:the|the original)\s+)?[\"'`(<\[]*"
+    r"(?:https?://|www\.|(?i:git(?:hub|lab)|stack ?overflow|codepen|gist)\b|"
+    r"[\w-]{1,40}/[\w.-]{1,60}\s+(?i:repo|project|on\b)|[A-Z])"
+    # a class is derived from another one, and what a program does is based on something, so these need more
+    r"|\b(?i:based (?:up)?on|(?:derived|forked) from)\b[^\n]{0,80}?(?:https?://|\bby(?: [A-Z]|$)|\b(?i:work of)\b)"
+    r"|\b(?i:original(?:ly)?(?:\s+(?:source|code|version|implementation|script|work|idea|shader|theme))?)"
+    r"(?:\s+(?i:by|from)\b|\s*:\s*(?:https?://|www\.))"
+    r"|\b(?i:original\s+(?:source|code|version|script|work|idea|shader|theme))\s*:\s*(?:@\w|[A-Z])"
+    # the original author of a file is often one of the project's own people, as in some 700 files of one game
+    r"|\b(?i:original\s+authors?)\s*:\s*(?:@\w|[^\n]{0,60}?https?://)"
+    # a notice that names nobody, as "Copyright 2002-2023 the original author or authors"
+    r"|(?i:copyright|\(c\)|\u00a9)[^\n]{0,40}\b(?i:the original authors?)\b"
+    r"|\b(?i:credits?)\s*(?::|(?i:to|goe?s? to)\b)\s*(?:(?i:the)\s+)?[\"'`(<\[]*(?:https?://|@?[A-Z@])")
+
+
+def _came_from(lines: list[str]) -> str:
+    """The first line of a comment that says so, or "". With the next one, where it ends in a colon."""
+    some = [*_first_comment(lines), "", *(x for x in lines if _COMMENT.match(x.lstrip()))]
+    for line, following in zip(some, [*some[1:], ""]):
+        if len(line) > MAX_LONG:
+            continue
+        if line.rstrip().endswith(":"):
+            line = f"{line} {_shown(following)}"
+        if m := _FROM.search(line):
+            begins, near = line.rfind(". ", 0, m.start()) + 1, m.start() - MAX_LINE // 2
+            if len(line) > MAX_LINE:   # from the sentence on that says so, or from some words before
+                line = line[begins if near <= begins else line.find(" ", near, m.start()) + 1 or m.start():]
+            return _shown(line)
+    return ""
+
+
+# files in which a project says who made what it ships. One called "contributors" is about the project itself
+_CREDITS = re.compile(r"(?:credits?|authors?|auth|attributions?|acknowledge?ments?|third[-_ ]?part(?:y|ies)\b.*|"
+                      r"notices?|copyrights?|licen[sc]es)(?:\.(?:txt|md|markdown|rst|html?|adoc|org|csv))?", re.I)
+
+
+def is_credits(path: str) -> bool:
+    """Whether a file says who made what a project ships, by its name. "auth.md" is about signing in."""
+    name = path[-200:].rpartition("/")[2]
+    return bool(_CREDITS.fullmatch(name)) and not name.lower().startswith("auth.")
 
 
 # ---------------------------------------------------------------- licences
@@ -769,10 +843,11 @@ def font_of(data: Any) -> Any:
 def read(data: Any, kind: str) -> dict[str, Any]:
     """What a file says of whose it is, by its content (bytes or a map of the file): ``names``, the ``line`` by which
     its owner can judge it, the ``lines`` of the names that stand in others, ``see`` for a text that says where its
-    notice stands instead, ``author`` for one that gives an author and no more, and ``font`` for a font that names
-    nobody, or whose names cannot be read here. Few projects draw their own."""
+    notice stands instead, ``author`` for whom it gives as its authors without naming them as holders, ``from`` for the
+    line of one that says that something in it comes from elsewhere, and ``font`` for a font that names nobody, or
+    whose names cannot be read here. Few projects draw their own."""
     names: list[str] = []
-    font, line, lines, see, author = None, "", {}, [], []
+    font, line, lines, see, author, came = None, "", {}, [], [], ""
     try:
         if kind == "pe":
             names = names_in_program(data)
@@ -780,8 +855,12 @@ def read(data: Any, kind: str) -> dict[str, Any]:
             start = _text(bytes(data[:HEAD]))
             names, line, lines = _names_in_lines(start.splitlines(), _past(data) if len(data) > HEAD else ())
             see = _elsewhere(start) if not names else []
-            if not names and (by := _author(start.splitlines())):
-                author, line = list(map(tidy, by[0])), _shown(by[1])
+            came = _came_from(start.splitlines())
+            by, _ = _authors(start.splitlines())
+            if by and not names:
+                line = _shown(by[0][1])
+            known = set(map(name_key, names))
+            author = list({name_key(n): tidy(n) for n, _ in by if name_key(n) not in known}.values())
             if "<svg" in start and (drawn := _by_fields(_in_rdf(data)))[0]:
                 line = line if names else drawn[1]
                 names, author = list({name_key(n): n for n in (*names, *drawn[0])}.values())[:MAX_NAMES], []
@@ -793,7 +872,7 @@ def read(data: Any, kind: str) -> dict[str, Any]:
         pass
     return {**({"names": names} if names else {}), **({"font": True} if font is not None and not names else {}),
             **({"line": line} if line else {}), **({"lines": lines} if lines else {}), **({"see": see} if see else {}),
-            **({"author": author} if author else {})}
+            **({"author": author} if author else {}), **({"from": came} if came else {})}
 
 
 # ---------------------------------------------------------------- places and names of files

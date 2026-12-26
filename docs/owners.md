@@ -102,7 +102,7 @@ So from release 0.7.9, `register` first asks you about the files that may not be
 - **It is part of an add-on of a game engine**, whose settings name its maker. Such files are Godot's `plugin.cfg`, Unreal's `.uplugin` and the `package.json` of a Unity package.
 - **It lies in a folder for other people's code**, such as `third_party`, Godot's `addons` or Unity's `Assets/Plugins`. A folder with a version in its name is one too, such as `zlib-1.2.11`. So is a package, such as a `.whl` or `.jar` file.
 
-First you say which of the names in the files are you or your team. Your choice is shown again before it counts. A file that names nobody else needs no question then. A longer name that holds yours is another name, such as that of two people in one line. Each question that is left is about a folder, or about files with one reason. There are three answers:
+First you say which of the names in the files are you or your team. Your choice is shown again before it counts. A file that names no other copyright holder needs no question then. A longer name that holds yours is another name, such as that of two people in one line. Each question that is left is about a folder, or about files with one reason. There are three answers:
 
 | Answer | What happens |
 | --- | --- |
@@ -124,27 +124,27 @@ Your answers can lead to more questions:
 
 **Files that your build puts together.** An `app.js` that a bundler made holds your code and the libraries that it uses. You built that file, so it is yours to register. But a check of such a library can then lead to your stamp. So where your bundler can, let it write the libraries into a file of their own, often called `vendor.js`, and say "not mine" for that one. Or register your sources in place of the build.
 
-**Before anything is signed**, `register` says how many files it will register as yours. It says how many of them name you, how many you said are yours, and in how many no name was found. It says in which folders most of those lie. It counts the pictures, sounds, videos and models among them, and names archives that it cannot open. It names the authors that files give with no word of a licence. Then it asks once more.
+**Before anything is signed**, `register` says how many files it will register as yours. It says how many of them name you, how many you said are yours, and in how many no copyright holder was found. It says in which folders most of those lie. It lists the files that say that something in them comes from elsewhere, as "copied from https://..." does. It reads the first 8 KiB of a text for that. It counts the pictures, sounds, videos and models among them, and names archives that it cannot open. It points to your project's own credits, such as `CREDITS.md`. It names the authors that files give with no word of a licence. Then it asks once more.
 
-This is the one place that shows files in which no name was found, so take a moment for it:
+This is the one place that shows files in which no copyright holder was found, so take a moment for it:
 
-- Type `s` to see the files, 40 lines at a time. `s art` shows those in the folder `art`, and `s *.png` those that are called so.
-- Type the name of a file or a folder that is not yours, or a pattern such as `*.png`, and it is left out. For more than one, put commas between them. That is kept like any other answer. For a folder, it holds for what comes there later.
+- Type `s` to see the files, 40 lines at a time. Those that say that something in them comes from elsewhere come first, each with that line. `s art` shows those in the folder `art`, and `s *.png` those that are called so.
+- Type the name of a file or a folder that is not yours, or a pattern such as `*.png`, and it is left out. For more than one, put commas between them. You are told which files went, or how many in which folders. That is kept like any other answer. For a folder, it holds for what comes there later. What a tool made from a file, such as a source map, goes with that file. Only `--exclude` leaves it out by itself.
 - Type `b` to take back the last thing that you left out.
 
-At a later release, it lists the files that are new since you last looked, and in which no name was found. A library that somebody put among your own files is found there.
+At a later release, it lists the files that are new since you last looked and in which no copyright holder was found. A library that somebody put among your own files is found there.
 
 **Your answers** are kept beside the folder, in `build.grantstamp-answers.json`. When the folder is a checkout, they are in it, in `.grantstamp-answers.json`. So the next release asks only about what is new:
 
 - "Mine" holds for the files that you gave it for, while nothing new points at them. A file that named you too has to go on naming you.
-- "Not mine" holds for its files, whatever their next version says. Given for a folder, a name or an engine, it holds for new files there too. `register` tells you how many, and names the first of them.
+- "Not mine" holds for its files, whatever their next version says. Given for a folder, a name or an engine, it holds for new files there too, and for copies of what you said it of one by one. `register` tells you how many, and names the first of them. It does so at each run, until a release is registered.
 - "Not sure", or no answer, leaves a file out until you say whose it is, also when nothing points at it any more. Its exact copies wait with it, and so does the rest of a library's folder.
 - When you say later that a name is yours, that settles the files that were asked about for that name alone.
 - A file that you registered before, and that now lies in a folder that is not yours, is asked about. It did not come with the others there.
 
-To change an answer, change it in that file, and run the command again. Leave the rest of the file as it was written. An earlier stamp keeps its claim, so withdraw one that claims what you now say is not yours, or an earlier version of it. `register` names such stamps and files, by what is kept on your machine.
+To change an answer, change it in that file, and run the command again. When only a part of it was wrong, write "open" there, and you are asked about its files in smaller pieces. Leave the rest of the file as it was written. An earlier stamp keeps its claim, so withdraw one that claims what you now say is not yours, or an earlier version of it. `register` names such stamps and files, by what is kept on your machine.
 
-Keep that file with your project. It holds the names of your files, so keep it as private as the project. It says whose answers it holds, by the owner's key, so in a copy of your project they do not count for someone else. When the name of your build folder changes with each version, give the file a name of its own with `--answers`.
+Keep that file with your project. In a checkout, git may pass over it, as with a rule such as `.*` in your `.gitignore`. `register` tells you so. The file holds the names of your files, so keep it as private as the project. It says whose answers it holds, by the owner's key, so in a copy of your project they do not count for someone else. When the name of your build folder changes with each version, give the file a name of its own with `--answers`.
 
 **Left out without a question.** Some files are left out by their name, such as `SDL2.dll` and other well-known parts. If you made one yourself, say so when you are shown them. You are not asked again when such a part moves to another folder. Files signed with a key you have not proven are left out too. The command lists both. It also passes over folders that tools fill and can fill again, such as `.gradle` and Unity's `Library`, and names them. With `--no-default-excludes`, it reads all of these. It never reads `node_modules`, and says so.
 
@@ -156,7 +156,7 @@ What you leave out with `--exclude` is remembered with your answers. At a releas
 
 **Build jobs and AI agents.** Where nobody can be asked, `register` stops at an open question. It sends nothing about the project, writes the open questions into the answers file, and exits with code 3. Answer them there, or run `grantstamp report ./build --settle` at a terminal. Answer about the names first and run the command again, since that settles many of the questions. An AI agent has to put the questions to you, and not answer them alone.
 
-When no question is left, a build job has one more. It lists the files in which no name was found, since nobody has looked through them yet. It is asked once, and again only for new folders. "Mine" there registers them, and "open" gives them in smaller pieces. `grantstamp report ./build --settle` shows you the same files at its end, so after it a build job asks nothing. To register without that look, add `--yes`.
+When no question is left, a build job has one more. It lists the files in which no copyright holder was found, since nobody has looked through them yet. It is asked once, and again only for new folders. "Mine" there registers them, and "open" gives them in smaller pieces. `grantstamp report ./build --settle` shows you the same files at its end, so after it a build job asks nothing. To register without that look, add `--yes`.
 
 New files in a folder that you have looked through are registered, and a build job names them in its output. So look at that output now and then, or run `grantstamp report ./build --settle` before a release. `register --dry-run` in a build job stops where the registration would.
 

@@ -988,3 +988,129 @@ def test_a_file_that_stands_for_its_folder():
         assert H.is_main(path), path
     for path in ("__init__.py", "oauthlib/common.py", "a/index.html", "a/.a", "tinyxml2.cpp"):
         assert not H.is_main(path), path
+
+
+# ---------------------------------------------------------------- after the fourth first-time tester
+def test_a_first_comment_is_found_past_what_has_to_stand_before_it():
+    """Of files of PHP, Python and CSS that give their author and a licence, it said that no name was found in them."""
+    php = "<?php\n/**\n * SimplePie\n *\n * @author Ryan Parman\n * @license BSD License\n */\nclass X {}\n"
+    strict = "<?php\ndeclare(strict_types=1);\n\nnamespace A;\n\n/**\n * Author: Ann Bolt\n * License: MIT\n */"
+    css = "/* stylelint-disable */\n/*! normalize.css v8.0.1 | MIT License | github.com/a/normalize.css */\nhtml {"
+    page = '<?xml version="1.0"?>\n<!-- Author: Ann Bolt\n     Licensed under the MIT licence -->\n<a/>\n'
+    for text, names in ((php, ["Ryan Parman"]), (strict, ["Ann Bolt"]), (css, ["normalize.css"]), (page, ["Ann Bolt"]),
+                        ('@charset "UTF-8";\n/* Author: Ann Bolt. MIT license */\n', ["Ann Bolt"]),
+                        ("/* eslint-disable */\n/* Author: Ann Bolt. MIT license */\n", ["Ann Bolt"]),
+                        ("'use strict';\n/* Author: Ann Bolt. MIT license */\n", ["Ann Bolt"])):
+        assert H.read(text.encode(), "code").get("names") == names, text
+    # and past nothing else
+    for line in ("x = 1;", "/* eslint-disable */ x;"):
+        assert "names" not in H.read(f"{line}\n/* Author: Ann Bolt. MIT license */".encode(), "code"), line
+
+
+def test_who_wrote_a_work_is_said_in_several_ways():
+    zlib = "/*\nOriginal code by Lee Thomason (www.example.com)\n\nPermission is granted to anyone to use it\n*/\n"
+    given = "/*  Written in 2018 by David Blackman and Sebastiano Vigna (v@acm.example)\n\nTo the extent possible " \
+            "under law, the author has dedicated all rights to the public domain worldwide. */\n"
+    for text, names in (
+        (zlib, ["Lee Thomason"]), (given, ["David Blackman and Sebastiano Vigna"]),
+        ("# Original author: Bo Chen\n# License: MIT\n", ["Bo Chen"]),
+        ("# Original by Bo Chen\n# License: MIT\n", ["Bo Chen"]),
+        ("# Originally written by Bo Chen\n# License: MIT\n", ["Bo Chen"]),
+        ("# Developed by Bo Chen\n# License: MIT\n", ["Bo Chen"]),
+        ("# Written in 2016-2018 by Bo Chen\n# License: MIT\n", ["Bo Chen"]),
+    ):
+        assert H.read(text.encode(), "code").get("names") == names, text
+        alone = H.read(text.replace("License: MIT", "").encode(), "code")
+        assert "License" not in text or "names" not in alone and alone["author"] == names, text
+
+
+def test_every_author_that_a_file_gives_is_read():
+    """It read the first alone. So a file of the owner's and of somebody else was the owner's without a question."""
+    two = "/**\n * @author Ryan Parman\n * @author Sam Sneddon\n * @license BSD\n */\n"
+    assert H.read(two.encode(), "code") == {
+        "names": ["Ryan Parman", "Sam Sneddon"], "line": "@author Ryan Parman",
+        "lines": {"Sam Sneddon": "@author Sam Sneddon"}}
+    for text in ("__author__ = ['Ann Bolt', 'Bo Chen']\n", '__author__ = ("Ann Bolt", "Bo Chen")  # both\n',
+                 "__author__ = [\n    'Ann Bolt',\n    \"Bo Chen (bo@x.example)\",\n]\nx = ['Cy Diaz']\n",
+                 "__author__ = ['Ann Bolt',\n              'Bo Chen']   # and more\nx = 'Cy Diaz'\n"):
+        assert H.read(text.encode(), "code")["author"] == ["Ann Bolt", "Bo Chen"], text
+        assert H.read(f"{text}__license__ = 'MIT'\n".encode(), "code")["names"] == ["Ann Bolt", "Bo Chen"], text
+    assert H.read(b"__author__ = [\n    'Ann Bolt',\n]\n", "code")["line"] == "__author__ = [ 'Ann Bolt',"
+    assert "author" not in H.read(b"__author__ = AUTHOR\n", "code")
+    # and beside a holder, whom it does not repeat
+    both = b"# Copyright 2026 Ann Bolt\n# Author: ann bolt\n# Author: Bo Chen\n"
+    assert H.read(both, "code") == {"names": ["Ann Bolt"], "line": "Copyright 2026 Ann Bolt", "author": ["Bo Chen"]}
+    # who wrote it counts before who made something for it
+    text = b"/* Drawn by Ann Bolt\n * Author: Bo Chen\n * License: MIT */\n"
+    assert H.read(text, "code")["names"] == ["Bo Chen"]
+
+
+def test_a_module_of_python_names_its_author_beside_its_licence():
+    text = b"\"Makes XML feel like JSON\"\n\nimport x\n\n__author__ = 'Martin Blech'\n__version__ = '1'\n"
+    assert H.read(text + b"__license__ = 'MIT'\n", "code")["names"] == ["Martin Blech"]
+    alone = H.read(text, "code")
+    assert "names" not in alone and alone["author"] == ["Martin Blech"]
+    assert "names" not in H.read(text + b"__license__ = None\n", "code")
+    assert H.read(b'__author__ = "Ann Bolt (ann@bolt.example)"\n', "code")["author"] == ["Ann Bolt"]
+
+
+@pytest.mark.parametrize("line, elsewhere", [
+    ("Based on https://github.com/x/y", True), ("Original: https://github.com/x/y", True),
+    ("Derived from Monokai by noname http://x.example/", True), ("Derived from the Public Domain source code by", True),
+    ("Original by Scott Helme.", True), ("Originally by Gordon Matzigkeit <gord@x.example>, 1996", True),
+    ("ORIGINALLY FROM CLOUDFLARE WRANGLER: https://x.example", True), ("Original idea: Linguica", True),
+    ("Original author: @tfernd", True), ("Original author: Bo Chen https://x.example", True),
+    ("Credit: Gianmarco Simone", True), ("Credits to @ann", True), ("Original author: Bo Chen", False),
+    ("Credit goes to Bo", True), ("Copied from Flutter", True), ("forked from https://github.com/a/b", True),
+    ("Code taken and modified from Material Maker, licensed under MIT", True), ("Shamelessly stolen from Expo", True),
+    ("This script is copied from the compvis/stable-diffusion repo", True), ("taken from stackoverflow", True),
+    ("Based on a paper by Ernst P. Mucke", True), ("based on work of Rafael Baptista", True),
+    ("Adapted with minor changes from github.com/a/b", True), ("translated from the original Fortran", True),
+    # what a program does is told in the same words
+    ("default derived from Name and Required when it is unset.", False), ("It is derived from DObject", False),
+    ("Prints the commit the current branch forked from REF", False), ("original: if File.extname(name)", False),
+    ("Original: src/lib.rs", False), ("Tie-break order matches original: Insertion, then Deletion", False),
+    ("error in original code: not valid for users", False), ("based on the settings of the user", False),
+    ("the rows are copied from the first table", False), ("taken from the list below", False),
+    ("credits: 5", False), ("give credit to the user", False), ("numbers imported from a file", False),
+    ("ask the original author", False),
+])
+def test_a_text_that_says_that_something_in_it_comes_from_elsewhere(line, elsewhere):
+    """A file with "copied from https://..." was registered as the owner's, and nothing was said of that."""
+    code = "x = 1\n" * 30
+    for text in (f"# {line}\n{code}", f"{code}  // {line}\n{code}", f"/*\n * Moon.\n *\n * {line}\n */\n{code}",
+                 f"\'\'\'\nMoon\n{line}\n\'\'\'\n{code}"):
+        said = H.read(text.encode(), "code")
+        assert said.get("from", "") == (H.tidy(line).rstrip(" *#;|") if elsewhere else ""), text
+        assert "names" not in said
+    assert "from" not in H.read(f"{code}say('{line}')\n".encode(), "code")   # only a comment says so of its file
+
+
+def test_the_line_about_where_something_comes_from_is_shown_so_that_it_can_be_judged():
+    two = b"# license:\n#   MIT, see below\n# original source:\n#   https://github.com/a/b\n# Adapted from:\n#  Bo Chen"
+    assert H.read(two, "code")["from"] == "original source: https://github.com/a/b"
+    assert H.read(two[-26:], "code")["from"] == "Adapted from: Bo Chen"
+    assert "from" not in H.read(b"# Adapted from:\n# the list below\n", "code")
+    long = "Renders walls in packed square tiles, sized to be as large as possible given the size of the screen. "
+    assert H.read(f"// {long}Taken from https://x.example/y as it was\n".encode(), "code")["from"] == (
+        "Taken from https://x.example/y as it was")
+    drawn = "Renders walls in packed square tiles, sized to be as large as possible given the size of all, taken from "
+    said = H.read(f"// {drawn}https://x.example/y as it was\n".encode(), "code")["from"]
+    assert said == "sized to be as large as possible given the size of all, taken from https://x.example/y as it was"
+    assert H.read(b"// " + b"x" * 200 + b"y copied from Flutter\n", "code")["from"] == "copied from Flutter"
+    # a notice that names nobody says no more than that
+    for text in ("/*\n * Copyright 2002-2023 the original author or authors.\n */\n",
+                 "#\n# Copyright \u00a9 2015-2021 the original authors.\n#\n"):
+        said = H.read(text.encode(), "code")
+        assert "names" not in said and said["from"] == said["line"] and "the original author" in said["from"]
+    # it is cleaned, as every word of a file is before it is shown
+    assert H.read("# Copied from Flutter\u202e\x1b[2J\n".encode(), "code")["from"] == "Copied from Flutter"
+
+
+def test_the_files_in_which_a_project_says_who_made_what_it_ships():
+    for path in ("CREDITS.md", "source/AUTH", "AUTHORS", "a/THIRD-PARTY-NOTICES.txt", "third_party.md", "NOTICE",
+                 "licenses.txt", "Acknowledgements.rst", "docs/attribution.html"):
+        assert H.is_credits(path), path
+    # "contributors" is about the project itself, and "auth.md" about signing in
+    for path in ("CONTRIBUTORS.md", "docs/auth.md", "credits.png", "src/credits.c", "credits/a.txt", "authority"):
+        assert not H.is_credits(path), path

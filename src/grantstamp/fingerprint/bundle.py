@@ -100,6 +100,7 @@ class Options:
     max_member_bytes: int = 256 * 1024 * 1024
     progress: Callable[[str], None] | None = None
     exclude: tuple[str, ...] = ()
+    passed: str = ""  # the path of a file in the project that is no part of it, such as the owner's answers
     workers: int = 0  # 0 = auto (parallel for big folders), 1 = no parallelism
     signatures: bool = False  # attach the publisher's signature blob of signed executables (for registering)
     recipe_budget: float = 5.0  # seconds spent on owners' procedures in one fingerprint, at most
@@ -115,6 +116,7 @@ class Options:
     idle: list[str] = field(default_factory=list)  # and those that left out nothing
     notes: Notes = field(default_factory=Notes)   # with hints: what each folder says
     excluded: int = field(default=0)
+    typed: int = field(default=0)   # how many of those by exclude
     skipped: int = field(default=0)
     truncated: int = field(default=0)
 
@@ -459,6 +461,7 @@ def _typed_out(rel: str, opts: Options) -> bool:
     if not opts.exclude or not _excluded("/" + rel, _patterns(opts.exclude)):
         return False
     opts.used.update(p for p in opts.exclude if _excluded("/" + rel, _patterns((p,))))
+    opts.typed += 1
     return True
 
 
@@ -483,9 +486,17 @@ def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
 
 
 def called(typed: str, paths: list[str], root: Path) -> list[int]:
-    """The places, among these paths of a project, of what a person typed, as --exclude reads it (0.7.9)."""
-    patterns = _patterns(_in_project((typed,), root))
-    return [i for i, p in enumerate(paths) if _excluded("/" + p, patterns)]
+    """The places, among these paths of a project, of what a person typed, as --exclude reads it (0.7.9). In the quotes
+    that a terminal puts around a name with a space in it, too. And a name can hold what a pattern does, as
+    "[slug].tsx": then it means the files that are called so."""
+    typed = typed.strip()
+    if len(typed) > 2 and typed[0] == typed[-1] and typed[0] in "\"'":
+        typed = typed[1:-1]
+    for some in ((escape(typed),) if "[" in typed else (), _in_project((typed,), root)):
+        patterns = _patterns(some)
+        if hits := [i for i, p in enumerate(paths) if _excluded("/" + p, patterns)]:
+            return hits
+    return []
 
 
 def _made(folders: list[str], files: list[str]) -> set[str]:
@@ -518,6 +529,8 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
             for fname in sorted(filenames):
                 p = Path(dirpath) / fname
                 if p.is_symlink() or not p.is_file() or opts.hints and fname.endswith(ANSWERS_SUFFIX):
+                    continue
+                if opts.passed and p.relative_to(root).as_posix() == opts.passed:
                     continue
                 if len(todo) >= opts.max_files:
                     opts.skipped += 1
@@ -569,15 +582,16 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
             "skipped": opts.skipped,
             "truncated": opts.truncated,
             "excluded": opts.excluded,
+            "typed": opts.typed,
         },
     }
 
 
-def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int, int, set[str]]:
+def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int, int, int, set[str]]:
     path, rel, cfg = args
     o = Options(**cfg)
     entries = entry_from_file(Path(path), rel, o)
-    return entries, o.skipped, o.truncated, o.excluded, o.used
+    return entries, o.skipped, o.truncated, o.excluded, o.typed, o.used
 
 
 def whose(files: list[dict[str, Any]], notes: Notes) -> None:
@@ -635,7 +649,7 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
            "hints": opts.hints, "known": opts.known, "exclude": opts.exclude, "boilerplate": opts.boilerplate}
     out: list[dict[str, Any]] = []
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for (p, rel), (entries, skipped, truncated, excluded, used) in zip(
+        for (p, rel), (entries, skipped, truncated, excluded, typed, used) in zip(
                 todo, pool.map(_work, [(str(p), rel, cfg) for p, rel in todo], chunksize=4)):
             if opts.progress:
                 opts.progress(rel)
@@ -643,6 +657,7 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
             opts.skipped += skipped
             opts.truncated += truncated
             opts.excluded += excluded
+            opts.typed += typed
             opts.used |= used
     return out
 
