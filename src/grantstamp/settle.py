@@ -14,7 +14,8 @@ from typing import Any, Callable, Iterable
 
 from . import hints
 from .report import (FILES_SHOWN, MINE, NAMELESS, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report, apart,
-                     by_reason, describe, first_names, in_folders, joined, make, part_of, settled, split, why_of)
+                     by_reason, describe, first_names, in_folders, joined, kept_though, make, part_of, settled, split,
+                     why_of)
 
 Say = Callable[[str], None]
 Ask = Callable[[str], "str | None"]   # a question, and the words typed. None when the input has ended
@@ -68,7 +69,9 @@ def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
     while True:
         left = len(new) - shown
         if left:
-            say(f"\n  and {left:,} more, in {count(len(new[shown][1]))} or fewer each. Type all to see them.")
+            most = len(new[shown][1])
+            say(f"\n  and {left:,} more, in {count(most)}" + (
+                f"{' or fewer' * (most > 1)} each. Type all to see them." if left > 1 else ". Type all to see it."))
         got = ask("\nType their numbers, such as 1 3, or press Enter if none is: ")
         if got is None:
             raise Stopped
@@ -265,11 +268,13 @@ _PACKED = tuple(f".{ending}" for ending in "gz tgz bz2 tbz2 xz txz zst lzma lz4 
 
 def _by_what(report: Report, claimed: set[int]) -> tuple[list[int], list[int], list[int]]:
     """The files to register that name the owner, those that the owner said are theirs, and those in which no copyright
-    holder was found."""
+    holder was found. An archive goes with what is in it."""
     said = claimed.intersection(report.places(MINE))
     named = {i for i in claimed - said if any(n in report.ours for n in (
         report.files[i].get("local") or {}).get("names") or ())}
-    return sorted(named), sorted(said), sorted(claimed - said - named)
+    for some in (said, named):
+        some |= {i for i, inner in report.wraps.items() if i in claimed - said and not some.isdisjoint(inner)}
+    return sorted(named - said), sorted(said), sorted(claimed - said - named)
 
 
 def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: bool = False) -> list[str]:
@@ -288,7 +293,7 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
                                         "would be registered as yours")
            + (f": {', '.join(parts[:-1])} and {parts[-1]}." if len(parts) > 1 else none if silent else
               f": {parts[0]}." if parts else ".")]
-    kept = [x for x in report.lines if x.answer == MINE and not claimed.isdisjoint(x.at)]
+    kept = [x for x in kept_though(report) if not claimed.isdisjoint(x.at)]
     if kept:
         out.append("You said that these are yours, though something in them or around them points elsewhere:")
         out += ["  " + _kept(report, x) for x in kept[:LISTED]]
@@ -320,15 +325,13 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
     if credits and (kinds or silent):
         out.append(f"{joined([hints.tidy(p, 100) for p in credits])} may say who made some of them, so look into "
                    f"{'it' if len(credits) == 1 else 'them'} first.")
-    rest = [i for i in silent if not (report.files[i].get("local") or {}).get("from")]   # those stand above
-    authors = Counter(hints.tidy(n) for i in rest for n in (report.files[i].get("local") or {}).get("author") or ()
-                      if n not in report.ours)
-    if authors:
-        n = sum(any(x not in report.ours for x in (report.files[i].get("local") or {}).get("author") or ())
-                for i in rest)
+    by = _by_authors(report, silent)
+    if by:
+        authors = Counter(n for _, who in by for n in who)
         more = f" and {len(authors) - LISTED:,} more" if len(authors) > LISTED else ""
-        out.append(f"{count(n)} give{'s' * (n == 1)} an author, and no copyright holder: "
-                   + ", ".join(f"{who} ({k:,})" for who, k in authors.most_common(LISTED)) + f"{more}.")
+        out.append(f"{count(len(by))} give{'s' * (len(by) == 1)} an author, and no copyright holder: "
+                   + ", ".join(f"{who} ({k:,})" for who, k in authors.most_common(LISTED)) + f"{more}."
+                   + (" Type s to see which, or an author's name to leave their files out." if asks else ""))
     shut = [i for i in sorted(claimed - asked) if i not in report.wraps and report.files[i]["size"] and (
         report.files[i].get("kind") in ("zip", "tar") or report.files[i]["path"].lower().endswith(_PACKED))]
     if shut:
@@ -354,17 +357,45 @@ def elsewhere(report: Report, at: Iterable[int]) -> list[tuple[str, str]]:
         said := (e.get("local") or {}).get("from"))]
 
 
+def _by_authors(report: Report, at: Iterable[int]) -> list[tuple[str, list[str]]]:
+    """The files that give an author beside the owner, with whom they give. Not those that say that something in them
+    comes from elsewhere, as these are told of by that."""
+    some = ((e["path"], e.get("local") or {}) for e in (report.files[i] for i in at))
+    return [(path, who) for path, said in some if not said.get("from") and (
+        who := [hints.tidy(n) for n in said.get("author") or () if n not in report.ours])]
+
+
+def of_name(report: Report, at: list[int], name: str) -> list[int]:
+    """Which of these files name somebody who is called so and is not the owner, as a holder or an author. By their
+    places in the list."""
+    key = hints.name_key(name)
+    said = [report.files[i].get("local") or {} for i in at]
+    return [k for k, x in enumerate(said) if key and any(
+        hints.name_key(n) == key and n not in report.ours for n in (*(x.get("names") or ()), *(x.get("author") or ())))]
+
+
+def _by_line(some: list[tuple[str, str]]) -> list[tuple[list[str], str]]:
+    """Such files put together by what they say, as a project can have the same line at the top of all its files."""
+    out: dict[str, tuple[list[str], str]] = {}
+    for path, said in some:
+        out.setdefault(said.casefold().rstrip(" ."), ([], said))[0].append(path)
+    return list(out.values())
+
+
 def from_elsewhere(report: Report, at: list[int], asks: bool = False) -> list[str]:
-    """Those files, in lines: the first twelve, and where to see the others."""
+    """Those files, in at most twelve lines, each line that they have in common once, and where to see the others."""
     some = elsewhere(report, at)
     if not some:
         return []
     say, them = ("says", "it") if len(some) == 1 else ("say", "them")
+    lines = _by_line(some)
+    left = sum(len(paths) for paths, _ in lines[CAME:])
     return [f"{count(len(some))} {say} that something in {them} comes from elsewhere:",
-            *(f"  {hints.tidy(path, 100)}: {said}" for path, said in some[:CAME]),
-            *([f"  and {count(len(some) - CAME, 'more file')}. " + (
+            *(f"  {count(len(paths)) + ', such as ' if len(paths) > 1 else ''}{hints.tidy(paths[0], 100)}: {said}"
+              for paths, said in lines[:CAME]),
+            *([f"  and {count(left, 'more file')}. " + (
                 "Type s to see all of them first." if asks else "`grantstamp report --json` lists them all.")]
-              if len(some) > CAME else [])]
+              if left else [])]
 
 
 def _kept(report: Report, line: Line) -> str:
@@ -388,17 +419,28 @@ def _mostly(paths: list[str], most: int = 4) -> list[str]:
 
 def files_to_show(report: Report, claimed: set[int], folder: str = "", among: set[int] | None = None) -> list[str]:
     """The files to register, in lines, for the owner to look through: first those that say that something in them comes
-    from elsewhere, and then all, those in which no copyright holder was found before the others. Many are shown by
-    their folders. ``folder``: only what lies in it, by its name. ``among``: only these, each by itself."""
+    from elsewhere, or give an author, and then all, those in which no copyright holder was found before the others.
+    Many are shown by their folders. ``folder``: only what lies in it, by its name. ``among``: only these, each by
+    itself."""
     named, said, silent = _by_what(report, claimed)
 
     def shown(some: list[int]) -> list[int]:
         return [i for i in some if (among is None or i in among) and (
             not folder or (p := report.files[i]["path"]) == folder or p.startswith((f"{folder}/", f"{folder}!")))]
+    out: list[str] = []
     came = elsewhere(report, shown([*silent, *said, *named]))
-    say, them = ("says", "it") if len(came) == 1 else ("say", "them")
-    out = ["", f"{count(len(came))} that {say} that something in {them} comes from elsewhere:",
-           *(f"    {hints.tidy(path, 160)}: {line}" for path, line in came)] if came else []
+    by = [(path, joined(who)) for path, who in _by_authors(report, shown(silent))]
+    for some, one, many, which in (
+            (came, "says that something in it comes from elsewhere", "say that something in them comes from elsewhere",
+             "which say"), (by, "gives an author, and no copyright holder", "give an author, and no copyright holder",
+                            "which give")):
+        out += ["", f"{count(len(some))} that {one if len(some) == 1 else many}:"] if some else []
+        for paths, line in _by_line(some):
+            if len(paths) > LISTED:
+                out += [f"    {count(len(paths))}, {which}: {line}",
+                        *("        " + hints.tidy(p, 156) for p in in_folders(paths, folder))]
+            else:
+                out += [f"    {hints.tidy(p, 160)}: {line}" for p in paths]
     for one, many, some in ((NAMELESS, NAMELESS, silent),
                             ("that is yours as you said", "that are yours as you said", said),
                             ("that names you", "that name you", named)):
@@ -421,8 +463,13 @@ def take_out(report: Report, answers: Answers, at: list[int], called: str, folde
     """Leave out files that the owner named at the last question, as not theirs. ``folders``: those that are called so.
     An answer about a folder covers what is new in it, also when only its name was typed. Returns how many files go,
     with what a tool made from them, and which they are or where they lie, in words."""
-    before = set(settled(report).ours)
-    gone = set(at)
+    stand = settled(report)
+    before = set(stand.ours)
+    # an archive is what is in it
+    gone = {k for i in at for k in report.wraps.get(i, [i]) if k in before} - report.wraps.keys()
+    lined = {i for x in report.lines for i in x.at}   # with what waits there for others' answers
+    gone |= {i for i in stand.later if i not in lined and i not in report.wraps
+             and not folders.isdisjoint(report.inside[i])}
     for x in report.lines:
         if x.answer == MINE:
             x.at = [i for i in x.at if i not in gone]
@@ -457,15 +504,10 @@ def new_files(report: Report, answers: Answers, claimed: set[int]) -> list[str]:
     in lines."""
     if not answers.looked:
         return []
-    some, moved = answers.new_files(report, claimed)
+    some = answers.new_files(report, claimed)
     it = "it" if len(some) == 1 else "them"
     out = [f"New since you last looked, and no copyright holder was found in {it}:"] if some else []
-    out += ["    " + hints.tidy(p, 160) for p in in_folders([report.files[i]["path"] for i in some])]
-    if moved:
-        out.append("1 file has the name of one that is gone from another folder, so it may only have moved."
-                   if moved == 1 else f"{moved:,} files have the names of some that are gone from other folders, so "
-                                      "they may only have moved.")
-    return out
+    return out + ["    " + hints.tidy(p, 160) for p in in_folders([report.files[i]["path"] for i in some])]
 
 
 # ---------------------------------------------------------------- well-known parts, left out by name
@@ -557,7 +599,7 @@ def ask_more(report: Report, answers: Answers, say: Say, ask: Ask, save: Callabl
     """Ask what the answers so far give rise to, as each answer can point at other files."""
     while more := answers.more(report):
         report.lines = [*more, *report.lines]
-        same = [i for x in more if x.implied for i in x.at]
+        same = sorted({i for x in more if x.implied for i in x.at}.intersection(report.follow))
         report.told.update(same)
         if same:
             say(f"\nLeft out too, as {'it holds' if len(same) == 1 else 'they hold'} the same bytes as what is not "
@@ -662,7 +704,7 @@ def outcome(report: Report, answers: Answers, claimed: set[int] | None = None) -
              "are left out for now, since you are not sure"),
             (len(waits.intersection(stand.later)), "is left out for now, since nobody has answered",
              "are left out for now, since nobody has answered"),
-            (len(set(stand.later) - unsure - waits - near),
+            (len(set(stand.later) - unsure - waits - near - report.wraps.keys()),
              "is left out for now with those, as it holds the same bytes",
              "are left out for now with those, as they hold the same bytes"),
             (len(near), f"is left out for now with those, as it lies beside them in {where}",
@@ -682,7 +724,9 @@ def names_left(report: Report, answers: Answers, most: int = NAMES_SHOWN) -> str
 def in_words(report: Report, answers: Answers, say: Say, lines: list[Line] | None = None,
              rest: str = "which the answers file holds") -> None:
     """The report where nobody is asked: its questions, and what was said before. ``rest``: where the others are."""
-    lines = report.lines if lines is None else lines
+    if lines is None:   # of what the owner kept before, what something still points at
+        kept = {id(x) for x in kept_though(report)}
+        lines = [x for x in report.lines if x.answer != MINE or id(x) in kept]
     for n, line in enumerate(lines[:LINES_SHOWN]):
         if n:
             say("")

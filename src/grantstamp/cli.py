@@ -840,7 +840,7 @@ NAMES_FIRST = ("The files name these people and companies. Which of them are {wh
                "such as a team? That settles the files that name no other copyright holder.")
 OPEN_NAMES = """1. Answer about the names first, in {path}
    Under "names", put "mine" beside each name that is the owner or somebody they act for, and "not mine" beside the
-   others. Then run the same command again. That settles many of the questions above.
+   others. Then run the same command again. That settles each file whose names all have the same answer.
 2. Then answer the questions that are left, in the same file: "mine", "not mine" or "not sure", or "open" to get one
    in smaller pieces at the next run. And run the command again.
 """
@@ -853,6 +853,10 @@ OPEN_REST = """They would be registered as the owner's. Is all of that theirs?
 The answer goes in {path}
 There, "mine" at that question registers them, and "open" gives them in smaller pieces at the next run. What is someone
 else's can be left out there, or with --exclude. Then run the same command again.
+"""
+OPEN_REST_ONE = """It would be registered as the owner's. Is it theirs?
+The answer goes in {path}
+There, "mine" at that question registers it, and "not mine" leaves it out. Then run the same command again.
 """
 OPEN_ANYWAY = """At a terminal, the command asks the questions itself.
 An AI agent has to put them to its user, and not answer them alone."""
@@ -959,7 +963,8 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
         if followed:
             print(f"\nleft out without asking: {followed}.")
         print("\n" + (f"A dry run asks nothing. To look through them now: {_to_settle(args)}" if dry else
-                      OPEN_REST.format(path=answers.path) + OPEN_ANYWAY + (NO_LOOK if registers else "")) + alone)
+                      (OPEN_REST_ONE if sum(len(line.at) for line in still) == 1 else OPEN_REST).format(
+                          path=answers.path) + OPEN_ANYWAY + (NO_LOOK if registers else "")) + alone)
         sys.exit(EXIT_ASK)
     print(f"{never}{settle_mod.count(n, 'question')} about files that may not be the owner's "
           f"{'needs' if n == 1 else 'need'} an answer first. Nothing about the project was sent.\n")
@@ -1184,8 +1189,11 @@ def _room(c) -> dict[str, Any] | None:
 
 
 def _more_room(room: dict[str, Any]) -> str:
+    """How an owner gets more room. The registry counts no withdrawn stamp."""
     return ("The registry's operator can raise the limit." if room.get("verified_domain") else
-            "An account with a verified domain has more room: `grantstamp owner domain example.com` begins that.")
+            "An account with a verified domain has more room: `grantstamp owner domain example.com` begins that.") + (
+        " A stamp that you withdraw gives its room back, and claims its files no longer: `grantstamp withdraw <stamp>`."
+        if room["stamps"]["used"] else "")
 
 
 def _does_not_fit(room: dict[str, Any] | None, files: list[dict[str, Any]], shipped: int = 0) -> str:
@@ -1210,7 +1218,8 @@ LAST_KEYS = """
 {yes}Enter  no, and {no}
   s  show the files. "s art" shows those in the folder art, and "s *.png" those that are called so
   b  take back the last thing that you left out here
-  Or type what is not yours: a file, a folder or a pattern such as *.png. Put commas between several."""
+  Or type what is not yours: a file, a folder, a pattern such as *.png, or the name of an author. Put commas between
+  several."""
 
 
 def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
@@ -1234,7 +1243,7 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
     def back() -> None:
         nonlocal b, theirs, claimed
         state, b, theirs, claimed = undo.pop()
-        rep.lines, answers.kept, rep.moved, rep.within, rep.late, rep.follow, rep.told, rep.since = state
+        rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since = state
         answers.save()
         print("    Taken back.\n")
     while True:
@@ -1257,22 +1266,25 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         if listed:
             print(f"The SHA-256 of {settle_mod.count(len(listed))} that you ship and do not claim goes with them. To "
                   "leave that out, add --no-shipped-list.")
+        full = _does_not_fit(room, b["files"], len(listed))
+        if not full and room and room["features"]["left"] is not None and 2 * room_for(
+                b["files"], room["counted"], len(listed)) > room["features"]["left"]:
+            print("After this, the account has no room left for another release of this size. " + _more_room(room))
         if not asks:
             return b, theirs, listed
-        full = _does_not_fit(room, b["files"], len(listed))
         if full:
             print(f"\nThey cannot be registered as they are: {full}\n{_what_takes_room(room, b['files'])} To leave out "
                   "files of your own for now, stop here and run this again with --exclude, as --exclude tests. You are "
                   "asked about them later then. What you type here is kept as not yours.")
-        elif room and room["features"]["left"] is not None and 2 * room_for(
-                b["files"], room["counted"], len(listed)) > room["features"]["left"]:
-            print("After this, the account has no room left for another release of this size. " + _more_room(room))
         if not told:
             print(LAST_KEYS.format(no="a registration asks again" if c is None else "nothing is registered",
                                    yes="  " if full else f"  {'y  yes':34}"))
             told = True
         some = {i: rep.files[i]["path"].replace("!/", "/").removesuffix("!") for i in sorted(claimed)}
         paths, page = list(some.values()), iter(())   # what is left of a list that was begun
+
+        def which(what: str) -> list[int]:   # the files or the folder called so, or else those of somebody called so
+            return called(what, paths, root) or settle_mod.of_name(rep, list(some), what)
         while True:
             more = "b, " * bool(undo)
             word = _typed(f"\nLeave something out? [Enter to stop, s, {more}or its name] " if full else
@@ -1295,8 +1307,7 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
                     lines = settle_mod.files_to_show(rep, claimed, what)
                     if not lines:
                         places = list(some)
-                        lines = settle_mod.files_to_show(rep, claimed, among={
-                            places[k] for k in called(what, paths, root)})
+                        lines = settle_mod.files_to_show(rep, claimed, among={places[k] for k in which(what)})
                     page = iter(lines or ["Nothing here is called that."])
                 elif (first := next(page, None)) is None:
                     page = iter(settle_mod.files_to_show(rep, claimed))
@@ -1310,8 +1321,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             if low == "b" and undo:
                 break
             # an archive is typed by its name, and so is a folder in it
-            words = [word] if called(word, paths, root) else [w for w in re.split(r"\s*,\s*", word) if w]
-            hits = {w: called(w, paths, root) for w in words}
+            words = [word] if which(word) else [w for w in re.split(r"\s*,\s*", word) if w]
+            hits = {w: which(w) for w in words}
             if words and all(hits.values()):
                 break
             odd = [json.dumps(w, ensure_ascii=False) for w in words if not hits[w]] if len(words) > 1 else []
@@ -1330,8 +1341,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         if not words:
             print()
             continue
-        undo.append((deepcopy((rep.lines, answers.kept, rep.moved, rep.within, rep.late, rep.follow, rep.told,
-                               rep.since)), b, theirs, set(claimed)))
+        undo.append((deepcopy((rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since)), b, theirs,
+                     set(claimed)))
         names = [d.replace("!/", "/").removesuffix("!") for d in folders]
         for w in words:
             gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w] if places[k] not in bound], w,

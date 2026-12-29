@@ -91,7 +91,7 @@ def test_a_folder_is_one_question_when_most_of_its_files_point_elsewhere():
     assert R.describe(rep, rep.lines[0]) == (
         "lib/stb/ (9 of its 10 files)",
         ["8 of them name Sean Barrett (8).",
-         "Nothing points at one of them. Open the question to answer about it by itself."],
+         "One of them names nobody, and only lies beside the others. Open the question to answer about it by itself."],
     )
     few = [entry(f"lib/stb/{n}.h", *(["Sean Barrett"] if n in "abcd" else [])) for n in "abcdefgh"]
     assert lines(R.make(few))[0][0] == "names"  # half of them make no folder
@@ -270,14 +270,17 @@ def test_a_question_opens_into_smaller_ones():
     got = R.split(rep, line)
     assert [(x.kind, x.what, len(x.at), x.wide) for x in got] == [
         ("folder", "vendor/a", 2, True),
+        ("names", "Bo Chen", 1, False),
         ("folder", "vendor/b", 1, False),
         ("files", "vendor/plain1.c", 1, False),
-        ("files", "vendor/top.c", 1, False),
     ]
     assert sorted(i for x in got for i in x.at) == sorted(line.at)  # nothing is lost
+    # those that name one person are one piece, and the file beside them another. Opened again, it is each by itself
     side = R.make([entry(f"stb/{n}.h", *(["Sean Barrett"] if n != "z" else [])) for n in "abcdez"])
-    opened = [(x.what, len(x.at)) for x in R.split(side, side.lines[0])]
-    assert ("stb/e.h", 1) in opened and ("stb/*", 1) in opened and len(opened) == 6
+    opened = R.split(side, side.lines[0])
+    assert [(x.kind, x.what, len(x.at), x.wide) for x in opened] == [
+        ("names", "Sean Barrett", 5, True), ("files", "stb/*", 1, False)]
+    assert [(x.kind, x.what) for x in R.split(side, opened[0])] == [("files", f"stb/{n}.h") for n in "abcde"]
 
 
 # ---------------------------------------------------------------- the answers, from one release to the next
@@ -332,13 +335,15 @@ def test_mine_never_reaches_further_than_the_files_it_was_given_for(tmp_path):
     assert [said for _, said in before] == [None] and claimed(rep) == ["own1.c", "own2.c"]
 
 
-def test_mine_of_a_folder_covers_new_files_there_only_while_nothing_points_at_them(tmp_path):
+def test_mine_of_a_folder_covers_no_new_file_there(tmp_path):
+    """One that said nothing was taken for the owner's, and nobody was told, though it came with somebody's library."""
     one = [entry(f"gui/{n}.c", "Bo Chen") for n in "abcd"] + [entry("own1.c"), entry("own2.c")]
     release(one, tmp_path, {"gui": MINE})
     two = [*one, entry("gui/e.c"), entry("gui/f.c", "Cy Diaz"), entry("gui/g.c", "Bo Chen")]
     rep, before = release(two, tmp_path)
     assert [x for x in before if x[1] is None] == [("gui", None)]
-    assert paths(rep, rep.open[0].at) == ["gui/f.c", "gui/g.c"] and "gui/e.c" in claimed(rep)
+    assert paths(rep, rep.open[0].at) == ["gui/e.c", "gui/f.c", "gui/g.c"]
+    assert claimed(rep) == [e["path"] for e in one]
 
 
 def test_mine_of_a_folder_is_no_answer_about_a_file_that_was_asked_about_by_itself(tmp_path):
@@ -509,7 +514,9 @@ def test_the_answers_grow_only_with_what_is_new(tmp_path, said):
     release(files[4:], tmp_path)  # the folder is gone, and comes back
     release([*files, entry("gui/e.c")], tmp_path)
     kept = R.Answers.load(tmp_path / "answers.json").kept
-    assert [(x.answer, len(x.files)) for x in kept] == [(said, 5)]
+    assert [(x.about, x.answer, len(x.files)) for x in kept] == (
+        [("gui/ (5 files)", said, 5)] if said == NOT_MINE else
+        [("gui/ (4 of its 5 files): a.c, b.c, c.c and 1 more", MINE, 4), ("gui/e.c", "", 1)])
 
 
 def test_a_new_font_that_says_nothing_is_asked_about(tmp_path):
@@ -538,9 +545,10 @@ def test_an_answer_that_took_the_place_of_another_ends_it(tmp_path):
     a.kept[0].answer = ""  # the owner changes the file, to be asked again
     a.save()
     release(files, tmp_path, {"gui": MINE})
-    rep, before = release([*files, entry("gui/new.c")], tmp_path)
-    assert before == [("gui", MINE)] and "gui/new.c" in claimed(rep) and not rep.follow
-    # some new files there are someone else's, so what says nothing there is asked about from now on
+    assert [x.answer for x in R.Answers.load(a.path).kept] == [MINE]
+    rep, before = release([*files, entry("gui/new.c")], tmp_path)   # so the folder is not refused any more
+    assert [x[2] for x in lines(rep) if x[3] is None] == [["gui/new.c"]] and not rep.follow
+    # some new files there are someone else's, and that says nothing of what comes there later
     files += [entry("gui/e.c", "Cy Diaz"), entry("gui/f.c", "Cy Diaz")]
     release(files, tmp_path, {"gui": NOT_MINE})
     rep, _ = release([*files, entry("gui/g.c")], tmp_path)
@@ -717,7 +725,7 @@ def answers_doc(**more):
 
 def question(files=(), **more):
     """An answers file with one question about these files."""
-    q = {"kind": "names", "what": "Bo", "answer": "", "covers_new_files": False, "why": [], **more}
+    q = {"kind": "names", "what": "Bo", "answer": "", "why": [], **more}
     q["id"] = R.Kept(q["kind"], q["what"], "").mark + "-1"
     return answers_doc(questions=[q], files={q["id"]: files or {}})
 
@@ -774,8 +782,8 @@ def test_the_file_holds_the_answers_and_what_they_were_given_for(tmp_path):
             "answer": NOT_MINE,
             "kind": "folder",
             "what": "gui",
-            "covers_new_files": True,
             "why": ["names: bo chen"],
+            "not_mine_covers_new_files": True,
         }
     ]
     assert doc["files"] == {n: {e["path"]: e["sha256"][:16] + " 0" for e in files[:2]}}
@@ -1057,7 +1065,7 @@ def test_an_archive_is_the_owners_only_when_something_in_it_is(tmp_path):
     own = [entry("a.py"), entry("b.py")]
     rep, _ = release([*pack, *own], tmp_path, {"assets/pack.zip!": NOT_MINE})
     assert [x[:2] for x in lines(rep)] == [("folder", "assets/pack.zip!")] and claimed(rep) == ["a.py", "b.py"]
-    assert R.describe(rep, rep.lines[0]) == ("assets/pack.zip (3 files)", ["2 of them name Bo Chen (2)."])
+    assert R.describe(rep, rep.lines[0]) == ("assets/pack.zip (2 files)", ["They name Bo Chen (2)."])
     assert R.settled(rep).theirs == [0, 1, 2]
     # two of its three texts are somebody's, which makes no question of the whole. It stays while one is the owner's
     more = [*pack, entry("assets/pack.zip!/own.txt")]
@@ -1066,7 +1074,7 @@ def test_an_archive_is_the_owners_only_when_something_in_it_is(tmp_path):
         path.mkdir()
         rep, _ = release([*more, *own], path, {"Bo Chen": NOT_MINE})
         assert rep.open[0].what == "assets/pack.zip!" and paths(rep, rep.open[0].at) == [
-            "assets/pack.zip", "assets/pack.zip!/own.txt"]   # what lies beside them is asked about then
+            "assets/pack.zip!/own.txt"]   # what lies beside them is asked about then
         rep.open[0].answer = answer
         assert [p for p in claimed(rep) if "pack" in p] == left
     # so it is no piece of a question about it, and is not asked about once its files have their answers
@@ -1311,7 +1319,7 @@ def test_the_rest_of_a_library_waits_with_what_nobody_answered(tmp_path):
         a.keep(rep)
         a.save()
         about = {x["about"] for x in json.loads(a.path.read_text())["questions"]}
-        assert "what lies beside files in slider that wait for an answer" in about
+        assert "what lies beside files in slider that wait for an answer: c.js, d.js, c.js" in about
         # once those are the owner's, the rest is too. When they are not, it is asked about
         for then, left, asked in ((MINE, [e["path"] for e in files], []), (NOT_MINE, None, [("folder", "slider", 2)])):
             again = R.Answers.load(a.path)
@@ -1388,7 +1396,8 @@ def test_a_folder_question_says_how_much_of_it_nothing_points_at_and_asks_about_
     rep = R.make(files, ["Moon Harbor"])
     assert R.describe(rep, rep.lines[0]) == ("game/ (25 files)", [
         "21 of them name Foo Corp (21).",
-        "Nothing points at 4 of them. Open the question to answer about those by themselves."])
+        "4 of them name nobody, and only lie beside the others. Open the question to answer about those by "
+        "themselves."])
     pieces = R.split(rep, rep.lines[0])
     assert [(x.kind, x.what, len(x.at)) for x in pieces] == [
         ("folder", "game/foolib", 19), ("files", "game/*", 3), ("folder", "game/net", 3)]
@@ -1961,20 +1970,74 @@ def test_a_file_that_moved_waits_also_when_something_new_took_its_place(tmp_path
     assert claimed(rep) == ["own.c"] and "src/z.c" in paths(rep, [i for x in rep.open for i in x.at])
 
 
-def test_a_folder_that_is_the_owners_stays_so_when_a_new_file_there_is_too(tmp_path):
+def test_what_the_owner_kept_in_a_folder_stays_theirs_when_a_new_file_there_is_not(tmp_path):
     kit = under("kit", "Kit Works", files=[entry(f"kit/{i}.c") for i in range(9)])
     kit += [entry(f"src/{i}.c") for i in range(9)]
     release(kit, tmp_path, {"kit": MINE})
     two = [*kit, entry("kit/x.c", "Bo Chen")]
     rep, _ = release(two, tmp_path, {"kit": MINE})
     assert [(x.what, len(x.at)) for x in rep.lines if not x.before] == [("kit", 1)]
-    rep, _ = release([*two, entry("kit/new.c")], tmp_path)
-    assert not rep.open and len(claimed(rep)) == 20
-    # when that file is not the owner's, what the older answer covered stays theirs, by name
-    rep, _ = release([*two, entry("kit/new.c"), entry("kit/y.c", "Cy Diaz")], tmp_path, {"kit": NOT_MINE})
-    assert "kit/y.c" not in claimed(rep) and len(claimed(rep)) == 20
-    rep, _ = release([*two, entry("kit/new.c"), entry("kit/y.c", "Cy Diaz")], tmp_path)
-    assert not rep.open and len(claimed(rep)) == 20
+    three = [*two, entry("kit/y.c", "Cy Diaz")]
+    rep, _ = release(three, tmp_path, {"kit": NOT_MINE})
+    assert "kit/y.c" not in claimed(rep) and len(claimed(rep)) == 19
+    rep, _ = release(three, tmp_path)
+    assert not rep.open and len(claimed(rep)) == 19
+
+
+def test_a_folder_that_is_not_the_owners_stays_so_beside_a_file_of_theirs(tmp_path):
+    """"Mine" for one file that the owner had moved into a library's folder ended the "not mine" for that folder. What
+    the library brought later was registered, and nobody was told (0.7.9, the fifth trial)."""
+    lib = [*(entry(f"lib/fat/{n}.c", "Bo Chen") for n in ("open", "read", "seek", "write")), entry("lib/fat/table.c")]
+    own = [entry(f"src/{n}.c") for n in "abcd"]
+    release([*lib, *own], tmp_path, {"lib/fat": NOT_MINE})
+    disk = entry("lib/fat/disk.c", sha=own[0]["sha256"])   # called src/a.c before
+    files = [*lib, disk, *own[1:]]
+    a = R.Answers.load(tmp_path / "answers.json")
+    rep = R.make(files)
+    rep.was_mine = {5: "src/a.c"}
+    a.apply(rep)
+    assert [(x.kind, x.what, paths(rep, x.at), x.wide) for x in rep.open] == [
+        ("before", "lib/fat", ["lib/fat/disk.c"], False)]
+    assert R.describe(rep, rep.open[0])[1] == [
+        "You registered it before, as src/a.c. Now it lies in lib/fat/, and you said that what is there is not yours."]
+    rep.open[0].answer = MINE
+    a.keep(rep)
+    a.save()
+    assert [(x.about, x.answer, x.wide) for x in a.kept] == [
+        ("lib/fat/ (5 of its 6 files): open.c, read.c, seek.c and 2 more", NOT_MINE, True),
+        ("lib/fat/disk.c", MINE, False)]
+    rep, _ = release([*files, entry("lib/fat/unicode.c")], tmp_path)
+    assert not rep.open and paths(rep, rep.follow) == ["lib/fat/unicode.c"]
+    assert claimed(rep) == ["lib/fat/disk.c", "src/b.c", "src/c.c", "src/d.c"]
+
+
+def test_mine_for_a_file_beside_others_covers_nothing_that_comes_there(tmp_path):
+    """The same without a "not mine" for the folder: its files were answered one by one."""
+    gui = [entry(f"gui/{n}.c", "Bo Chen") for n in "abcdefghi"]
+    own = [entry(f"src/{n}.c") for n in "abc"]
+    rep, a, _ = talk([*gui, *own], ["", "y", "o", *"nnnnnnnnn"], R.Answers(path=tmp_path / "answers.json"))
+    assert claimed(rep) == [e["path"] for e in own]
+    files = [*gui, *own, entry("gui/mine.c")]
+    rep, _ = release(files, tmp_path, {"gui": MINE})
+    assert claimed(rep) == [*(e["path"] for e in own), "gui/mine.c"]
+    rep, _ = release([*files, entry("gui/new.c")], tmp_path)
+    assert [paths(rep, x.at) for x in rep.open] == [["gui/new.c"]] and "gui/new.c" not in claimed(rep)
+    assert R.describe(rep, rep.open[0])[1] == [
+        "No copyright holder was found in it.", "It lies in gui/, where most files point at somebody else."]
+
+
+def test_a_name_that_the_owner_kept_and_gave_up_covers_nothing_new(tmp_path):
+    """Of the files that name somebody, the owner kept one and gave up others. A new one is asked about."""
+    files = [entry(f"{n}.c", "Bo Chen") for n in "xyz"] + [entry(f"{i}.c") for i in range(9)]
+    word = frozenset(["names: bo chen"])
+    for kept, asked in (([(NOT_MINE, "xy"), (MINE, "z")], [["new.c"]]), ([(NOT_MINE, "xyz")], [])):
+        a = R.Answers(path=tmp_path / f"{len(kept)}.json")
+        a.kept = [R.Kept("names", "Bo Chen", said, len(some) > 1, {
+            f"{n}.c": (R.sha256_hex(f"{n}.c".encode())[:16], word)
+                                                                   for n in some}) for said, some in kept]
+        rep = R.make([*files, entry("new.c", "Bo Chen")])
+        a.apply(rep)
+        assert [paths(rep, x.at) for x in rep.open] == asked and paths(rep, rep.follow) == ["new.c"] * (not asked)
 
 
 def test_a_question_that_a_name_settled_stays_settled(tmp_path):
@@ -2188,7 +2251,7 @@ def test_a_question_opens_into_folders_and_what_lies_beside_them():
     assert [(x.what, paths(rep, x.at)) for x in got] == [
         ("packages/a/*", ["packages/a/README.md", "packages/a/package.json", "packages/a/tsconfig.json"]),
         ("packages/a/src", ["packages/a/src/i.ts", "packages/a/src/j.ts"]),
-        ("packages/a/form.ts", ["packages/a/form.ts"])]
+        ("Chakra", ["packages/a/form.ts"])]
     assert [x.what for x in R.split(rep, got[0])] == [f"packages/a/{n}" for n in ("README.md", "package.json",
                                                                                  "tsconfig.json")]
 
@@ -2196,7 +2259,8 @@ def test_a_question_opens_into_folders_and_what_lies_beside_them():
 def test_a_folder_that_nothing_points_at_is_not_said_to_be_full_of_others(tmp_path):
     rep, a, _ = talk([entry("snd/a.ogg"), entry("snd/b.ogg"), entry("own.c")], [], R.Answers(path=tmp_path / "a.json"))
     S.take_out(rep, a, [0, 1], "snd", {"snd"})
-    assert R.describe(rep, rep.lines[0]) == ("snd/ (2 files)", ["No copyright holder was found in them."])
+    assert R.describe(rep, rep.lines[0]) == ("snd/ (2 files)", [
+        "No copyright holder was found in them.", "They lie in snd/ with files that you said are not yours."])
 
 
 def test_what_the_owner_registered_before_is_asked_about_when_it_moves_to_others(tmp_path):
@@ -2218,7 +2282,8 @@ def test_what_the_owner_registered_before_is_asked_about_when_it_moves_to_others
     rep = then()
     assert [(x.kind, paths(rep, x.at)) for x in rep.open] == [("before", ["snd/theme.ogg"])] and claimed(rep) == []
     assert R.describe(rep, rep.open[0])[1] == [
-        "It is the same, byte for byte, as music/theme.ogg, which you registered before."]
+        "You registered it before, as music/theme.ogg. Now it lies in snd/, and you said that what is there is not "
+        "yours."]
     assert paths(rep, rep.follow) == ["snd/c.ogg"]                # what they never registered goes with the others
     assert claimed(then(MINE)) == ["snd/theme.ogg"] and claimed(then()) == ["snd/theme.ogg"]
     rep, _ = release([*lib, moved, new], tmp_path)                # also where no listing is kept
@@ -2290,7 +2355,7 @@ def test_a_folder_with_a_file_that_waits_was_not_looked_through():
     a = R.Answers()
     a.apply(rep)
     a.look(rep, [0, 1])
-    assert a.looked == {"a": {R.sha256_hex(b"x.c")[:6]}}
+    assert a.looked == {"a": {R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]}}
 
 
 # ---------------------------------------------------------------- after the third first-time tester
@@ -2401,24 +2466,25 @@ def test_files_that_are_new_since_the_owner_last_looked():
         "New since you last looked, and no copyright holder was found in it:", "    src/new.c"]
     assert then(entry("src/new.c"), entry("x/y.c")) == [
         "New since you last looked, and no copyright holder was found in them:", "    src/new.c", "    x/y.c"]
-    # one that is called as one that is gone may be that one, in a folder that somebody renamed
-    assert then(entry("code/a.c"), entry("code/new.c"), gone=("src/a.c",)) == [
-        "New since you last looked, and no copyright holder was found in it:", "    code/new.c",
-        "1 file has the name of one that is gone from another folder, so it may only have moved."]
-    assert then(entry("code/a.c"), entry("code/b.c"), gone=("src/a.c", "src/b.c")) == [
-        "2 files have the names of some that are gone from other folders, so they may only have moved."]
-    assert then(entry("code/a.c")) == [
-        "New since you last looked, and no copyright holder was found in it:", "    code/a.c"]
+    # one with the bytes of a file that the owner looked at is that one, as in a folder that somebody renamed
+    was = {e["path"]: e["sha256"] for e in files}
+    assert then(entry("code/a.c", sha=was["src/a.c"]), entry("code/b.c", sha=was["src/b.c"]),
+                gone=("src/a.c", "src/b.c")) == []
+    # but one that is only called so can be somebody else's, whatever is gone
+    for gone in ((), ("src/a.c",)):
+        assert then(entry("code/a.c"), gone=gone) == [
+            "New since you last looked, and no copyright holder was found in it:", "    code/a.c"]
     # many are shown by their folders
     many = then(*(entry(f"kit/{d}/{i}.c") for d in "ab" for i in range(20)))
     assert many[1:] == ["    kit/a/ (20 files)", "    kit/b/ (20 files)"]
 
 
-def test_what_the_owner_looked_through_is_kept_by_the_names_of_the_files(tmp_path):
-    a = R.Answers(path=tmp_path / "a.json", looked={"": {"ab12cd"}, "src/deep": {"0f0f0f", "1a2b3c"}})
+def test_what_the_owner_looked_through_is_kept_by_the_names_and_the_bytes_of_the_files(tmp_path):
+    a = R.Answers(path=tmp_path / "a.json", looked={
+        "": {"ab12cd": "01234567"}, "src/deep": {"1a2b3c": "89abcdef", "0f0f0f": "00000000"}})
     a.save()
     doc = json.loads(a.path.read_text())
-    assert doc["looked_at"] == {".": "ab12cd", "src/deep": "0f0f0f 1a2b3c"}
+    assert doc["looked_at"] == {".": "ab12cd01234567", "src/deep": "0f0f0f00000000 1a2b3c89abcdef"}
     assert R.Answers.load(a.path).looked == a.looked
     # a file of an earlier test version has a list there, which says too little
     a.path.write_text(json.dumps({**doc, "looked_at": ["src"]}))
@@ -2461,7 +2527,7 @@ def test_an_answer_for_a_part_of_a_folder_names_its_files(tmp_path):
     release(files, tmp_path, {"Cy Diaz": NOT_MINE})
     kept = R.Answers.load(tmp_path / "answers.json").kept
     assert [(x.about, x.answer) for x in kept if x.what != "kit" and "kit" not in x.about] == [
-        ("art: a.c, b.c, c.c", MINE), ("art/d.c", NOT_MINE)]
+        ("art/ (3 of its 4 files): a.c, b.c, c.c", MINE), ("art/d.c", NOT_MINE)]
 
 
 def test_an_answers_file_says_what_has_to_be_opened_first(tmp_path):
@@ -2538,6 +2604,16 @@ def test_what_is_said_before_signing_is_true():
     rep = R.make(files, ["Moon Harbor"])
     assert rep.lines == [] and S.about_to_claim(rep, {0, 1, 2})[1:] == [
         "2 files give an author, and no copyright holder: Achim Staebler (2)."]
+    # who is asked next can see which, and take them out by that name
+    assert S.about_to_claim(rep, {0, 1, 2}, asks=True)[1:] == [
+        "2 files give an author, and no copyright holder: Achim Staebler (2). Type s to see which, or an author's name "
+        "to leave their files out."]
+    assert S.files_to_show(rep, {0, 1, 2})[:4] == [
+        "", "2 files that give an author, and no copyright holder:", "    css/moon.css: Achim Staebler",
+        "    css/sun.css: Achim Staebler"]
+    assert S.files_to_show(rep, {1, 2})[1] == "1 file that gives an author, and no copyright holder:"
+    assert S.of_name(rep, [2, 0, 1], "achim staebler") == [1, 2]
+    assert S.of_name(rep, [0, 1, 2], "Moon Harbor") == S.of_name(rep, [0, 1, 2], "x") == []   # the owner, and nobody
 
 
 def test_names_can_be_typed():
@@ -3411,6 +3487,19 @@ def test_the_last_question_shows_the_files_and_takes_one_out(shell, registry):
     assert done == "nothing was registered: no file is left to register" and stamps(registry) == 3
 
 
+def test_an_authors_name_at_the_last_question_leaves_out_that_authors_files(shell, registry):
+    """It said how many files give an author, but not which, and did not know the name when it was typed."""
+    for n, who in (("moon", "Achim Staebler"), ("sun", "Achim Staebler"), ("star", "Eva Novak, Inc.")):
+        (shell["game"] / f"{n}.css").write_text(f"/*\n * Theme {n}\n * Author: {who}\n */\n" + f"a.{n} {{ }}\n" * 40)
+    done, out = shell["register"](typed=[*THEIRS, "s", "s Achim Staebler", "Eva Novak, Inc.", "Bo Nobody"], last="n")
+    assert "    moon.css: Achim Staebler\n    sun.css: Achim Staebler\n" in out
+    assert out.count("    sun.css\n") == 2 and out.count("    star.css\n") == 1   # "s" and a name shows theirs alone
+    assert "    Left out as not yours: 1 file: star.css.\n" in out and "Nothing here is called that." in out
+    done, out = shell["register"](typed=["achim staebler, src/util.py"])
+    assert done == 0 and "    Left out as not yours: 2 files: moon.css and sun.css.\n" in out
+    assert "    Left out as not yours: 1 file: src/util.py.\n" in out and last_stamp(shell, registry)["files"] == 2
+
+
 def test_what_exclude_left_out_is_not_claimed_later_without_a_word(shell, registry):
     assert shell["register"]("--exclude", "src/util.py", "--exclude", "nowhere", typed=THEIRS)[0] == 0
     assert last_stamp(shell, registry)["files"] == 2
@@ -3460,7 +3549,7 @@ def test_a_project_too_large_for_the_account_is_told_before_any_question(shell, 
 
 def test_where_nobody_is_there_the_names_are_to_be_answered_first(shell, registry):
     done, out = shell["register"]()
-    assert done == 3 and "1. Answer about the names first, in " in out and "That settles many" in out
+    assert done == 3 and "1. Answer about the names first, in " in out and "That settles each file whose" in out
     doc = json.loads(shell["answers"].read_text())
     doc["names"] = {"Lior Halphon": "not mine"}
     shell["answers"].write_text(json.dumps(doc))
@@ -3515,8 +3604,9 @@ def test_what_is_left_out_at_the_last_question_can_be_taken_back(shell, registry
 def test_in_a_build_job_only_what_somebody_looked_through_is_signed(shell, registry):
     """A build job signed for 61 files of Lua and stb. No run before it had ever spoken of them."""
     assert shell["register"](typed=THEIRS)[0] == 0
-    seen = {n: R.sha256_hex(n.encode())[:6] for n in ("main.py", "util.py", "c.py")}
-    assert json.loads(shell["answers"].read_text())["looked_at"] == {"src": " ".join(sorted(seen.values()))}
+    seen = [R.sha256_hex(n.encode())[:6] + R.sha256_hex((shell["game"] / "src" / n).read_bytes())[:8]
+            for n in ("main.py", "util.py", "c.py")]
+    assert json.loads(shell["answers"].read_text())["looked_at"] == {"src": " ".join(sorted(seen))}
     (shell["game"] / "src" / "more.py").write_bytes(code(50))        # beside what the owner has looked through
     assert shell["register"]("--version", "2")[0] == 0 and last_stamp(shell, registry)["files"] == 4
     for name in ("a", "b"):
@@ -3559,8 +3649,8 @@ def test_a_file_that_was_registered_before_is_asked_about_when_it_moves_to_other
     (shell["game"] / "src" / "util.py").rename(shell["game"] / "third_party" / "util.py")
     (shell["game"] / "third_party" / "new.c").write_bytes(code(31))
     done, out = shell["register"]("--version", "2")
-    assert done == 3 and "third_party/util.py\n    It lies in third_party, as other people's code often does.\n" \
-                         "    You registered it before, as src/util.py.\n" in out, out
+    assert done == 3 and "third_party/util.py\n    You registered it before, as src/util.py. Now it lies in " \
+                         "third_party/, and you said that what is there is not yours.\n" in out, out
     assert "left out without asking: 1 file that you were not asked about" in out
     done, out = shell["register"]("--version", "2", typed=["m"])
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
@@ -3579,8 +3669,15 @@ def test_what_does_not_fit_is_said_at_the_last_question_and_can_be_made_to_fit(s
     done, out = shell["register"]("--version", "2", typed=[])
     assert done == 0 and "After this, the account has no room left for another release of this size." not in out
     done, out = shell["register"]("--version", "3", typed=[])
-    assert done == 0 and "After this, the account has no room left for another release of this size. An account with " \
-                         "a verified domain has more room" in out
+    told = "After this, the account has no room left for another release of this size. An account with a verified " \
+           "domain has more room: `grantstamp owner domain example.com` begins that. A stamp that you withdraw gives " \
+           "its room back, and claims its files no longer: `grantstamp withdraw <stamp>`.\n"
+    assert done == 0 and told in out
+    # a build job says it too, as its next run would only fail. And it is true of a stamp that is withdrawn
+    c.withdraw(shell["last"][-1])
+    assert c.room()["features"]["left"] == each
+    done, out = shell["register"]("--version", "3.1")
+    assert done == 0 and told in out
     monkeypatch.setattr(settings, "quota_features_unverified", 4 * each - each // 3)
     done, out = shell["register"]("--version", "4", typed=["y", "s"], last="")
     assert "They cannot be registered as they are: these files take 1.5 times the room" in out, out
@@ -3696,7 +3793,12 @@ def test_files_of_others_in_a_folder_that_was_looked_through_are_named(shell, re
     (shell["game"] / "src").rename(shell["game"] / "code")
     done, out = shell["register"]("--version", "6", "--yes")
     assert done == 0 and "New since" not in out
-    assert "3 files have the names of some that are gone from other folders, so they may only have moved." in out
+    # but one that is called as a file that is gone can be somebody else's, and so can one in a new folder
+    (shell["game"] / "code" / "util.py").unlink()
+    (shell["game"] / "kit").mkdir()
+    (shell["game"] / "kit" / "util.py").write_bytes(code(410))
+    done, out = shell["register"]("--version", "7")
+    assert done == 3 and "nobody has looked through what is new yet" in out and "\nkit/util.py\n" in out, out
 
 
 # ---------------------------------------------------------------- after the fourth first-time tester
@@ -3715,20 +3817,46 @@ def test_files_that_say_that_something_comes_from_elsewhere_are_listed_before_si
     ]
     assert S.about_to_claim(rep, {1})[1:] == [
         "1 file says that something in it comes from elsewhere:", "  src/a.dart: Copied from Flutter"]
-    many = R.make([entry(f"src/{i:02}.c", **{"from": "Copied from Flutter"}) for i in range(14)])
+    many = R.make([entry(f"src/{i:02}.c", **{"from": f"Copied from Flutter {i}"}) for i in range(14)])
     shown = S.about_to_claim(many, set(range(14)))
     assert len(shown) == 15 and shown[13:] == [
-        "  src/11.c: Copied from Flutter", "  and 2 more files. `grantstamp report --json` lists them all."]
+        "  src/11.c: Copied from Flutter 11", "  and 2 more files. `grantstamp report --json` lists them all."]
     assert S.about_to_claim(many, set(range(14)), asks=True)[14] == (
         "  and 2 more files. Type s to see all of them first.")
     listed = S.files_to_show(many, set(range(14)))
     assert listed[:3] == ["", "14 files that say that something in them comes from elsewhere:",
-                          "    src/00.c: Copied from Flutter"] and listed[17] == (
+                          "    src/00.c: Copied from Flutter 0"] and listed[17] == (
         "14 files in which no copyright holder was found:")
     assert S.files_to_show(rep, {1, 2}, "src")[:3] == [
         "", "1 file that says that something in it comes from elsewhere:", "    src/a.dart: Copied from Flutter"]
     assert S.elsewhere(rep, [0, 2]) == [("me.c", "Taken from https://x.example")]
     assert not many.lines   # it is often about a part of the file, so nobody is asked about it
+
+
+def test_a_line_that_many_files_have_in_common_is_shown_once():
+    """A port of another project says so at the top of all its files. 148 such lines hid what five files say."""
+    head = "Based on Grbl (https://x.example/grbl)"
+    port = [entry(f"src/{'ab'[i % 2]}/{i:02}.c", "Moon Harbor", **{"from": head + "." * (i % 2)}) for i in range(40)]
+    files = [*port, entry("src/x.c", **{"from": "Copied from https://x.example/x"}),
+             *(entry(f"src/y{n}.c", **{"from": "Taken from Flutter"}) for n in range(2))]
+    rep = R.make(files, ["Moon Harbor"])
+    assert S.about_to_claim(rep, set(range(43)))[1:] == [
+        "43 files say that something in them comes from elsewhere:",
+        "  src/x.c: Copied from https://x.example/x",
+        "  2 files, such as src/y0.c: Taken from Flutter",
+        f"  40 files, such as src/a/00.c: {head}"]
+    listed = S.files_to_show(rep, set(range(43)))
+    assert listed[:8] == [
+        "", "43 files that say that something in them comes from elsewhere:",
+        "    src/x.c: Copied from https://x.example/x",
+        "    src/y0.c: Taken from Flutter", "    src/y1.c: Taken from Flutter",
+        f"    40 files, which say: {head}", "        src/a/ (20 files)", "        src/b/ (20 files)"]
+    assert S.files_to_show(rep, set(range(43)), "src/a")[2:5] == [
+        f"    20 files, which say: {head}", "        src/a/00.c", "        src/a/02.c"]
+    lines = [f"Copied from Flutter {i // 2}" for i in range(26)]        # what is left is counted in files
+    rep = R.make([entry(f"src/{i:02}.c", **{"from": x}) for i, x in enumerate(lines)])
+    assert S.about_to_claim(rep, set(range(26)))[-1] == (
+        "  and 2 more files. `grantstamp report --json` lists them all.")
 
 
 def test_the_projects_own_credits_are_pointed_at_before_signing():
@@ -3932,6 +4060,38 @@ def test_small_files_go_along_only_where_most_is_left_out(tmp_path):
     release([*files, *own], path, {"vendor": NOT_SURE})
     rep, _ = release([*files, *own, *small], path, unsure=True)
     assert not rep.follow and claimed(rep) == [e["path"] for e in own]
+
+
+def test_an_answer_written_beside_files_that_waited_with_others_holds(tmp_path):
+    """What lies beside others' files waits with the question about those, in an entry of its own. A "not mine" that
+    was written there was dropped, and the files were claimed."""
+    files = [*(entry(f"kit/{n}.c", "Bo Chen") for n in "abc"), entry("kit/own.c"), entry("me.c")]
+    files += [entry("vendor/x.c"), {**entry("vendor/x.c"), "path": "src/x.c"}]
+    for kind, path in (("beside", "kit/own.c"), ("copy", "src/x.c")):
+        for answer in (NOT_MINE, NOT_SURE, MINE, ""):
+            at = tmp_path / kind / (answer or "none")
+            at.mkdir(parents=True)
+            release(files, at)
+            doc = json.loads((at / "answers.json").read_text())
+            one = next(x for x in doc["questions"] if x["kind"] == kind)
+            assert one["waits_with_others"] is True and one["answer"] == "" and "wait" in one["about"]
+            one["answer"] = answer
+            (at / "answers.json").write_text(json.dumps(doc))
+            rep, _ = release(files, at, {"Bo Chen": MINE, "vendor": MINE})   # so that nothing else keeps it out
+            assert (path in claimed(rep)) == (answer in (MINE, "")), (kind, answer)
+            assert not any(x.unasked and path in x.files for x in R.Answers.load(at / "answers.json").kept)
+
+
+def test_what_has_the_bytes_of_a_copy_that_stays_out_goes_with_it(tmp_path):
+    """A copy stays out as long as the file does that it was a copy of, also when that changes. A new file with the
+    bytes of the copy was claimed beside it, and left out at the next release."""
+    files = [entry("vendor/x.c"), {**entry("vendor/x.c"), "path": "src/x.c"}, entry("me.c")]
+    rep, _ = release(files, tmp_path, {"vendor": NOT_MINE, "vendor/x.c": NOT_MINE})
+    assert claimed(rep) == ["me.c"]
+    changed = [{**files[0], "sha256": entry("other")["sha256"]}, files[1], {**files[1], "path": "gui/x.c"}, files[2]]
+    for _ in range(2):
+        rep, _ = release(changed, tmp_path)
+        assert claimed(rep) == ["me.c"] and rep.open == []
 
 
 def test_what_is_left_out_unasked_is_told_of_also_when_it_was_away_or_once_the_owners(tmp_path):
