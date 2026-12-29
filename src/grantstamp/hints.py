@@ -62,7 +62,8 @@ _CUT = re.compile(
     r"\b(?:" + _words(
         r"all_rights? some_rights (?:(?:multi|dual|dually)[_-])?licen[sc]ed? licen[sc]es? released permission",
         r"distributed used_with used_under",
-        r"with_reserved see published for_more for_details portions_of based_on visit contact") + r")\b"
+        r"with_reserved see published for_more for_details portions_of based_on visit contact",
+        r"created(?!\s+by)") + r")\b"
     r"|\bthis (?:" + _words(
         "file program software code library work font source project document is") + r")\b"
     r"|\bunder (?:the|an?|GNU|A?GPL|LGPL|MIT|BSD|Apache|Creative|CC)\b"
@@ -79,7 +80,8 @@ _KIND = re.compile(r"\b(?:" + _words(
     "file members? affiliates subsidiaries or of by a an per") + r")\b")
 _LEAD = re.compile(r"^(?:(?:" + _words(
     "and by to from portions? parts? the a an to_the held_by owned_by assigned_to of or and/or",
-    "(?:edited|modified|adapted|remixed|arranged|composed)_by") + r")\s+|for\s[\w.+-]{1,30}:\s+(?=by\s))+", re.I)
+    "(?:created|edited|modified|adapted|remixed|arranged|composed)_by",
+) + r")\s+|for\s[\w.+-]{1,30}:\s+(?=by\s))+", re.I)
 # what kind of company it is stands after a comma, and is no name of its own, as in "Foo, Inc."
 _KIND_AFTER = re.compile(r",\s*(?=(?:" + _words(
     r"Inc LLC L\.L\.C Ltd Limited Corp Corporation Co GmbH S\.A B\.V PBC LLP LP Pty") + r")\b)", re.I)

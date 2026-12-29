@@ -34,6 +34,13 @@ def count(n: int, what: str = "file") -> str:
     return f"{n:,} {what}" + ("" if n == 1 else "s")
 
 
+def _none(got: str | None) -> bool:
+    """Whether what was typed says that it is none of them. "q" stops, as at every other question."""
+    if got is None or got.strip().lower() in ("q", "quit"):
+        raise Stopped
+    return got.strip().lower() in ("", "0", "n", "no", "none")
+
+
 # ---------------------------------------------------------------- which names are the owner's
 def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
     """Ask which of the names in the files are the owner, or people whom the owner acts for. Those shown and not chosen
@@ -73,14 +80,13 @@ def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
             say(f"\n  and {left:,} more, in {count(most)}" + (
                 f"{' or fewer' * (most > 1)} each. Type all to see them." if left > 1 else ". Type all to see it."))
         got = ask("\nType their numbers, such as 1 3, or press Enter if none is: ")
-        if got is None:
-            raise Stopped
+        none = _none(got)
         if left and got.strip().lower() == "all":
             show(numbered[shown:])
             shown = len(new)
             continue
         chosen: set[int] = set()
-        for part in re.split(r"[,;]", got) if got.strip().lower() not in ("none", "0") else ():
+        for part in re.split(r"[,;]", got) if not none else ():
             some = _numbers(part, shown)
             if some is None:   # or a name itself
                 some = {k for k, (n, _) in numbered[:shown] if hints.name_key(n) == hints.name_key(part)}
@@ -536,9 +542,7 @@ def ask_parts(report: Report, answers: Answers, says: dict[str, list[str]], say:
     most = min(len(groups), PARTS_SHOWN)
     while True:
         got = ask("\nDid you make any of them? Type their numbers, or press Enter if not: ")
-        if got is None:
-            raise Stopped
-        chosen = _numbers(got, most)
+        chosen = set() if _none(got) else _numbers(got, most)
         if chosen is not None:
             break
         say(f"Type numbers from 1 to {most}, each by itself and with a space between them, or nothing.")

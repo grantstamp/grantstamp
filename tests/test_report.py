@@ -3487,6 +3487,21 @@ def test_the_last_question_shows_the_files_and_takes_one_out(shell, registry):
     assert done == "nothing was registered: no file is left to register" and stamps(registry) == 3
 
 
+def test_no_and_quit_can_be_typed_at_the_questions_that_ask_for_numbers():
+    """"n" for none of these names was no number, so the question came again and again, and so it did after "q"."""
+    files = [entry("a.c", "Ann Bolt"), entry("b.c", "Bo Chen")]
+    for typed in ("n", "No", "none", "0", ""):
+        a, said, keys = R.Answers(), [], iter([typed, "y"])
+        S.ask_names(R.make(files), a, said.append, lambda _: next(keys))
+        assert a.names == {"Ann Bolt": NOT_MINE, "Bo Chen": NOT_MINE}, typed
+        assert not any("Type numbers" in x for x in said)
+    for typed in ("q", "QUIT", None):
+        a = R.Answers()
+        with pytest.raises(S.Stopped):
+            S.ask_names(R.make(files), a, str, lambda _: typed)
+        assert a.names == {}
+
+
 def test_an_authors_name_at_the_last_question_leaves_out_that_authors_files(shell, registry):
     """It said how many files give an author, but not which, and did not know the name when it was typed."""
     for n, who in (("moon", "Achim Staebler"), ("sun", "Achim Staebler"), ("star", "Eva Novak, Inc.")):
