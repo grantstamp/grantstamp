@@ -429,7 +429,8 @@ options:
   -h, --help  show this help message and exit
 </code></pre>
 <h3 id="grantstamp-disclaim"><code>grantstamp disclaim</code><a class="anchor" href="#grantstamp-disclaim" title="Link to this section">#</a></h3>
-<pre><code class="language-text">usage: grantstamp disclaim [-h] [--stamp STAMP] [--path PROJECT] [--all] [--yes] [--json]
+<pre><code class="language-text">usage: grantstamp disclaim [-h] [--stamp STAMP] [--title TITLE] [--path PROJECT] [--older]
+                           [--all] [--yes] [--json]
                            [file ...]
 
 positional arguments:
@@ -440,8 +441,10 @@ positional arguments:
 options:
   -h, --help      show this help message and exit
   --stamp STAMP   in this stamp alone, not in all of yours
+  --title TITLE   in the stamps with this title alone, those of one project
   --path PROJECT  a folder with the files, to find their paths by, on a computer that did not
                   register them
+  --older         also the other contents that earlier stamps have at a path
   --all           show also those that you said are yours
   --yes           sign without asking once more
   --json          only list those that others say are not theirs

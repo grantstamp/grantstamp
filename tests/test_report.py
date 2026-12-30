@@ -3412,15 +3412,16 @@ def test_an_earlier_stamp_that_claims_what_is_not_the_owners_is_told_of(shell, r
     (shell["home"] / "reports" / "odd.files.json").write_text("[1]")
     done, out = shell["register"]("--version", "2")
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
-    assert "Earlier stamps of yours claim files that you now say are not yours, or earlier versions of them." in out
-    assert f"\n  {first}  1 file: src/shade.py\n" in out and out.count("  1 file: ") == 1
+    assert "Earlier stamps of yours claim files that you now say are not yours. A new stamp does not end that." in out
+    assert f"\n  Moonrise ({first})  1 file: src/shade.py\n" in out and out.count("  1 file: ") == 1
     assert "`grantstamp disclaim FILE` lets go of single files in all of your stamps:" in out
     # not a file that the owner claims still, though a copy of it lies in a folder that is not theirs
     own = shell["game"] / "src" / "util.py"
     (shell["game"] / "third_party" / "util.py").write_bytes(own.read_bytes())
     done, out = shell["register"]("--version", "3", typed=["m"])
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
-    assert not [x for x in out.splitlines() if x.startswith("  stamp_") and "util.py" in x]
+    assert "Earlier stamps of yours" in out
+    assert not [x for x in out.splitlines() if x.startswith("  Moonrise ") and "util.py" in x]
 
 
 def test_the_last_lines_count_what_is_registered(shell, registry):
@@ -3538,10 +3539,11 @@ def test_an_earlier_version_that_is_claimed_is_told_of_until_it_is_withdrawn(she
     shade.write_bytes(shade.read_bytes() + b"# one line more\n")
     answer(shell, folder="not mine", names="not mine")
     done, out = shell["register"]("--version", "2")
-    assert done == 0 and f"\n  {first}  1 file: src/shade.py\n" in out
+    assert done == 0 and "Earlier stamps of this project claim 1 file with other contents, at the same path as " in out
+    assert "Earlier stamps of yours" not in out   # none claims the file that is not theirs now
     assert shell["run"]("withdraw", first)[0] == 0
     done, out = shell["register"]("--version", "3")
-    assert done == 0 and "Earlier stamps of yours" not in out
+    assert done == 0 and "Earlier stamps of" not in out
 
 
 def test_a_project_too_large_for_the_account_is_told_before_any_question(shell, registry, monkeypatch):
@@ -3997,9 +3999,9 @@ def test_earlier_stamps_with_what_goes_at_the_last_question_are_named_before_sig
     assert shell["register"](typed=THEIRS)[0] == 0
     first = shell["last"][-1]
     done, out = shell["register"]("--version", "2", typed=["src/util.py"], last="")
-    told = "\nEarlier stamps of yours claim files that you now say are not yours, or earlier versions of them."
+    told = "\nEarlier stamps of yours claim files that you now say are not yours."
     assert done == "nothing was registered" and stamps(registry) == 1
-    assert out.count(told) == 1 and f"\n  {first}  1 file: src/util.py\n" in out
+    assert out.count(told) == 1 and f"\n  Moonrise ({first})  1 file: src/util.py\n" in out
     assert out.index("Left out as not yours: 1 file: src/util.py.") < out.index(told)
     # where nothing earlier claims it, nothing is said
     (shell["game"] / "src" / "new.py").write_bytes(code(50))

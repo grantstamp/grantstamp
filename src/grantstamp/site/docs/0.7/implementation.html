@@ -113,13 +113,16 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 </ul>
 <p><strong>Letting go of a file</strong> (<code>letgo.py</code>, 0.7.10): what happens when owners say of the same file that it is theirs and that it is not.</p>
 <ul>
-<li><strong>The question to the earlier owner.</strong> When a stamp comes with such a list, the registry looks for the same files in live stamps of other owners. Only files of 1 KiB or more count. It keeps one question for each owner and file, however many of the owner's stamps hold the file. So nobody is asked about a file again in their next release. An owner is told with one alert, whatever the number of files. The next one comes a week later at the earliest. It holds two numbers: files and other owners. When the owner claims a file in no stamp any more, the question about it is deleted. Not asked is the owner of a file that is signed with a key they proved, or whose origin an arbiter confirmed. The lists that stamps brought with 0.7.9 are read once, when a registry of 0.7.10 first starts.</li>
-<li><strong>The question to the later owner.</strong> The dry run and the registration say which files other owners list, and how many owners list each. The client asks about them as about any other file, before anything is signed. A "mine" from an earlier release answers it only when the owner was told of the lists then, as nothing new has an answer yet. A file that names the owner and nobody else gets no such question. An older client does not show the lists, so its owner gets the alert.</li>
+<li><strong>The question to the earlier owner.</strong> Once a week, the registry looks which files of all these lists are in live stamps of other owners. Only files of 1 KiB or more count. It keeps one question for each owner and file, however many of the owner's stamps hold the file. So nobody is asked about a file again in their next release. An owner is told with one alert, whatever the number of files. It holds two numbers: files and other owners. When the owner claims a file in no stamp any more, the question about it is deleted. Not asked is the owner of a file that is signed with a key they proved, or whose origin an arbiter confirmed. The lists that stamps brought with 0.7.9 count too.</li>
+<li><strong>Why once a week.</strong> The log is public, and gives the second of each registration. An alert that came with a registration, or a number that changed with one, would tell whose list it is, though it names nobody. So what others are told of the lists changes for all of them together, as a week begins. The table <code>lists</code> says of each owner and file whether others are told. The step counts it anew from the stamps' lists, some thousand files at a time, so that requests go on in between. It has the limit of any mix that sends at fixed times: in a week with few registrations, it hides little.</li>
+<li><strong>The question to the later owner.</strong> The dry run and the registration say which files other owners list, and how many owners listed each as the week began. The client asks about them as about any other file, before anything is signed. A "mine" from an earlier release answers it only when the owner was told of the lists then, as nothing new has an answer yet. A file that names the owner and nobody else gets no such question. An older client does not show the lists, so its owner gets the alert.</li>
 <li><strong>What the owner said of another stamp.</strong> The answer also says which files this owner claims in no stamp now, and listed in one as not theirs, or let go of. At a terminal the owner is asked about them. Where nobody is there, they are left out. They are so also when the release is built on another computer than the last one. What the owner signed to let go of a file counts over a "mine" in the answers file, which may be older. What an earlier stamp lists does not, since the owner may have changed that answer there.</li>
+<li><strong>Bytes, not paths.</strong> Letting go is for good, so the client never lets go of more than the owner named. "Not mine" for a file is asked of every earlier stamp that claims the same bytes. What only lay at the same path, in an earlier stamp with the same title, can be an older version, or the owner's own file that the other replaced. The client asks about that apart. Of other projects it says nothing. In <code>disclaim</code>, a path means the file as the newest stamp with that path has it. When it means different files in several projects, the owner has to say which one. The last page shows, for each stamp, every file and its copies.</li>
 <li><strong>Who decides.</strong> Only the owner's signature takes a file out of a stamp. A list does not, nor do many, nor does an alert that nobody answers. Many projects ship what one owner made, so lists are no evidence of who made it. In the lab, 4 of the owners of 151 public repositories would be asked, about 22 files in all. Of these, 14 are not theirs: a tool's template had put them there. The other 8 are the work of the two owners who claim them, and another project ships them. Lists alone would have taken those 8 from the ones who made them.</li>
 <li><strong>The statement.</strong> <code>grantstamp disclaim</code> signs a claim with the act <code>disclaim</code>: the stamp, the number of files, and a digest of their hashes with a random salt. Claims are public, and without the salt a guess at one common file could be tested. The log gets an entry of kind <code>stamp.disclaimed</code> with the claim's digest and the number of files. An audit and a mirror compare the statements, the entries and the number that the stamp shows.</li>
 <li><strong>What stays.</strong> The file's row stays, so the other files keep their numbers. Its fingerprints, image hash, signer and marker go. The upload's commitment in the log covers the file's values too, so the registry keeps the leaves that stood for them. With those, an order proof opens the upload's other files as before, and nobody can open that one. The numbers in the owner's first claim stay as they were signed. The stamp shows the files that it let go of as a number of its own.</li>
-<li><strong>Not back in by another door.</strong> A file cannot come back into a stamp that let go of it. A new stamp can hold it, with a later date. While a case holds a stamp, from the notice until it ends in the owner's favour, what the owner takes out of it cannot be registered again by the same account. The operator can lift that with <code>admin stamp-status</code>.</li>
+<li><strong>Not back in by another door.</strong> A file cannot come back into a stamp that let go of it. That holds after a move too. When the operator deleted what a stamp holds, the registry no longer knows which files those were, so the stamp takes no more files. The stamp's marker in such a file counts for nothing in the registry's checks and searches. A check through the map cannot know that, and can still find it. A new stamp can hold the file, with a later date.</li>
+<li><strong>While a case holds a stamp</strong>, from the notice until it ends in the owner's favour, the same account cannot register again what it takes out of that stamp. That holds byte for byte. A changed copy is another file, as at any registration. The dry run names such files, and the client registers the rest. The operator can lift it with <code>admin stamp-status</code>.</li>
 <li><strong>"Mine" stays at home.</strong> The answer is kept in <code>~/.grantstamp/mine.json</code>, and the registry never learns that a question was answered with it.</li>
 <li><strong>Moves.</strong> What an owner signed about such files moves with the stamp. A registry from before 0.7.10 would take those files as claimed again, so the ticket names such stamps under <code>reduced</code>, which it does not read.</li>
 </ul>
@@ -296,7 +299,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <tr>
 <td><code>POST /v1/stamps</code></td>
 <td>owner</td>
-<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> -&gt; stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts<br>from 0.7.10 also <code>listed_by_others</code>, the files that others say are not theirs, and <code>listed_before</code> and <code>let_go_before</code>, those that the owner said so of in another stamp</td>
+<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> -&gt; stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts<br>from 0.7.10 also <code>listed_by_others</code>, the files that others say are not theirs, and <code>listed_before</code> and <code>let_go_before</code>, those that the owner said so of in another stamp. A dry run also names those that a case keeps out, as <code>held_by_case</code></td>
 </tr>
 <tr>
 <td><code>POST /v1/stamps/{id}/files</code></td>
@@ -329,14 +332,14 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <td>what the owner signed so, with the files and the salt. <code>next</code> says what to ask for next (0.7.10)</td>
 </tr>
 <tr>
-<td><code>GET /v1/questions</code></td>
+<td><code>GET /v1/questions?after=&amp;stamp=</code></td>
 <td>owner</td>
-<td>the files that the owner claims and others ship and say are not theirs, or the owner in another stamp. Each with how many other owners say so, and the stamps that claim it, the newest first. <code>more</code> counts the others when there are over 2,000, or very many stamps (0.7.10)</td>
+<td>the files that the owner claims, or one stamp, and that others ship and say are not theirs, or the owner in another stamp. Each with how many other owners said so as the week began, how many of the owner's stamps claim it, and one of those. <code>next</code> says what to ask for next (0.7.10)</td>
 </tr>
 <tr>
 <td><code>POST /v1/claiming</code></td>
 <td>owner</td>
-<td>which live stamps of the owner claim these files<br><code>{files}</code>. <code>left</code> names those to ask for next (0.7.10)</td>
+<td>which live stamps of the owner claim these files<br><code>{files, after?}</code>. <code>next</code> says what to ask for next (0.7.10)</td>
 </tr>
 <tr>
 <td><code>POST /v1/stamps/{id}/attest</code></td>
@@ -615,7 +618,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <td>manage stamps</td>
 </tr>
 <tr>
-<td><code>grantstamp disclaim [&lt;file&gt; ...] [--stamp --path --all --yes --json]</code></td>
+<td><code>grantstamp disclaim [&lt;file&gt; ...] [--stamp --title --path --older --all --yes --json]</code></td>
 <td>let go of files that are not yours after all<br>without a file, those that others say are not theirs (0.7.10)</td>
 </tr>
 <tr>

@@ -484,15 +484,26 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
                                      for r in store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))],
         "keys": store.db.query("SELECT kid, created, revoked FROM keys WHERE pid = ?", (owner_id,)),
         "claims": {sid: store.claims_for(sid) for sid in sids},
-        # the files that they ship and do not claim, and what they signed about those that a stamp let go of (0.7.10)
+        # the files that they ship and do not claim, and what they signed about those that a stamp let go of, whole:
+        # with the salt and the files that it covers (0.7.10)
         "shipped": {sid: some for sid in sids if (some := store.shipped_of(sid))},
-        "let_go_of": {sid: some for sid in sids if (some := store.disclaimers(sid))},
+        "let_go_of": {sid: some for sid in sids if (some := _let_go_of(store, sid))},
         "barred": store.db.query("SELECT stamp_id, sha256 FROM barred WHERE owner_id = ? ORDER BY stamp_id, sha256",
                                  (owner_id,)),
         "asked_about": store.db.query("SELECT sha256, asked FROM questions WHERE owner_id = ? ORDER BY sha256",
                                       (owner_id,)),
         "alerts": store.alerts_for(owner_id, most=1000)[0],
     }
+
+
+def _let_go_of(store: Store, sid: str) -> list[dict[str, Any]]:
+    """What an owner signed about files of a stamp that are not theirs, each statement with the files that it covers."""
+    out: list[dict[str, Any]] = []
+    after: int | None = 0
+    while after is not None:
+        some, after = store.disclaimers_whole(sid, after)
+        out += some
+    return out
 
 
 @_in_one_step

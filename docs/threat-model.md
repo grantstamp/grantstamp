@@ -70,13 +70,16 @@ Version 0.4 lets anyone serve the registry's data. A host that serves it is trus
 
 An owner who claims a file is asked about it when other owners ship it and say that it is not theirs. The owner can then let go of it.
 
+A case holds what its owner takes out of a stamp, byte for byte. A changed copy is another file, as at any registration. A rule for near copies is planned for 0.7.11.
+
 | Attack | What stops or limits it | What remains |
 | --- | --- | --- |
 | Talk owners out of their claims with false lists | A list takes nothing away, nor does a number of lists or no answer. Only the owner's signature does<br>the command names each file, and asks once more before it signs | An owner who signs without reading |
-| Flood an owner with questions | One alert a week at most, whoever lists, and once for each file<br>lists of suspended accounts do not count<br>a registry stores at most 2,000 files for each list, and counts them as the lister's | A longer list for the owner to read |
+| Flood an owner with questions | One alert a week, whoever lists, and once for each file<br>lists of suspended accounts do not count<br>a registry stores at most 2,000 files for each list, and counts them as the lister's | A longer list for the owner to read |
 | Stop a release with false lists | What others list refuses no registration. A build job registers, and names the files | One more question at a terminal |
-| Learn who ships a file | The registry says how many owners list it, and names none | In a small registry, a guess |
-| A registry invents that an owner let go of files, or hides it | The owner's signed statement is in the stamp's proof. The log holds its digest and the number of files, and an audit compares both with the stamp<br>what is left of the files' commitment still opens the others | A registry can still say nothing of a file in a check, as it always could |
+| Learn who ships a file | The registry says how many owners list it, and names none<br>what it says changes once a week for all lists together, since the public log gives the time of each registration | In a week with few registrations, a guess<br>an account that asks every week can tell when a count changed |
+| Lead an owner to sign away files of their own | The client goes by bytes, and asks apart about what only lay at the same path<br>of another project it says nothing<br>the last page shows what each stamp lets go of, with every copy | A script that adds `--older` or a pattern without a look |
+| A registry invents that an owner let go of files, or hides it | The owner's signed statement is in the stamp's proof. The log holds its digest and the number of files, and an audit compares both with the stamp<br>it also compares the log's own entries about the stamp with those that the registry shows, so a statement cannot be hidden with its entry<br>what is left of the files' commitment still opens the others | A registry can still say nothing of a file in a check, as it always could |
 
 ## Added in 0.7.2
 

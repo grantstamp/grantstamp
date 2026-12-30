@@ -263,7 +263,7 @@ def map_weight(db: Any) -> int:
 def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: int,
           now: int | None = None, limit: int = BUILD_LIMIT, common_owners: int = 3,
           salt: bytes | None = None, log_origin: str | None = None,
-          open_cache: dict[tuple[int, int, int], dict[str, tuple[str, int]]] | None = None,
+          open_cache: dict[tuple[int, int], tuple[int, dict[str, tuple[str, int]]]] | None = None,
           open_dir: Path | None = None, evidence_out: dict[str, Any] | None = None,
           need: Callable[[int], None] = lambda size: None,
           quotas: tuple[int, int, int, int] = (0, 0, 0, 0)) -> dict[str, Any]:
@@ -385,9 +385,10 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                 seeds[f] = (c["seed"], place)
                 ups[f] = {"log": log, "entry": c["entry"], "place": place,
                           "key": sealmap.opening_key(c["seed"], epoch, place)}
-            cached = open_cache.get((c["seq"], epoch, len(c["closed"]))) if open_cache is not None else None
-            if cached and all((odir / n).is_file() for n in cached):
-                opening.update(cached)   # written already, the same all week
+            closed, cached = (open_cache or {}).get((c["seq"], epoch), (0, None))
+            # written already, the same all week, but for files that were let go of since (0.7.10)
+            if cached and closed == c["closed"] and all((odir / n).is_file() for n in cached):
+                opening.update(cached)
             else:
                 todo.append((c, here))
         batch: list[tuple[dict[str, Any], list[tuple[int, int]]]] = []
@@ -397,11 +398,12 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                 continue
             need(0)
             parts = store.parts_by_file(sorted({f for c, _ in batch for f in c["files"]}))
+            gone = store.closed_of([c["seq"] for c, _ in batch if c["closed"]])
             for c, here in batch:
                 ids = c["files"]
                 paged = None
                 if all(f in parts for f in ids):
-                    paged = commit.Paged(c["seed"], len(ids), lambda i, ids=ids, closed=c["closed"]:
+                    paged = commit.Paged(c["seed"], len(ids), lambda i, ids=ids, closed=gone.get(c["seq"], {}):
                                          closed.get(i) or parts[ids[i]])   # one that was let go of is closed (0.7.10)
                 if paged is None or not paged.match(c["root"], c["parts"]):
                     logger.warning("an upload's stored files do not make its logged root: its leaves cannot be opened")
@@ -420,7 +422,7 @@ def build(store: Store, key: TokenKey, out_dir: Path, generation: int, epoch: in
                         rows[name] = sealmap.opening_row(sealed)
                 opening.update(rows)
                 if open_cache is not None:
-                    open_cache[(c["seq"], epoch, len(c["closed"]))] = rows   # without what was let go of since
+                    open_cache[(c["seq"], epoch)] = c["closed"], rows
             batch = []
 
     def salt_of(f: int, layer: str, value: bytes, tok: bytes, record_key: int) -> bytes:
@@ -753,8 +755,8 @@ class MapService:
                  need: Callable[[int], None] = lambda size: None, quotas: tuple[int, int, int, int] = (0, 0, 0, 0)):
         self.store, self.need, self.quotas = store, need, quotas
         self._origin = origin
-        # each upload's opening files, by week, and by how many of its files were let go of
-        self._open_cache: dict[tuple[int, int, int], dict[str, tuple[str, int]]] = {}
+        # each upload's opening files, by week, with the length of what was kept then of files that were let go of
+        self._open_cache: dict[tuple[int, int], tuple[int, dict[str, tuple[str, int]]]] = {}
         self.common_owners = common_owners
         self.key = TokenKey(store, key_generation)
         self.out_dir = out_dir

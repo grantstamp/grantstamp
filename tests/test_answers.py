@@ -518,7 +518,7 @@ def test_a_path_that_begins_as_a_home_folder_is_no_error(tmp_path):
     (tmp_path / "~nobody-here" / "x.c").write_bytes(b"x" * 200)
     assert B.called("~nobody-here/x.c", ["~nobody-here/x.c", "y.c"], tmp_path) == [0]
     assert fingerprint(tmp_path, Options(exclude=("~nobody-here/x.c",), hints=True))["files"] == []
-    assert letgo.find(["~nobody-here/x.c", "~nobody-here/y.c"], {}, {}, tmp_path) == (set(), [
+    assert letgo.find(["~nobody-here/x.c", "~nobody-here/y.c"], {}, [], tmp_path) == ({}, [
         "~nobody-here/x.c", "~nobody-here/y.c"])       # they are named by a path in the project, or not at all
 
 

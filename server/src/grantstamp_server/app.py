@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, AsyncIterator, Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 import numpy as np
 from starlette.concurrency import run_in_threadpool
@@ -1061,7 +1061,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             cache.pop("trim", None)   # so many since the last time that the next one cannot wait
         if events:
             step(lambda: cached("trim", 3600, lambda: store.trim_checks(events, told)), "the end of old events")
-        step(lambda: cached("asks", 3600, store.ask_owners), "the questions to owners")
+        step(lambda: cached("lists", 3600, store.renew_lists), "the lists, and the questions to owners")
         step(sender.sweep, "the alerts")
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
             background(tree.push, "the push to the witnesses")
@@ -1899,6 +1899,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 marking[sid].append(i)
             if (named_by := manifest_stamp_of(f)) is not None:
                 listing[named_by].append(i)
+        if marking:   # nor does a marker count here in a file that its stamp let go of (0.7.10)
+            shas = [str(f["sha256"]).lower() for f in checked]
+            for sid, sha in store.void_markers((sid, shas[i]) for sid, at in marking.items() for i in at):
+                marking[sid] = [i for i in marking[sid] if shas[i] != sha]
 
         def places(sid: str, ev: dict[str, Any]) -> Any:
             """The newcomer's files that match a stamp in the search that found it: those with evidence, and, when a
@@ -1937,11 +1941,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return [names[i] for i in first]
 
         # what an owner took out of a stamp while a case held it does not come back in another one (0.7.10)
-        if not isinstance(files, Contents) and (gone := store.barred(oid, [str(f["sha256"]).lower() for f in checked])):
+        if not isinstance(files, Contents) and (gone := taken_out(oid, checked)):
             of: dict[str, list[int]] = defaultdict(list)
-            for i, f in enumerate(checked):
-                if (held_by := gone.get(str(f["sha256"]).lower())) is not None:
-                    of[held_by].append(i)
+            for i, held_by in gone.items():
+                of[held_by].append(i)
             raise HTTPException(409, detail={
                 "error": "you took these files out of your own stamp while a case about it was open, or after it had "
                          "ended against you",
@@ -2356,11 +2359,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      "hex, of the files that the owner ships and does not claim")
         return got
 
-    def listed_already(oid: str, files: list[dict[str, Any]], third: set[int]) -> dict[str, Any]:
+    def listed_already(oid: str, files: list[dict[str, Any]], third: set[int], held: Iterable[int] = ()) -> dict[
+            str, Any]:
         """The files of an upload that other owners list as shipped and not theirs, by their places, each with how many
-        owners (``listed_by_others``). And those that this owner claims in no stamp now, and listed so in another one
-        (``listed_before``) or let go of (``let_go_before``). Not those that carry no claim, that are too small to be a
-        copy, or that are signed with a key that this owner proved (0.7.10)."""
+        owners (``listed_by_others``), as it stood when the week began. And those that this owner claims in no stamp
+        now, and listed so in another one (``listed_before``) or let go of (``let_go_before``). Not those that carry no
+        claim, that are too small to be a copy, or that are signed with a key that this owner proved. ``held``: those
+        that a case keeps out (``held_by_case``, taken_out) (0.7.10)."""
         keys = {k["key"] for k in store.codesign_keys(oid)}
         at = {i: str(e["sha256"]).lower() for i, e in enumerate(files) if i not in third
               and int(e.get("size", 0)) >= MIN_EXACT_BYTES
@@ -2368,18 +2373,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         n, before = store.listed_elsewhere(oid, at.values()), store.disowned(oid, at.values())
         return {"listed_by_others": {i: n[sha] for i, sha in at.items() if sha in n},
                 "listed_before": [i for i, sha in at.items() if before.get(sha) is False],
-                "let_go_before": [i for i, sha in at.items() if before.get(sha)]}
+                "let_go_before": [i for i, sha in at.items() if before.get(sha)],
+                **({"held_by_case": sorted(held)} if held else {})}
 
-    def ask_others(sid: str, oid: str, not_theirs: Sequence[str], data: dict[str, Any] | None = None,
-                   files: Sequence[dict[str, Any]] = (), said: dict[str, Any] | None = None) -> None:
-        """This stamp lists files as not its owner's: ask those who claim them. ``said``: which of the stamp's own files
-        others list so (listed_already). The client that sent them says whether it shows that to this owner. An older
-        client shows nothing, so its owner hears of them by an alert (0.7.10)."""
-        shown = data is not None and data.get("listed_shown") is True
-        those = {str(files[i]["sha256"]).lower() for i in (said or {}).get("listed_by_others") or ()}
-        store.mark_asked(dict.fromkeys(((oid, sha) for sha in those), now() if shown else 0))
-        if not_theirs and store.to_ask(sid, oid, not_theirs) or those and not shown:
-            keeps_alerts(oid, store.ask_owners())
+    def taken_out(oid: str, files: Sequence[Mapping[str, Any]], but: Container[int] = ()) -> dict[int, str]:
+        """The files of an upload that this owner took out of a stamp while a case held it, by their places, each with
+        that stamp. They do not come back in another one while the case holds. ``but``: places that do not count
+        (0.7.10)."""
+        gone = store.barred(oid, [str(e["sha256"]).lower() for i, e in enumerate(files) if i not in but])
+        return {i: gone[sha] for i, e in enumerate(files if gone else ()) if i not in but
+                and (sha := str(e["sha256"]).lower()) in gone}
+
+    def note_questions(sid: str, oid: str, not_theirs: Sequence[str], data: Mapping[str, Any],
+                       files: Sequence[Mapping[str, Any]], said: Mapping[str, Any]) -> None:
+        """What a stamp of this owner brings up. ``not_theirs``: what it lists or lets go of. Where another stamp of
+        theirs claims one of those, that is a question for them. ``said``: which of the files that it claims others list
+        (listed_already). The client that sent them says whether it shows that to its owner. An older client shows
+        nothing, so its owner hears of them by an alert. Other owners hear of this stamp's lists with the next week
+        (Store.renew_lists, 0.7.10)."""
+        when = now() if data.get("listed_shown") is True else 0
+        store.mark_asked({(oid, str(files[i]["sha256"]).lower()): when for i in said["listed_by_others"]})
+        store.still_claimed(sid, oid, not_theirs)
 
     def digest_sent(obj: Any) -> str:
         """The digest of an upload as sent. Its numbers must be whole: a fraction has no single form in JSON."""
@@ -3304,7 +3318,6 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 third.add(i)
                 for f in (*SIM_LAYER_NAMES, "dhash", "recipes", "markers"):
                     e.pop(f, None)
-        already = listed_already(oid, files, third)
         new_recipes: dict[str, Any] = {}
         for b in got["bundles"]:
             new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
@@ -3389,7 +3402,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
             ids: list[int] = []
             counts = store.add_files(sid, oid, files, ids)
-            store.add_shipped(sid, shipped)
+            store.add_shipped(sid, oid, shipped)
             digest = bundles.digest(got["bundles"][0])
             store.set_stamp_digest(sid, digest, first["opening"]["sent"], claims.report_of(signed))
             store.record_move(sid, origin)
@@ -3409,9 +3422,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                "witnessed": u["witnessed"]}}) for u, b in zip(got["uploads"][1:], got["bundles"][1:])])
             store.add_claims([(sid, c["act"], c["kid"], c["claim"]) for c in got["later"]])
             for x in got["disclaimers"]:   # each with an entry of its own here too
-                store.keep_disclaimer(sid, x["files"], x["kid"], x["claim"], x["salt"])
+                store.keep_disclaimer(sid, oid, x["files"], x["kid"], x["claim"], x["salt"])
             tell_owners(sid, oid, co_owners=found, passed=passed, disputed=disputed, overlaps=overlaps)
-            ask_others(sid, oid, [*shipped, *gone], data, files, already)
+            note_questions(sid, oid, [*shipped, *gone], data, files, listed_already(oid, files, third))
         return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
                 "in_dispute": sum(disputed.values()), "shipped": len(shipped), **shown_of("overlaps", overlaps),
                 "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
@@ -3760,12 +3773,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         new_recipes = take_recipes(oid, bundle.get("recipes") or data.get("recipes"), files)
         passed: list[tuple[str, str, int]] = []
         overlaps: list[Shared] = []
-        co_owners = coexist(oid, files, policy, exclusive, budget=budget, ignore=third, passed=passed,
+        # a dry run names the files that a case keeps out, so that the client leaves them out, and goes on without them
+        held = set(taken_out(oid, files, third)) if data.get("dry_run") is True else set()
+        co_owners = coexist(oid, files, policy, exclusive, budget=budget, ignore=third | held, passed=passed,
                             overlaps=overlaps)
         others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
         signed_only = sum(1 for e in files if e.get("conditional_on"))
         disputed = disputed_files(files, oid, third)
-        already = listed_already(oid, files, third)
+        already = listed_already(oid, files, third, held)
         if data.get("dry_run") is True:
             return JSONResponse({"dry_run": True, **shown_of("co_owners", co_owners), "outranked": [],
                                  "third_party": len(third),
@@ -3782,7 +3797,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      exclusive)
             ids: list[int] = []
             counts = store.add_files(sid, oid, files, ids)
-            store.add_shipped(sid, shipped)
+            store.add_shipped(sid, oid, shipped)
             digest = bundles.digest(bundle)
             store.set_stamp_digest(sid, digest, sent, claims.report_of(claimed) if claim else None)
             logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
@@ -3793,7 +3808,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             entry = store.log_append("stamp.registered", sid, logged)
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
             tell_owners(sid, oid, co_owners=co_owners, passed=passed, disputed=disputed, overlaps=overlaps)
-            ask_others(sid, oid, shipped, data, files, already)
+            note_questions(sid, oid, shipped, data, files, already)
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], **shown_of("co_owners", co_owners),
             "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
@@ -3847,6 +3862,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if d["disclaimed"] and (gone := store.let_go_of(sid, [str(e["sha256"]).lower() for e in files])):
             raise HTTPException(409, f"you let go of {len(gone):,} of these files, for good in this stamp (0.7.10). If "
                                      "they are yours after all, register them in a new stamp")
+        if d["disclaimed"] and store.let_go_known(sid) < int(d["disclaimed"]):   # as the operator purged it
+            raise HTTPException(409, "you let go of files of this stamp, and the registry no longer holds which ones. "
+                                     "So it takes no more files. Register them in a new stamp")
         require_stamper(d["owner_id"])
         third = third_party(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
@@ -3895,7 +3913,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # as on registration (sixteenth review)
             tell_owners(sid, d["owner_id"], co_owners=co_owners, passed=passed, disputed=disputed, overlaps=overlaps,
                         told=told)
-            ask_others(sid, d["owner_id"], (), data, files, already)
+            note_questions(sid, d["owner_id"], (), data, files, already)
         return {"stored": counts, "conflicts": [], "third_party": len(third), "signed_by_others": others,
                 "in_dispute": sum(disputed.values()), "signed_only": sum(1 for e in files if e.get("conditional_on")),
                 **shown_of("co_owners", co_owners), **shown_of("overlaps", overlaps), **already}
@@ -4065,25 +4083,25 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             raise HTTPException(409, "this stamp was withdrawn, so it claims no file" if d["status"] == "withdrawn" else
                                 f"this stamp is {d['status']}, so it claims nothing now. You can withdraw it, or write "
                                 "to the registry operator")
-        if d["disclaimed"] and len(store.let_go_of(sid, shas)) == len(shas):   # sent again, as after a lost answer
-            return {"stamp": store.stamp_public(sid), "disclaimed": len(shas), "repeated": True}
-        may_change(sid, STAMP_CHANGES)
-        missing = sorted(set(shas) - store.claimed_shas(sid, shas))
-        if missing:
-            raise HTTPException(400, detail={"error": f"the stamp does not claim {len(missing):,} of these files",
-                                             "files": missing[:20]})
-        if not store.claims_other_than(sid, shas):
-            raise HTTPException(409, "the stamp would claim nothing any more. Withdraw it instead: `grantstamp "
-                                     f"withdraw {sid}`")
-        if len(store.disclaimers(sid)) >= MAX_DISCLAIMERS:
-            raise HTTPException(409, f"you let go of files of this stamp {MAX_DISCLAIMERS} times, the most there can "
-                                     "be. Withdraw it, and register what is yours in a new stamp")
-        keeps(oid, claim[1], salt)
         with store.db.transaction():
-            store.hold_stamp(sid)   # as for a withdrawal
+            store.hold_stamp(sid)   # what another process does with it comes before or after, so it is read here
+            if len(store.let_go_of(sid, shas)) == len(shas):   # sent again, as after a lost answer
+                return {"stamp": store.stamp_public(sid), "disclaimed": len(shas), "repeated": True}
+            may_change(sid, STAMP_CHANGES)
+            missing = sorted(set(shas) - store.claimed_shas(sid, shas))
+            if missing:
+                raise HTTPException(400, detail={"error": f"the stamp does not claim {len(missing):,} of these files",
+                                                 "files": missing[:20]})
+            if not store.claims_other_than(sid, shas):
+                raise HTTPException(409, "the stamp would claim nothing any more. Withdraw it instead: `grantstamp "
+                                         f"withdraw {sid}`")
+            if len(store.disclaimers(sid)) >= MAX_DISCLAIMERS:
+                raise HTTPException(409, f"you let go of files of this stamp {MAX_DISCLAIMERS} times, the most there "
+                                         "can be. Withdraw it, and register what is yours in a new stamp")
+            keeps(oid, claim[1], salt)
             store.bar(sid, shas)
-            store.let_go(sid, shas, *claim, salt)
-            ask_others(sid, oid, shas)   # others may claim them too
+            store.let_go(sid, oid, shas, *claim, salt)
+            store.still_claimed(sid, oid, shas)
         return {"stamp": store.stamp_public(sid), "disclaimed": len(shas)}
 
     @app.get("/v1/stamps/{sid}/disclaimers")
@@ -4099,26 +4117,34 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {"stamp": sid, "disclaimers": some, "next": more}
 
     @app.get("/v1/questions")
-    async def questions(request: Request):
+    async def questions(request: Request, after: str = "", stamp: str | None = None):
         """The files that an owner claims and others list as shipped and not theirs, for the owner alone. It names no
-        other owner, only how many there are (0.7.10)."""
+        other owner, only how many there were when the week began (0.7.10). ``stamp``: of that stamp alone. ``next``,
+        where there can be more: what to ask for as ``after``."""
         p = await principal(request, await request.body())
         oid = await in_thread(require_owner, p)
+        if stamp is not None:
+            check_id(stamp)
         ratelimit(request, p, cost=5)
-        files, more = await in_thread(store.questions, oid)
-        return {"files": files, **({"more": more} if more else {})}
+        files, more = await in_thread(store.questions, oid, after[:64], stamp)
+        return {"files": files, **({"next": more} if more else {})}
 
     @app.post("/v1/claiming")
     async def claiming(request: Request):
-        """Which live stamps of an owner claim these files, for the owner alone (0.7.10). ``left``: the files that did
-        not fit into the answer, to ask for next."""
+        """Which live stamps of an owner claim these files, for the owner alone (0.7.10). ``next``, where there can be
+        more: a file and a stamp, to send as ``after``."""
         body = await request.body()
         p = await principal(request, body)
         oid = await in_thread(require_owner, p)
         ratelimit(request, p, cost=5)
-        held, left = await in_thread(store.claiming, oid, hashes(parse_json(body).get("files"), claims.MAX_DISCLAIMED,
-                                                                 "of files that you may claim"))
-        return {"files": held, **({"left": left} if left else {})}
+        data = parse_json(body)
+        after = data.get("after", ["", ""])
+        if not (isinstance(after, list) and len(after) == 2
+                and all(isinstance(x, str) and len(x) <= 64 for x in after)):
+            raise HTTPException(400, "after: the file and the stamp that the last answer gave as next")
+        held, more = await in_thread(store.claiming, oid, hashes(data.get("files"), claims.MAX_DISCLAIMED, "of files "
+                                                                 "that you may claim"), (after[0], after[1]))
+        return {"files": held, **({"next": more} if more else {})}
 
     @app.get("/v1/stamps")
     async def search_stamps(request: Request, q: str = "", owner: str | None = None, before: int | None = None,

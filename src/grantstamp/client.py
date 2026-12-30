@@ -122,7 +122,7 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
         res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
     if listed := listed_places(more):   # by their places in the whole registration (0.7.10)
         res["listed_by_others"] = {**listed_places(res), **{i + start: n for i, n in listed.items()}}
-    for key in ("listed_before", "let_go_before"):
+    for key in ("listed_before", "let_go_before", "held_by_case"):
         if before := said_before(more, key):
             res[key] = [*said_before(res, key), *(i + start for i in before)]
 
@@ -476,8 +476,10 @@ class Client:
     def log_head(self) -> dict[str, Any]:
         return self._request("GET", "/v1/log/head", sign=False)
 
-    def _verified_log(self) -> tuple[dict[str, Any], dict[str, Any], dict[int, str]]:
-        """Download the whole log and check it. Returns (registry keys, signed head, hash at each seq)."""
+    def _verified_log(self, about: dict[str, set[int]] | None = None
+                      ) -> tuple[dict[str, Any], dict[str, Any], dict[int, str]]:
+        """Download the whole log and check it. Returns (registry keys, signed head, hash at each seq). ``about``: by
+        their subjects, the entries to note there."""
         desc = self.descriptor()
         keys = {k["kid"]: jwk_to_public_key(k) for k in desc["jwks"]["keys"]}
         head = self.log_head()
@@ -494,6 +496,8 @@ class Client:
                     raise ValueError(f"log chain broken at seq {e['seq']}")
                 prev, seq = e["hash"], e["seq"]
                 hash_at[seq] = prev
+                if about and e["subject"] in about:
+                    about[e["subject"]].add(seq)
             after = seq
         if hash_at.get(head["seq"]) != head["hash"]:
             raise ValueError("signed log head does not match the downloaded entries")
@@ -517,15 +521,27 @@ class Client:
         Raises ``ValueError`` if the log itself is broken. Problems with a witness or a stamp are
         returned in the report under ``problems``.
         """
-        keys, head, hash_at = self._verified_log()
+        from .portable import private_subject
+
+        about: dict[str, set[int]] = {name: set() for sid in stamps for name in (sid, private_subject(sid))}
+        keys, head, hash_at = self._verified_log(about)
         report: dict[str, Any] = {"registry": self.base, "ok": True,
                                   "log": {"entries": max(hash_at), "head": head["hash"], "head_seq": head["seq"]},
                                   "witness": None, "stamps": []}
         if witness:
             report["witness"] = self._audit_witness(witness, keys, hash_at)
         for sid in stamps:
-            report["stamps"].append(self._audit_stamp(sid, hash_at, dns_lookup if check_dns else None,
-                                                      check_dns))
+            entries = about[sid] | about[private_subject(sid)]
+            proof, pub = self.proof(sid), self.stamp(sid)
+            if entries.difference(e["seq"] for e in proof["log"]):   # a cache can hold it from before the newest entry
+                self.sleep(GONE_WAIT)
+                proof, pub = self.proof(sid), self.stamp(sid)
+            res = self._audit_stamp(sid, hash_at, dns_lookup if check_dns else None, check_dns, proof, pub)
+            if hidden := sorted(entries.difference(e["seq"] for e in proof["log"])):
+                res["problems"].append(f"the registry leaves out what its log records of this stamp: entr"
+                                       f"{'y' if len(hidden) == 1 else 'ies'} {', '.join(map(str, hidden[:5]))}"
+                                       + (f" and {len(hidden) - 5:,} more" if len(hidden) > 5 else ""))
+            report["stamps"].append(res)
         report["ok"] = not (report["witness"] or {}).get("problems") and \
             not any(s["problems"] for s in report["stamps"])
         return report
@@ -625,6 +641,8 @@ class Client:
         # log, which holds its digest and how many files, and each such entry has a statement (0.7.10)
         let_go = 0
         logged = Counter(e["digest"] for e in proof["log"] if e["kind"] == "stamp.disclaimed")
+        if len({c.get("jws") for c in proof.get("disclaimers") or []}) < len(proof.get("disclaimers") or []):
+            res["problems"].append("a statement about files that are not the owner's counts more than once")
         for c in proof.get("disclaimers") or []:
             try:
                 kid, payload = claims.verify(c["jws"], owner_keys.get, act="disclaim", stored=True)
@@ -1055,14 +1073,20 @@ class Client:
                                     files=claims.disclaimed_digest(shas, str(said["salt"])))
         if keep:
             keep({"stamp": stamp_id, **said})
-        for left in (2, 1, 0):   # sent again after a lost answer, it is answered as done
+        lost = waited = 0
+        while True:
             try:
                 return self._request("POST", f"/v1/stamps/{stamp_id}/disclaim", said, sign=True)
             except (RegistryError, httpx.TransportError) as exc:
-                if not left or not _lost(exc):
+                if _lost(exc) and lost < 2:   # sent again after a lost answer, it is answered as done
+                    lost += 1
+                    self.sleep(GONE_WAIT)
+                elif isinstance(exc, RegistryError) and exc.status == 429 and (exc.after or 0) <= 60 \
+                        and waited < RATE_TRIES:   # as an owner with hundreds of stamps, whose rate refills soon
+                    waited += 1
+                    self.sleep(RATE_WAIT)
+                else:
                     raise
-                self.sleep(GONE_WAIT)
-        raise AssertionError("not reached")
 
     def disclaimers(self, stamp_id: str) -> list[dict[str, Any]]:
         """What the owner signed about files that a stamp of theirs let go of, with those files (0.7.10)."""
@@ -1074,21 +1098,32 @@ class Client:
             after = some["next"] if some["next"] and some["next"] > after else None
         return out
 
-    def questions(self) -> dict[str, Any]:
-        """The files that this owner claims and others list as shipped and not theirs, or this owner in another stamp:
-        ``files``, and how many ``more`` there are (0.7.10)."""
-        return self._request("GET", "/v1/questions", sign=True)
+    def questions(self, stamp: str | None = None) -> list[dict[str, Any]]:
+        """The files that this owner's live stamps claim, or one stamp alone, and that others list as shipped and not
+        theirs, or this owner in another stamp: the ones first that most owners list (0.7.10)."""
+        out: list[dict[str, Any]] = []
+        after = ""
+        while True:   # an answer looks at some thousand files
+            got = self._request("GET", "/v1/questions", params={"after": after, **({"stamp": stamp} if stamp else {})},
+                                sign=True)
+            out += got["files"]
+            if str(got.get("next") or "") <= after:
+                return sorted(out, key=lambda f: (-f["owners"], f["sha256"]))
+            after = str(got["next"])
 
     def claiming(self, shas: Iterable[str]) -> dict[str, list[str]]:
-        """Which live stamps of this owner claim these files, by their SHA-256, the newest first (0.7.10)."""
-        shas, out = sorted(set(shas)), {}
-        while shas:
-            ask, shas = shas[:claims.MAX_DISCLAIMED], shas[claims.MAX_DISCLAIMED:]
-            got = self._request("POST", "/v1/claiming", {"files": ask}, sign=True)
-            out.update(got["files"])
-            left = [h for h in got.get("left") or [] if h in ask]   # an answer names some thousand stamps
-            if len(left) < len(ask):
-                shas = left + shas
+        """Which live stamps of this owner claim these files, by their SHA-256 (0.7.10)."""
+        shas = sorted(set(shas))
+        out: dict[str, list[str]] = {}
+        for i in range(0, len(shas), claims.MAX_DISCLAIMED):
+            ask, after = {"files": shas[i:i + claims.MAX_DISCLAIMED]}, ["", ""]
+            while True:   # an answer names some thousand stamps
+                got = self._request("POST", "/v1/claiming", {**ask, "after": after}, sign=True)
+                for sha, stamps in got["files"].items():
+                    out.setdefault(sha, []).extend(stamps)
+                if (got.get("next") or ["", ""]) <= after:
+                    break
+                after = got["next"]
         return out
 
     def attest(self, stamp_id: str) -> dict[str, Any]:

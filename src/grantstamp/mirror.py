@@ -453,6 +453,8 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
             let_go.append((digest_json({"claim": "sha256:" + sha256_hex(c["jws"].encode()), "files": n}), n, h))
         except UNREADABLE:
             problems.append("a statement about files that are not the owner's cannot be read")
+    if len({d for d, _n, _h in let_go}) < len(let_go):
+        problems.append("a statement about files that are not the owner's counts more than once")
     if sorted(d for d, _n, _h in let_go) != sorted(e["digest"] for e in mine if e["kind"] == "stamp.disclaimed"):
         problems.append("what the owner signed about files that the stamp let go of differs from what the log records")
     elif type(said := pub.get("disclaimed") or 0) is not int or said != sum(n for _d, n, _h in let_go):
