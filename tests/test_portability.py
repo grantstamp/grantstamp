@@ -240,6 +240,85 @@ def test_a_stamp_moves_with_what_it_lists_as_shipped_and_what_it_says_of_the_rep
     assert at_b.audit([moved["id"]], witness=None, check_dns=False)["ok"]
 
 
+def _made(seed):
+    from grantstamp.fingerprint import REF_CAP, Options
+    from grantstamp.fingerprint.bundle import entry_from_bytes
+
+    text = "\n\n".join(f"def step_{seed}_{j}(a, b):\n    return (a * {seed * 37 + j} + b) % {9000 + seed * j}"
+                       for j in range(40))
+    return entry_from_bytes(text.encode(), f"f{seed}.py", Options(cap=REF_CAP))
+
+
+def test_a_stamp_moves_without_what_its_owner_let_go_of(pair, monkeypatch):
+    """What the owner signed about files that are not theirs moves along, and the ticket names it. So the new registry
+    does not claim those files again, whatever the exact uploads hold (0.7.10)."""
+    import grantstamp.client as client_mod
+
+    a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
+    for reg in (a, b):   # it asks more often than an owner may
+        reg["settings"].limits.update(dict.fromkeys(reg["settings"].limits, 100_000))
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
+    key = generate_key()
+    at_a, oid_a = owner_at(a, key)
+    files = [_made(s) for s in range(1, 6)]
+    shas = [f["sha256"] for f in files]
+
+    def keep(sid, i, upload):
+        (bundles / sid).mkdir(parents=True, exist_ok=True)
+        (bundles / sid / f"{i}.json").write_text(json.dumps(upload))
+    sid = at_a.register({"files": files}, title="Starfall Courier", keep=keep)["stamp"]["id"]
+    plain = at_a.register({"files": [_made(9)]}, title="Plain", keep=keep)["stamp"]["id"]
+    at_a.disclaim(sid, [shas[1]])
+    at_a.disclaim(sid, [shas[2], shas[4]])
+    cosign(pair, a)
+    doc = {x["stamp"]: x for x in portable.build_export(at_a, oid_a, bundles=bundles)["stamps"]}
+    item = doc[sid]
+    assert [x["files"] for x in item["disclaimers"]] == [[shas[1]], sorted([shas[2], shas[4]])]
+    assert "disclaimers" not in doc[plain]
+    got = at_a.move_ticket(oid_a, b["url"], [sid, plain])
+    said = jws_verify(got["ticket"], lambda kid: a["store"].registry_key().public_key(), typ=portable.MOVE_TYP)[1]
+    # a registry from before 0.7.10 reads "stamps" alone, so it says that the ticket does not name this one
+    assert set(said["stamps"]) == {plain} and set(said["reduced"]) == {sid} and got["refused"] == {}
+    assert said["reduced"][sid]["disclaimers"] == [portable.token_digest(x["claim"]) for x in item["disclaimers"]]
+    # and a client from before does not say that it sends them along, so it gets no ticket for it
+    old = at_a._request("POST", f"/v1/owners/{oid_a}/move", {"to": b["url"], "stamps": [sid, plain]}, sign=True)
+    assert "only grantstamp 0.7.10 or later moves such a stamp" in old["refused"][sid]
+
+    at_b, _ = owner_at(b, key)
+    one, two = item["disclaimers"]
+    for wrong, why in (([], "does not hold all that the owner signed"), ([one], "does not hold all"),
+                       ([two, one], "does not hold all"), ([one, two, two], "or one twice"),
+                       ([one, {**two, "files": [shas[2]]}], "about other files"),
+                       ([one, {**two, "files": [shas[2], shas[3]]}], "about other files"),
+                       ([one, {**two, "salt": "0" * 32}], "about other files"),
+                       ([one, {**two, "salt": "x" * 32}], "lacks its salt"), ([one, {**two, "files": []}], "lacks"),
+                       ([one, {**two, "claim": one["claim"]}], "about other files"),
+                       ([one, {**two, "claim": item["uploads"][0]["claim"]}], "does not verify"),
+                       ([one, {**two, "claim": 7}], "cannot be read"), ("x", "must list"), ([7], "cannot be read")):
+        odd = json.loads(json.dumps({**item, "disclaimers": wrong}))
+        with pytest.raises(RegistryError) as e:
+            at_b.import_stamp(a["url"], got["ticket"], odd)
+        assert e.value.status == 400 and why in str(e.value.detail), (wrong, e.value.detail)
+    moved = at_b.import_stamp(a["url"], got["ticket"], item)["stamp"]
+    assert moved["disclaimed"] == 3 and moved["files"] == 5
+    store = b["store"]
+    rows = {r["sha256"]: r for r in store.db.query("SELECT * FROM files WHERE stamp_id = ?", (moved["id"],))}
+    assert [s for s in shas if rows[s]["third_party"] == 2] == [shas[1], shas[2], shas[4]]
+    assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ?", (rows[shas[1]]["id"],))["n"] == 0
+    for i, f in enumerate(files):
+        hit = at_b.check({"files": [f]}, use="port")["matches"]
+        assert [m["stamp"]["id"] for m in hit] == ([] if i in (1, 2, 4) else [moved["id"]])
+    assert at_b.disclaimers(moved["id"])[0]["files"] == [shas[1]]
+    rep = at_b.audit([moved["id"]], witness=None, check_dns=False)
+    assert rep["ok"] and rep["stamps"][0]["let_go"] == 3 and not rep["stamps"][0]["problems"]
+    seq = store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?", (moved["id"],))["seq"]
+    assert store.upload_commitment(seq, moved["id"]) is not None   # its leaves open there
+    assert at_b.import_stamp(a["url"], got["ticket"], doc[plain])["stamp"]["disclaimed"] == 0
+    # there, the owner can let go of more
+    assert at_b.disclaim(moved["id"], [shas[0]])["stamp"]["disclaimed"] == 4
+    assert at_b.audit([moved["id"]], witness=None, check_dns=False)["ok"]
+
+
 def test_a_move_needs_a_valid_ticket_for_the_owners_current_key_and_the_exact_upload(pair, builds):
     a, b, bundles = pair["a"], pair["b"], pair["tmp"] / "bundles"
     key = generate_key()

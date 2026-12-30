@@ -239,18 +239,24 @@ def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callab
             break
 
 
-def ask_yours(paths: list[str], say: Say, ask: Ask) -> dict[int, bool]:
-    """Whether files that somebody registered first are the owner's all the same: for all of them, or for each by
-    itself. The answers by the places in the list."""
+def ask_yours(paths: list[str], say: Say, ask: Ask, all_the_same: bool = True) -> dict[int, bool]:
+    """Whether files are the owner's: all of them, or each by itself. The answers by the places in the list. With
+    ``all_the_same``, somebody registered them first. Without it, Enter leaves a file without an answer (0.7.10)."""
     many = len(paths) > 1
+    keys = "y n, s to see all, o for one by one" if many else "y/n" if all_the_same else "y n"
+    if all_the_same:
+        text = f"{'Are they' if many else 'Is it'} yours all the same? Then you can open a case about that stamp. "
+    else:
+        text, keys = f"{'Are they' if many else 'Is it'} yours? ", keys + ", Enter to leave it for now"
     while True:
-        got = ask(f"\n{'Are they' if many else 'Is it'} yours all the same? Then you can open a case about that stamp. "
-                  + ("[y n, s to see all, o for one by one] " if many else "[y/n] "))
+        got = ask(f"\n{text}[{keys}] ")
         if got is None:
             raise Stopped
         key = got.strip().lower()
         if key in ("y", "yes", "n", "no"):
             return dict.fromkeys(range(len(paths)), key[0] == "y")
+        if not key and not all_the_same:
+            return {}
         if many and key == "s":
             for p in paths:
                 say("    " + hints.tidy(p, 160))
@@ -258,7 +264,7 @@ def ask_yours(paths: list[str], say: Say, ask: Ask) -> dict[int, bool]:
             out = {}
             for k, p in enumerate(paths):
                 say(f"\n{k + 1} of {len(paths)}: {hints.tidy(p, 160)}")
-                out[k] = ask_yours([p], say, ask)[0]
+                out.update({k: yes for yes in ask_yours([p], say, ask, all_the_same).values()})
             return out
 
 

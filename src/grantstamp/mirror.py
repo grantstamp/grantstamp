@@ -441,6 +441,22 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
             claim = (opened(e) or {}).get("claim")
             if claim in by_hash:
                 bound.add(claim)
+    # What the owner signed about files that the stamp let go of (0.7.10): a statement for each entry, an entry for each
+    # statement, and as many files as the stamp says
+    let_go: list[tuple[str, int, dict[str, Any]]] = []
+    for c in proof.get("disclaimers") or []:
+        try:
+            h, payload = jws_decode_unverified(c["jws"])
+            n = payload["n"]
+            if payload["act"] != "disclaim" or type(n) is not int:
+                raise ValueError("no such statement")
+            let_go.append((digest_json({"claim": "sha256:" + sha256_hex(c["jws"].encode()), "files": n}), n, h))
+        except UNREADABLE:
+            problems.append("a statement about files that are not the owner's cannot be read")
+    if sorted(d for d, _n, _h in let_go) != sorted(e["digest"] for e in mine if e["kind"] == "stamp.disclaimed"):
+        problems.append("what the owner signed about files that the stamp let go of differs from what the log records")
+    elif type(said := pub.get("disclaimed") or 0) is not int or said != sum(n for _d, n, _h in let_go):
+        problems.append("the number of files that the stamp let go of differs from what the log records")
 
     # what the record says now must be what the latest entries say
     if setters[-1]["kind"] == "stamp.policy":
@@ -475,7 +491,8 @@ def tie_problems(sid: str, rec: dict[str, Any], entries: list[dict[str, Any]]) -
     if signed_bound & {str(k) for k in logged}:
         owner_tied = True
     tied = {str(k) for k in logged} | signed_bound
-    for kid in sorted({str(h.get("kid")) for _j, h, _p in claims} - tied):
+    signers = {str(h.get("kid")) for h in (*(h for _j, h, _p in claims), *(h for _d, _n, h in let_go))}
+    for kid in sorted(signers - tied):
         problems.append(f"key {kid[:12]} signed claims but the log never recorded it for this owner")
     if not owner_tied:
         problems.append("the stamp's owner cannot be tied to the log (the owner can fix this with `grantstamp attest`)")

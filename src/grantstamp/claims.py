@@ -21,6 +21,7 @@ listing     stamp, listed
 withdraw    stamp
 attest      stamp, title, version, policy, n  (for stamps registered
             before claims existed)
+disclaim    stamp, files, n  (files that are not the owner's after all)
 ==========  =================================================================
 
 ``policy`` is the digest of the normalized policy, so it can be compared with
@@ -34,12 +35,17 @@ owner's and not claimed (0.7.9). Every payload carries ``iat``.
 answered and how many stayed ``open``, how many of each kind the owner kept
 (``mine``), and how many ``names`` in the files the owner said are theirs. A
 registry shows it and cannot check it. The report itself stays with the owner.
+
+A ``disclaim`` claim (0.7.10) says that ``n`` different files of a stamp are not the
+owner's. Its ``files`` is another digest, disclaimed_digest(), with a salt: claims are
+public, and a list of one common file could be guessed. Older programs refuse an act
+that they do not know, so these claims stand apart from the others in a stamp's proof.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
@@ -52,7 +58,8 @@ REGISTRATION_TYP = "grantstamp-registration+jws"
 REFUSAL_TYP = "grantstamp-refusal+jws"  # a registration the registry refused, and the earlier stamps it cites
 IDENTITY_TYP = "grantstamp-identity+jws"  # what a registry checked about who stands behind an owner key
 DECISION_TYP = "grantstamp-decision+jws"  # an arbiter's signed statement about a case
-ACTS = ("register", "files", "policy", "listing", "withdraw", "attest")
+ACTS = ("register", "files", "policy", "listing", "withdraw", "attest", "disclaim")
+MAX_DISCLAIMED = 5000   # different files that one claim lets go of (0.7.10)
 MAX_SKEW = 600  # seconds a claim's iat may differ from the registry's clock
 MAX_CLAIM = 4096   # characters: a registry takes no longer one
 
@@ -83,6 +90,12 @@ def files_digest(files: list[dict[str, Any]]) -> str:
     """Digest of an upload's file list: SHA-256 over the sorted, newline-joined file hashes."""
     hashes = sorted(str(f["sha256"]).lower() for f in files)
     return "sha256:" + sha256_hex("\n".join(hashes).encode("ascii"))
+
+
+def disclaimed_digest(shas: Iterable[str], salt: str) -> str:
+    """Digest of the files that a claim lets go of: SHA-256 over the salt and the sorted hashes, newline-joined. The
+    salt is 32 hex digits, random, which the owner and the registry keep."""
+    return "sha256:" + sha256_hex("\n".join([salt, *sorted(set(shas))]).encode("ascii"))
 
 
 def policy_digest(policy: dict[str, Any] | None) -> str:

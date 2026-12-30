@@ -60,7 +60,7 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     s["case"] = {"id": "dsp_0000000000000001", "status": "under_review", "respond_by": now + 9 * DAY, "answered": False}
     s["files"] = 2345678
     s["third_party"] = {"files": 1234567, "publishers": ["Other Co", "Third & Sons <ltd>"]}
-    s["shipped"] = 1200
+    s["shipped"], s["disclaimed"] = 1200, 1100
     s["report"] = {"digest": "sha256:" + "a" * 64, "questions": 1234, "open": 1, "names": 1,
                    "mine": {"folder": 1000, "names": 7}}
     s["origin_confirmed_files"] = 1
@@ -82,7 +82,7 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     s["case"]["answered"] = True
     s["owner"]["identity"] = {"level": "operator", "label": "Checked by the registry operator", "name": "Jane Q. Owner"}
     s["bytes"] = 5 * 1024 ** 3 + 7
-    s["shipped"] = 1                     # on the owner's word (0.7.9)
+    s["shipped"] = s["disclaimed"] = 1   # on the owner's word (0.7.9, 0.7.10)
     s["report"] = {"digest": "sha256:" + "a" * 64, "questions": 1, "open": 1200, "names": 0, "mine": {}}
     out.append((s, None))                # the log is still loading
     s = copy.deepcopy(stamp)             # suspended after a case, unlisted, shared, by an account not on record
@@ -103,7 +103,8 @@ def _cases(stamp: dict, log: list, now: int) -> list[tuple[dict, list | None]]:
     s["owner"]["identity"]["name"] = "\u00c9mile \u00df\u00df \U0001F680\U0001F680 a name longer than twenty-six"
     s["bytes"] = 0
     s["created"] = None
-    out.append((s, [{"seq": 9, "ts": now - DAY, "kind": "some.new.kind", "hash": "ab" * 32},
+    out.append((s, [{"seq": 8, "ts": now - 2 * DAY, "kind": "stamp.disclaimed", "hash": "cd" * 32},
+                    {"seq": 9, "ts": now - DAY, "kind": "some.new.kind", "hash": "ab" * 32},
                     {"seq": 10, "ts": now, "kind": "dispute.resolved", "hash": None}]))
     s = copy.deepcopy(stamp)             # lapsed: the owner did not answer a notice
     s["status"] = "suspended"

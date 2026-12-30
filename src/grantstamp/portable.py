@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -39,6 +40,11 @@ MAX_LATER = 1000                     # how many of them move with a stamp
 
 class MoveError(ValueError):
     pass
+
+
+def token_digest(token: str) -> str:
+    """How the log and a ticket name a statement that an owner signed."""
+    return "sha256:" + sha256_hex(token.encode())
 
 
 def private_subject(sid: str) -> str:
@@ -108,7 +114,11 @@ def build_export(client: Any, owner_id: str, *, anchors: str | None = None, bund
                               "kind": record.get("kind"), "description": record.get("description"),
                               "uploads": uploads,
                               # the owner's later changes, as they signed them: the stamp moves as it is now
-                              "claims": later_claims(proof.get("claims", []))})
+                              "claims": later_claims(proof.get("claims", [])),
+                              # and which files it let go of, which only the owner can see (0.7.10)
+                              **({"disclaimers": [{"claim": x["jws"], "salt": x["salt"], "files": x["files"]}
+                                                  for x in client.disclaimers(s["id"])]}
+                                 if record.get("disclaimed") else {})})
     return out
 
 
@@ -231,6 +241,35 @@ def _check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[
             listed_now = claimed.get("listed")
         out["later"].append({"kid": kid, "act": claimed["act"], "claim": token})
     out["policy_now"], out["listed_now"] = policy_now, listed_now
+    out["disclaimers"] = _let_go(item.get("disclaimers") or [], sid, owner_key,
+                                 {str(e["sha256"]).lower() for b in out["bundles"] for e in b["files"]})
     times = [u["witnessed"] for u in out["uploads"]]
     out["witnessed"] = max(times) if all(t is not None for t in times) else None
+    return out
+
+
+def _let_go(said: Any, sid: str, owner_key: Callable[[str], Ed25519PublicKey | None],
+            there: set[str]) -> list[dict[str, Any]]:
+    """What the owner signed about files that the stamp let go of, each with those files, which its uploads hold
+    (``there``). Each file once (0.7.10)."""
+    if not isinstance(said, list) or len(said) > MAX_LATER:
+        raise MoveError("disclaimers must list what the owner signed about files that the stamp let go of")
+    out: list[dict[str, Any]] = []
+    gone: set[str] = set()
+    for x in said:
+        token, salt, files = x["claim"], x["salt"], x["files"]
+        if not re.fullmatch(r"[0-9a-f]{32}", salt) or not files or not all(
+                re.fullmatch(r"[0-9a-f]{64}", h) for h in files):
+            raise MoveError("a statement of the owner about files that are not theirs lacks its salt or those files")
+        try:
+            kid, claimed = claims.verify(token, owner_key, act="disclaim", stored=True)
+        except SignatureError as exc:
+            raise MoveError(f"a statement of the owner about files that are not theirs does not verify: {exc}") from exc
+        if claimed.get("stamp") != sid or claimed.get("n") != len(files) \
+                or claimed.get("files") != claims.disclaimed_digest(files, salt):
+            raise MoveError("a statement of the owner is about another stamp, or about other files")
+        if not there.issuperset(files) or not gone.isdisjoint(files) or len(set(files)) < len(files):
+            raise MoveError("a statement of the owner names a file that the stamp does not hold, or one twice")
+        gone.update(files)
+        out.append({"kid": kid, "claim": token, "salt": salt, "files": list(files)})
     return out

@@ -751,20 +751,10 @@ def _was_out(args, rep, b: dict[str, Any], opts, answers):
 
 def _listings() -> list[tuple[str, list[tuple[str, str]]]]:
     """The files of this owner's earlier stamps, as they are kept here: each stamp's id, and each file's path and hash.
-    The newest two hundred stamps, the newest first."""
-    out = []
-    try:
-        kept = sorted((home_dir() / "reports").glob("*.files.json"), key=lambda p: -p.stat().st_mtime)
-    except OSError:
-        return []
-    for path in kept[:200]:
-        try:
-            doc = json.loads(path.read_bytes())
-            if doc["stamp"]:
-                out.append((str(doc["stamp"]), [(str(p), str(sha)) for p, sha in doc["files"].values()]))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):   # no file of ours
-            continue
-    return out
+    The newest first (letgo.kept_lists)."""
+    from .letgo import kept_lists
+
+    return [(sid, list(files.values())) for sid, files in kept_lists().items()]
 
 
 def _load_answers(args, c=None, *, ask: bool, needed: bool):
@@ -1108,9 +1098,9 @@ def _registered_before(args, c, b: dict[str, Any], theirs: list[dict[str, Any]],
     from .report import MINE, NOT_MINE, SHORT, Kept
 
     ask = _person(args)
-    found, pre = c.registered_before(b, title=kw["title"], policy=kw["policy"], exclusive=kw["exclusive"],
-                                     whole=refused is not None, refused=refused) \
-        if ask or args.leave_out_open else ([], None)
+    found, pre, _listed = c.registered_before(b, title=kw["title"], policy=kw["policy"], exclusive=kw["exclusive"],
+                                              whole=refused is not None, refused=refused) \
+        if ask or args.leave_out_open else ([], None, {})
     if not found:
         return b, theirs, [], None
     files, out, said, proofs = b["files"], set(), [], set()
@@ -1233,7 +1223,7 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
     from . import settle as settle_mod
     from .client import SHIPPED, room_for
     from .fingerprint.bundle import called
-    from .report import settled, shipped
+    from .report import shipped
 
     asks = _person(args) and not getattr(args, "yes", False)
     root = _project(args)
@@ -1348,23 +1338,113 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w] if places[k] not in bound], w,
                                        {folders[k] for k in called(w, names, root)})
             print(f"    Left out as not yours: {gone}.")
-        _keep(rep, answers)   # as the terminal can close at the question that follows
-        try:
-            settle_mod.ask_more(rep, answers, print, _typed, lambda: _keep(rep, answers), told=True)
-        except settle_mod.Stopped:
-            _keep(rep, answers)
-            sys.exit(f"\nStopped. Nothing was registered. The answers so far are in {answers.path}")
-        _keep(rep, answers)
-        stand = settled(rep)
-        lost = claimed - set(stand.ours)
-        claimed -= lost
-        gone = sorted(lost.intersection(stand.theirs))
-        theirs = theirs + [read[i] for i in gone]
-        b = {**b, "files": [read[i] for i in sorted(claimed)]}
+        b, theirs, gone = _less(rep, answers, read, b, theirs, claimed)
         if c is not None:   # before anything is signed, as it was only at the next run once
-            _print_claimed_before(c, {rep.path_of(read[i]["path"]): read[i]["sha256"] for i in gone if rep.asks(i)},
+            _print_claimed_before(args, c, rep, [read[i] for i in gone if rep.asks(i)],
                                   {e["sha256"] for e in b["files"]})
         print()
+
+
+def _less(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
+          claimed: set[int]):
+    """What is left to register once the owner left out files at a late question, and answered what follows from that.
+    Returns the files that are left, those that are someone else's, and the places of the ones that were added to
+    those. ``claimed`` loses what is left out."""
+    from . import settle as settle_mod
+    from .report import settled
+
+    _keep(rep, answers)   # as the terminal can close at the question that follows
+    try:
+        settle_mod.ask_more(rep, answers, print, _typed, lambda: _keep(rep, answers), told=True)
+    except settle_mod.Stopped:
+        _keep(rep, answers)
+        sys.exit(f"\nStopped. Nothing was registered. The answers so far are in {answers.path}")
+    _keep(rep, answers)
+    stand = settled(rep)
+    lost = claimed - set(stand.ours)
+    claimed -= lost
+    gone = sorted(lost.intersection(stand.theirs))
+    return {**b, "files": [read[i] for i in sorted(claimed)]}, theirs + [read[i] for i in gone], gone
+
+
+def _listed_already(rep, read: list[dict[str, Any]], b: dict[str, Any],
+                    pre: dict[str, Any]) -> tuple[dict[int, int], set[int]]:
+    """The files to register that other owners ship too and say are not theirs, as the registry's dry run says, by their
+    places in what was read, each with how many owners. And those that this owner said so of in another stamp. Not what
+    this owner has said now or here before is theirs, what a tool made from a file, nor an archive, which is what is in
+    it (0.7.10)."""
+    from .client import listed_before, listed_places
+    from .letgo import said_mine
+    from .report import MINE
+
+    at, files = {id(e): i for i, e in enumerate(read)}, b["files"]
+    others = {at[id(files[k])]: n for k, n in listed_places(pre).items() if k < len(files)}
+    before = {at[id(files[k])] for k in listed_before(pre) if k < len(files)}
+    known = set(rep.places(MINE)) | rep.tied.keys() | rep.wraps.keys() if others or before else set()
+    mine = said_mine() if others else set()
+    return {i: n for i, n in others.items() if i not in known and read[i]["sha256"] not in mine}, before - known
+
+
+def _ask_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
+                claimed: set[int], listed: dict[int, int], disowned: set[int]):
+    """Ask about those files as about any other. Returns the files that are left, and those that are someone else's."""
+    from . import letgo
+    from . import settle as settle_mod
+    from .report import MINE, listed_line
+
+    n = len(listed.keys() - disowned)
+    it, are = ("it", "it is") if n == 1 else ("them", "they are")
+    if n:
+        print(f"Other owners ship {settle_mod.count(n)} of these too, and say that {are} not theirs. If you made {it}, "
+              f"keep {it}: many projects ship what one made.")
+    listed_line(rep, listed, disowned)
+    try:
+        settle_mod.ask_lines(rep, answers, print, _typed, lambda: _keep(rep, answers))
+    except settle_mod.Stopped:
+        _keep(rep, answers)
+        sys.exit(f"\nStopped. Nothing was registered. The answers so far are in {answers.path}")
+    letgo.say_mine(read[i]["sha256"] for i in rep.places(MINE) if i in listed or i in disowned)
+    b, theirs, _gone = _less(rep, answers, read, b, theirs, claimed)
+    print()
+    return b, theirs
+
+
+def _leave_out_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
+                      claimed: set[int], listed: dict[int, int], disowned: set[int], keep: bool):
+    """Where nobody is there to ask: what this owner said is not theirs, in another stamp, stays out, as with any answer
+    from before. What others say stops nothing, and is told, else a stranger could stop a release (0.7.10). ``keep``:
+    whether the answers file learns of it. Returns the files that are left, and those that are someone else's."""
+    from . import letgo
+    from . import settle as settle_mod
+    from .hints import tidy
+    from .report import NOT_MINE, SHORT, Kept
+
+    def show(some: set[int]) -> None:
+        names = sorted(rep.path_of(read[i]["path"]) for i in some)
+        for p in names[:letgo.SHOWN]:
+            print("    " + tidy(p, 160))
+        print(f"    and {len(names) - letgo.SHOWN:,} more\n" if len(names) > letgo.SHOWN else "")
+    if disowned:
+        one = len(disowned) == 1
+        print(f"\nleft out without asking: {settle_mod.count(len(disowned))} that you said {'is' if one else 'are'} "
+              f"not yours, in another stamp. If {'it is' if one else 'they are'} after all, register once at a "
+              "terminal, or write \"mine\" into the answers file.\n")
+        show(disowned)
+        answers.kept.append(Kept("files", "said before of another stamp", NOT_MINE, False, {
+            rep.path_of(read[i]["path"]): (read[i]["sha256"][:SHORT], frozenset()) for i in sorted(disowned)}))
+        if keep:
+            answers.save()
+        claimed -= disowned
+        b = {**b, "files": [read[i] for i in sorted(claimed)]}
+        theirs = theirs + [read[i] for i in sorted(disowned)]
+    if left := listed.keys() - disowned:
+        one = len(left) == 1
+        it, are = ("it", "it is") if one else ("them", "they are")
+        print(f"note: other owners ship {settle_mod.count(len(left))} of these too, and say that {are} not theirs. If "
+              f"you made {it}, there is nothing to do. If not, leave {it} out with --exclude, or let go of {it} later "
+              "with `grantstamp disclaim`:\n")
+        show(left)
+    return b, theirs
 
 
 TO_CHANGE = "To change one, change it there. Write \"open\" there to answer about its files in smaller pieces."
@@ -1423,35 +1503,209 @@ def _keep(rep, answers) -> None:
     answers.save()
 
 
-def _print_claimed_before(c, theirs: dict[str, str], own: set[str]) -> None:
+def _claimed_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str]):
+    """The owner's earlier stamps that claim files which the owner now says are someone else's, or an earlier version of
+    them: a letgo.Mine of those files, or None where none does. ``own``: the hashes of what the owner claims now.
+
+    The registry is asked, since the lists that are kept here miss what another computer registered. It hears of no
+    file that it does not have already from a stamp of this owner, or gets with the list of what is shipped and not
+    claimed: none of the small ones, and none at all with --no-shipped-list (0.7.10). A registry from before that is
+    asked how each stamp found in the lists here stands."""
+    from . import letgo
+    from .client import DISCLAIM, RegistryError
+    from .report import COPY
+
+    theirs = {rep.path_of(e["path"]): e["sha256"] for e in not_mine}
+    lists = letgo.kept_lists() if theirs else {}
+    shas = set(theirs.values()) - own
+
+    def known() -> set[str]:
+        return {sha for files in lists.values() for p, sha in files.values()
+                if sha in shas or p in theirs and sha not in own}
+    if c.supports(DISCLAIM):
+        hears = set() if args.no_shipped_list else {e["sha256"] for e in not_mine if e["size"] >= COPY} - own
+        if not hears and not known():
+            return None
+        titles = letgo.titles(c, owner_id(args))
+        lists = {sid: files for sid, files in lists.items() if sid in titles}   # not those of another registry
+        held = c.claiming(hears | known()) if titles and (hears or known()) else {}
+        return letgo.Mine(held, lists, {sha: p for p, sha in theirs.items()}, titles) if held else None
+    held, before = {}, known()
+    for sid, files in list(lists.items()):
+        some = {sha: n for n, (_p, sha) in files.items() if sha in before}
+        if not some:
+            continue
+        try:
+            if c.stamp(sid).get("status") == "withdrawn":   # it claims nothing
+                continue
+        except RegistryError as exc:
+            if exc.status == 404:   # of another registry
+                continue
+        for sha, n in some.items():
+            held.setdefault(sha, []).append({"stamp": sid, "file": n})
+        if len({x["stamp"] for at in held.values() for x in at}) >= 20:
+            break
+    return letgo.Mine(held, lists, {sha: p for p, sha in theirs.items()}) if held else None
+
+
+def _print_claimed_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str]) -> None:
     """Tell of the owner's earlier stamps that claim files which the owner now says are someone else's, or an earlier
-    version of them: another registration does not end them. By what is kept here of the newest two hundred.
-    ``theirs``: those files by their paths, with their hashes. ``own``: the hashes of what the owner claims now."""
-    from .client import RegistryError
+    version of them: another registration does not end them."""
+    from .client import DISCLAIM
     from .hints import tidy
 
-    shas = set(theirs.values()) - own
-    found = [(sid, names) for sid, files in (_listings() if theirs else ())
-             if (names := [p for p, sha in files if sha in shas or p in theirs and sha not in own])]
-    live = []
-    for sid, names in found[:20]:   # one that was withdrawn claims nothing
+    if (mine := _claimed_before(args, c, rep, not_mine, own)) is None:
+        return
+    how = "`grantstamp withdraw <stamp>` takes a whole stamp back, with all of its files"
+    if c.supports(DISCLAIM):
+        how = "You are asked about them once this is registered" if _person(args) else \
+            "`grantstamp disclaim FILE` lets go of single files in all of your stamps"
+    print("\nEarlier stamps of yours claim files that you now say are not yours, or earlier versions of them. A new "
+          f"stamp does not end them. {how}:")
+    found = list(mine.by_stamp(mine.held).items())
+    for sid, shas in found[:8]:
+        names = sorted(mine.path(h) for h in shas)
+        some = ", ".join(tidy(p, 100) for p in names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3 else "")
+        print(f"  {sid}  {len(names):,} file{'' if len(names) == 1 else 's'}: {some}")
+    if len(found) > 8:
+        print(f"  and {len(found) - 8} more")
+
+
+def _sign_off(args, c, mine, shas: list[str], only: str | None = None) -> bool:
+    """Have the owner sign that files are not theirs, and let go of them in every live stamp that claims them, or in one
+    alone. Returns whether all of that was done."""
+    from . import letgo
+    from .hints import tidy
+
+    stamps = mine.by_stamp(shas, only)
+    there = {h for some in stamps.values() for h in some}
+    paths = sorted(mine.path(h) for h in there)
+    it, are = ("it", "is") if len(paths) == 1 else ("them", "are")
+    print(f"\nYou are about to sign that {'this file is' if it == 'it' else f'these {len(paths):,} files are'} not "
+          "yours:\n")
+    most = PAGE if _terminal() else len(paths)
+    for p in paths[:most]:
+        print("    " + tidy(p, 160))
+    if len(paths) > most:
+        print(f"    and {len(paths) - most:,} more")
+    names = [mine.title(sid) for sid in stamps]
+    print(f"\n{'A stamp' if len(names) == 1 else f'{len(names):,} stamps'} of yours let{'s' * (len(names) == 1)} go of "
+          f"{it}: " + "; ".join(names[:8]) + (f" and {len(names) - 8:,} more" if len(names) > 8 else "") + ".")
+    print(f"That is for good there. {'It is' if it == 'it' else 'They are'} then listed as shipped and not claimed. A "
+          f"new stamp could claim {it} again, with a later date.")
+    if not getattr(args, "yes", False):
+        if not _terminal():
+            sys.exit("nothing was signed: there is nobody to ask. To sign it, run this again with --yes")
+        if _yes_or_no("\nSign that? [y/n] ") is not True:
+            print("Nothing was signed.")
+            return True
+    print()
+    try:
+        done, failed = letgo.let_go(c, mine, stamps, print)
+    except OSError as exc:
+        sys.exit(f"it was not signed: what you sign cannot be kept in {home_dir() / 'disclaimed'}: "
+                 f"{exc.strerror or exc}")
+    for why in failed:
+        print(f"  NOT DONE for {why}")
+    if done:
+        print(f"What you signed is kept in {home_dir() / 'disclaimed'}. The public log holds its digest, and how many "
+              "files it covers.")
+    return not failed
+
+
+def cmd_disclaim(args):
+    try:
+        done = _disclaim(args)
+    except KeyboardInterrupt:
+        sys.exit("\nStopped.")
+    if not done:
+        sys.exit(EXIT_ERROR)
+
+
+def _disclaim(args) -> bool:
+    """Files that the owner claims and that are not theirs after all. Without a name: those that others list so."""
+    from . import letgo
+    from . import settle as settle_mod
+    from .client import DISCLAIM
+    from .fingerprint import Options, fingerprint
+    from .hints import tidy
+
+    if args.json and args.file:
+        sys.exit("--json only lists what others say is not theirs. Leave it out to let go of files")
+    c = client(args, "owner")
+    if not c.supports(DISCLAIM):
+        sys.exit("this registry runs a version before 0.7.10, where a stamp cannot let go of single files. `grantstamp "
+                 "withdraw <stamp>` takes a whole stamp back")
+    titles = letgo.titles(c, owner_id(args))
+    if args.stamp and args.stamp not in titles:
+        sys.exit(f"{args.stamp} is no stamp of yours here that claims anything")
+    lists = {sid: files for sid, files in letgo.kept_lists().items() if sid in titles}
+    root = Path(args.path).expanduser() if args.path else Path(".")
+    found = fingerprint(root, Options(layers=frozenset(), boilerplate=False))["files"] if args.path else []
+    here = {e["sha256"]: e["path"] for e in found}
+    if args.file:
+        shas, odd = letgo.find(args.file, lists, here, root, args.stamp)
+        if odd:
+            sys.exit("nothing was signed: no file is called "
+                     f"{', '.join(json.dumps(w, ensure_ascii=False) for w in odd)}. The paths are kept on the computer "
+                     "that registered them. On another one, add --path PROJECT, or name a file on this disk")
+        mine = letgo.Mine(c.claiming(shas), lists, here, titles)
+        if not mine.by_stamp(shas, args.stamp):
+            sys.exit(f"nothing was signed: {args.stamp or 'no stamp of yours'} claims "
+                     f"{'none of those files' if args.stamp else 'any of those files'}")
+        return _sign_off(args, c, mine, sorted(shas), args.stamp)
+    got = c.questions()
+    files = {f["sha256"]: f for f in got["files"]
+             if not args.stamp or any(x["stamp"] == args.stamp for x in f["stamps"])}
+    mine = letgo.Mine({h: f["stamps"] for h, f in files.items()}, lists, here, titles)
+    known = letgo.said_mine().intersection(files)
+    if args.json:
+        out({"files": [{"path": mine.path(h), **f, "said_mine": h in known} for h, f in files.items()],
+             "more": got.get("more") or 0}, True)
+        return True
+    new = [h for h in files if args.all or h not in known]
+    if not new:
+        print("Nobody lists a file that you claim as not theirs." if not files else
+              f"Others ship {settle_mod.count(len(files))} that you said {'is' if len(files) == 1 else 'are'} yours, "
+              "and do not claim them. There is nothing to do. `grantstamp disclaim --all` shows them.")
+        return True
+    gone: list[str] = []
+    for some, head in (([h for h in new if files[h]["own"]], "You said of {n}, in another stamp, that {it} not yours. "
+                        "Your stamps still claim {them}:"),
+                       ([h for h in new if not files[h]["own"]], "Other owners ship {n} that you claim, and say that "
+                        "{it} not theirs:")):
+        if not some:
+            continue
+        one = len(some) == 1
+        print("\n" + head.format(n=settle_mod.count(len(some)), it="it is" if one else "they are",
+                                 them="it" if one else "them") + "\n")
+        some.sort(key=lambda h: (-files[h]["owners"], mine.path(h)))
+
+        def shown(h: str) -> str:
+            n = files[h]["owners"]
+            return tidy(mine.path(h), 120) + (f"   ({n:,} other owner{'s' * (n != 1)})" if n else "")
+        for h in some[:letgo.SHOWN]:
+            print("    " + shown(h))
+        if len(some) > letgo.SHOWN:
+            print(f"    and {len(some) - letgo.SHOWN:,} more")
+        if not files[some[0]]["own"]:
+            print("\nIf you made " + ("it, there is" if one else "them, there is")
+                  + " nothing to do: many projects ship what one made.")
+        if not _terminal():
+            continue
         try:
-            if c.stamp(sid).get("status") != "withdrawn":
-                live.append((sid, names))
-        except RegistryError as exc:
-            if exc.status != 404:   # of another registry
-                live.append((sid, names))
-    found = live + found[20:]
-    if found:
-        print("\nEarlier stamps of yours claim files that you now say are not yours, or earlier versions of them. A "
-              "new stamp does not end them. `grantstamp withdraw <stamp>` takes a whole stamp back, with all of its "
-              "files:")
-        for sid, names in found[:8]:
-            some = ", ".join(tidy(p, 100) for p in names[:3]) + (f" and {len(names) - 3:,} more" if len(names) > 3
-                                                                 else "")
-            print(f"  {sid}  {len(names):,} file{'' if len(names) == 1 else 's'}: {some}")
-        if len(found) > 8:
-            print(f"  and {len(found) - 8} more")
+            said = settle_mod.ask_yours([shown(h) for h in some], print, _typed, all_the_same=False)
+        except settle_mod.Stopped:
+            print("\nStopped. Nothing was signed.")
+            return True
+        letgo.say_mine(h for k, h in enumerate(some) if said.get(k))
+        gone += [h for k, h in enumerate(some) if said.get(k) is False]
+    if got.get("more"):
+        print(f"\nThere are {got['more']:,} more, which come once these are answered.")
+    if not _terminal():
+        print("\nTo let go of some, name them: grantstamp disclaim FILE --yes")
+        return True
+    return _sign_off(args, c, mine, gone, args.stamp) if gone else True
 
 
 def cmd_register(args):
@@ -1471,7 +1725,7 @@ def _register(args, sending: list[bool]) -> None:
     from . import recipes as recipes_mod
     from . import settle as settle_mod
     from .claims import files_digest
-    from .client import UNSENT, RegistryError, _lost
+    from .client import DISCLAIM, UNSENT, RegistryError, _lost
     from .fingerprint import REF_CAP, fingerprint, summarize
     from .report import as_kept, document, settled, summary
     from .util import AnswersError
@@ -1515,6 +1769,7 @@ def _register(args, sending: list[bool]) -> None:
     elif followed := settle_mod.followed(rep):   # shown before anything can fail
         print(f"\nleft out without asking: {followed}.")
     stand, read = settled(rep), b["files"]
+    at = {id(e): i for i, e in enumerate(read)}
     theirs = [read[i] for i in stand.theirs]
     b = {**b, "files": [read[i] for i in stand.ours]}
     before: list[dict[str, Any]] = []
@@ -1528,7 +1783,7 @@ def _register(args, sending: list[bool]) -> None:
     for text in settle_mod.outcome(rep, answers, claimed):
         print(text)
     _print_unasked(rep, answers, shown=person)
-    _print_claimed_before(c, {rep.path_of(read[i]["path"]): read[i]["sha256"] for i in stand.theirs if rep.asks(i)},
+    _print_claimed_before(args, c, rep, [read[i] for i in stand.theirs if rep.asks(i)],
                           {e["sha256"] for e in b["files"]})
     print()
     if not b["files"]:
@@ -1567,6 +1822,11 @@ def _register(args, sending: list[bool]) -> None:
         print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed with a "
               "key it proved. Copies that key did not sign are in dispute, so agents will ask about them, whatever "
               "your policy says. That owner will be told. If the files are yours, write to the registry operator.\n")
+    listed_too, disowned = _listed_already(rep, read, b, pre)
+    if (listed_too or disowned) and not person:
+        b, theirs = _leave_out_listed(rep, answers, read, b, theirs, claimed, listed_too, disowned, not args.dry_run)
+        if not b["files"]:
+            sys.exit("nothing was registered: no file is left to register")
     if args.dry_run:
         print("\n".join(settle_mod.about_to_claim(rep, claimed, signs=False)))
         if new := settle_mod.new_files(rep, answers, claimed):
@@ -1587,6 +1847,8 @@ def _register(args, sending: list[bool]) -> None:
         print()
     if others and not args.yes and not person:
         sys.exit("nothing was registered: there is nobody to ask. To register as a co-owner, run again with --yes")
+    if (listed_too or disowned) and person:
+        b, theirs = _ask_listed(rep, answers, read, b, theirs, claimed, listed_too, disowned)
     b, theirs, listed = _last_question(args, c, rep, answers, read, b, theirs, claimed, before, "Register " + (
         "as a co-owner?" if others else "anyway?" if overlaps else "them?"), room)
     if said := _does_not_fit(room, b["files"], len(listed)):
@@ -1632,7 +1894,7 @@ def _register(args, sending: list[bool]) -> None:
 
     sending.append(True)
     try:
-        res = c.register(b, keep=keep, report=summary(doc), **kw)
+        res = c.register(b, keep=keep, report=summary(doc), shows_listed=True, **kw)
     except KeyboardInterrupt:
         print(f"\nONLY A PART MAY BE REGISTERED: `grantstamp show {sent[0]}` says how many files the stamp holds. To "
               f"take it back, run `grantstamp withdraw {sent[0]}`.\n" if sent else "\n" + cut(), file=sys.stderr)
@@ -1709,6 +1971,36 @@ def _register(args, sending: list[bool]) -> None:
     print("get a source snippet with:           grantstamp marker " + stamp["id"] + " --lang c")
     if args.manifest and _project(args).is_dir():
         _write_manifest(c, stamp["id"], args.title, args.version, _project(args))
+    if person and c.supports(DISCLAIM):
+        _and_before(args, c, rep, [e for e in theirs if rep.asks(at[id(e)])], {e["sha256"] for e in b["files"]})
+
+
+def _and_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str]) -> None:
+    """Once a stamp is registered, at a terminal: the stamps from before can let go too of what the owner now says is
+    not theirs. And the owner hears of files that others say are not theirs, since few read their alerts (0.7.10)."""
+    import httpx
+
+    from . import letgo
+    from .client import RegistryError
+    from .report import MINE
+    from .settle import count
+
+    try:
+        mine = _claimed_before(args, c, rep, not_mine, own)
+        asked = {f["sha256"] for f in c.questions()["files"] if f["owners"]}
+    except (RegistryError, httpx.TransportError):   # the stamp is registered, and `grantstamp disclaim` asks it all
+        return
+    held = set(mine.held) if mine is not None else set()
+    if held:
+        one = len(held) == 1
+        if _yes_or_no(f"\nEarlier stamps of yours still claim {count(len(held))} that you say {'is' if one else 'are'} "
+                      f"not yours. Let go of {'it' if one else 'them'} there too? [y/n] "):
+            _sign_off(args, c, mine, sorted(held))
+    letgo.say_mine(asked.intersection(rep.files[i]["sha256"] for i in rep.places(MINE)))   # as they answered it here
+    if n := len(asked - held - letgo.said_mine()):
+        it, are = ("it", "it is") if n == 1 else ("them", "they are")
+        print(f"\nOther owners ship {count(n)} that your stamps claim, and say that {are} not theirs. `grantstamp "
+              f"disclaim` asks you about {it}")
 
 
 def _explained(exc, files: list[dict[str, Any]]) -> None:
@@ -1837,7 +2129,7 @@ def cmd_owner_export(args):
 
 def cmd_owner_move(args):
     from . import portable
-    from .client import Client, RegistryError
+    from .client import DISCLAIM, Client, RegistryError
 
     from .crypto import jws_decode_unverified
 
@@ -1852,6 +2144,12 @@ def cmd_owner_move(args):
     doc = portable.build_export(origin, oid, anchors=args.anchors, bundles=home_dir() / "bundles",
                                 stamps=args.stamp or None)
     movable = [s for s in doc["stamps"] if s["status"] == "active"]
+    if any(s.get("disclaimers") for s in movable) and not dest.supports(DISCLAIM):
+        for s in movable:   # an older registry would take those files as claimed again
+            if s.get("disclaimers"):
+                print(f"{s['stamp']} cannot move: you let go of files of it, and {args.to} runs a version before "
+                      "0.7.10, which does not know of that")
+        movable = [s for s in movable if not s.get("disclaimers")]
     if not movable:
         sys.exit("no active stamp to move")
     try:
@@ -1865,13 +2163,13 @@ def cmd_owner_move(args):
         print(f"{sid} cannot move: {why}")
     ticket = got["ticket"]
     payload = jws_decode_unverified(ticket)[1]
-    allowed = set(payload.get("stamps") or {})
+    allowed = set(payload.get("stamps") or {}) | set(payload.get("reduced") or {})
     todo = [s for s in movable if s["stamp"] in allowed]
     for n, s in enumerate(todo):
         if time.time() > int(payload.get("exp", 0)) - 300:   # a ticket lasts an hour: ask again for the rest
             ticket = origin.move_ticket(oid, args.to, [x["stamp"] for x in todo[n:]])["ticket"]
             payload = jws_decode_unverified(ticket)[1]
-            if s["stamp"] not in (payload.get("stamps") or {}):
+            if s["stamp"] not in {**(payload.get("stamps") or {}), **(payload.get("reduced") or {})}:
                 print(f"{s['stamp']} cannot move now: ask again later")
                 continue
         try:
@@ -2180,6 +2478,10 @@ def cmd_alerts(args):
                          "decides. If the key is yours, write to the operator")
         elif a["kind"] == "co-owner":
             print(head + f"another owner registered this content as a co-owner ({d.get('new_stamp')})")
+        elif a["kind"] == "asked":
+            print(head + f"{d.get('owners')} other owner(s) ship {d.get('files')} file(s) that you claim, and say that "
+                         "they are not theirs. If you made them, there is nothing to do. If not, let go of them")
+            print("            see which: grantstamp disclaim")
         elif a["kind"] == "prose-overlap":
             print(head + f"another owner registered files whose text matches this stamp {d.get('band')} through the "
                          f"prose layer alone ({d.get('new_stamp')}). Prose does not refuse a registration. If the "
@@ -2263,7 +2565,8 @@ def cmd_show(args):
         return out(res, True)
     own = res["owner"]
     who = own.get("identity") or {}
-    print(f"{res['title']} {res.get('version') or ''}  [{res['status']}]  {res['files']} files")
+    print(f"{res['title']} {res.get('version') or ''}  [{res['status']}]  {res['files']} files"
+          + (f", {res['disclaimed']} of them no longer claimed" if res.get("disclaimed") else ""))
     print(f"owner: {own['name']} (name chosen by the account, {own['id']})")
     print(f"on record: {who.get('label') or 'not on record'}" + (f" ({who['name']})" if who.get("name") else ""))
     print(f"domain verified: {', '.join(own['verified_domains']) or 'none'}")
@@ -2375,6 +2678,12 @@ def cmd_audit_order(args):
     sys.exit(EXIT_OK if res["ok"] else EXIT_ERROR)
 
 
+def _claims_of(s: dict[str, Any]) -> str:
+    """What an audited stamp holds of its owner's signed words."""
+    n = s.get("let_go") or 0   # since 0.7.10
+    return f"{s['claims']} claims" + (f", and {n:,} file{'s' * (n != 1)} let go of since" if n else "")
+
+
 def cmd_audit(args):
     from .util import iso
 
@@ -2405,7 +2714,7 @@ def cmd_audit(args):
     for s in rep["stamps"]:
         verdict = "PROBLEM" if s["problems"] else ("OK, signed by the owner" if s["owner_signed"]
                                                     else "OK, but not signed by the owner")
-        print(f"{s['stamp']} \"{s['title']}\" by {s['owner']}: {verdict} ({s['claims']} claims)")
+        print(f"{s['stamp']} \"{s['title']}\" by {s['owner']}: {verdict} ({_claims_of(s)})")
         for d in s["domains"]:
             if d["ok"]:
                 print(f"  {d['domain']}: DNS record names the owner's key")
@@ -2587,7 +2896,7 @@ def cmd_audit_mirror(args):
     for s in rep["stamps"]:
         verdict = "PROBLEM" if s["problems"] else ("OK, signed by the owner" if s["owner_signed"]
                                                     else "OK, but not signed by the owner")
-        print(f"{s['stamp']} \"{s['title']}\": {verdict} ({s['claims']} claims)")
+        print(f"{s['stamp']} \"{s['title']}\": {verdict} ({_claims_of(s)})")
         for prob in s["problems"]:
             print(f"  PROBLEM: {prob}")
         for n in s["notes"]:
@@ -2983,6 +3292,17 @@ def build_parser() -> argparse.ArgumentParser:
     w = sub.add_parser("withdraw", help="withdraw a stamp")
     w.add_argument("stamp")
     w.set_defaults(func=cmd_withdraw)
+
+    lg = sub.add_parser("disclaim", help="let go of files that your stamps claim and that are not yours after all")
+    lg.add_argument("file", nargs="*", help="a path, a folder or a pattern as you registered it, a file on this disk, "
+                    "or a SHA-256. Without one: the files that others ship too and say are not theirs")
+    lg.add_argument("--stamp", metavar="STAMP", help="in this stamp alone, not in all of yours")
+    lg.add_argument("--path", metavar="PROJECT", help="a folder with the files, to find their paths by, on a computer "
+                    "that did not register them")
+    lg.add_argument("--all", action="store_true", help="show also those that you said are yours")
+    lg.add_argument("--yes", action="store_true", help="sign without asking once more")
+    lg.add_argument("--json", action="store_true", help="only list those that others say are not theirs")
+    lg.set_defaults(func=cmd_disclaim)
 
     a = sub.add_parser("alerts", help="matches and probing alerts for your stamps")
     a.add_argument("--hours", type=float, default=24)

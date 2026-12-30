@@ -56,9 +56,9 @@ Run it again to update. It fetches only what is new, and checks everything befor
 
 *Rules out:* rewriting or truncating history after it has been witnessed. Anyone can keep their own witness file too: `curl https://registry.grantstamp.io/v1/log/head >> my-heads.jsonl`, then `grantstamp audit --witness my-heads.jsonl`.
 
-**3. The owner signed the stamp.** When an owner registers, changes a policy, lists, unlists or withdraws, the client signs a small statement called a *claim* with the owner's key. The registry stores the claims and publishes them at `/v1/stamps/{id}/proof`. The audit verifies each signature and compares the signed title, version, policy and listing with what the registry shows now.
+**3. The owner signed the stamp.** When an owner registers, changes a policy, lists, unlists or withdraws, the client signs a small statement called a *claim* with the owner's key. The registry stores the claims and publishes them at `/v1/stamps/{id}/proof`. The audit verifies each signature and compares the signed title, version, policy and listing with what the registry shows now. When an owner lets go of files of a stamp, they sign that too (0.7.10). The log records each such statement and how many files it is about, and the audit compares both with what the stamp shows.
 
-*Rules out:* the registry inventing a stamp, renaming one, loosening or tightening a policy, or withdrawing a stamp on its own. It would need the owner's private key.
+*Rules out:* the registry inventing a stamp, renaming one, loosening or tightening a policy, saying that an owner let go of files, or withdrawing a stamp on its own. It would need the owner's private key.
 
 **4. The key is the owner's.** The owner's public key was written to the log when the owner was created, and the DNS record that verified the owner's domain contains that key's id: `_grantstamp.example.com TXT "grantstamp-verify=own_...:<key id>"`. The audit looks the record up through two public DNS resolvers.
 

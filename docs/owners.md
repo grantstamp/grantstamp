@@ -142,7 +142,7 @@ At a later release, it lists the files that are new since you last looked and in
 - When you say later that a name is yours, that settles the files that were asked about for that name alone. A name of which you kept one file and gave up another says nothing of a new one.
 - A file that you registered before, and that now lies in a folder that is not yours, is asked about. It did not come with the others there.
 
-Each question is one entry in that file, and the entry says which files it is about. To change an answer, change it there, and run the command again. When only a part of it was wrong, write "open" there, and you are asked about its files in smaller pieces. Each piece is an entry of its own then. An entry that is called "not in this version" holds answers about files that may come back. Leave the rest of the file as it was written. An earlier stamp keeps its claim, so withdraw one that claims what you now say is not yours, or an earlier version of it. `register` names such stamps and files, by what is kept on your machine.
+Each question is one entry in that file, and the entry says which files it is about. To change an answer, change it there, and run the command again. When only a part of it was wrong, write "open" there, and you are asked about its files in smaller pieces. Each piece is an entry of its own then. An entry that is called "not in this version" holds answers about files that may come back. Leave the rest of the file as it was written. An earlier stamp keeps its claim on what you now say is not yours, and on earlier versions of it. `register` names such stamps, and asks at its end whether they let go of those files too (see [Letting go of a file](#letting-go-of-a-file)).
 
 Keep that file with your project. In a checkout, git may pass over it, as with a rule such as `.*` in your `.gitignore`. `register` tells you so. The file holds the names of your files, so keep it as private as the project. It says whose answers it holds, by the owner's key, so in a copy of your project they do not count for someone else. When the name of your build folder changes with each version, give the file a name of its own with `--answers`.
 
@@ -154,6 +154,8 @@ What you leave out with `--exclude` is remembered with your answers. At a releas
 
 **Someone was first.** Next the registry is asked whether someone registered one of your files before you. It gets each file's digest, size and type, with its marker and its signer, your title and your policy, and no fingerprints. An earlier stamp stands, so those files are left out, and the rest registers. You are asked whether they are yours all the same. If so, open a case about that stamp. The registry's signed refusal is kept for it, in `~/.grantstamp/refusals/`. Then the whole registration is tried once, without a signed claim and with nothing stored. That also finds a changed copy that carries an earlier stamp's marker. In a build job, a registration with such a file is refused as a whole, unless you add `--leave-out-open`.
 
+**Others say it is not theirs.** The registry also says which of your files other owners ship and say are not theirs (0.7.10). You are asked about those before you sign, as about any other. If you made such a file, keep it. Many projects ship what one made, and their lists take nothing from you. Your answer "mine" is kept on your machine, in `~/.grantstamp/mine.json`. The registry does not get it. In a build job, such files are registered, and named in the output. A file that you said is not yours in another stamp is left out there, and named too. At a terminal, you are asked about it.
+
 **Build jobs and AI agents.** Where nobody can be asked, `register` stops at an open question. It sends nothing about the project, writes the open questions into the answers file, and exits with code 3. Answer them there, or run `grantstamp report ./build --settle` at a terminal. Answer about the names first and run the command again, since that settles each file whose names all have the same answer. An AI agent has to put the questions to you, and not answer them alone.
 
 When no question is left, a build job has one more. It lists the files in which no copyright holder was found, since nobody has looked through them yet. It is asked once, and again only for new folders. "Mine" there registers them, and "open" gives them in smaller pieces. `grantstamp report ./build --settle` shows you the same files at its end, so after it a build job asks nothing. To register without that look, add `--yes`.
@@ -164,9 +166,33 @@ With `--leave-out-open`, files without an answer are left out and listed, so tha
 
 **What the stamp says.** The report stays with you, in `~/.grantstamp/reports/`. Your signed claim holds the SHA-256 of that file, how many questions you answered, and how many stayed open. For each kind of question, it holds how many you answered with "mine". It also holds how many names in the files you said are yours, besides that of your account. In a case you can show the report, and anyone can check that it is the one you answered. Beside it lies the list of the files that you registered, with their numbers and paths. The registry knows a file only by its number in that list, such as "#3".
 
-The stamp lists the files that you say are not yours, and those that others signed, by their SHA-256 alone. It leaves out files under 1 KiB, those that you are not sure about, and those left out by their name or with `--exclude`. Nothing is matched with the list, and the stamp's page shows how many files it has. A later release will use the list to ask an earlier owner of such a file whether it is theirs, without saying who lists it. With `--no-shipped-list` the stamp lists none. It lists none either when there are more than 2,000.
+The stamp lists the files that you say are not yours, and those that others signed, by their SHA-256 alone. It leaves out files under 1 KiB, those that you are not sure about, and those left out by their name or with `--exclude`. Nothing is matched with the list, and the stamp's page shows how many files it has. The owner of another stamp that claims such a file is asked whether it is theirs (0.7.10). They learn how many owners list it, and not who. With `--no-shipped-list` the stamp lists none. It lists none either when there are more than 2,000.
 
 `grantstamp report ./build` shows the report at any time, and sends nothing. The report helps an owner who wants to get it right. It does not stop one who lies. It cannot tell you of a file that says nothing of its maker, lies among your own and was never registered. A picture or a sound that you took from elsewhere is often such a file. So look through the list before you sign.
+
+### Letting go of a file
+
+A stamp can claim a file that is not yours after all. You need not withdraw the whole stamp for it (0.7.10):
+
+```bash
+grantstamp disclaim                                  # files that you claim, and that others say are not theirs
+grantstamp disclaim src/util.py                      # let go of a file, in all of your stamps
+grantstamp disclaim assets/fonts --stamp stamp_...   # of a folder, in one stamp
+```
+
+Without a name, the command asks you about the files that you claim, and that other owners ship and say are not theirs. If you made such a file, there is nothing to do. Your stamp keeps it when you never answer, and however many owners list it. Only your own signature takes a file out of your stamp. An alert tells you of new ones, once a week at most, and once for each file. At a terminal, `register` tells you at its end when there are some that you have not answered.
+
+When you say that a file is not yours, you sign that, and this happens to your stamps that claim it:
+
+- The file matches nothing any more and refuses nobody. The other files stay as they were, with their place in line.
+- The registry deletes its fingerprints, and their room is yours again. It keeps the file's SHA-256, in the list of what you ship and do not claim. So others who claim that file are asked about it as well.
+- It is for good in that stamp. A new stamp could claim the file again, with a later date.
+- Your signed statement is public, in the stamp's proof and as a digest in the log. It says how many files it covers, and not which. Your copy names them, in `~/.grantstamp/disclaimed/`.
+- The stamp's page shows how many files the stamp no longer claims.
+
+A stamp cannot let go of its last file. Withdraw it in that case. What you take out of a stamp while an arbiter acts on a case about it, you cannot register again unless the case ends in your favour (see the [case policy](DISPUTES.md)).
+
+Files are named by the paths that you registered them with, which only the computer that did so knows. On another one, add `--path` with the project's folder, or name a file on its disk. In a script, add `--yes`.
 
 ### First come, first served
 
@@ -274,6 +300,7 @@ You are alerted when:
 - another owner registers as a co-owner of your shared content, or proposes a new shared policy
 - another owner registers text that matches your stamp at high through the prose layer alone (0.7.5)
 - another owner registers files that match your stamp at high, none of them a copy of your files (0.7.7)
+- other owners ship files that you claim, and say that they are not theirs: once a week at most (0.7.10)
 - a case about one of your stamps is opened, noticed, lapses or is decided
 
 If you set a webhook, every alert also goes there: alerts about checks usually within seconds, the others the next time the registry handles an API request, usually within half an hour. The notice of a case, and what else was decided about your stamps or keys, goes before all others. When your address fails twice in a row, the registry waits ten minutes before it sends it more. An alert that could not be sent within two days is not sent any more, and stays in the list (0.7.8). One check, or one registration by someone else, alerts you about at most 100 of your stamps. You hear again of a caller that goes on checking a stamp after four hours, or at once when the decision changes (0.7.8). `grantstamp alerts` counts every check. Callers appear under an id that is different for each owner and changes every day.
@@ -302,7 +329,7 @@ Each notice and decision is signed by an arbiter, and the case shows the signed 
 grantstamp appeal <case> --statement "..." --evidence https://...
 ```
 
-The decision stays in effect until the appeal is decided. See the [case policy](DISPUTES.md).
+The decision stays in effect until the appeal is decided. When a case is right about some files only, you can let go of those with `grantstamp disclaim`, and say so in your answer. See the [case policy](DISPUTES.md).
 
 ## Take your stamps elsewhere
 
@@ -316,7 +343,7 @@ grantstamp --registry https://other.example owner attestation --present ~/.grant
 grantstamp owner move --to https://other.example                # move your active stamps there
 ```
 
-- **What travels.** For each upload, the log entry, its place in the log's anchored checkpoints, your signed claim and the upload exactly as you sent it. The client keeps each upload in `~/.grantstamp/bundles/` as soon as the registry accepts it. Your later changes of policy and listing travel too, as you signed them, so the stamp arrives as it is now. A stamp registered before 0.6, or from another computer, can be exported but cannot move with its place in line.
+- **What travels.** For each upload, the log entry, its place in the log's anchored checkpoints, your signed claim and the upload exactly as you sent it. The client keeps each upload in `~/.grantstamp/bundles/` as soon as the registry accepts it. Your later changes of policy and listing travel too, as you signed them, so the stamp arrives as it is now. So does what you signed about files that are not yours. A stamp that let go of files moves only to a registry that runs 0.7.10 or later. A stamp registered before 0.6, or from another computer, can be exported but cannot move with its place in line.
 - **What the other registry needs.** It must list this registry as a peer, with its keys pinned by its operator. `owner move` checks that first, and asks nothing of either registry if it does not. You need an account there with the same key.
 - **A move ticket.** `owner move` asks this registry for a ticket that names your current key, the other registry and the stamps. It lasts an hour. This registry issues it only for stamps that are active and not in a case an arbiter is acting on. It issues none while a proven recovery of your key waits to take effect, or for 7 days after your current key cancels one, since a thief who holds your key could cancel it. So once your recovery is proven, someone who stole your key cannot move your stamps before the operator can look. A case nobody has looked at yet does not stop a move, since anyone can open one. The ticket names it, and the other registry keeps that note with the stamp.
 - **Your keys.** The other registry checks your signed claims with your keys there. A stamp signed with a key you have since replaced moves only to a registry that knew that key as yours.
@@ -355,4 +382,4 @@ Once proven, the new key takes over after 7 days and the old one stops working. 
 grantstamp withdraw stamp_...
 ```
 
-The stamp stops matching and its fingerprints are deleted from the registry. The stamp's record and its log entries remain, because the log is append-only.
+The stamp stops matching and its fingerprints are deleted from the registry. The stamp's record and its log entries remain, because the log is append-only. To take back single files, see [Letting go of a file](#letting-go-of-a-file).

@@ -1861,7 +1861,7 @@ def test_the_places_of_files_stay_right_when_a_registry_takes_fewer_at_once(regi
         return real(method, path, body, **kw)
 
     monkeypatch.setattr(c, "_request", small)
-    got, _ = c.registered_before({"files": files}, title="M")
+    got, _, _ = c.registered_before({"files": files}, title="M")
     assert [(x["stamp"], x["places"]) for x in got] == [(sid, [2, 4, 6])]
 
 
@@ -1878,18 +1878,18 @@ def test_the_registry_is_asked_with_digests_alone_who_was_first(registry, monkey
     monkeypatch.setattr(
         c, "_request", lambda m, p, body=None, **kw: (sent.append((m, p, body)), real(m, p, body, **kw))[1]
     )
-    got, rest = c.registered_before({"files": files}, title="Moonrise")
+    got, rest, _ = c.registered_before({"files": files}, title="Moonrise")
     assert rest is None  # it was asked with digests alone
     assert {x["stamp"]: (x["places"], x["marked"]) for x in got} == {sid: ([1, 2, 4], [4]), sid2: ([3], [])}
     posts = [b for m, _, b in sent if m == "POST"]
     assert posts and all(b["dry_run"] is True for b in posts)
     assert {k for b in posts for e in b["bundle"]["files"] for k in e} == {"path", "size", "kind", "sha256", "markers"}
-    assert c.registered_before({"files": files[:1]}, title="Moonrise") == ([], None)
+    assert c.registered_before({"files": files[:1]}, title="Moonrise") == ([], None, {})
     # a stamp that shares its content under the same policy refuses nothing
     pol = {"preset": "standard", "contact": "legal@x.example"}
     shared = made(70, "s.py")
     first.register({"files": [shared]}, title="Shared", policy=pol, exclusive=False)
-    assert c.registered_before({"files": [shared]}, title="M", policy=pol, exclusive=False) == ([], None)
+    assert c.registered_before({"files": [shared]}, title="M", policy=pol, exclusive=False) == ([], None, {})
     assert len(c.registered_before({"files": [shared]}, title="M", policy=pol)[0]) == 1
 
 
@@ -3413,7 +3413,7 @@ def test_an_earlier_stamp_that_claims_what_is_not_the_owners_is_told_of(shell, r
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
     assert "Earlier stamps of yours claim files that you now say are not yours, or earlier versions of them." in out
     assert f"\n  {first}  1 file: src/shade.py\n" in out and out.count("  1 file: ") == 1
-    assert "grantstamp withdraw <stamp>" in out
+    assert "`grantstamp disclaim FILE` lets go of single files in all of your stamps:" in out
     # not a file that the owner claims still, though a copy of it lies in a folder that is not theirs
     own = shell["game"] / "src" / "util.py"
     (shell["game"] / "third_party" / "util.py").write_bytes(own.read_bytes())

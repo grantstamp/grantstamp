@@ -83,12 +83,15 @@ def set_agent_limit(store: Store, agent_id: str, per_minute: int) -> dict[str, A
     return store.agent(agent_id, private=True) or {}
 
 
+@_in_one_step
 def set_stamp_status(store: Store, stamp_id: str, status: str) -> dict[str, Any]:
     if status not in ("active", "conflict", "suspended", "withdrawn"):
         raise SystemExit("status must be active, conflict, suspended or withdrawn")
     if not store.stamp(stamp_id):
         raise SystemExit(f"no such stamp {stamp_id}")
     store.set_stamp_status(stamp_id, status, cause={"by": "operator"})
+    if status != "suspended":   # the operator decided anew: what its owner took out of it is free again (0.7.10)
+        store.unbar(stamp_id)
     return store.stamp_public(stamp_id) or {}
 
 
@@ -481,6 +484,11 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
                                      for r in store.db.query("SELECT id FROM disputes WHERE stamp_id = ?", (sid,))],
         "keys": store.db.query("SELECT kid, created, revoked FROM keys WHERE pid = ?", (owner_id,)),
         "claims": {sid: store.claims_for(sid) for sid in sids},
+        # the files that they ship and do not claim, and what they signed about those that a stamp let go of (0.7.10)
+        "shipped": {sid: some for sid in sids if (some := store.shipped_of(sid))},
+        "let_go_of": {sid: some for sid in sids if (some := store.disclaimers(sid))},
+        "barred": store.db.query("SELECT stamp_id, sha256 FROM barred WHERE owner_id = ? ORDER BY stamp_id, sha256",
+                                 (owner_id,)),
         "alerts": store.alerts_for(owner_id, most=1000)[0],
     }
 

@@ -1,0 +1,922 @@
+"""0.7.10: an owner lets go of files that are not theirs after all, and is asked about those that others list so."""
+
+import json
+import re
+
+import httpx
+import pytest
+
+import test_report
+from conftest import make_client
+from grantstamp import claims, commit, mirror, sealmap
+from grantstamp.client import Client, RegistryError
+from grantstamp.crypto import generate_key
+from grantstamp.fingerprint import REF_CAP, Options
+from grantstamp.fingerprint.bundle import entry_from_bytes
+from grantstamp.util import digest_json, sha256_hex
+
+try:
+    from grantstamp_server import admin, app as app_module, nodemap, store as store_module
+    from grantstamp_server.app import MAX_DISCLAIMERS
+except ImportError:  # pragma: no cover
+    pytest.skip("grantstamp-server not installed", allow_module_level=True)
+
+shell, THEIRS, last_stamp = test_report.shell, test_report.THEIRS, test_report.last_stamp   # a terminal and a project
+ALIKE = {"preset": "standard", "contact": "legal@x.example"}
+
+
+def code(seed: int) -> bytes:
+    return ("\n\n".join(f"def step_{seed}_{j}(value, other):\n    return (value * {seed * 37 + j} + other) % "
+                        f"{9000 + seed * j}" for j in range(40)) + "\n").encode()
+
+
+def made(seed, path=None):
+    return entry_from_bytes(code(seed), path or f"f{seed}.py", Options(cap=REF_CAP))
+
+
+def own(registry, name="Moon Harbor Games"):
+    limits = registry["settings"].limits   # these tests change many stamps a minute
+    limits.update(dict.fromkeys(limits, 100_000))
+    c = make_client(registry, generate_key())
+    c.oid = c.create_owner(name, "a@moon.example", "https://moon.example")["owner"]["id"]
+    return c
+
+
+def stamped(c, *seeds, title="Moonrise", shipped=(), **kw):
+    files = [made(s) for s in seeds]
+    bundle = {"files": files, "shipped": [made(s)["sha256"] for s in shipped]}
+    return c.register(bundle, title=title, **kw)["stamp"]["id"]
+
+
+def sha(seed):
+    return made(seed)["sha256"]
+
+
+def found(registry, seed):
+    """The stamps that a check of this file finds, with their bands."""
+    res = make_client(registry).check({"files": [made(seed)]}, use="port")
+    return {m["stamp"]["id"]: m["band"] for m in res["matches"]}
+
+
+def problems(c, sid):
+    return c.audit([sid], witness=None, check_dns=False)["stamps"][0]["problems"]
+
+
+# ---------------------------------------------------------------- letting go
+def test_a_file_that_is_let_go_of_claims_nothing_and_the_others_stay(registry):
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, 1, 2, 3)
+    assert found(registry, 2) == {sid: "exact"}
+    room, features = c.room()["features"]["used"], store.db.one(
+        "SELECT COUNT(*) AS n FROM feats WHERE file_id = (SELECT id FROM files WHERE sha256 = ?)", (sha(2),))["n"]
+    res = c.disclaim(sid, [sha(2)])
+    assert res["disclaimed"] == 1 and res["stamp"]["disclaimed"] == 1 and "repeated" not in res
+    # signed numbers stay: how many files there are, and how many were listed as not claimed
+    assert res["stamp"]["files"] == 3 and res["stamp"]["shipped"] == 0 and res["stamp"]["status"] == "active"
+    assert found(registry, 2) == {} and found(registry, 1) == {sid: "exact"} and found(registry, 3) == {sid: "exact"}
+    # nothing is kept of it but its hash, so the room of its features is free again
+    row = store.db.one("SELECT * FROM files WHERE sha256 = ?", (sha(2),))
+    kept = {k for k, v in row.items() if v is not None}
+    assert kept == {"id", "stamp_id", "owner_id", "path", "size", "kind", "sha256", "commit_seq", "third_party",
+                    "disclaimed"} and row["third_party"] == 2
+    assert store.db.one("SELECT COUNT(*) AS n FROM feats WHERE file_id = ?", (row["id"],))["n"] == 0
+    assert features and c.room()["features"]["used"] == room - features + 5   # its place in the list
+    # others can register it now, and nobody finds it by its hash
+    prefix = sha(2)[:5]
+    assert sha(2)[5:] not in registry["http"].get(f"/v1/range/{prefix}").json()["suffixes"]
+    other = own(registry, "Real Maker")
+    theirs = stamped(other, 2, title="Library")
+    assert found(registry, 2) == {theirs: "exact"}
+
+
+def test_the_files_beside_it_can_still_be_opened(registry):
+    """An upload's tree has a branch for each of its files. The one that is let go of keeps the hash of its branch."""
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, 1, 2, 3)
+    seq = store.db.one("SELECT seq FROM upload_commits WHERE stamp_id = ?", (sid,))["seq"]
+    before = store.upload_commitment(seq, sid)
+    c.disclaim(sid, [sha(1), sha(3)])
+    after = store.upload_commitment(seq, sid)
+    assert after.root() == before.root() and after.parts == before.parts
+    assert after.open(1, commit.FILE, sha(2)) == before.open(1, commit.FILE, sha(2))
+    commit.check_openings([after.open(1, commit.FILE, sha(2))], after.logged())
+    for i, s in ((0, 1), (2, 3)):
+        with pytest.raises(commit.OpeningError):
+            after.open(i, commit.FILE, sha(s))
+    held = store.commitments_for([sid])[0]["closed"]
+    assert sorted(held) == [0, 2] and all(isinstance(x, commit.Closed) and x for x in held.values())
+
+
+def test_the_next_map_is_without_it_and_opens_the_others(registry, tmp_path, caplog):
+    c, app = own(registry), registry["app"]
+    sid = stamped(c, 1, 2, 3)
+    key, cache = nodemap.TokenKey(app.state.store), {}
+
+    def built(generation):
+        """The map's notice, and what it says can be opened."""
+        said = nodemap.build(app.state.store, key, tmp_path / "map", generation, nodemap.epoch_of(),
+                             log_origin="x.example/log", open_cache=cache)
+        listed = (tmp_path / "map" / str(generation) / sealmap.OPEN_DOC).read_bytes()
+        return said, set(sealmap.read_opening_index(listed))
+    (first, opens), (again, still) = built(1), built(2)
+    assert still == opens and again["files"] == 3
+    c.disclaim(sid, [sha(2)])
+    second, fewer = built(3)
+    assert (first["files"], second["files"]) == (3, 2) and second["map"]["size"] < first["map"]["size"]
+    assert fewer < opens and len(fewer) == len(opens) * 2 // 3   # each of the three is as large
+    assert "do not make its logged root" not in caplog.text
+
+
+def test_the_owners_statement_is_signed_logged_and_audited(registry):
+    c, http = own(registry), registry["http"]
+    sid = stamped(c, 1, 2, 3, 4)
+    kept = []
+    c.disclaim(sid, [sha(2), sha(3)], keep=kept.append)
+    c.disclaim(sid, [sha(4)], keep=kept.append)
+    proof = http.get(f"/v1/stamps/{sid}/proof").json()
+    assert [x["jws"] for x in proof["disclaimers"]] == [x["claim"] for x in kept]
+    assert {x["act"] for x in proof["claims"]} == {"register"}   # an older audit refuses an act it does not know
+    said = [claims.verify(x["claim"], lambda _k: c.key.public_key(), act="disclaim")[1] for x in kept]
+    assert [x["n"] for x in said] == [2, 1] and {x["stamp"] for x in said} == {sid}
+    assert said[0]["files"] == claims.disclaimed_digest([sha(3), sha(2)], kept[0]["salt"])
+    logged = [e for e in proof["log"] if e["kind"] == "stamp.disclaimed"]
+    assert [proof["openings"][str(e["seq"])] for e in logged] == [
+        {"claim": "sha256:" + sha256_hex(x["claim"].encode()), "files": len(x["files"])} for x in kept]
+    # nothing public says which files, and the salt keeps it from being guessed
+    text = json.dumps(proof) + http.get(f"/v1/stamps/{sid}").text + http.get(f"/s/{sid}").text
+    assert not any(x in text for x in (sha(2), sha(3), sha(4), kept[0]["salt"], kept[1]["salt"]))
+    assert "3 files. The owner signed later that they are not theirs." in http.get(f"/s/{sid}").text
+    assert "Files let go of" in http.get(f"/s/{sid}").text
+    # the owner sees which, and can show that the statement covers them
+    whole = c.disclaimers(sid)
+    assert [(x["files"], x["salt"]) for x in whole] == [(x["files"], x["salt"]) for x in kept]
+    with pytest.raises(RegistryError) as e:
+        own(registry, "Someone Else").disclaimers(sid)
+    assert e.value.status == 403
+    res = c.audit([sid], witness=None, check_dns=False)["stamps"][0]
+    assert res["problems"] == [] and res["let_go"] == 3
+
+
+def test_an_audit_and_a_mirror_see_a_registry_that_lies_about_it(registry):
+    c = own(registry)
+    sid = stamped(c, 1, 2, 3)
+    c.disclaim(sid, [sha(2)])
+    real_stamp, real_proof = c.stamp, c.proof
+    entries = registry["http"].get("/v1/log").json()["entries"]
+
+    def says(change):
+        """What an audit says of this record, and a mirror."""
+        pub, proof = real_stamp(sid), json.loads(json.dumps(real_proof(sid)))
+        change(pub, proof)
+        c.stamp, c.proof = lambda _s: pub, lambda _s: proof
+        try:
+            return problems(c, sid), mirror.tie_problems(sid, {"stamp": pub, "proof": proof}, entries)
+        finally:
+            c.stamp, c.proof = real_stamp, real_proof
+    assert says(lambda pub, proof: None) == ([], [])
+    other = claims.sign(c.key, "disclaim", stamp=sid, files="sha256:" + "1" * 64, n=1)
+    more = claims.sign(c.key, "disclaim", stamp=sid, files="sha256:" + "1" * 64, n=9)
+    forged = claims.sign(generate_key(), "disclaim", stamp=sid, files="sha256:" + "1" * 64, n=1)
+    for change in (
+            lambda pub, proof: pub.update(disclaimed=2),
+            lambda pub, proof: pub.update(disclaimed=True),
+            lambda pub, proof: pub.pop("disclaimed"),
+            lambda pub, proof: proof.pop("disclaimers"),
+            lambda pub, proof: (proof.pop("disclaimers"), pub.update(disclaimed=0)),
+            lambda pub, proof: proof["disclaimers"].append({"jws": other}),
+            lambda pub, proof: proof.update(disclaimers=[{"jws": more}]),
+            lambda pub, proof: proof.update(disclaimers=[{"jws": forged}]),
+            lambda pub, proof: proof["disclaimers"].append(dict(proof["disclaimers"][0]))):
+        audit, tied = says(change)
+        assert audit and tied, change
+    # an entry whose digest was changed to fit is not the one that the log holds
+    def refit(pub, proof):
+        proof["disclaimers"] = [{"jws": more}]
+        pub["disclaimed"] = 9
+        for e in proof["log"]:
+            if e["kind"] == "stamp.disclaimed":
+                e["digest"] = digest_json({"claim": "sha256:" + sha256_hex(more.encode()), "files": 9})
+    audit, tied = says(refit)
+    assert any("is not as the verified log holds it" in p for p in audit) and tied
+
+
+def test_what_a_registry_refuses(registry):
+    c = own(registry)
+    sid = stamped(c, 1, 2, 3)
+
+    def refused(status, says, shas=None, stamp=sid, **body):
+        with pytest.raises(RegistryError) as e:
+            if body:
+                good = {"files": [sha(1)], "salt": "0" * 32}
+                body = {k: v for k, v in {**good, **body}.items() if v is not None}
+                c._request("POST", f"/v1/stamps/{stamp}/disclaim", body, sign=True)
+            else:
+                c.disclaim(stamp, shas)
+        detail = e.value.detail
+        assert e.value.status == status and says in (detail["error"] if isinstance(detail, dict) else detail), detail
+    signed = claims.sign(c.key, "disclaim", stamp=sid, files=claims.disclaimed_digest([sha(1)], "0" * 32), n=1)
+    assert refused(400, "does not claim 1 of these files", [sha(1), sha(9)]) is None
+    refused(409, "would claim nothing any more", [sha(1), sha(2), sha(3)])
+    refused(400, "claim is required", claim=None, note="x")
+    for files in ([], "x", [sha(1)] * 2, [sha(1).upper()], [1], [sha(1)[:-1]], None):
+        refused(400, "different SHA-256 hashes", files=files, claim=signed)
+    for salt in ("", "0" * 31, "0" * 33, "G" * 32, 7, None):
+        refused(400, "salt", salt=salt, claim=signed)
+    refused(400, "does not match the request", files=[sha(2)], claim=signed)
+    refused(400, "does not match the request", salt="1" * 32, claim=signed)
+    refused(400, "expected 'disclaim'", claim=claims.sign(c.key, "withdraw", stamp=sid))
+    refused(400, "claim rejected", claim=claims.sign(generate_key(), "disclaim", stamp=sid, n=1, files=claims.
+                                                     disclaimed_digest([sha(1)], "0" * 32)))
+    stranger = own(registry, "Someone Else")
+    with pytest.raises(RegistryError) as e:
+        stranger.disclaim(sid, [sha(1)])
+    assert e.value.status == 403
+    assert found(registry, 1) == {sid: "exact"} and c.stamp(sid)["disclaimed"] == 0
+    # a stamp that claims nothing has nothing to let go of
+    store = registry["app"].state.store
+    admin.set_stamp_status(store, sid, "suspended")
+    refused(409, "is suspended", [sha(1)])
+    admin.set_stamp_status(store, sid, "active")
+    c.disclaim(sid, [sha(1)])
+    c.withdraw(sid)
+    refused(409, "was withdrawn", [sha(2)])
+    # what was signed stays, as the entry in the log does, and the audit still adds up
+    assert c.stamp(sid)["disclaimed"] == 1 and problems(c, sid) == []
+
+
+def test_sent_again_it_is_done_once_and_it_cannot_come_back(registry):
+    c = own(registry)
+    sid = stamped(c, 1, 2, 3)
+    c.disclaim(sid, [sha(1)])
+    again = c.disclaim(sid, [sha(1)])
+    assert again["repeated"] and again["stamp"]["disclaimed"] == 1 and problems(c, sid) == []
+    with pytest.raises(RegistryError) as e:
+        c._request("POST", f"/v1/stamps/{sid}/files", {"files": [made(1), made(5)]}, sign=True)
+    assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
+    assert c.stamp(sid)["files"] == 3
+    c._request("POST", f"/v1/stamps/{sid}/files", {"files": [made(5)]}, sign=True)
+    # a new stamp takes it, with its own place in line
+    new = stamped(c, 1, title="Mine after all")
+    assert found(registry, 1) == {new: "exact"}
+
+
+def lose(monkeypatch, times):
+    """The registry's answers to so many statements are lost on their way back. Gives what was sent."""
+    sent, real = [], Client._request
+
+    def request(self, method, path, body=None, **kw):
+        res = real(self, method, path, body, **kw)
+        if path.endswith("/disclaim"):
+            sent.append(body)
+            if len(sent) <= times:
+                raise httpx.ReadError("cut")
+        return res
+    monkeypatch.setattr(Client, "_request", request)
+    return sent
+
+
+def test_after_a_lost_answer_the_same_statement_is_sent_again(registry, monkeypatch):
+    c = own(registry)
+    waits, c.sleep = [], lambda s: waits.append(s)
+    sid = stamped(c, 1, 2, 3)
+    with monkeypatch.context() as m:
+        sent = lose(m, 1)
+        res = c.disclaim(sid, [sha(1)])
+    assert res["repeated"] and len(sent) == 2 and sent[0] == sent[1] and len(waits) == 1
+    assert len(c.disclaimers(sid)) == 1 and problems(c, sid) == []
+    with monkeypatch.context() as m, pytest.raises(httpx.ReadError):
+        sent = lose(m, 9)
+        c.disclaim(sid, [sha(2)])
+    assert len(sent) == 3 and c.disclaim(sid, [sha(2)])["repeated"] and c.stamp(sid)["disclaimed"] == 2
+
+
+def test_there_is_an_end_to_how_often(registry, monkeypatch):
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, *range(1, 5))
+    c.disclaim(sid, [sha(1)])
+    store.db.execute("INSERT INTO disclaimers (stamp_id, seq, kid, jws, salt, n, ts) SELECT stamp_id, seq + 1000 + "
+                     "x.i, kid, jws, salt, n, ts FROM disclaimers, (" + " UNION ALL ".join(
+                         f"SELECT {i} AS i" for i in range(MAX_DISCLAIMERS - 1)) + ") x")
+    with pytest.raises(RegistryError) as e:
+        c.disclaim(sid, [sha(2)])
+    assert e.value.status == 409 and "the most there can be" in e.value.detail
+
+
+def test_copies_of_one_file_in_a_stamp_go_together(registry):
+    c = own(registry)
+    files = [made(1, "a.py"), made(2, "b.py"), made(2, "copy/b.py"), made(3, "c.py")]
+    sid = c.register({"files": files}, title="Moonrise")["stamp"]["id"]
+    res = c.disclaim(sid, [sha(2)])
+    assert res["stamp"]["disclaimed"] == 1 and found(registry, 2) == {} and problems(c, sid) == []
+    assert registry["app"].state.store.db.one("SELECT COUNT(*) AS n FROM files WHERE third_party = 2")["n"] == 2
+
+
+def test_marks_of_a_marker_and_of_an_arbiter_go_with_it(registry):
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, 1, 2)
+    store.set_origin(sid, [sha(1), sha(2)], "sha256:" + "0" * 64)
+    fid = store.db.one("SELECT id FROM files WHERE sha256 = ?", (sha(1),))["id"]
+    store.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
+    assert c.disclaim(sid, [sha(1)])["stamp"]["origin_confirmed_files"] == 1
+    assert store.db.one("SELECT COUNT(*) AS n FROM stamp_markers")["n"] == 0
+
+
+# ---------------------------------------------------------------- the question
+def asked(c):
+    return [a for a in c.alerts()["alerts"] if a["kind"] == "asked"]
+
+
+def test_the_earlier_owner_is_asked_once(registry):
+    first, store = own(registry, "First Come"), registry["app"].state.store
+    old, new = stamped(first, 1, 2, 3, title="Game 1.0"), stamped(first, 1, 2, 4, title="Game 1.1")
+    store.db.execute("UPDATE stamps SET created = created - 100 WHERE id = ?", (old,))
+    assert first.questions() == {"files": []} and asked(first) == []
+    second = own(registry, "Second Come")
+    theirs = stamped(second, 10, shipped=[1, 9])
+    got = asked(first)
+    assert [(a["stamp_id"], a["detail"]) for a in got] == [(new, {"files": 1, "stamps": 2, "owners": 1})]
+    assert second.oid not in json.dumps(got) and theirs not in json.dumps(got) and asked(second) == []
+    q = first.questions()
+    assert q == {"files": [{"sha256": sha(1), "size": made(1)["size"], "kind": "code", "owners": 1, "own": False,
+                            "stamps": [{"stamp": new, "file": "#0"}, {"stamp": old, "file": "#0"}]}]}
+    # the same file from another owner: it was asked about, so the list says two, and nobody is told again
+    stamped(own(registry, "Third Come"), 11, shipped=[1])
+    assert len(asked(first)) == 1 and first.questions()["files"][0]["owners"] == 2
+    # another file waits until a week has passed
+    stamped(own(registry, "Fourth Come"), 12, shipped=[2, 3])
+    assert len(asked(first)) == 1 and len(first.questions()["files"]) == 3
+    assert store.ask_owners() == []
+    store.db.execute("UPDATE owners SET asked = asked - 7 * 86400 - 1 WHERE asked IS NOT NULL")
+    assert [a["detail"] for a in store.ask_owners()] == [{"files": 2, "stamps": 2, "owners": 1}]
+    assert store.ask_owners() == []
+    # a list changes nothing by itself
+    assert found(registry, 1) == {old: "exact", new: "exact"}
+    first.disclaim(old, [sha(1)])
+    first.disclaim(new, [sha(1)])
+    assert sha(1) not in {f["sha256"] for f in first.questions()["files"]} and found(registry, 1) == {}
+
+
+def test_the_alert_says_what_there_is_to_do(registry, monkeypatch):
+    """Also in a webhook, where nobody sees the command line."""
+    sent, alerts = [], registry["app"].state.alerts
+    monkeypatch.setattr(app_module, "post_webhook", lambda url, payload, headers, dev=False: not sent.append(
+        payload["text"]))
+    a = own(registry, "One")
+    a.set_webhook(a.oid, "https://hooks.example/x", "slack")
+    stamped(a, 1, 2, title="Game 1.0")
+    new = stamped(a, 1, 3, title="Game 1.1")
+    stamped(own(registry, "Two"), 9, shipped=[1, 3])
+    alerts.sweep()
+    assert alerts.idle() and sent == [
+        "Grantstamp alert (asked): Game 1.1: 1 other owner(s) ship 2 file(s) that you claim, and say that they are not "
+        "theirs. If you made these files, there is nothing to do. If they are not yours, let go of them: `grantstamp "
+        f"disclaim` shows them, in 2 of your stamps. http://testserver/s/{new}"]
+
+
+def test_who_is_not_asked(registry):
+    c, store = own(registry, "Real Maker"), registry["app"].state.store
+    sid = stamped(c, 1, 2, 3, 4)
+    store.db.execute("INSERT INTO codesign_keys (owner_id, key, publisher, proven_at) VALUES (?, ?, 'Real', 1)",
+                     (c.oid, "a" * 64))
+    store.db.execute("UPDATE files SET publisher = ? WHERE sha256 = ?", (json.dumps({"key": "a" * 64}), sha(1)))
+    store.db.execute("UPDATE files SET publisher = ? WHERE sha256 = ?", (json.dumps({"key": "b" * 64}), sha(4)))
+    store.set_origin(sid, [sha(2)], "sha256:" + "0" * 64)
+    other = own(registry, "Ships It")
+    stamped(other, 10, shipped=[1, 2, 3, 4])
+    # neither about files signed with a proven key nor about those that an arbiter confirmed
+    assert {f["sha256"] for f in c.questions()["files"]} == {sha(3), sha(4)}
+    assert asked(c)[0]["detail"]["files"] == 2
+    # nor for a stamp that claims nothing
+    gone = own(registry, "Gone")
+    stamp = stamped(gone, 5, 6)
+    gone.withdraw(stamp)
+    held = own(registry, "Held")
+    stamp = stamped(held, 7, 8)
+    admin.set_stamp_status(store, stamp, "suspended")
+    stamped(other, 11, shipped=[5, 7])
+    assert asked(gone) == asked(held) == [] and held.questions() == {"files": []}
+
+
+def test_a_list_that_ends_asks_nothing_more(registry):
+    c, store = own(registry, "First"), registry["app"].state.store
+    stamped(c, 1, 2, 3)
+    store.db.execute("UPDATE owners SET asked = ?", (2**40,))   # not yet
+    fake, real = own(registry, "Fake"), own(registry, "Real")
+    s1 = stamped(fake, 10, shipped=[1])
+    stamped(fake, 11, shipped=[2])
+    stamped(real, 12, shipped=[2, 3])
+    fake.withdraw(s1)
+    store.db.execute("UPDATE owners SET status = 'suspended' WHERE id = ?", (fake.oid,))
+    store.db.execute("UPDATE owners SET asked = NULL")
+    assert [a["detail"] for a in store.ask_owners()] == [{"files": 2, "stamps": 1, "owners": 1}]
+    assert [f["owners"] for f in c.questions()["files"]] == [1, 1]
+    # what nobody lists now is asked about when somebody does
+    store.db.execute("UPDATE owners SET asked = NULL")
+    stamped(real, 13, shipped=[1])
+    assert [a["detail"]["files"] for a in asked(c)] == [1, 2] or [a["detail"]["files"] for a in asked(c)] == [2, 1]
+
+
+def test_the_later_owner_is_told_before_signing(registry):
+    lists = own(registry, "Ships It")
+    stamped(lists, 10, shipped=[1, 2])
+    stamped(own(registry, "Ships It Too"), 11, shipped=[2])
+    c = own(registry, "Claims It")
+    files = [made(5), made(1), made(6), made(2)]
+    dry = c.register({"files": files}, title="Mine", dry_run=True)
+    assert dry["listed_by_others"] == {"1": 1, "3": 2}
+    assert c.registered_before({"files": files}, title="Mine")[2] == {1: 1, 3: 2}
+    res = c.register({"files": files}, title="Mine", shows_listed=True)
+    assert res["listed_by_others"] == {"1": 1, "3": 2}
+    assert asked(c) == [] and registry["app"].state.store.ask_owners() == []   # the client showed them
+    assert {f["sha256"] for f in c.questions()["files"]} == {sha(1), sha(2)}
+    # an older client shows nothing, so its owner hears of it by an alert
+    old = own(registry, "Old Client")
+    stamped(lists, 12, shipped=[21])
+    sid = stamped(old, 20, 21)
+    assert [(a["stamp_id"], a["detail"]["files"]) for a in asked(old)] == [(sid, 1)]
+    # and so for the files of a later upload
+    stamped(lists, 13, shipped=[22])
+    late = own(registry, "Late Upload")
+    sid = stamped(late, 23)
+    got = late._request("POST", f"/v1/stamps/{sid}/files", {"files": [made(24), made(22)]}, sign=True)
+    assert got["listed_by_others"] == {"1": 1} and len(asked(late)) == 1
+
+
+def test_what_an_owner_said_before_comes_back_in_the_answer(registry):
+    c = own(registry)
+    old = stamped(c, 1, 2, 3)
+    stamped(c, 4, shipped=[5, 1])
+    files = [made(s) for s in (5, 1, 2, 6)]
+
+    def before():
+        return c.register({"files": files}, title="New", dry_run=True)["listed_before"]
+    assert before() == [0]   # 1 is claimed in a stamp still
+    c.disclaim(old, [sha(1), sha(2)])
+    assert before() == [0, 1, 2]
+    assert own(registry, "Another").register({"files": files}, title="X", dry_run=True)["listed_before"] == []
+    new = c.register({"files": files}, title="New")
+    assert new["listed_before"] == [0, 1, 2] and before() == []
+
+
+def test_places_add_up_over_several_uploads(registry, monkeypatch):
+    import grantstamp.client as client_mod
+
+    stamped(own(registry, "Ships It"), 10, shipped=[1, 4, 5])
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
+    c = own(registry)
+    files = [made(s) for s in (7, 1, 8, 9, 4, 5)]
+    assert client_mod.listed_places(c.register({"files": files}, title="Six", dry_run=True)) == {1: 1, 4: 1, 5: 1}
+    assert c.registered_before({"files": files}, title="Six")[2] == {1: 1, 4: 1, 5: 1}
+    assert client_mod.listed_places(c.register({"files": files}, title="Six")) == {1: 1, 4: 1, 5: 1}
+
+
+def test_places_of_what_an_owner_said_before_add_up_too(registry, monkeypatch):
+    import grantstamp.client as client_mod
+
+    c = own(registry)
+    stamped(c, 30, shipped=[7, 9, 5])
+    monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
+    files = [made(s) for s in (7, 1, 8, 9, 4, 5)]
+    assert client_mod.listed_before(c.register({"files": files}, title="Six", dry_run=True)) == [0, 3, 5]
+    assert client_mod.listed_before(c.register({"files": files}, title="Six")) == [0, 3, 5]
+
+
+def test_an_owners_own_later_list_counts_too(registry):
+    c = own(registry)
+    old = stamped(c, 1, 2, title="Game 1.0")
+    stamped(c, 3, title="Game 1.1", shipped=[1])
+    q = c.questions()["files"]
+    assert [(f["sha256"], f["owners"], f["own"], f["stamps"]) for f in q] == [
+        (sha(1), 0, True, [{"stamp": old, "file": "#0"}])]
+    assert asked(c) == [] and c.claiming([sha(1), sha(9)]) == {sha(1): [{"stamp": old, "file": "#0"}]}
+
+
+def test_an_answer_names_so_many_stamps_at_most_and_the_client_asks_for_the_rest(registry, monkeypatch):
+    c, store = own(registry), registry["app"].state.store
+    sids = [stamped(c, 1, 2, 3 + k, title=f"Game 1.{k}") for k in range(4)]
+    stamped(own(registry, "Two"), 20, shipped=[1, 2, 3])
+    whole = {sha(1): [{"stamp": s, "file": "#0"} for s in reversed(sids)],
+             sha(2): [{"stamp": s, "file": "#1"} for s in reversed(sids)],
+             sha(3): [{"stamp": sids[0], "file": "#2"}]}
+    assert c.claiming([sha(1), sha(2), sha(3), sha(99)]) == whole
+    assert {f["sha256"]: f["stamps"] for f in c.questions()["files"]} == whole and "more" not in c.questions()
+    monkeypatch.setattr(store_module, "CLAIMS_LISTED", 5)
+    held, left = store.claiming(c.oid, [sha(1), sha(2), sha(3)])
+    assert held == {h: whole[h] for h in (sha(1), sha(2))} and left == [sha(3)]
+    monkeypatch.setattr(store_module, "CLAIMS_LISTED", 1)   # always one file at least
+    assert c.claiming([sha(1), sha(2), sha(3), sha(99)]) == whole
+    got = c.questions()
+    assert len(got["files"]) == 1 and got["more"] == 2 and len(got["files"][0]["stamps"]) in (1, 4)
+
+
+def test_what_was_signed_comes_in_parts_to_its_owner(registry, monkeypatch):
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, *range(1, 10))
+    for some in ([1, 2], [3], [4, 5, 6], [7]):
+        c.disclaim(sid, [sha(s) for s in some])
+    whole = c.disclaimers(sid)
+    assert [len(x["files"]) for x in whole] == [2, 1, 3, 1]
+    monkeypatch.setattr(claims, "MAX_DISCLAIMED", 3)
+    parts, after = [], 0
+    while after is not None:
+        some, after = store.disclaimers_whole(sid, after)
+        parts.append([len(x["files"]) for x in some])
+    assert parts == [[2, 1], [3], [1]] and c.disclaimers(sid) == whole
+    monkeypatch.setattr(claims, "MAX_DISCLAIMED", 2)   # always one at least
+    assert c.disclaimers(sid) == whole
+
+
+def test_letting_go_asks_others_who_claim_it(registry):
+    a, b = own(registry, "One"), own(registry, "Two")
+    s1 = stamped(a, 1, 2, policy=ALIKE, exclusive=False)
+    stamped(b, 1, 3, policy=ALIKE, exclusive=False)
+    a.disclaim(s1, [sha(1)])
+    assert len(asked(b)) == 1 and b.questions()["files"][0]["owners"] == 1
+
+
+def test_lists_from_before_are_asked_about_once_the_registry_starts_anew(registry):
+    c, store = own(registry, "First"), registry["app"].state.store
+    stamped(c, 1, 2)
+    stamped(own(registry, "Second"), 10, shipped=[2])
+    store.db.execute("DELETE FROM alerts")
+    store.db.execute("UPDATE files SET asked = NULL")
+    store.db.execute("UPDATE owners SET asked = NULL")
+    store.db.execute("DELETE FROM meta WHERE k = 'lists_asked'")
+    assert [a["detail"]["files"] for a in store.ask_owners()] == [1]
+    store.db.execute("UPDATE files SET asked = NULL")
+    store.db.execute("UPDATE owners SET asked = NULL")
+    assert store.ask_owners() == []
+
+
+# ---------------------------------------------------------------- what a case holds
+def case(store, sid, status="noticed"):
+    did = store.create_dispute(sid, "claimant", "c@claimant.example", "reason", [])["id"]
+    store.db.execute("UPDATE disputes SET status = ? WHERE id = ?", (status, did))
+    return did
+
+
+def test_what_a_case_holds_does_not_come_back_in_another_stamp(registry):
+    c, store = own(registry), registry["app"].state.store
+
+    def refused(seed):
+        with pytest.raises(RegistryError) as e:
+            stamped(c, 90, seed, title="Again")
+        assert e.value.status == 409 and "you took these files out of your own stamp" in e.value.detail["error"]
+        assert e.value.detail["existing"][0]["matched_files"] == ["file 2"] or \
+            e.value.detail["existing"][0]["matched_files"] == ["#1"]
+        return e.value.detail["existing"][0]["stamp"]
+    # by withdrawing a stamp that a case suspended
+    lost = stamped(c, 1, 2)
+    did = case(store, lost, "upheld")
+    store.set_stamp_status(lost, "suspended", cause={"case": did})
+    c.withdraw(lost)
+    assert refused(1) == lost
+    # by letting go of a file while a notice is open, and by withdrawing then
+    noticed = stamped(c, 3, 4, 5)
+    did2 = case(store, noticed)
+    c.disclaim(noticed, [sha(3)])
+    assert refused(3) == noticed
+    c.withdraw(noticed)
+    assert refused(4) == noticed
+    # another account is another matter, and so is a file that no case held
+    stamped(own(registry, "Another"), 1, title="Theirs")
+    free = stamped(c, 6, 7)
+    c.withdraw(free)
+    stamped(c, 6, title="Again")
+    # once the case ends for the owner, nothing holds it any more
+    store.db.execute("UPDATE disputes SET status = 'rejected' WHERE id = ?", (did2,))
+    stamped(c, 3, 4, title="Back")
+
+
+def test_the_operator_can_free_what_an_owner_took_out(registry):
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, 1, 2)
+    admin.set_stamp_status(store, sid, "suspended")   # with no case
+    c.withdraw(sid)
+    for _ in range(2):
+        with pytest.raises(RegistryError):
+            stamped(c, 1, title="Again")
+        admin.set_stamp_status(store, sid, "suspended")   # said once more, it frees nothing
+    admin.set_stamp_status(store, sid, "withdrawn")
+    stamped(c, 1, title="Again")
+
+
+# ---------------------------------------------------------------- numbers of files
+def test_the_numbers_of_the_other_files_stay(registry):
+    """A policy that cannot change names the files by their numbers among all of the stamp's."""
+    a, b, store = own(registry, "One"), own(registry, "Two"), registry["app"].state.store
+    s1 = stamped(a, 1, 2, 3, policy=ALIKE, exclusive=False)
+    a.disclaim(s1, [sha(1)])
+    stamped(b, 3, 4, policy=ALIKE, exclusive=False)
+    shared = store.shared_contents(s1, a.oid, 3)
+    assert [(f["sha256"], int(p)) for f, p in zip(shared, shared.place)] == [(sha(3), 2)]
+    assert a.claiming([sha(3)]) == {sha(3): [{"stamp": s1, "file": "#2"}]}
+    assert re.fullmatch(r"[0-9a-f]{64}", sha(3)) and isinstance(a, Client)
+
+
+# ---------------------------------------------------------------- the command line
+def at_terminal(shell, *argv, typed=()):
+    return shell["run"]("disclaim", *argv, typed=list(typed))
+
+
+def body_of(shell, path):
+    return (shell["game"] / path).read_bytes()
+
+
+def entry_of(shell, path):
+    return entry_from_bytes(body_of(shell, path), path, Options(cap=REF_CAP))
+
+
+def lister(registry, shell, *paths, name="Ships It", seed=70):
+    """Another owner, whose stamp lists these files of the project as shipped and not theirs."""
+    c = own(registry, name)
+    return c.register({"files": [made(seed)], "shipped": [entry_of(shell, p)["sha256"] for p in paths]},
+                      title="Other")["stamp"]["id"]
+
+
+def test_the_owner_answers_the_question_at_a_terminal(shell, registry):
+    assert shell["register"](typed=THEIRS)[0] == 0
+    first = shell["last"][-1]
+    assert shell["register"]("--version", "2", typed=[])[0] == 0
+    second = shell["last"][-1]
+    done, out = at_terminal(shell)
+    assert done == 0 and "Nobody lists a file that you claim as not theirs." in out
+    lister(registry, shell, "src/util.py", "src/c.py")
+    lister(registry, shell, "src/c.py", name="Ships It Too", seed=71)
+    done, out = shell["run"]("alerts")
+    assert "2 other owner(s) ship" not in out   # each was told of as it came
+    assert "1 other owner(s) ship 2 file(s) that you claim, and say that they are not theirs. If you made them, " \
+           "there is nothing to do." in out and "see which: grantstamp disclaim" in out
+    done, out = at_terminal(shell, typed=[""])   # later
+    assert done == 0 and "Other owners ship 2 files that you claim, and say that they are not theirs:" in out
+    assert "\n    src/c.py   (2 other owners)\n    src/util.py   (1 other owner)\n" in out
+    assert "If you made them, there is nothing to do: many projects ship what one made." in out
+    assert "about to sign" not in out and last_stamp(shell, registry)["disclaimed"] == 0
+    # one is theirs, and the other is not
+    done, out = at_terminal(shell, typed=["o", "y", "n", "y"])
+    assert done == 0 and "You are about to sign that this file is not yours:\n\n    src/util.py\n" in out
+    assert f"2 stamps of yours let go of it: Moonrise 2 ({second}); Moonrise ({first})." in out
+    assert "That is for good there." in out and f"  Moonrise 2 ({second}) let go of 1 file\n" in out
+    for sid in (first, second):
+        assert make_client(registry).stamp(sid)["disclaimed"] == 1
+    kept = [json.loads(p.read_text()) for p in sorted((shell["home"] / "disclaimed").glob("*.json"))]
+    assert {x["stamp"] for x in kept} == {first, second}
+    assert all(x["files"] == [["src/util.py", entry_of(shell, "src/util.py")["sha256"]]] for x in kept)
+    # what they said is theirs is not asked about again, unless they want to see it
+    done, out = at_terminal(shell)
+    assert done == 0 and "Others ship 1 file that you said is yours, and do not claim them." in out
+    done, out = at_terminal(shell, "--all", typed=[""])
+    assert "src/c.py   (2 other owners)" in out
+    got = json.loads(shell["run"]("disclaim", "--json")[1])
+    assert [(f["path"], f["said_mine"], f["owners"]) for f in got["files"]] == [("src/c.py", True, 2)]
+
+
+def test_nothing_is_signed_without_a_yes(shell, registry):
+    assert shell["register"](typed=THEIRS)[0] == 0
+    lister(registry, shell, "src/util.py")
+    done, out = at_terminal(shell, typed=["n", "n"])
+    assert done == 0 and "Nothing was signed." in out and last_stamp(shell, registry)["disclaimed"] == 0
+    done, out = at_terminal(shell, typed=["n"])   # the terminal closes at the last question
+    assert "Nothing was signed." in out and last_stamp(shell, registry)["disclaimed"] == 0
+    done, out = at_terminal(shell)
+    assert "Stopped. Nothing was signed." in out
+    # where nobody is there, it shows them, and signs only what was named, with --yes
+    done, out = shell["run"]("disclaim")
+    assert done == 0 and "src/util.py" in out and "To let go of some, name them" in out
+    done, out = shell["run"]("disclaim", "src/util.py")
+    assert done == "nothing was signed: there is nobody to ask. To sign it, run this again with --yes"
+    done, out = shell["run"]("disclaim", "src/util.py", "--json", "--yes")
+    assert done == "--json only lists what others say is not theirs. Leave it out to let go of files"
+    assert last_stamp(shell, registry)["disclaimed"] == 0
+    done, out = shell["run"]("disclaim", "src/util.py", "--yes")
+    assert done == 0 and last_stamp(shell, registry)["disclaimed"] == 1
+    assert "2 files" not in out and "3 files, 1 of them no longer claimed" in shell["run"](
+        "show", shell["last"][-1])[1]
+
+
+def test_files_are_named_by_a_path_a_pattern_a_hash_or_a_file(shell, registry, tmp_path, monkeypatch):
+    done, out = shell["register"](typed=["", "", "m", "m", "m"])
+    assert done == 0, out
+    sid = shell["last"][-1]
+    assert last_stamp(shell, registry)["files"] == 6
+    done, out = shell["run"]("disclaim", "third_party", "--yes")
+    assert done == 0 and "these 2 files are not yours:\n\n    third_party/README.txt\n    third_party/zlib.c\n" in out
+    done, out = shell["run"]("disclaim", "*.pdb", "nothing.c")
+    assert done.startswith('nothing was signed: no file is called "*.pdb", "nothing.c".')
+    done, out = shell["run"]("disclaim", entry_of(shell, "src/shade.py")["sha256"].upper(), "--yes", "--stamp", sid)
+    assert done == 0 and "src/shade.py" in out
+    # on another computer nothing is kept of the paths: a file on this disk is found by its bytes
+    monkeypatch.setattr("grantstamp.letgo.kept_lists", dict)
+    done, out = shell["run"]("disclaim", str(shell["game"] / "src" / "c.py"), "--yes")
+    assert done == 0 and f"file #0 of Moonrise ({sid})" in out
+    done, out = shell["run"]("disclaim", "src/util.py", "--path", str(shell["game"]), "--yes")
+    assert done == 0 and "    src/util.py\n" in out
+    # the last one stays, and that is said
+    done, out = shell["run"]("disclaim", str(shell["game"] / "src" / "main.py"), "--yes")
+    assert done == 1 and "NOT DONE for Moonrise" in out and "Withdraw it instead" in out
+    assert last_stamp(shell, registry)["disclaimed"] == 5
+    done, out = shell["run"]("disclaim", str(shell["game"] / "src" / "c.py"), "--yes")
+    assert done == "nothing was signed: no stamp of yours claims any of those files"
+    done, out = shell["run"]("disclaim", "--stamp", "stamp_0000000000000000")
+    assert done == "stamp_0000000000000000 is no stamp of yours here that claims anything"
+
+
+def test_a_registry_from_before_cannot(shell, registry, monkeypatch):
+    assert shell["register"](typed=THEIRS)[0] == 0
+    real = Client.supports
+    monkeypatch.setattr(Client, "supports", lambda self, f: f != "disclaim" and real(self, f))
+    done, out = shell["run"]("disclaim")
+    assert done.startswith("this registry runs a version before 0.7.10")
+    # and a registration tells of earlier stamps as before
+    done, out = shell["register"]("--version", "2", typed=["src/util.py"])
+    assert done == 0 and "`grantstamp withdraw <stamp>` takes a whole stamp back, with all of its files:" in out
+    assert "src/util.py" in out and "Let go of" not in out
+
+
+def test_a_registration_asks_about_what_others_list(shell, registry):
+    lister(registry, shell, "src/util.py", "src/c.py", "src/main.py")
+    lister(registry, shell, "src/c.py", name="Ships It Too", seed=71)
+    done, out = shell["register"](typed=[*THEIRS, "o", "m", "n", "u"])
+    assert done == 0, out
+    head = "Other owners ship 3 files of these too, and say that they are not theirs. If you made them, keep them"
+    assert head in out and "They are shipped by up to 2 other owners too, who say that they are not theirs." in out
+    assert "It is shipped by 2 other owners too, who say that it is not theirs." in out
+    assert "It is shipped by another owner too, who says that it is not theirs." in out
+    assert "\n    It names you, and no other copyright holder." in out
+    # by the order of their paths: c.py is theirs, main.py is not, and of util.py they are not sure
+    stamp = last_stamp(shell, registry)
+    assert stamp["files"] == 1 and stamp["shipped"] == 4
+    assert stamp["report"]["questions"] == 5 and stamp["report"]["mine"] == {"files": 1}
+    assert [f["sha256"] for f in own_questions(shell)] == [entry_of(shell, "src/c.py")["sha256"]]
+    # the next release asks about what they were not sure of, and not again about the others
+    done, out = shell["register"]("--version", "2", typed=["m"])
+    assert done == 0 and head[:12] not in out and "It was asked about before, and you were not sure." in out
+    assert last_stamp(shell, registry)["files"] == 2
+
+
+def test_who_registers_at_a_terminal_hears_of_the_open_questions(shell, registry):
+    """Few owners read their alerts, and the registry sends no mail."""
+    assert shell["register"](typed=THEIRS)[0] == 0
+    lister(registry, shell, "src/util.py")
+    done, out = shell["register"]("--version", "2", typed=["u"])   # not sure about it now, and 1.0 claims it
+    told = "Other owners ship 1 file that your stamps claim, and say that it is not theirs. `grantstamp disclaim` " \
+           "asks you about it"
+    assert done == 0 and told in out
+    done, out = shell["register"]("--version", "3", typed=["m"])   # it is theirs, so nobody asks again
+    assert done == 0 and told not in out
+    # and when the registry cannot say it, the stamp is registered all the same
+    lister(registry, shell, "src/c.py", name="Ships C", seed=72)
+    shell["fail"]["/v1/questions"] = 503
+    done, out = shell["register"]("--version", "4", typed=["m"])
+    assert done == 0 and "registered stamp" in out and told not in out
+
+
+def own_questions(shell):
+    return json.loads(shell["run"]("disclaim", "--json")[1])["files"]
+
+
+def test_what_others_list_stops_no_build_job(shell, registry):
+    assert shell["register"](typed=THEIRS)[0] == 0
+    first = shell["last"][-1]
+    lister(registry, shell, "src/util.py")
+    for more in ((), ("--leave-out-open",), ("--yes",), ("--batch",)):
+        done, out = shell["register"]("--version", "2", *more)
+        assert done == 0 and last_stamp(shell, registry)["files"] == 3, more
+        assert "note: other owners ship 1 file of these too, and say that it is not theirs." in out
+        assert "\n    src/util.py\n" in out
+    done, out = shell["register"]("--version", "3", "--dry-run")
+    assert done == 0 and "note: other owners ship 1 file of these too" in out
+    # each release told its owner, so no alert comes for those
+    c = own_client(shell, registry)
+    assert [a["stamp_id"] for a in asked(c)] == [first]
+
+
+def test_a_registry_that_goes_away_leaves_the_rest_for_the_next_time(shell, registry, monkeypatch):
+    import grantstamp.client as client_mod
+
+    assert shell["register"](typed=THEIRS)[0] == 0
+    first = shell["last"][-1]
+    assert shell["register"]("--version", "2", typed=[])[0] == 0
+    second = shell["last"][-1]
+    monkeypatch.setattr(client_mod, "GONE_WAIT", 0)
+    with monkeypatch.context() as m:
+        lose(m, 9)
+        done, out = shell["run"]("disclaim", "src/util.py", "--yes")
+    assert done == 1 and f"NOT DONE for Moonrise 2 ({second}): the registry could not be reached, or its answer was " \
+        "lost. Nor for the 1 after it, which was not sent. Run this again: what was done stays done" in out
+    assert make_client(registry).stamp(second)["disclaimed"] == 1
+    done, out = shell["run"]("disclaim", "src/util.py", "--yes")
+    assert done == 0 and f"Moonrise ({first}) let go of 1 file" in out and second not in out
+    assert make_client(registry).stamp(first)["disclaimed"] == 1
+
+
+def own_client(shell, registry):
+    from grantstamp.crypto import load_private_key
+
+    return make_client(registry, load_private_key(shell["cli"].key_path("owner")))
+
+
+def test_after_a_registration_earlier_stamps_can_let_go_too(shell, registry):
+    assert shell["register"](typed=["", "", "n", "m"])[0] == 0   # shade.py is theirs, they say
+    first = shell["last"][-1]
+    # an earlier version of it in another release, which only the lists here know
+    shade = shell["game"] / "src" / "shade.py"
+    was = shade.read_bytes()
+    shade.write_bytes(was + b"\n# changed\n")
+    assert shell["register"]("--version", "2", typed=["m"])[0] == 0
+    second = shell["last"][-1]
+    done, out = shell["register"]("--version", "3", typed=["src/shade.py", "y", "y", "y"], last="")
+    assert done == 0, out
+    assert "You are asked about them once this is registered:" in out
+    assert "Earlier stamps of yours still claim 2 files that you say are not yours. Let go of them there too?" in out
+    assert f"let go of them: Moonrise 2 ({second}); Moonrise ({first})." in out
+    for sid in (first, second):
+        assert make_client(registry).stamp(sid)["disclaimed"] == 1
+    assert last_stamp(shell, registry)["disclaimed"] == 0
+    # with a no they stay as they are, and nothing is asked where nothing is left to say
+    done, out = shell["register"]("--version", "4", typed=["y"], last="")
+    assert done == 0 and "Earlier stamps of yours" not in out
+
+
+def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registry, monkeypatch, tmp_path):
+    """Signed on one computer, it has to count for the release that a build job makes on another one, whose answers
+    file knows nothing of it."""
+    assert shell["register"](typed=THEIRS)[0] == 0
+    answers = shell["answers"].read_text()
+    assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
+    done, out = shell["register"]("--version", "2", "--dry-run")
+    told = "left out without asking: 1 file that you said is not yours, in another stamp."
+    assert done == 0 and told in out and "2 files would be registered" in out
+    assert shell["answers"].read_text() == answers
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and told in out and "\n    src/util.py\n" in out
+    second = last_stamp(shell, registry)
+    assert second["files"] == 2 and second["shipped"] == 4
+    # the answers file has learned it, so the next one needs no registry for that
+    done, out = shell["register"]("--version", "3")
+    assert done == 0 and told not in out and last_stamp(shell, registry)["files"] == 2
+    # at a terminal the owner is asked, and can take it back in a new stamp, which the next release follows
+    shell["answers"].write_text(answers)
+    done, out = shell["register"]("--version", "4", typed=["m"])
+    assert done == 0 and "It is what you said is not yours, in another stamp." in out
+    assert "Other owners ship" not in out and last_stamp(shell, registry)["files"] == 3
+    shell["answers"].write_text(answers)
+    done, out = shell["register"]("--version", "5")
+    assert done == 0 and told not in out and last_stamp(shell, registry)["files"] == 3
+
+
+def test_nothing_is_left_when_all_of_it_was_let_go_of(shell, registry):
+    assert shell["register"](typed=THEIRS)[0] == 0
+    c, sid = own_client(shell, registry), shell["last"][-1]
+    c.disclaim(sid, [entry_of(shell, p)["sha256"] for p in ("src/util.py", "src/c.py")])
+    registry["app"].state.store.db.execute("INSERT INTO shipped (stamp_id, sha256) VALUES (?, ?)", (
+        sid, entry_of(shell, "src/main.py")["sha256"]))
+    c.withdraw(sid)   # which forgets its lists
+    assert shell["register"]("--version", "2")[0] == 0
+    c.register({"files": [made(77)], "shipped": [entry_of(shell, p)["sha256"] for p in (
+        "src/util.py", "src/c.py", "src/main.py")]}, title="Other")
+    c.withdraw(shell["last"][-1])
+    done, out = shell["register"]("--version", "3")
+    assert done == "nothing was registered: no file is left to register"
+
+
+def test_a_word_taken_back_is_remembered(shell, registry):
+    """Said to be theirs once more, it is not asked about again here, whoever lists it."""
+    assert shell["register"](typed=THEIRS)[0] == 0
+    answers = shell["answers"].read_text()
+    assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
+    shell["answers"].write_text(answers)
+    assert shell["register"]("--version", "2", typed=["m"])[0] == 0 and last_stamp(shell, registry)["files"] == 3
+    lister(registry, shell, "src/util.py")
+    done, out = at_terminal(shell)
+    assert done == 0 and "Others ship 1 file that you said is yours, and do not claim them." in out
+
+
+def test_the_copy_of_an_accounts_data_holds_it(registry):
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, 1, 2, 3, shipped=[9])
+    c.disclaim(sid, [sha(1)])
+    case(store, sid)
+    c.disclaim(sid, [sha(2)])
+    held = admin.export_owner(store, c.oid)
+    assert held["shipped"] == {sid: sorted([sha(9), sha(1), sha(2)])} and len(held["let_go_of"][sid]) == 2
+    assert held["barred"] == [{"stamp_id": sid, "sha256": sha(2)}]
+
+
+def test_the_registry_hears_of_no_file_that_the_owner_keeps_to_themselves(shell, registry, monkeypatch):
+    """With --no-shipped-list the registry gets nothing of a file that is not the owner's, not even its hash. The
+    question about earlier stamps must not tell it either, but for those that it holds already."""
+    heard, real = [], Client.claiming
+    monkeypatch.setattr(Client, "claiming", lambda self, shas: (heard.append(set(shas)), real(self, shas))[1])
+    zlib = entry_of(shell, "third_party/zlib.c")["sha256"]
+    assert shell["register"]("--no-shipped-list", typed=THEIRS)[0] == 0
+    assert heard == []
+    assert shell["register"]("--version", "2", typed=[])[0] == 0
+    assert heard and all(zlib in x for x in heard)
+    # nor of one that only a stamp at another registry claims, by the list that is kept of it here
+    heard.clear()
+    kept = json.loads(next((shell["home"] / "reports").glob("*.files.json")).read_text())
+    other = {"stamp": "stamp_0000000000000009", "files": {"#0": ["third_party/zlib.c", zlib]}}
+    (shell["home"] / "reports" / f"{other['stamp']}.files.json").write_text(json.dumps(other))
+    assert kept["files"] and shell["register"]("--version", "3", "--no-shipped-list", typed=[])[0] == 0
+    assert heard == []

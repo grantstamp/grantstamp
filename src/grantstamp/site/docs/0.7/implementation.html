@@ -109,7 +109,18 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <li><strong>What it catches.</strong> A file that several of these projects ship byte for byte would be claimed more than once. The games share 2,276 such files. For 1,794 of them, every owner who ships one is asked. For 216 some are, and for 266 none is, mostly files that forks of one game share. If all 55 registered, one after another, about 8 would meet a file that an earlier one claims. With no question it would be about 32. Of the 151 repositories, it would be about 5 in place of 11.</li>
 <li><strong>Licences.</strong> Only lines that start with a copyright mark count, since the text of a licence speaks of copyright too. Whoever wrote that text, such as the Free Software Foundation, is left out. In 23 of the 151 repositories, a licence was all that pointed at 1,566 files in 60 folders. One is a copy of a text editor's library in which no file names its maker. Licences that name nobody point at files in 15 questions, all about others' code. The project's own licence can name others beside the owner, as that of a fork does. Then nothing is asked for that alone, and the owner is told before anything is signed. They are told as well whom the other licences at the top name.</li>
 <li><strong>Engines.</strong> The list of their parts holds names, and no digests. Between the Chromium Embedded Framework of 2019 and that of 2024, 61 of 68 names stayed the same, and no file kept its bytes.</li>
-<li><strong>The registry's part.</strong> The bundle of the first upload holds <code>shipped</code>: up to 2,000 SHA-256 hashes of files that the owner ships and does not claim. The registry keeps them in a table of their own, which no check, conflict, map or lookup reads. The signed claim says how many they are. The registry shows what the claim says of the report, and cannot check it.</li>
+<li><strong>The registry's part.</strong> The bundle of the first upload holds <code>shipped</code>: up to 2,000 SHA-256 hashes of files that the owner ships and does not claim. The registry keeps them in a table of their own, which no check, conflict, map or lookup reads. The signed claim says how many they are. The registry shows what the claim says of the report, and cannot check it. From release 0.7.10 the list asks others a question, as told below.</li>
+</ul>
+<p><strong>Letting go of a file</strong> (<code>letgo.py</code>, 0.7.10): what happens when owners say of the same file that it is theirs and that it is not.</p>
+<ul>
+<li><strong>The question to the earlier owner.</strong> When a stamp comes with such a list, the registry marks the files of other owners' live stamps that have the same bytes. Only files of 1 KiB or more count. Their owners are told with one alert each, however many files and stamps it is about. The next one comes a week later at the earliest, and no file is asked about twice. It holds three numbers: files, stamps and other owners. Not asked is the owner of a file that is signed with a key they proved, or whose origin an arbiter confirmed. The lists that stamps brought with 0.7.9 are read once, when a registry of 0.7.10 first starts.</li>
+<li><strong>The question to the later owner.</strong> The dry run and the registration say which files other owners list, and how many owners list each. The client asks about them as about any other file, before anything is signed. An older client does not show it, so its owner gets the alert. The answer also says which files this owner listed before, or let go of, and claims in no stamp now. Without a person at a terminal, those are left out. They are so also when the release is built on another computer than the last one.</li>
+<li><strong>Who decides.</strong> Only the owner's signature takes a file out of a stamp. A list does not, nor do many, nor does an alert that nobody answers. Many projects ship what one owner made, so lists are no evidence of who made it. In the lab, 4 of the owners of 151 public repositories would be asked, about 22 files in all. Of these, 14 are not theirs: a tool's template had put them there. The other 8 are the work of the two owners who claim them, and another project ships them. Lists alone would have taken those 8 from the ones who made them.</li>
+<li><strong>The statement.</strong> <code>grantstamp disclaim</code> signs a claim with the act <code>disclaim</code>: the stamp, the number of files, and a digest of their hashes with a random salt. Claims are public, and without the salt a guess at one common file could be tested. The log gets an entry of kind <code>stamp.disclaimed</code> with the claim's digest and the number of files. An audit and a mirror compare the statements, the entries and the number that the stamp shows.</li>
+<li><strong>What stays.</strong> The file's row stays, so the other files keep their numbers. Its fingerprints, image hash, signer and marker go. The upload's commitment in the log covers the file's values too, so the registry keeps the leaves that stood for them. With those, an order proof opens the upload's other files as before, and nobody can open that one. The numbers in the owner's first claim stay as they were signed. The stamp shows the files that it let go of as a number of its own.</li>
+<li><strong>Not back in by another door.</strong> A file cannot come back into a stamp that let go of it. A new stamp can hold it, with a later date. While a case holds a stamp, from the notice until it ends in the owner's favour, what the owner takes out of it cannot be registered again by the same account. The operator can lift that with <code>admin stamp-status</code>.</li>
+<li><strong>"Mine" stays at home.</strong> The answer is kept in <code>~/.grantstamp/mine.json</code>, and the registry never learns that a question was answered with it.</li>
+<li><strong>Moves.</strong> What an owner signed about such files moves with the stamp. A registry from before 0.7.10 would take those files as claimed again, so the ticket names such stamps under <code>reduced</code>, which it does not read.</li>
 </ul>
 <h2 id="matching-and-bands-grantstamp_servermatchingpy">Matching and bands (<code>grantstamp_server/matching.py</code>)<a class="anchor" href="#matching-and-bands-grantstamp_servermatchingpy" title="Link to this section">#</a></h2>
 <p>Each feature counts once for each registered file, however often an upload listed it (0.6.6). For each (query file, registered file) pair, a layer's containment is <code>max(hits / |query features|, hits / |registered features|)</code>, both measured at the larger sampling rate. A feature or hash counts only for the live files of the first two owners who registered it, in the order the files came, and for at most the first 1,024 of those files (0.7.2). Later holders take nothing away from earlier ones. Third-party files hold nothing.</p>
@@ -284,7 +295,7 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <tr>
 <td><code>POST /v1/stamps</code></td>
 <td>owner</td>
-<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> -&gt; stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts</td>
+<td><code>{title, version?, kind?, description?, policy?, bundle, listed?, exclusive?, dry_run?, claim?}</code> -&gt; stamp, co_owners, marker, notice, receipt<br>409 with the earlier stamps if the registration conflicts<br>from 0.7.10 also <code>listed_by_others</code> and <code>listed_before</code>, the files that others, or the owner in another stamp, say are not theirs</td>
 </tr>
 <tr>
 <td><code>POST /v1/stamps/{id}/files</code></td>
@@ -305,6 +316,26 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <td><code>POST /v1/stamps/{id}/withdraw</code></td>
 <td>owner</td>
 <td>withdraw a stamp and delete its fingerprints<br><code>{claim?}</code></td>
+</tr>
+<tr>
+<td><code>POST /v1/stamps/{id}/disclaim</code></td>
+<td>owner</td>
+<td>let go of files that are not the owner's after all, for good<br><code>{files, salt, claim}</code>, at most 5,000 files at once, and 100 times for a stamp (0.7.10)</td>
+</tr>
+<tr>
+<td><code>GET /v1/stamps/{id}/disclaimers?after=</code></td>
+<td>owner</td>
+<td>what the owner signed so, with the files and the salt. <code>next</code> says what to ask for next (0.7.10)</td>
+</tr>
+<tr>
+<td><code>GET /v1/questions</code></td>
+<td>owner</td>
+<td>the files that the owner claims and others ship and say are not theirs, or the owner in another stamp. Each with how many other owners say so, and the stamps that claim it. <code>more</code> counts the others when there are over 2,000 (0.7.10)</td>
+</tr>
+<tr>
+<td><code>POST /v1/claiming</code></td>
+<td>owner</td>
+<td>which live stamps of the owner claim these files<br><code>{files}</code>. <code>left</code> names those to ask for next (0.7.10)</td>
 </tr>
 <tr>
 <td><code>POST /v1/stamps/{id}/attest</code></td>
@@ -581,6 +612,10 @@ spec/               grantstamp-protocol-v0.2.md, attestation.md
 <tr>
 <td><code>grantstamp policy &lt;stamp&gt; --preset ...</code>, <code>withdraw &lt;stamp&gt;</code></td>
 <td>manage stamps</td>
+</tr>
+<tr>
+<td><code>grantstamp disclaim [&lt;file&gt; ...] [--stamp --path --all --yes --json]</code></td>
+<td>let go of files that are not yours after all<br>without a file, those that others say are not theirs (0.7.10)</td>
 </tr>
 <tr>
 <td><code>grantstamp list &lt;stamp&gt;</code>, <code>unlist &lt;stamp&gt;</code></td>

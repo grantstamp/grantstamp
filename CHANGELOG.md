@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+An owner can let go of single files that are not theirs after all, and is asked about those that others say are not theirs. No fingerprint changes.
+
+- **A stamp can let go of a file.** An owner who had claimed somebody else's file could only withdraw the whole stamp. Now `grantstamp disclaim` signs that files are not the owner's, and the stamps that claim them let go of them, for good. Such a file matches nothing any more and refuses nobody. The other files keep their place in line. The registry deletes the file's fingerprints, and keeps its hash in the list of what the owner ships and does not claim. The log records the digest of the signed statement and how many files it covers, and audits and mirrors check both. The stamp's page shows how many files the stamp no longer claims.
+- **An earlier owner is asked.** Whoever registered a shared file first holds it, whoever made it. Now the owner of a stamp gets an alert when other owners ship a file that it claims, and say that it is not theirs. The alert says how many files, stamps and owners it is about, and names no owner. It comes once a week at most, and once for each file. `grantstamp disclaim` shows the files and asks about them, and `register` says at its end when some wait. If the owner made such a file, there is nothing to do.
+- **A list takes nothing away.** However many owners say that a file is not theirs, the stamp that claims it stays as it is, and so it does when its owner never answers. Only the owner's signature counts. Owners of files that are signed with a key they proved, or that an arbiter confirmed, are not asked.
+- **A later owner is asked too.** `register` asks about files that other owners ship and say are not theirs, before anything is signed. The answer "mine" is remembered on the owner's machine, and the registry does not learn of it. In a build job such files are registered, and named in the output.
+- **What an owner said of one stamp is asked of the others.** At its end, `register` asks whether earlier stamps shall let go of what is not the owner's, or of earlier versions of it. Before, it only named those that this computer had registered. A file that an owner let go of, or listed as not theirs, is not claimed again by the next release, also when another computer builds it. A build job leaves it out and says so.
+- **Stamps move with what they let go of.** `owner export` and `owner move` carry the owner's statements. Such a stamp moves only to a registry that runs this release or later.
+- **The case policy names both.** A notice can be out while an owner lets go of files, or withdraws the stamp. The same account cannot register those files again while the case holds.
+- **For operators.** The database gets two tables, five columns and two indexes when the server starts. Each hour, the server asks owners about what others listed. The lists that stamps brought with 0.7.9 are read once. `admin stamp-status` also frees what an owner took out of a stamp during a case.
+
 ## 0.7.9 (2026-12-30)
 
 Before a registration, the owner now says which files are theirs. No fingerprint changes.

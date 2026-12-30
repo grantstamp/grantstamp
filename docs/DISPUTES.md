@@ -29,13 +29,13 @@ Effective 30 November 2026. This policy applies to the registry at registry.gran
     From then on the owner can read the claim, including the claimant's name, contact and proof, with `grantstamp case <case>`.
 
 5. While the notice is open, the stamp page shows "Under review", and agents that check the content are told to ask their user rather than refuse.
-6. The owner answers with a statement and proof, such as store-publisher pages, code-signing certificates, dated source history, contracts or registrations: `grantstamp respond <case> --statement "..." --evidence <link>`.
+6. The owner answers with a statement and proof, such as store-publisher pages, code-signing certificates, dated source history, contracts or registrations: `grantstamp respond <case> --statement "..." --evidence <link>`. Where the case is right about some files only, the owner can let go of those with a signed statement (`grantstamp disclaim`), and say so in the answer.
 7. **No answer by the date:** the stamp is suspended, and the owner is told.
 8. **An answer:** the arbiter reads both sides. If only the claimant has shown proof, the case is upheld and the stamp is suspended. Otherwise the case is rejected and the stamp stays.
 9. The outcome is recorded in the public log with a short note and the digest of the arbiter's signed decision. The claimant's name and contact are not published.
 10. **Appeal:** the side that lost can appeal once, within 30 days of the decision. For the owner that is a case upheld or lapsed, for the claimant a case rejected. The stamp's owner appeals with `grantstamp appeal <case> --statement "..." --evidence <link>`. A claimant writes to legal@grantstamp.io, and an arbiter records the appeal. The decision stays in effect until the appeal is decided. Where the registry lists more than one arbiter, a different arbiter decides the appeal. The decision on the appeal is final.
 
-**What suspension means:** the stamp stops matching. Once the case is final, after the 30 days to appeal or after an appeal is decided, it no longer blocks other owners, so the claimant can then register. The stamp's owner cannot register the same content again. They can write to the registry.
+**What suspension means:** the stamp stops matching. Once the case is final, after the 30 days to appeal or after an appeal is decided, it no longer blocks other owners, so the claimant can then register. The stamp's owner cannot register the same content again. That holds too for files that they let go of, or a stamp that they withdrew, once the arbiter has issued a notice. They can write to the registry.
 
 The stamp's record and log entries remain. The registry suspends a stamp without a notice only when its owner agrees, and the log entry says so.
 

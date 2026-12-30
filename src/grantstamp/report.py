@@ -62,10 +62,10 @@ GONE_KEPT = 5000     # files that a release no longer holds whose answers are ke
 MAX_ANSWERS = 64 << 20   # bytes of an answers file that is read
 # what can point at a file, strongest first
 KINDS = ("names", "signer", "engine", "source", "part", "font", "licence", "maker", "terms", "folder", "package",
-         "copy", "beside", "excluded", "before", "unsure", "open", "late")
+         "copy", "beside", "excluded", "before", "others", "disowned", "unsure", "open", "late")
 ITSELF = KINDS[:6]             # the kinds that say something of the file itself, not of where it lies
-SINCE = KINDS[11:]             # and those that say what was said before, of the file or of others
-ASKED = set(KINDS[15:])        # of these, the ones that say no more than that it was asked about
+SINCE = KINDS[11:]             # and those that say what was said before, of the file or of others, or by others of it
+ASKED = set(KINDS[15:])        # of these, the ones that say nothing of whom the file names
 NAMED = ("names", "licence", "maker")   # the kinds that say a name, of which spellings differ
 LATER = ("copy", "beside")     # what the owner's answers about other files point at
 NAME, BYTES = 6, 8             # hex digits kept of what the owner looked through: of a name, and of its file's SHA-256
@@ -84,6 +84,14 @@ def joined(some: list[str]) -> str:
     return " and ".join([", ".join(some[:-1]), some[-1]] if len(some) > 1 else some)
 
 
+def ship_too(counts: Iterable[int], what: str = "it is") -> str:
+    """How many other owners ship each of some files and say that ``what`` is not theirs, in words."""
+    n = {k for k in counts if k}
+    most = max(n, default=1)
+    who = f"{'up to ' * (len(n) > 1)}{most:,} other owners too, who say" if most > 1 else "another owner too, who says"
+    return f"{who} that {what} not theirs"
+
+
 def why_text(kind: str, *some: str) -> str:
     """A hint in words, after "It". For the names in one file, all of them."""
     what = joined([hints.tidy(w, 160) for w in some])
@@ -97,6 +105,8 @@ def why_text(kind: str, *some: str) -> str:
             "beside": f"lies in {what} with files that you said are not yours",
             "excluded": f"was left out before, with --exclude {what.lstrip('/')}",
             "before": f"is the same, byte for byte, as {what}, which you registered before",
+            "others": f"is shipped by {what}",
+            "disowned": "is what you said is not yours, in another stamp",
             "unsure": "was asked about before, and you were not sure",
             "open": "was asked about before, and has no answer yet",
             "late": "was left out before, with other files that had no answer"}[kind]
@@ -186,6 +196,7 @@ class Report:
     was_out: dict[int, str] = field(default_factory=dict)          # files left out with --exclude before, and how
     was_mine: dict[int, str] = field(default_factory=dict)         # and those registered before, by their old paths
     since: dict[int, Why] = field(default_factory=dict)            # what was said before that a file is asked about for
+    listed: dict[int, int] = field(default_factory=dict)           # how many other owners say that it is not theirs
 
     @property
     def open(self) -> list[Line]:
@@ -667,6 +678,19 @@ def _shelves(report: Report) -> set[str]:
     return out
 
 
+def listed_line(report: Report, listed: dict[int, int], disowned: Iterable[int] = ()) -> None:
+    """Add the questions about files that other owners ship too and say are not theirs, and about those that this owner
+    said so of before (``disowned``). ``listed``: how many owners say so of each. They count as any other question, and
+    the registry says it only once those are answered (0.7.10)."""
+    disowned = set(disowned)
+    report.listed.update(listed)
+    report.since.update({i: ("others", ship_too([n])) for i, n in listed.items()})
+    report.since.update(dict.fromkeys(disowned, ("disowned", "")))
+    for some in (disowned, listed.keys() - disowned):
+        if some:
+            report.lines.append(_line(report, report.ours, "files", "", sorted(some)))
+
+
 def split(report: Report, line: Line) -> list[Line]:
     """A question opened up: what lies in its folder, piece by piece. Of what lies there beside other folders, the files
     that point at the same person by themselves are a piece, with what a tool made from them, and the others are one.
@@ -773,7 +797,8 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
             said.append(f"You registered it before, as {hints.tidy(before[0], 160)}."
                         + f" Now it lies {refused}" * bool(refused))
         elif not said or said and not you and kinds.keys() <= ASKED:
-            said += ["No copyright holder was found in it."] + [f"It lies in {where}."] * (line.kind == "folder")
+            said += ["No copyright holder was found in it."] + [f"It lies in {where}."] * (
+                line.kind == "folder" and kinds.keys().isdisjoint(("others", "disowned")))
         return hints.tidy(first["path"].removesuffix("!"), 200), [*said, *quote]
     if line.kind == REST:
         return f"{n:,} files {NAMELESS}", [
@@ -828,6 +853,9 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
             "beside": f"lie{'s' * one} in {plain} with files that you said are not yours",
             "excluded": f"{'was' if one else 'were'} left out before, with --exclude {by[k][0][0].lstrip('/')}",
             "before": f"{'is' if one else 'are'} what you registered before in another place, such as {by[k][0][0]}",
+            "others": f"{'is' if one else 'are'} shipped by "
+                      + ship_too([report.listed.get(i, 0) for i in line.at], "it is" if one else "they are"),
+            "disowned": f"{'is' if one else 'are'} what you said is not yours, in another stamp",
             "unsure": f"{'was' if one else 'were'} asked about before, and you were not sure",
             "open": f"{'was' if one else 'were'} asked about before, and {'has' if one else 'have'} no answer yet",
             "late": f"{'was' if one else 'were'} left out before, with other files that had no answer",

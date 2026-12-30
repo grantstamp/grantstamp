@@ -39,12 +39,12 @@
 <p>Every command of the <code>grantstamp</code> tool, as printed by <code>--help</code>. Install it with <code>pip install grantstamp</code>.</p>
 <h2 id="grantstamp"><code>grantstamp</code><a class="anchor" href="#grantstamp" title="Link to this section">#</a></h2>
 <pre><code class="language-text">usage: grantstamp [-h] [--version] [--registry REGISTRY]
-                  {keygen,fingerprint,check,owner,report,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
+                  {keygen,fingerprint,check,owner,report,register,policy,withdraw,disclaim,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin} ...
 
 Grantstamp: ownership registry for AI agents. Agents ask first.
 
 positional arguments:
-  {keygen,fingerprint,check,owner,report,register,policy,withdraw,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
+  {keygen,fingerprint,check,owner,report,register,policy,withdraw,disclaim,alerts,token,marker,manifest,show,search,list,unlist,attest,qr,audit,anchor,log,registries,mirror,trigger,bitcoin,witness,agent,dispute,recipe,case,appeal,arbiter,respond,serve,mcp,admin}
     keygen              create an Ed25519 key (owner or agent)
     fingerprint         fingerprint a file or folder locally (no network)
     check               check a file or folder against the registry
@@ -54,6 +54,8 @@ positional arguments:
     register            fingerprint content and register a stamp
     policy              replace a stamp's policy
     withdraw            withdraw a stamp
+    disclaim            let go of files that your stamps claim and that are not yours after
+                        all
     alerts              matches and probing alerts for your stamps
     token               licence tokens
     marker              print a source snippet that embeds the ownership notice
@@ -425,6 +427,24 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
+</code></pre>
+<h3 id="grantstamp-disclaim"><code>grantstamp disclaim</code><a class="anchor" href="#grantstamp-disclaim" title="Link to this section">#</a></h3>
+<pre><code class="language-text">usage: grantstamp disclaim [-h] [--stamp STAMP] [--path PROJECT] [--all] [--yes] [--json]
+                           [file ...]
+
+positional arguments:
+  file            a path, a folder or a pattern as you registered it, a file on this disk, or
+                  a SHA-256. Without one: the files that others ship too and say are not
+                  theirs
+
+options:
+  -h, --help      show this help message and exit
+  --stamp STAMP   in this stamp alone, not in all of yours
+  --path PROJECT  a folder with the files, to find their paths by, on a computer that did not
+                  register them
+  --all           show also those that you said are yours
+  --yes           sign without asking once more
+  --json          only list those that others say are not theirs
 </code></pre>
 <h3 id="grantstamp-alerts"><code>grantstamp alerts</code><a class="anchor" href="#grantstamp-alerts" title="Link to this section">#</a></h3>
 <pre><code class="language-text">usage: grantstamp alerts [-h] [--hours HOURS] [--json]

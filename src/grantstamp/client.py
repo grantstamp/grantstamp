@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from urllib.parse import urlencode
 
 import httpx
@@ -36,6 +37,7 @@ GONE_WAIT, GONE_TRIES = 5.0, 12
 UPLOADS_ONCE = "uploads-once"
 SHIPPED = "shipped-files"   # lists files that the owner ships and does not claim, from 0.7.9
 ROOM = "room"               # says how much more an owner can register, from 0.7.9
+DISCLAIM = "disclaim"       # lets an owner let go of files of a stamp, and asks about them, from 0.7.10
 
 
 class RegistryError(Exception):
@@ -54,6 +56,7 @@ class RegistryError(Exception):
 
 
 _BANDS = {"none": 0, "low": 1, "medium": 2, "high": 3, "exact": 4}
+LEAF_FIELDS = ("seq", "ts", "kind", "subject", "digest", "prev", "hash")   # of an entry of the log, as its tree has it
 
 
 def _places(*lists: Any) -> list[Any]:
@@ -117,6 +120,25 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
             res[key] = (res.get(key) or 0) + more[key]
     if more.get("signed_by_others"):
         res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
+    if listed := listed_places(more):   # by their places in the whole registration (0.7.10)
+        res["listed_by_others"] = {**listed_places(res), **{i + start: n for i, n in listed.items()}}
+    if before := listed_before(more):
+        res["listed_before"] = [*listed_before(res), *(i + start for i in before)]
+
+
+def listed_places(answer: dict[str, Any] | None) -> dict[int, int]:
+    """The files, by their places in what was asked about, that other owners list as shipped and not theirs, each with
+    how many owners. Empty where the registry does not say it, as before 0.7.10."""
+    said = (answer or {}).get("listed_by_others")
+    return {int(i): n for i, n in said.items() if str(i).isdigit() and type(n) is int and n > 0} \
+        if isinstance(said, dict) else {}
+
+
+def listed_before(answer: dict[str, Any] | None) -> list[int]:
+    """The files, by their places, that this owner listed as not theirs in another stamp, or let go of, and claims in
+    none now."""
+    said = (answer or {}).get("listed_before")
+    return [i for i in said if type(i) is int and i >= 0] if isinstance(said, list) else []
 
 
 BUSY_TRIES = 3   # times a call is sent again when the registry says it is busy, and when to come back (0.7.8)
@@ -598,6 +620,33 @@ class Client:
                 state["policy"] = payload["policy"]
             if payload["act"] == "withdraw":
                 withdrawn = True
+        # What the owner signed about files that the stamp let go of stands apart. Each statement has an entry in the
+        # log, which holds its digest and how many files, and each such entry has a statement (0.7.10)
+        let_go = 0
+        logged = Counter(e["digest"] for e in proof["log"] if e["kind"] == "stamp.disclaimed")
+        for c in proof.get("disclaimers") or []:
+            try:
+                kid, payload = claims.verify(c["jws"], owner_keys.get, act="disclaim", stored=True)
+            except SignatureError as exc:
+                res["problems"].append(f"a statement about files that are not the owner's does not verify: {exc}")
+                continue
+            n = payload.get("n")
+            if payload.get("stamp") not in names or type(n) is not int or n < 1:
+                res["problems"].append("a statement about files that are not the owner's belongs to a different stamp")
+                continue
+            entry = digest_json({"claim": "sha256:" + sha256_hex(c["jws"].encode()), "files": n})
+            if not logged[entry]:
+                res["problems"].append("the log does not hold a statement about files that are not the owner's")
+            logged[entry] -= 1
+            signing_kids.add(kid)
+            let_go += n
+        if any(n > 0 for n in logged.values()):
+            res["problems"].append("the log records that the stamp let go of files, and the owner's statement is "
+                                   "missing")
+        said = pub.get("disclaimed") or 0
+        if type(said) is not int or said != let_go:
+            res["problems"].append("the number of files that the stamp let go of differs from what the owner signed")
+        res["let_go"] = let_go
         if not res["owner_signed"]:
             res["notes"].append("registered before owner claims existed; the owner can add one with "
                                 "`grantstamp attest`")
@@ -621,6 +670,8 @@ class Client:
         for e in proof["log"] + proof.get("owner_log", []):
             if hash_at.get(e["seq"]) != e["hash"]:
                 res["problems"].append(f"log entry {e['seq']} for this stamp is not in the verified log")
+            elif sha256_hex(canonical_json({k: e.get(k) for k in LEAF_FIELDS if k != "hash"})) != e["hash"]:
+                res["problems"].append(f"log entry {e['seq']} for this stamp is not as the verified log holds it")
         if not any(e["kind"] == "stamp.registered" for e in proof["log"]):
             res["problems"].append("the log has no registration entry for this stamp")
 
@@ -701,8 +752,10 @@ class Client:
         return self._request("GET", f"/v1/owners/{owner_id}/stamps", sign=True)
 
     def move_ticket(self, owner_id: str, to: str, stamps: list[str]) -> dict[str, Any]:
-        """This registry's signed permission to move these stamps to the registry at ``to``."""
-        return self._request("POST", f"/v1/owners/{owner_id}/move", {"to": to, "stamps": stamps}, sign=True)
+        """This registry's signed permission to move these stamps to the registry at ``to``. ``disclaimers``: this
+        client sends along what the owner signed about files that a stamp let go of (0.7.10)."""
+        return self._request("POST", f"/v1/owners/{owner_id}/move", {"to": to, "stamps": stamps, "disclaimers": True},
+                             sign=True)
 
     def import_stamp(self, origin: str, ticket: str, stamp: dict[str, Any]) -> dict[str, Any]:
         """Move one exported stamp here from the registry at ``origin``, with that registry's ticket."""
@@ -779,7 +832,8 @@ class Client:
                  version: str | None = None, kind: str | None = None,
                  description: str | None = None, listed: bool = True, exclusive: bool = True,
                  dry_run: bool = False, report: dict[str, Any] | None = None,
-                 keep: Callable[[str, int, dict[str, Any]], None] | None = None) -> dict[str, Any]:
+                 keep: Callable[[str, int, dict[str, Any]], None] | None = None,
+                 shows_listed: bool = False) -> dict[str, Any]:
         """Register a stamp. ``exclusive=False`` shares the content with other owners who use the same
         policy. ``dry_run=True`` stores nothing and returns who else already stamps this content; a
         conflicting earlier stamp raises RegistryError 409 either way. ``keep(stamp_id, i, upload)`` is
@@ -788,10 +842,12 @@ class Client:
 
         ``bundle["shipped"]``: the SHA-256 of files that the owner ships and does not claim, apart from its files. The
         first upload carries them, to a registry that lists them, and the claim says how many they are. ``report``: what
-        the claim says of the report that the owner answered (report.summary) (0.7.9)."""
+        the claim says of the report that the owner answered (report.summary) (0.7.9). ``shows_listed``: the caller
+        shows the owner which of the files others list as not theirs (listed_places), so no alert has to (0.7.10)."""
         if dry_run and not self.supports("dry-run"):
             # an older registry would ignore the flag and register for real
             raise RegistryError(501, "this registry does not support dry runs (it runs an older version)")
+        shows = {"listed_shown": True} if shows_listed else {}
         shipped = list(bundle.get("shipped") or ())
         shipped = shipped if shipped and not dry_run and self.supports(SHIPPED) else []
         bundle = registration_bundle(bundle)   # no file names or paths leave this machine
@@ -838,7 +894,7 @@ class Client:
                     **({"report": report} if report else {}))
                 return self._request("POST", "/v1/stamps", {
                     "title": title, "policy": policy, "version": version, "kind": kind, "description": description,
-                    "bundle": body, "listed": listed, "exclusive": exclusive, "claim": claim, "dry_run": dry},
+                    "bundle": body, "listed": listed, "exclusive": exclusive, "claim": claim, "dry_run": dry, **shows},
                     sign=True)
             return patient(send)
 
@@ -848,7 +904,7 @@ class Client:
             def send() -> dict[str, Any]:
                 claim = self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
                                     sent=digest_json(body))
-                return self._request("POST", f"/v1/stamps/{sid}/files", {**body, "claim": claim}, sign=True,
+                return self._request("POST", f"/v1/stamps/{sid}/files", {**body, "claim": claim, **shows}, sign=True,
                                      busy_tries=max(self.busy_tries, RATE_TRIES))
             return patient(send)
 
@@ -916,7 +972,7 @@ class Client:
 
     def registered_before(self, bundle: dict[str, Any], *, title: str, policy: dict[str, Any] | None = None,
                           exclusive: bool = True, whole: bool = False, refused: RegistryError | None = None
-                          ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+                          ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[int, int]]:
         """The stamps of other owners that would refuse these files: they hold one of them byte for byte, or one of
         them carries their marker. Each is as the registry's refusal names it, with ``places``: the places of the files
         in the bundle, ``marked``: of those that only carry its marker, and ``refusal``: what the registry signed. It
@@ -926,11 +982,13 @@ class Client:
         project. A marker alone refuses nothing, so a changed copy that carries one is found only with ``whole``, which
         sends all that a registration would. ``refused``: the refusal of such a dry run of all these files, so that they
         are not sent again. With ``whole``, the second value is what the registry says of the files that are left, or
-        None when they went in more than one question (0.7.9)."""
+        None when they went in more than one question (0.7.9). The third: which of the files that are left others list
+        as shipped and not theirs, by their places in the bundle, each with how many owners (0.7.10)."""
         light = bundle["files"] if whole else [{k: e[k] for k in ("path", "size", "kind", "sha256", "markers",
                                                                   "signed_by") if k in e} for e in bundle["files"]]
         out: dict[str, dict[str, Any]] = {}
         alone, answer = whole and len(light) <= UPLOAD_MAX_FILES, None
+        elsewhere: dict[int, int] = {}
         for start in range(0, len(light), UPLOAD_MAX_FILES):
             left = list(range(start, min(start + UPLOAD_MAX_FILES, len(light))))
             while left:   # an answer lists so many stamps and files, so it is asked again without those
@@ -943,6 +1001,7 @@ class Client:
                          **({"recipes": bundle["recipes"]} if whole and bundle.get("recipes") else {}),
                          "files": [light[i] for i in left]}, title=title, policy=policy, exclusive=exclusive,
                         dry_run=True)
+                    elsewhere.update((left[i], n) for i, n in listed_places(answer).items() if i < len(left))
                     break
                 except RegistryError as exc:
                     found = exc.detail.get("existing") if isinstance(exc.detail, dict) else None
@@ -969,7 +1028,7 @@ class Client:
                     if not gone:
                         raise
                     left = [i for i in left if i not in gone]
-        return list(out.values()), answer if alone else None
+        return list(out.values()), answer if alone else None, elsewhere
 
     def set_policy(self, stamp_id: str, policy: dict[str, Any]) -> dict[str, Any]:
         claim = self._claim("policy", stamp=stamp_id, policy=claims.policy_digest(policy))
@@ -983,6 +1042,53 @@ class Client:
     def withdraw(self, stamp_id: str) -> dict[str, Any]:
         return self._request("POST", f"/v1/stamps/{stamp_id}/withdraw",
                              {"claim": self._claim("withdraw", stamp=stamp_id)}, sign=True)
+
+    def disclaim(self, stamp_id: str, shas: Iterable[str],
+                 keep: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        """Let go of files of a stamp that are not the owner's after all, by their SHA-256, for good. The registry takes
+        at most claims.MAX_DISCLAIMED at once, and all but the stamp's last file. ``keep`` gets what was signed, with
+        the files and the salt, before it is sent (0.7.10)."""
+        shas = sorted(set(shas))
+        said = {"salt": secrets.token_hex(16), "files": shas}
+        said["claim"] = self._claim("disclaim", stamp=stamp_id, n=len(shas),
+                                    files=claims.disclaimed_digest(shas, str(said["salt"])))
+        if keep:
+            keep({"stamp": stamp_id, **said})
+        for left in (2, 1, 0):   # sent again after a lost answer, it is answered as done
+            try:
+                return self._request("POST", f"/v1/stamps/{stamp_id}/disclaim", said, sign=True)
+            except (RegistryError, httpx.TransportError) as exc:
+                if not left or not _lost(exc):
+                    raise
+                self.sleep(GONE_WAIT)
+        raise AssertionError("not reached")
+
+    def disclaimers(self, stamp_id: str) -> list[dict[str, Any]]:
+        """What the owner signed about files that a stamp of theirs let go of, with those files (0.7.10)."""
+        out: list[dict[str, Any]] = []
+        after: int | None = 0
+        while after is not None:   # an answer holds some thousand files
+            some = self._request("GET", f"/v1/stamps/{stamp_id}/disclaimers", params={"after": after}, sign=True)
+            out += some["disclaimers"]
+            after = some["next"] if some["next"] and some["next"] > after else None
+        return out
+
+    def questions(self) -> dict[str, Any]:
+        """The files that this owner claims and others list as shipped and not theirs, or this owner in another stamp:
+        ``files``, and how many ``more`` there are (0.7.10)."""
+        return self._request("GET", "/v1/questions", sign=True)
+
+    def claiming(self, shas: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+        """Which live stamps of this owner claim these files, by their SHA-256, the newest first (0.7.10)."""
+        shas, out = sorted(set(shas)), {}
+        while shas:
+            ask, shas = shas[:claims.MAX_DISCLAIMED], shas[claims.MAX_DISCLAIMED:]
+            got = self._request("POST", "/v1/claiming", {"files": ask}, sign=True)
+            out.update(got["files"])
+            left = [h for h in got.get("left") or [] if h in ask]   # an answer names some thousand stamps
+            if len(left) < len(ask):
+                shas = left + shas
+        return out
 
     def attest(self, stamp_id: str) -> dict[str, Any]:
         """Sign a stamp that was registered before owner claims existed, as the registry shows it now."""
