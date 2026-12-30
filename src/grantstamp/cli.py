@@ -2304,6 +2304,10 @@ def cmd_owner_export(args):
     if missing:
         print(f"note: {missing} uploads were not kept on this computer. Those stamps can be shown, but cannot move "
               "with their place in line.")
+    if new := [s["stamp"] for s in doc["stamps"] if portable.not_yet_witnessed(s)]:
+        print(f"note: the witnesses of the log have not signed for {', '.join(new[:3])}"
+              + (f" and {len(new) - 3:,} more" if len(new) > 3 else "") + " yet, which can take half an hour. Export "
+              "again then, to have the proof of the place in line too.")
 
 
 def cmd_owner_move(args):
@@ -2329,6 +2333,10 @@ def cmd_owner_move(args):
                 print(f"{s['stamp']} cannot move: you let go of files of it, and {args.to} runs a version before "
                       "0.7.10, which does not know of that")
         movable = [s for s in movable if not s.get("disclaimers")]
+    for s in [s for s in movable if portable.not_yet_witnessed(s)]:
+        print(f"{s['stamp']} cannot move yet: the witnesses of the log have not signed for it, which can take half an "
+              "hour. Try again then")
+        movable.remove(s)
     if not movable:
         sys.exit("no active stamp to move")
     try:

@@ -99,7 +99,9 @@ def build_export(client: Any, owner_id: str, *, anchors: str | None = None, bund
             else:
                 cp_text, anchored = newest, None
             size = note.Checkpoint.parse(note.split_note(cp_text)[0]).size
-            inclusion = client._request("GET", f"/v1/log/proof/{e['seq']}?size={size}", sign=False)
+            # the newest checkpoint that the witnesses have signed can be some minutes behind the log (0.7.10)
+            inclusion = client._request("GET", f"/v1/log/proof/{e['seq']}?size={size}", sign=False) \
+                if e["seq"] <= size else None
             n = len(uploads)
             kept = bundles / s["id"] / f"{n}.json" if bundles else None
             uploads.append({
@@ -120,6 +122,11 @@ def build_export(client: Any, owner_id: str, *, anchors: str | None = None, bund
                                                   for x in client.disclaimers(s["id"])]}
                                  if record.get("disclaimed") else {})})
     return out
+
+
+def not_yet_witnessed(stamp: dict[str, Any]) -> bool:
+    """Whether an exported stamp waits for a checkpoint that the witnesses have signed. It cannot move before."""
+    return any(u["inclusion"] is None for u in stamp["uploads"])
 
 
 def later_claims(claimed: list[dict[str, Any]]) -> list[str]:

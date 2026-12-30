@@ -846,15 +846,15 @@ def test_the_cli_keeps_each_upload_and_asks_the_destination_first(pair, builds, 
     assert len(moved) == 1 and json.loads(moved[0]["origin"])["stamp"] == sid
 
 
-def test_the_cli_moves_what_was_let_go_of_and_still_knows_the_files_by_their_names(pair, monkeypatch, capsys):
+def _commands(pair, monkeypatch, capsys):
+    """The command line at both registries, for an owner with an account at each. Gives ``run(registry, *argv)``, which
+    returns what was printed, and ``project(title, *seeds)``, which registers one at the first and gives its stamp."""
     import grantstamp.client as client_mod
     from grantstamp import cli
 
-    a, b = pair["a"], pair["b"]
-    for reg in (a, b):
+    routes, real = {r["url"]: r["http"] for r in (pair["a"], pair["b"])}, client_mod.Client
+    for reg in (pair["a"], pair["b"]):
         reg["settings"].limits.update(dict.fromkeys(reg["settings"].limits, 100_000))
-    routes = {r["url"]: r["http"] for r in (a, b)}
-    real = client_mod.Client
     monkeypatch.setattr(client_mod, "Client",
                         lambda base, key=None, **kw: real(base, key, http=routes[base.rstrip("/")], solve_pow=True))
 
@@ -862,32 +862,41 @@ def test_the_cli_moves_what_was_let_go_of_and_still_knows_the_files_by_their_nam
         capsys.readouterr()
         cli.main(["--registry", reg["url"], *argv])
         return capsys.readouterr().out
-    run(a, "keygen")
-    for reg in (b, a):
-        run(reg, "owner", "create", "--name", "Starfall Studio", "--contact", "legal@starfall.example",
-            "--accept-terms")
-    stamps = {}
-    for title, seeds in (("Courier", (1, 2, 3)), ("Plain", (4, 5))):
+
+    def project(title, *seeds):
         for n in seeds:
             path = pair["tmp"] / title / "src" / f"f{n}.py"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("\n\n".join(f"def step_{n}_{j}(a, b):\n    return (a * {n * 37 + j} + b) % {9000 + n * j}"
                                         for j in range(40)))
-        out = run(a, "register", str(pair["tmp"] / title), "--title", title, "--yes")
-        stamps[title] = re.search(r"registered stamp (\S+)", out)[1]
+        out = run(pair["a"], "register", str(pair["tmp"] / title), "--title", title, "--yes")
+        return re.search(r"registered stamp (\S+)", out)[1]
+    run(pair["a"], "keygen")
+    for reg in (pair["b"], pair["a"]):
+        run(reg, "owner", "create", "--name", "Starfall Studio", "--contact", "legal@starfall.example",
+            "--accept-terms")
+    return run, project
+
+
+def test_the_cli_moves_what_was_let_go_of_and_still_knows_the_files_by_their_names(pair, monkeypatch, capsys):
+    from grantstamp import cli
+
+    a, b = pair["a"], pair["b"]
+    run, project = _commands(pair, monkeypatch, capsys)
+    courier, plain = project("Courier", 1, 2, 3), project("Plain", 4, 5)
     assert "let go of 1 file" in run(a, "disclaim", "src/f1.py", "--yes")
     cosign(pair, a)
-    supports = real.supports
+    supports = Client.supports
     with monkeypatch.context() as m:   # an older registry would claim that file again, so it does not get the stamp
-        m.setattr(real, "supports", lambda self, f: supports(self, f) and (f != "disclaim" or self.base == a["url"]))
-        m.setattr(real, "import_stamp", lambda *_a: pytest.fail("nothing was to be sent"))
+        m.setattr(Client, "supports", lambda self, f: supports(self, f) and (f != "disclaim" or self.base == a["url"]))
+        m.setattr(Client, "import_stamp", lambda *_a: pytest.fail("nothing was to be sent"))
         with pytest.raises(SystemExit) as e:
-            run(a, "owner", "move", "--to", b["url"], "--stamp", stamps["Courier"])
-        said = f"{stamps['Courier']} cannot move: you let go of files of it, and {b['url']} runs a version before"
+            run(a, "owner", "move", "--to", b["url"], "--stamp", courier)
+        said = f"{courier} cannot move: you let go of files of it, and {b['url']} runs a version before 0.7.10"
         assert e.value.code == "no active stamp to move" and said in capsys.readouterr().out
     out = run(a, "owner", "move", "--to", b["url"])
     ids = dict(re.findall(r"(\S+) moved: it is (\S+) at", out))
-    assert set(ids) == set(stamps.values())
+    assert set(ids) == {courier, plain}
     # the lists that were kept of the first ones name the files of the new ones, and so do the reports
     reports = cli.home_dir() / "reports"
     for old, new in ids.items():
@@ -895,8 +904,33 @@ def test_the_cli_moves_what_was_let_go_of_and_still_knows_the_files_by_their_nam
         assert now_["files"] == was["files"] and (now_["stamp"], was["stamp"]) == (new, old)
         assert (reports / f"{new}.json").read_bytes() == (reports / f"{old}.json").read_bytes()
     out = run(b, "disclaim", "src/f2.py", "--yes")
-    assert f"  Courier ({ids[stamps['Courier']]}):\n    src/f2.py\n" in out and stamps["Courier"] not in out
-    assert at(b, None).stamp(ids[stamps["Courier"]])["disclaimed"] == 2
+    assert f"  Courier ({ids[courier]}):\n    src/f2.py\n" in out and courier not in out
+    assert at(b).stamp(ids[courier])["disclaimed"] == 2
+
+
+def test_a_stamp_that_no_witness_has_signed_for_yet_holds_up_no_other(pair, monkeypatch, capsys):
+    """The checkpoint that a registry serves is the newest one with its witnesses' signatures. Half an hour can lie
+    between that and a registration. All of an export failed meanwhile, with "no such entry at that size"."""
+    a, b = pair["a"], pair["b"]
+    run, project = _commands(pair, monkeypatch, capsys)
+    old = project("Courier", 1, 2)
+    cosign(pair, a)
+    late = project("Late", 3, 4)
+    path = pair["tmp"] / "export.json"
+    out = run(a, "owner", "export", "--out", str(path))
+    assert f"exported 2 stamps to {path}" in out
+    assert f"note: the witnesses of the log have not signed for {late} yet, which can take half an hour." in out
+    got = {s["stamp"]: s["uploads"][0]["inclusion"] is not None for s in json.loads(path.read_text())["stamps"]}
+    assert got == {old: True, late: False}
+    out = run(a, "owner", "move", "--to", b["url"])
+    waits = f"{late} cannot move yet: the witnesses of the log have not signed for it, which can take half an hour."
+    assert f"{old} moved: it is" in out and waits in out and f"{late} NOT moved" not in out
+    with pytest.raises(SystemExit) as e:
+        run(a, "owner", "move", "--to", b["url"], "--stamp", late)
+    assert e.value.code == "no active stamp to move"
+    cosign(pair, a)
+    assert "have not signed" not in run(a, "owner", "export", "--out", str(path))
+    assert f"{late} moved: it is" in run(a, "owner", "move", "--to", b["url"])
 
 
 def _places(value, at=()):
