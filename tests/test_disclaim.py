@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover
     pytest.skip("grantstamp-server not installed", allow_module_level=True)
 
 shell, THEIRS, last_stamp = test_report.shell, test_report.THEIRS, test_report.last_stamp   # a terminal and a project
+ALL_MINE = ["", "", "m", "m", "m"]   # typed at the same questions as THEIRS: no name is theirs, and every file is
 ALIKE = {"preset": "standard", "contact": "legal@x.example"}
 
 
@@ -448,14 +449,14 @@ def test_what_an_owner_said_before_comes_back_in_the_answer(registry):
     stamped(c, 4, shipped=[5, 1])
     files = [made(s) for s in (5, 1, 2, 6)]
 
-    def before():
-        return c.register({"files": files}, title="New", dry_run=True)["listed_before"]
-    assert before() == [0]   # 1 is claimed in a stamp still
+    def before(c=c, **kw):
+        res = c.register({"files": files}, title="New", **kw)
+        return res["listed_before"], res["let_go_before"]
+    assert before(dry_run=True) == ([0], [])   # 1 is claimed in a stamp still
     c.disclaim(old, [sha(1), sha(2)])
-    assert before() == [0, 1, 2]
-    assert own(registry, "Another").register({"files": files}, title="X", dry_run=True)["listed_before"] == []
-    new = c.register({"files": files}, title="New")
-    assert new["listed_before"] == [0, 1, 2] and before() == []
+    assert before(dry_run=True) == ([0], [1, 2])   # the list has 1 too, and what was signed counts
+    assert before(own(registry, "Another"), dry_run=True) == ([], [])
+    assert before() == ([0], [1, 2]) and before(dry_run=True) == ([], [])
 
 
 def test_places_add_up_over_several_uploads(registry, monkeypatch):
@@ -474,11 +475,13 @@ def test_places_of_what_an_owner_said_before_add_up_too(registry, monkeypatch):
     import grantstamp.client as client_mod
 
     c = own(registry)
-    stamped(c, 30, shipped=[7, 9, 5])
+    c.disclaim(stamped(c, 30, 4, 1, shipped=[7, 9, 5]), [sha(4), sha(1)])
     monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
     files = [made(s) for s in (7, 1, 8, 9, 4, 5)]
-    assert client_mod.listed_before(c.register({"files": files}, title="Six", dry_run=True)) == [0, 3, 5]
-    assert client_mod.listed_before(c.register({"files": files}, title="Six")) == [0, 3, 5]
+    for dry in (True, False):
+        res = c.register({"files": files}, title="Six", dry_run=dry)
+        assert client_mod.said_before(res, "listed_before") == [0, 3, 5]
+        assert client_mod.said_before(res, "let_go_before") == [1, 4]
 
 
 def test_an_owners_own_later_list_counts_too(registry):
@@ -736,22 +739,27 @@ def test_a_registry_from_before_cannot(shell, registry, monkeypatch):
 def test_a_registration_asks_about_what_others_list(shell, registry):
     lister(registry, shell, "src/util.py", "src/c.py", "src/main.py")
     lister(registry, shell, "src/c.py", name="Ships It Too", seed=71)
-    done, out = shell["register"](typed=[*THEIRS, "o", "m", "n", "u"])
+    done, out = shell["register"](typed=[*THEIRS, "o", "m", "u"])
     assert done == 0, out
-    head = "Other owners ship 3 files of these too, and say that they are not theirs. If you made them, keep them"
+    # main.py names them, so that others ship it says nothing new
+    head = "Other owners ship 2 files of these too, and say that they are not theirs. If you made them, keep them"
     assert head in out and "They are shipped by up to 2 other owners too, who say that they are not theirs." in out
     assert "It is shipped by 2 other owners too, who say that it is not theirs." in out
     assert "It is shipped by another owner too, who says that it is not theirs." in out
-    assert "\n    It names you, and no other copyright holder." in out
-    # by the order of their paths: c.py is theirs, main.py is not, and of util.py they are not sure
+    # by the order of their paths: c.py is theirs, and of util.py they are not sure
     stamp = last_stamp(shell, registry)
-    assert stamp["files"] == 1 and stamp["shipped"] == 4
-    assert stamp["report"]["questions"] == 5 and stamp["report"]["mine"] == {"files": 1}
-    assert [f["sha256"] for f in own_questions(shell)] == [entry_of(shell, "src/c.py")["sha256"]]
+    assert stamp["files"] == 2 and stamp["shipped"] == 3
+    assert stamp["report"]["questions"] == 4 and stamp["report"]["mine"] == {"files": 1}
+    assert {f["sha256"]: f["said_mine"] for f in own_questions(shell)} == {
+        entry_of(shell, p)["sha256"]: True for p in ("src/c.py", "src/main.py")}
     # the next release asks about what they were not sure of, and not again about the others
     done, out = shell["register"]("--version", "2", typed=["m"])
     assert done == 0 and head[:12] not in out and "It was asked about before, and you were not sure." in out
-    assert last_stamp(shell, registry)["files"] == 2
+    assert last_stamp(shell, registry)["files"] == 3
+    # nor where the answers file is all that is there, as in a checkout on another computer
+    (shell["home"] / "mine.json").unlink()
+    done, out = shell["register"]("--version", "3")
+    assert done == 0 and head[:12] not in out and last_stamp(shell, registry)["files"] == 3
 
 
 def test_who_registers_at_a_terminal_hears_of_the_open_questions(shell, registry):
@@ -863,6 +871,72 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
     shell["answers"].write_text(answers)
     done, out = shell["register"]("--version", "5")
     assert done == 0 and told not in out and last_stamp(shell, registry)["files"] == 3
+
+
+def test_a_signed_word_counts_over_an_older_answer(shell, registry):
+    """The answers file says "mine" of a folder. A file in it that the owner let go of since must not come back with the
+    next release, though that file knows nothing of it."""
+    zlib, told = "third_party/zlib.c", "left out without asking: 1 file that you said is not yours, in another stamp."
+    assert shell["register"](typed=ALL_MINE)[0] == 0
+    kept = shell["answers"].read_text()
+    assert last_stamp(shell, registry)["shipped"] == 0 and shell["run"]("disclaim", zlib, "--yes")[0] == 0
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and told in out and f"\n    {zlib}\n" in out and last_stamp(shell, registry)["shipped"] == 1
+    # what that release wrote into the answers file can be answered there
+    said = [x for x in json.loads(shell["answers"].read_text())["questions"] if "disowned: " in x["why"]]
+    assert [(x["about"], x["answer"]) for x in said] == [(zlib, "not mine")]
+    doc = json.loads(shell["answers"].read_text())
+    next(x for x in doc["questions"] if x["id"] == said[0]["id"])["answer"] = "mine"
+    shell["answers"].write_text(json.dumps(doc))
+    done, out = shell["register"]("--version", "3")
+    assert done == 0 and told not in out and last_stamp(shell, registry)["shipped"] == 0
+    # and at a terminal, on a computer whose answers file is the old one
+    for sid in shell["last"]:
+        assert shell["run"]("withdraw", sid)[0] == 0
+    assert shell["register"]("--version", "4")[0] == 0 and shell["run"]("disclaim", zlib, "--yes")[0] == 0
+    shell["answers"].write_text(kept)
+    done, out = shell["register"]("--version", "5", typed=["m"])
+    assert done == 0 and "    It names Mark Adler.\n" in out
+    assert "    It is what you said is not yours, in another stamp.\n" in out
+    assert last_stamp(shell, registry)["shipped"] == 0
+
+
+def test_a_list_from_before_counts_less_than_what_the_owner_changed_since(shell, registry):
+    """A stamp lists files as not theirs. Then the owner writes "mine" into the answers file, as the documents say."""
+    assert shell["register"](typed=THEIRS)[0] == 0 and last_stamp(shell, registry)["files"] == 3
+    test_report.answer(shell, folder="mine")
+    assert shell["register"]("--version", "2")[0] == 3   # one file there names somebody by itself
+    test_report.answer(shell, folder="mine", names="mine")
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and "not yours, in another stamp" not in out and last_stamp(shell, registry)["files"] == 6
+
+
+def test_that_others_list_a_file_is_news_to_a_folder_that_was_kept(shell, registry):
+    assert shell["register"](typed=ALL_MINE)[0] == 0
+    first = last_stamp(shell, registry)["files"]
+    lister(registry, shell, "third_party/README.txt", "third_party/zlib.c")
+    note = "note: other owners ship 2 files of these too, and say that they are not theirs."
+    done, out = shell["register"]("--version", "2")   # nobody is there
+    assert done == 0 and note in out and last_stamp(shell, registry)["files"] == first
+    done, out = shell["register"]("--version", "3", typed=["o", "n", "m"])
+    assert done == 0 and "Other owners ship 2 files of these too" in out
+    assert "    They are shipped by another owner too, who says that they are not theirs.\n" in out
+    assert "    It is shipped by another owner too, who says that it is not theirs.\n" in out
+    assert last_stamp(shell, registry)["files"] == first - 1
+    for more in ([], ["--batch"]):   # both are answered now, in the answers file too
+        (shell["home"] / "mine.json").unlink(missing_ok=True)
+        done, out = shell["register"]("--version", "4", *more, typed=None if more else [])
+        assert done == 0 and "ther owners ship" not in out and last_stamp(shell, registry)["files"] == first - 1
+
+
+def test_who_lets_go_of_a_file_is_not_remembered_as_its_owner(shell, registry):
+    from grantstamp import letgo
+
+    assert shell["register"](typed=THEIRS)[0] == 0
+    lister(registry, shell, "src/util.py", "src/c.py")
+    assert at_terminal(shell, typed=["y"])[0] == 0 and len(letgo.said_mine()) == 2
+    assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
+    assert letgo.said_mine() == {entry_of(shell, "src/c.py")["sha256"]}
 
 
 def test_nothing_is_left_when_all_of_it_was_let_go_of(shell, registry):

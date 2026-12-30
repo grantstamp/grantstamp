@@ -64,22 +64,24 @@ def said_mine() -> set[str]:
         return set()
 
 
-def say_mine(shas: Iterable[str]) -> None:
-    """Remember that. Where it cannot be kept, the owner is only asked again."""
+def say_mine(shas: Iterable[str], yes: bool = True) -> None:
+    """Remember that, or that they are not theirs after all. Where it cannot be kept, the owner is only asked again."""
     shas, there = set(shas), {}
-    if not shas:
-        return
     try:
         there = dict(json.loads(_mine_file().read_bytes())["files"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if not shas or not yes and shas.isdisjoint(there):
+        return
+    now = dict.fromkeys(shas, time.strftime("%Y-%m-%d")) if yes else {}
+    there = {**{h: v for h, v in there.items() if h not in shas}, **now}
     try:
         path = _mine_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         new = path.with_name(f".new-{os.getpid()}-{path.name}")
         new.write_text(json.dumps({
             "about": "The SHA-256 of files that you said are yours, though others ship them too.",
-            "files": {**there, **{h: time.strftime("%Y-%m-%d") for h in shas}}}, indent=1) + "\n")
+            "files": there}, indent=1) + "\n")
         os.replace(new, path)
     except OSError:
         pass
@@ -190,5 +192,6 @@ def let_go(c: Any, mine: Mine, stamps: dict[str, list[str]], say: Say) -> tuple[
                              else "") + ". Run this again: what was done stays done")
             break
         done += 1
+        say_mine(shas, yes=False)
         say(f"  {mine.title(sid)} let go of {len(shas):,} file{'s' * (len(shas) != 1)}")
     return done, failed

@@ -122,8 +122,9 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
         res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
     if listed := listed_places(more):   # by their places in the whole registration (0.7.10)
         res["listed_by_others"] = {**listed_places(res), **{i + start: n for i, n in listed.items()}}
-    if before := listed_before(more):
-        res["listed_before"] = [*listed_before(res), *(i + start for i in before)]
+    for key in ("listed_before", "let_go_before"):
+        if before := said_before(more, key):
+            res[key] = [*said_before(res, key), *(i + start for i in before)]
 
 
 def listed_places(answer: dict[str, Any] | None) -> dict[int, int]:
@@ -134,10 +135,10 @@ def listed_places(answer: dict[str, Any] | None) -> dict[int, int]:
         if isinstance(said, dict) else {}
 
 
-def listed_before(answer: dict[str, Any] | None) -> list[int]:
-    """The files, by their places, that this owner listed as not theirs in another stamp, or let go of, and claims in
-    none now."""
-    said = (answer or {}).get("listed_before")
+def said_before(answer: dict[str, Any] | None, key: str) -> list[int]:
+    """The files, by their places, that this owner said are not theirs, and claims in no stamp now: those that stand in
+    the list of another stamp (``listed_before``), or that a stamp let go of (``let_go_before``)."""
+    said = (answer or {}).get(key)
     return [i for i in said if type(i) is int and i >= 0] if isinstance(said, list) else []
 
 

@@ -1351,7 +1351,6 @@ def _less(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: l
     Returns the files that are left, those that are someone else's, and the places of the ones that were added to
     those. ``claimed`` loses what is left out."""
     from . import settle as settle_mod
-    from .report import settled
 
     _keep(rep, answers)   # as the terminal can close at the question that follows
     try:
@@ -1360,6 +1359,13 @@ def _less(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: l
         _keep(rep, answers)
         sys.exit(f"\nStopped. Nothing was registered. The answers so far are in {answers.path}")
     _keep(rep, answers)
+    return _what_is_left(rep, read, b, theirs, claimed)
+
+
+def _what_is_left(rep, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]], claimed: set[int]):
+    """As _less(), by the answers as they are."""
+    from .report import settled
+
     stand = settled(rep)
     lost = claimed - set(stand.ours)
     claimed -= lost
@@ -1370,19 +1376,26 @@ def _less(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: l
 def _listed_already(rep, read: list[dict[str, Any]], b: dict[str, Any],
                     pre: dict[str, Any]) -> tuple[dict[int, int], set[int]]:
     """The files to register that other owners ship too and say are not theirs, as the registry's dry run says, by their
-    places in what was read, each with how many owners. And those that this owner said so of in another stamp. Not what
-    this owner has said now or here before is theirs, what a tool made from a file, nor an archive, which is what is in
-    it (0.7.10)."""
-    from .client import listed_before, listed_places
+    places in what was read, each with how many owners. And those that this owner said so of in another stamp.
+
+    Not one of which the owner said "mine" when told so before. Not what a tool made from a file, nor an archive, which
+    is what is in it. That others ship a file which names the owner says nothing. A list from before is no more than an
+    answer from before, so a "mine" in the answers file counts over it. But what the owner signed since, to let go of a
+    file, counts over that (0.7.10)."""
+    from .client import listed_places, said_before
     from .letgo import said_mine
-    from .report import MINE
+    from .report import MINE, heard, only_yours
 
     at, files = {id(e): i for i, e in enumerate(read)}, b["files"]
+
+    def places(key: str) -> set[int]:
+        return {at[id(files[k])] for k in said_before(pre, key) if k < len(files)}
     others = {at[id(files[k])]: n for k, n in listed_places(pre).items() if k < len(files)}
-    before = {at[id(files[k])] for k in listed_before(pre) if k < len(files)}
-    known = set(rep.places(MINE)) | rep.tied.keys() | rep.wraps.keys() if others or before else set()
-    mine = said_mine() if others else set()
-    return {i: n for i, n in others.items() if i not in known and read[i]["sha256"] not in mine}, before - known
+    aside, mine = rep.tied.keys() | rep.wraps.keys(), said_mine() if others else set()
+    told = aside | heard(rep, "others") if others else aside
+    return {i: n for i, n in others.items() if i not in told and read[i]["sha256"] not in mine
+            and not only_yours(rep, i)}, (places("let_go_before") - aside - heard(rep, "disowned")) | (
+        places("listed_before") - aside - set(rep.places(MINE)))
 
 
 def _ask_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
@@ -1417,7 +1430,7 @@ def _leave_out_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any
     from . import letgo
     from . import settle as settle_mod
     from .hints import tidy
-    from .report import NOT_MINE, SHORT, Kept
+    from .report import NOT_MINE, listed_line
 
     def show(some: set[int]) -> None:
         names = sorted(rep.path_of(read[i]["path"]) for i in some)
@@ -1428,15 +1441,14 @@ def _leave_out_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any
         one = len(disowned) == 1
         print(f"\nleft out without asking: {settle_mod.count(len(disowned))} that you said {'is' if one else 'are'} "
               f"not yours, in another stamp. If {'it is' if one else 'they are'} after all, register once at a "
-              "terminal, or write \"mine\" into the answers file.\n")
+              f"terminal, or write \"mine\" for {'it' if one else 'them'} into the answers file.\n")
         show(disowned)
-        answers.kept.append(Kept("files", "said before of another stamp", NOT_MINE, False, {
-            rep.path_of(read[i]["path"]): (read[i]["sha256"][:SHORT], frozenset()) for i in sorted(disowned)}))
+        for line in listed_line(rep, {}, disowned):   # as answered, so what follows is asked at the next release
+            line.answer = NOT_MINE
+        answers.keep(rep)
         if keep:
             answers.save()
-        claimed -= disowned
-        b = {**b, "files": [read[i] for i in sorted(claimed)]}
-        theirs = theirs + [read[i] for i in sorted(disowned)]
+        b, theirs, _gone = _what_is_left(rep, read, b, theirs, claimed)
     if left := listed.keys() - disowned:
         one = len(left) == 1
         it, are = ("it", "it is") if one else ("them", "they are")
@@ -1849,6 +1861,8 @@ def _register(args, sending: list[bool]) -> None:
         sys.exit("nothing was registered: there is nobody to ask. To register as a co-owner, run again with --yes")
     if (listed_too or disowned) and person:
         b, theirs = _ask_listed(rep, answers, read, b, theirs, claimed, listed_too, disowned)
+        if not b["files"]:
+            sys.exit("nothing was registered: no file is left to register")
     b, theirs, listed = _last_question(args, c, rep, answers, read, b, theirs, claimed, before, "Register " + (
         "as a co-owner?" if others else "anyway?" if overlaps else "them?"), room)
     if said := _does_not_fit(room, b["files"], len(listed)):
@@ -1982,7 +1996,7 @@ def _and_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str]) -> 
 
     from . import letgo
     from .client import RegistryError
-    from .report import MINE
+    from .report import MINE, only_yours
     from .settle import count
 
     try:
@@ -1996,7 +2010,8 @@ def _and_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str]) -> 
         if _yes_or_no(f"\nEarlier stamps of yours still claim {count(len(held))} that you say {'is' if one else 'are'} "
                       f"not yours. Let go of {'it' if one else 'them'} there too? [y/n] "):
             _sign_off(args, c, mine, sorted(held))
-    letgo.say_mine(asked.intersection(rep.files[i]["sha256"] for i in rep.places(MINE)))   # as they answered it here
+    yours = {*rep.places(MINE), *(i for i, e in enumerate(rep.files) if e["sha256"] in asked and only_yours(rep, i))}
+    letgo.say_mine(asked.intersection(rep.files[i]["sha256"] for i in yours))   # as they answered it here
     if n := len(asked - held - letgo.said_mine()):
         it, are = ("it", "it is") if n == 1 else ("them", "they are")
         print(f"\nOther owners ship {count(n)} that your stamps claim, and say that {are} not theirs. `grantstamp "

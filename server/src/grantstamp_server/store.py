@@ -2154,16 +2154,20 @@ class Store:
             "JOIN owners o ON o.id = l.owner_id AND o.status = 'active' WHERE l.owner_id <> ? AND x.sha256 IN ({IN}) "
             "GROUP BY x.sha256", list(dict.fromkeys(shas)), [oid])}
 
-    def listed_before(self, oid: str, shas: Iterable[str]) -> set[str]:
-        """Which of these files the owner listed as not theirs in a stamp, or let go of, and claims in none now."""
-        shas = list(dict.fromkeys(shas))
-        said = {r["sha256"] for r in self.db.in_batches(
-            "SELECT DISTINCT x.sha256 FROM shipped x JOIN stamps l ON l.id = x.stamp_id WHERE l.owner_id = ? AND "
-            "x.sha256 IN ({IN})", shas, [oid])}
-        return said - {r["sha256"] for r in self.db.in_batches(
-            "SELECT DISTINCT f.sha256 FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE d.owner_id = ? AND "
-            "d.status IN ('active', 'conflict') AND COALESCE(f.third_party, 0) = 0 AND f.sha256 IN ({IN})",
-            sorted(said), [oid])}
+    def disowned(self, oid: str, shas: Iterable[str]) -> dict[str, bool]:
+        """Which of these files the owner said are not theirs, and claims in no live stamp: each with whether a stamp
+        let go of it, by a statement that they signed. The others stand in the list that came with a stamp."""
+        said = {r["sha256"]: bool(r["gone"]) for r in self.db.in_batches(
+            "SELECT x.sha256, MAX(CASE WHEN EXISTS (SELECT 1 FROM files f WHERE f.stamp_id = x.stamp_id AND f.sha256 = "
+            f"x.sha256 AND f.third_party = {LET_GO}) THEN 1 ELSE 0 END) AS gone FROM shipped x JOIN stamps l ON "
+            "l.id = x.stamp_id WHERE l.owner_id = ? AND x.sha256 IN ({IN}) GROUP BY x.sha256",
+            list(dict.fromkeys(shas)), [oid])}
+        for r in self.db.in_batches(
+                "SELECT DISTINCT f.sha256 FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE d.owner_id = ? AND "
+                "d.status IN ('active', 'conflict') AND COALESCE(f.third_party, 0) = 0 AND f.sha256 IN ({IN})",
+                sorted(said), [oid]):
+            del said[r["sha256"]]
+        return said
 
     def to_ask(self, sid: str, oid: str, shas: Iterable[str]) -> int:
         """A stamp lists these files as not its owner's. So the owners of live stamps that claim one are to be asked

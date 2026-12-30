@@ -68,6 +68,7 @@ SINCE = KINDS[11:]             # and those that say what was said before, of the
 ASKED = set(KINDS[15:])        # of these, the ones that say nothing of whom the file names
 NAMED = ("names", "licence", "maker")   # the kinds that say a name, of which spellings differ
 LATER = ("copy", "beside")     # what the owner's answers about other files point at
+HEARD = ("others", "disowned")   # what only the registry says of a file (0.7.10)
 NAME, BYTES = 6, 8             # hex digits kept of what the owner looked through: of a name, and of its file's SHA-256
 YOU_TOO = "names you"          # kept beside the reasons of a file that names the owner too
 OVER = "settled by a name"     # and of one asked about for others in its folder, whose names turned out the owner's
@@ -678,17 +679,42 @@ def _shelves(report: Report) -> set[str]:
     return out
 
 
-def listed_line(report: Report, listed: dict[int, int], disowned: Iterable[int] = ()) -> None:
+def heard(report: Report, kind: str) -> set[int]:
+    """The files of which the owner said "mine", and was told at an earlier release what the registry says of them now:
+    that others ship them and say that they are not theirs, or that the owner said so before. A "mine" without that is
+    no answer to it, as nothing else that is new has one (0.7.10)."""
+    return {i for i in {*report.sure, *report.places(MINE)} if f"{kind}: " in report.then.get(i, ())}
+
+
+def only_yours(report: Report, i: int) -> bool:
+    """Whether a file names the owner, and nothing points elsewhere. That others ship it too says nothing new."""
+    e = report.files[i]
+    return _names_ours(e, report.ours) and not why_of(e, report.ours, report.packages)
+
+
+def listed_line(report: Report, listed: dict[int, int], disowned: Iterable[int] = ()) -> list[Line]:
     """Add the questions about files that other owners ship too and say are not theirs, and about those that this owner
     said so of before (``disowned``). ``listed``: how many owners say so of each. They count as any other question, and
-    the registry says it only once those are answered (0.7.10)."""
+    the registry says it only once those are answered. So a file goes out of the question that it was in, whatever was
+    said there (0.7.10)."""
     disowned = set(disowned)
+    those = disowned | listed.keys()
+    for i in those & report.since.keys():   # what it was asked about for stays known, so that this is not asked again
+        report.then[i] = report.then.get(i, frozenset()) | {_word(report.since[i])}
     report.listed.update(listed)
     report.since.update({i: ("others", ship_too([n])) for i, n in listed.items()})
     report.since.update(dict.fromkeys(disowned, ("disowned", "")))
-    for some in (disowned, listed.keys() - disowned):
-        if some:
-            report.lines.append(_line(report, report.ours, "files", "", sorted(some)))
+    for x in report.lines:
+        if left := [i for i in x.at if i not in those]:
+            if len(left) < len(x.at):
+                got = _line(report, report.ours, x.kind, x.what, left)
+                x.why, x.by, x.shared, x.under = got.why, got.by, got.shared, got.under
+        x.at = left
+    report.sure -= those
+    new = [_line(report, report.ours, "files", "", sorted(some)) for some in (disowned, listed.keys() - disowned)
+           if some]
+    report.lines = _sorted([*(x for x in report.lines if x.at), *new])
+    return new
 
 
 def split(report: Report, line: Line) -> list[Line]:
@@ -1618,7 +1644,7 @@ class Answers:
                 if line.before and i in report.then:
                     words = report.then[i] - {OVER}   # what pointed at it when it was answered
                 else:
-                    said = (*LATER, "excluded", "before")   # what points at it is no word of the file, nor of its place
+                    said = (*LATER, "excluded", "before", *HEARD)   # no word of the file, nor of its place
                     since = [report.since[i]] if i in report.since else line.why
                     words = _words_of(e, ours, report.packages) | {_word(w) for w in since if w[0] in said} | {
                         w for w in report.then.get(i, ()) if w.partition(": ")[0] in said}
@@ -1747,7 +1773,7 @@ def _called(path: str) -> str:
 
 def _word(why: Why) -> str:
     kind, what = why
-    return f"{kind}: {hints.name_key(what) if kind in NAMED else what}"
+    return f"{kind}: " + (hints.name_key(what) if kind in NAMED else "" if kind in HEARD else what)
 
 
 def _words_of(e: dict[str, Any], ours: Ours, packages: frozenset[str]) -> frozenset[str]:
