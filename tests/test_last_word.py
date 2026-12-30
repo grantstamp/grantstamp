@@ -396,6 +396,11 @@ def test_so_too_where_nothing_in_it_points_at_anybody(tmp_path):
         assert not rep.open and own["path"] in claimed(rep)
         own = {**own, "path": "lib/own.c"}
     files = [*some, entry("lib/own.c"), entry("lib/new.c"), *OWN]
+    before = (tmp_path / "answers.json").read_bytes()
+    # one that no check finds is no question of its own
+    rep, _ = job([*some, {**files[-5], "size": 60}, *OWN], tmp_path, known=["Moon Harbor"])
+    assert not rep.open and paths(rep, rep.follow) == ["lib/own.c"] and claimed(rep) == SRC
+    (tmp_path / "answers.json").write_bytes(before)
     rep, _ = job(files, tmp_path, known=["Moon Harbor"])
     assert [paths(rep, x.at) for x in rep.open] == [["lib/own.c"]] and paths(rep, rep.follow) == ["lib/new.c"]
     assert R.describe(rep, rep.open[0]) == ("lib/own.c", [

@@ -989,3 +989,29 @@ def test_what_is_taken_back_is_written_at_once(shell, registry):
     doc = json.loads(shell["answers"].read_text())
     said = {p: q["answer"] for q in doc["questions"] for p in doc["files"][q["id"]]}
     assert done == "nothing was registered" and said["src/util.py"] == said["src/c.py"] == ""
+
+
+def test_the_answers_of_0_7_9_are_read_and_written_anew(shell, registry):
+    """What that release wrote has another format. Which folders somebody looked through is known, and not that this
+    was so of the folders above them too."""
+    assert shell["register"](typed=[*test_report.THEIRS, "y"])[0] == 0
+    doc = json.loads(shell["answers"].read_text())
+    assert doc["format"] == "grantstamp.answers/2" and all("*" in v.split() for v in doc["looked_at"].values())
+    old = {**doc, "format": "grantstamp.answers/1", "questions": [
+        {k: v for k, v in q.items() if k != "done" or v is True} for q in doc["questions"]],
+        "looked_at": {d: v.replace("* ", "") for d, v in doc["looked_at"].items()}}
+    shell["answers"].write_text(json.dumps(old))
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and listing(shell) == ["src/c.py", "src/main.py", "src/util.py"]
+    after = json.loads(shell["answers"].read_text())
+    assert after["format"] == "grantstamp.answers/2" and {
+        p: q["answer"] for q in after["questions"] for p in after["files"][q["id"]] if q["answer"]} == {
+        p: q["answer"] for q in doc["questions"] for p in doc["files"][q["id"]]}
+    shell["answers"].write_text(json.dumps(old))
+    (shell["game"] / "setup.py").write_bytes(test_report.code(80))
+    done, out = shell["register"]("--version", "3")
+    assert done == 3 and "nobody has looked through these files yet" in out and "\nsetup.py\n" in out
+    # one from a later release is not read
+    shell["answers"].write_text(json.dumps({**doc, "format": "grantstamp.answers/3"}))
+    done, _ = shell["register"]("--version", "4")
+    assert "A newer version of grantstamp may have written it" in str(done)
