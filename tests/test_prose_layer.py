@@ -1486,10 +1486,11 @@ def test_the_command_line_registers_over_overlaps_as_the_answer_says(registry, o
 
     def register(name: str, files: dict, stdin, *extra: str):
         folder = tmp_path / name
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         for n, text in files.items():
             (folder / n).write_text(text)
         monkeypatch.setattr(sys, "stdin", stdin)
+        monkeypatch.setattr(sys.stdout, "isatty", stdin.isatty, raising=False)   # a terminal is both (0.7.9)
         before = db.one("SELECT COUNT(*) AS n FROM stamps")["n"]
         try:
             cli.main(["--registry", "http://testserver", "register", str(folder), "--title", name, "--policy",
@@ -1499,12 +1500,23 @@ def test_the_command_line_registers_over_overlaps_as_the_answer_says(registry, o
             code = exc.code
         return code, db.one("SELECT COUNT(*) AS n FROM stamps")["n"] - before, capsys.readouterr().out
 
+    def looked(name: str) -> None:
+        """The owner looked through the files, and says so in the answers file (0.7.9)."""
+        path = tmp_path / f"{name}.grantstamp-answers.json"
+        doc = json.loads(path.read_text())
+        doc["questions"][0]["answer"] = "mine"
+        path.write_text(json.dumps(doc))
+
     copy = {"a.txt": textwrap.fill(" ".join(t0.split()), 61)}   # only prose finds it: an overlap
     code, stored, out = register("o1", copy, Terminal("n\n"))
     assert (code, stored) == ("nothing was registered", 0) and "prose layer" in out
+    assert register("o2", copy, io.StringIO(""))[:2] == (3, 0)
+    looked("o2")
     code, stored, out = register("o2", copy, io.StringIO(""))
-    assert (code, stored) == (None, 1) and "no terminal to ask" in out
+    assert (code, stored) == (None, 1) and "there is nobody to ask" in out
     shared = {"s1.txt": s1}
+    assert register("c1", shared, io.StringIO(""), "--shared")[:2] == (3, 0)
+    looked("c1")
     code, stored, _ = register("c1", shared, io.StringIO(""), "--shared")
     assert stored == 0 and "--yes" in str(code)
     assert register("c2", shared, Terminal("y\n"), "--shared")[:2] == (None, 1)
@@ -1525,6 +1537,7 @@ def test_the_trigger_asks_for_a_token_at_a_terminal_only(monkeypatch, capsys):
     monkeypatch.setattr(keep, "read_token", lambda *a, **kw: None)
     monkeypatch.setattr(keep, "find_workflows", lambda *a, **kw: pytest.fail("no call may reach GitHub"))
     monkeypatch.setattr("getpass.getpass", lambda *a, **kw: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)   # a terminal is both (0.7.9)
     for stdin, said in ((None, "no GitHub token"), (io.StringIO(""), "no GitHub token"), (Terminal(""), "nothing")):
         monkeypatch.setattr(sys, "stdin", stdin)
         with pytest.raises(SystemExit) as stop:
@@ -1667,6 +1680,9 @@ def test_the_command_line_asks_at_a_terminal_only_and_never_waits_or_fails(monke
         def isatty(self) -> bool:
             return True
 
+    monkeypatch.setattr(sys, "stdin", Terminal("y\n"))
+    assert cli._ask("Register anyway? [y/N] ") is None   # what it prints goes elsewhere, so nobody sees it (0.7.9)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     for stdin, answer in ((Terminal("y\n"), True), (Terminal("\n"), False), (Terminal(""), False),
                           (io.StringIO("y\n"), None), (io.StringIO("n\n"), None), (None, None)):
         monkeypatch.setattr(sys, "stdin", stdin)

@@ -221,6 +221,27 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
     third_line = (f'{third.get("files", 0):,} file{"s" if third.get("files") != 1 else ""} signed with a key this owner '
                   f'has not proven{(", by " + _e(", ".join(third["publishers"]))) if third.get("publishers") else ""}, '
                   'as the owner\'s copy of grantstamp read them. <small>Listed only. They carry no claim.</small>')
+
+    def some(n: int, what: str) -> str:
+        return f'{n:,} {what}{"s" if n != 1 else ""}'
+    shipped = int(stamp.get("shipped") or 0)   # on the owner's word, as is what they were asked (0.7.9)
+    rep = stamp.get("report") or {}
+    answered, unanswered, named = (int(rep.get(k) or 0) for k in ("questions", "open", "names"))
+    kept = sum((rep.get("mine") or {}).values())
+    about = "about files that may be someone else's"
+    told = []
+    if answered:
+        told.append(f'they answered {some(answered, "question")} {about}, {f"{kept:,}" if kept else "none"} of them '
+                    'with "mine"')
+    if unanswered:
+        told.append((some(unanswered, "more question") if answered else f'{some(unanswered, "question")} {about}')
+                    + " stayed without an answer, so those files are not claimed")
+    if not told:
+        told.append(f"their copy of grantstamp had no question {about}")
+    if named:
+        told.append(f'{some(named, "name")} in the files {"are" if named != 1 else "is"} theirs')
+    before_line = ("The owner says that " + ". They say that ".join(told) + ". <small>The registry cannot check this. "
+                   "The owner keeps the report, and the signed claim holds its digest.</small>")
     confirmed = int(stamp.get("origin_confirmed_files") or 0)
     signed_only = int(stamp.get("signed_only_files") or 0)
 
@@ -246,6 +267,9 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
              *([("Code-signing keys", "<br>".join(key_line(k) for k in owner["codesign_keys"]))]
                if owner.get("codesign_keys") else []),
              *([("Third-party files", third_line)] if third.get("files") else []),
+             *([("Shipped, not claimed", f'{some(shipped, "file")} that the owner ships with this work and does not '
+                                         'claim. <small>Listed only. They match nothing.</small>')] if shipped else []),
+             *([("Before registering", before_line)] if rep else []),
              *([("Origin confirmed", f'{confirmed:,} file{"s" if confirmed != 1 else ""} confirmed by an arbiter to '
                                      'come from this owner. <small>Exact copies only. See '
                                      f'<a href="/v1/stamps/{sid}/origin">the statements</a>.</small>')]
@@ -256,6 +280,7 @@ def stamp_page(stamp: dict[str, Any], public_url: str, log: list[dict[str, Any]]
                if signed_only else []),
              ("Reach the owner", _e(owner.get("public_contact") or "No public contact given")),
              ("Claim", "No longer in force" if not in_force
+              else "None: this stamp claims no file" if n_files <= int(third.get("files") or 0)
               else "Exclusive: no other owner may stamp this content" if stamp.get("exclusive", True)
               else "Shared: other owners may stamp this content under the same policy"),
              ("Registered", _e(_when(stamp.get("created")))),

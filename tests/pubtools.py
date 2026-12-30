@@ -19,7 +19,7 @@ NOW = dt.datetime.now(dt.timezone.utc)
 CRL_URL = "http://crl.test/code-signing.crl"
 
 
-def _cert(subject, issuer, pub, signer, *, ca, days=(-30, 365), eku=None, crl=False):
+def _cert(subject, issuer, pub, signer, *, ca, days=(-30, 365), eku=None, crl=False, room=0):
     b = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(pub)
          .serial_number(x509.random_serial_number())
          .not_valid_before(NOW + dt.timedelta(days=days[0])).not_valid_after(NOW + dt.timedelta(days=days[1]))
@@ -30,6 +30,9 @@ def _cert(subject, issuer, pub, signer, *, ca, days=(-30, 365), eku=None, crl=Fa
         b = b.add_extension(x509.CRLDistributionPoints([x509.DistributionPoint(
             full_name=[x509.UniformResourceIdentifier(CRL_URL)], relative_name=None, reasons=None, crl_issuer=None)]),
             critical=False)
+    if room:   # as an installer has, whose download page writes a tag there
+        b = b.add_extension(x509.UnrecognizedExtension(x509.ObjectIdentifier("1.3.6.1.4.1.99999.2"), b"\0" * room),
+                            critical=False)
     return b.sign(signer, hashes.SHA256())
 
 
@@ -103,34 +106,43 @@ def minimal_pe(payload=b""):
     return body + b"\0" * (-len(body) % 8)
 
 
-def sign_pe(pe, key, cert, chain):
-    """Attach an Authenticode signature to an unsigned PE image."""
-    lay = publisher._pe_layout(pe)
-    assert lay and lay[2] == 0, "expected an unsigned PE"
-    digest = bytes.fromhex(publisher.pe_digest(pe))
+def signature_of(pe, key, cert, chain, algorithm="sha256", nested=(), *, says=(), timestamp=None):
+    """An Authenticode signature for a PE image, with others inside it as a file signed twice has them. ``says``: more
+    attributes that it signs. ``timestamp``: a signature that stands in it as a timestamp's does."""
+    digest = bytes.fromhex(publisher.pe_digest(pe, algorithm))
     spc = _SpcIndirect({"data": {"type": "1.3.6.1.4.1.311.2.1.15"},
-                        "message_digest": {"digest_algorithm": {"algorithm": "sha256"}, "digest": digest}})
+                        "message_digest": {"digest_algorithm": {"algorithm": algorithm}, "digest": digest}})
     content = spc.dump()
     inner = core.Sequence.load(content).contents            # what CMS hashes: the value without tag and length
     attrs = cms.CMSAttributes([
         {"type": "content_type", "values": [publisher.SPC_INDIRECT_DATA]},
-        {"type": "message_digest", "values": [hashlib.sha256(inner).digest()]}])
-    sig = key.sign(b"\x31" + attrs.dump()[1:], padding.PKCS1v15(), hashes.SHA256())
+        {"type": "message_digest", "values": [hashlib.new(algorithm, inner).digest()]}, *says])
+    sig = key.sign(b"\x31" + attrs.dump()[1:], padding.PKCS1v15(), getattr(hashes, algorithm.upper())())
     oid = core.ObjectIdentifier(publisher.SPC_INDIRECT_DATA).dump()
     wrapped = b"\xa0" + publisher._der_len(len(content)) + content          # [0] EXPLICIT, as signtool writes it
     encap = cms.ContentInfo.load(b"\x30" + publisher._der_len(len(oid) + len(wrapped)) + oid + wrapped)
     a_cert = ax509.Certificate.load(cert.public_bytes(serialization.Encoding.DER))
+    beside = [{"type": kind, "values": [cms.ContentInfo.load(x) for x in those]} for kind, those in (
+        (publisher.NESTED_SIGNATURE, nested), (publisher.TIMESTAMP, [timestamp] if timestamp else [])) if those]
     sd = cms.SignedData({
-        "version": "v1", "digest_algorithms": [{"algorithm": "sha256"}],
+        "version": "v1", "digest_algorithms": [{"algorithm": algorithm}],
         "encap_content_info": encap,
         "certificates": [a_cert] + [ax509.Certificate.load(c.public_bytes(serialization.Encoding.DER)) for c in chain],
         "signer_infos": [{
             "version": "v1",
             "sid": cms.SignerIdentifier({"issuer_and_serial_number": {"issuer": a_cert.issuer,
                                                                       "serial_number": a_cert.serial_number}}),
-            "digest_algorithm": {"algorithm": "sha256"}, "signed_attrs": attrs,
-            "signature_algorithm": {"algorithm": "rsassa_pkcs1v15"}, "signature": sig}]})
-    blob = cms.ContentInfo({"content_type": "signed_data", "content": sd}).dump()
+            "digest_algorithm": {"algorithm": algorithm}, "signed_attrs": attrs,
+            "signature_algorithm": {"algorithm": "rsassa_pkcs1v15"}, "signature": sig,
+            **({"unsigned_attrs": beside} if beside else {})}]})
+    return cms.ContentInfo({"content_type": "signed_data", "content": sd}).dump()
+
+
+def sign_pe(pe, key, cert, chain, algorithm="sha256", nested=(), **more):
+    """Attach an Authenticode signature to an unsigned PE image."""
+    lay = publisher._pe_layout(pe)
+    assert lay and lay[2] == 0, "expected an unsigned PE"
+    blob = signature_of(pe, key, cert, chain, algorithm, nested, **more)
     blob += b"\0" * (-(len(blob) + 8) % 8)
     table = struct.pack("<IHH", len(blob) + 8, 0x0200, 2) + blob
     out = bytearray(pe + table)

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 
 from conftest import confirm_origin, make_client
@@ -101,11 +102,22 @@ def test_hook_checks_text_files_by_exact_copy_first(registry, owner, tmp_path, m
     other.write_text("Gardening tips for July. " * 60)
     marked = tmp_path / "level.lua"
     marked.write_text("-- " + "x" * 600 + "\n-- GRANTSTAMP:1:stamp_0000000000000000\n")
-    confirm_origin(registry, owner["client"].register(fingerprint(story), title="Story",
-                                                      policy={"preset": "standard"})["stamp"]["id"])
-    real = client_mod.Client
-    monkeypatch.setattr(client_mod, "Client",
-                        lambda base, key=None, timeout=8, **kw: real("http://testserver", key, http=registry["http"]))
+    small = tmp_path / "poem.txt"    # under 1 KiB, where the bytes alone are no copy. A check finds it by its text
+    small.write_text("".join(f"The {w} kept a lamp for the river on its way to the {v}. " for w, v in zip(
+        ("miller", "baker", "ferryman", "widow", "watchman", "tailor", "weaver", "sailor", "fiddler", "carter"),
+        ("sea", "mill", "bridge", "harbour", "orchard", "gate", "island", "market", "chapel", "forest"))))
+    assert 512 < small.stat().st_size < 1024
+    for work in (story, small):
+        confirm_origin(registry, owner["client"].register(fingerprint(work), title=work.stem,
+                                                          policy={"preset": "standard"})["stamp"]["id"])
+    real, sent = client_mod.Client, []
+
+    def client(base, key=None, timeout=8, **kw):
+        c = real("http://testserver", key, http=registry["http"])
+        ask = c._request
+        c._request = lambda method, path, *a, **k: sent.append((method, path)) or ask(method, path, *a, **k)
+        return c
+    monkeypatch.setattr(client_mod, "Client", client)
     full = []
     real_check = hook.check_target
     monkeypatch.setattr(hook, "check_target", lambda p, use: full.append(p) or real_check(p, use))
@@ -114,7 +126,25 @@ def test_hook_checks_text_files_by_exact_copy_first(registry, owner, tmp_path, m
         return hook.decide({"tool_name": "Read", "cwd": str(tmp_path), "tool_input": {"file_path": str(p)}})
 
     assert read(other) is None and full == []                                  # an unregistered text file: no check
+    asked = ("GET", "/v1/range/" + hashlib.sha256(other.read_bytes()).hexdigest()[:5])
+    assert sent == [asked]                                                     # five digits of its hash, and no more
+    assert read(other) is None and sent == [asked]                             # kept for an hour, for that registry
+    monkeypatch.setenv("GRANTSTAMP_REGISTRY", "http://another.example")
+    assert read(other) is None and sent == [asked] * 2
+    monkeypatch.delenv("GRANTSTAMP_REGISTRY")
     assert read(story) is None and full == [story]                             # analyze is allowed, but it was checked
+    assert read(small) is None and full == [story, small]
+    # an answer that does not list all is no "no" for a file that is not in it
+    odd = tmp_path / "odd.txt"
+    odd.write_text("Notes on the tides of July. " * 60)
+    with monkeypatch.context() as m:
+        m.setattr(real, "claimed_like", lambda self, prefix: {"suffixes": [], "more": True})
+        said = read(odd)["hookSpecificOutput"]
+        assert said["permissionDecision"] == "ask" and "cannot say whether" in said["permissionDecisionReason"]
+        assert full == [story, small]                                          # the registry learns no more of the file
+        m.setenv("GRANTSTAMP_HOOK_FAIL_CLOSED", "1")
+        assert "does not list all" in read(odd)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert read(odd) is None                                                   # nothing of that was kept
     out = hook.decide({"tool_name": "Edit", "cwd": str(tmp_path), "tool_input": {"file_path": str(story)}})
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert [m for _p, _u, m in hook.plan({"tool_name": "Read", "cwd": str(tmp_path),

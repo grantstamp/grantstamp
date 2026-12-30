@@ -57,6 +57,10 @@ def b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + pad)
 
 
+class AnswersError(ValueError):
+    """An owner's answers file that cannot be read or written, or that holds an answer nobody can take (report.py)."""
+
+
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

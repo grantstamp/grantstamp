@@ -1086,6 +1086,10 @@ class Store:
             "policy": d["policy"], "owner": self.owner_public(d["owner_id"]),
             "recipes": self.stamp_recipes(sid),
             **self.stamp_file_notes(sid),
+            # both on the owner's signed word (0.7.9): files that carry no claim, and what they were asked beforehand.
+            # None where this registry keeps no such list: it stored the stamp before 0.7.9, or purged its files
+            "shipped": None if d["shipped"] is None else int(d["shipped"]),
+            "report": json.loads(d["report"]) if d["report"] else None,
             "case": self.case_for_stamp(sid),
             **({"origin": json.loads(d["origin"])} if d.get("origin") else {}),
         }
@@ -1442,6 +1446,13 @@ class Store:
         return [r["jws"] for r in self.db.query("SELECT jws FROM claims WHERE stamp_id = ? AND act = 'files' ORDER BY "
                                                 "id DESC LIMIT ?", (sid, most))]
 
+    def count_third_party(self, sid: str, shas: list[str]) -> int:
+        """How many of these files of a stamp carry no claim, since another publisher signed them (0.7.9)."""
+        rows = self.db.in_batches("SELECT sha256 FROM files WHERE stamp_id = ? AND third_party = 1 "
+                                  "AND sha256 IN ({IN})", list(dict.fromkeys(shas)), (sid,))
+        held = {r["sha256"] for r in rows}
+        return sum(h in held for h in shas)
+
     def claims_for(self, sid: str) -> list[dict[str, Any]]:
         return self.db.query("SELECT act, kid, jws, ts FROM claims WHERE stamp_id = ? ORDER BY id", (sid,))
 
@@ -1568,9 +1579,9 @@ class Store:
                                f"{FEATURE_SUM} FROM files WHERE {owners} GROUP BY 1", params):
             out[bool(r["proved"])] += int(r["n"]) + FILE_FEATURES * int(r["files"]) + IMAGE_FEATURES * int(r["images"])
             own += int(r["own"])
-        for r in self.db.query(f"SELECT {proved}, COUNT(*) AS n FROM stamps WHERE status != 'withdrawn' AND {owners} "
-                               "GROUP BY 1", params):
-            out[bool(r["proved"])] += STAMP_FEATURES * int(r["n"])
+        for r in self.db.query(f"SELECT {proved}, COUNT(*) AS n, COALESCE(SUM(shipped), 0) AS shipped FROM stamps "
+                               f"WHERE status != 'withdrawn' AND {owners} GROUP BY 1", params):
+            out[bool(r["proved"])] += STAMP_FEATURES * int(r["n"]) + FILE_FEATURES * int(r["shipped"])
         if own and self.db.dialect == "postgres":   # each of a file's procedures: its rate, and how many features
             for r in self.db.query(f"SELECT {proved}, SUM((r.value ->> 1)::bigint) AS n FROM files, "
                                    f"json_each(recipes::json) AS r WHERE recipes IS NOT NULL AND {owners} GROUP BY 1",
@@ -1601,6 +1612,8 @@ class Store:
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
+            self.db.execute("DELETE FROM shipped WHERE stamp_id = ?", (sid,))
+            self.db.execute("UPDATE stamps SET shipped = NULL WHERE id = ?", (sid,))   # nor does it count (_held)
             self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now
             # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds
             # it. What was written before 0.7.8 is in the documents of its generations, with that of other stamps
@@ -2087,15 +2100,29 @@ class Store:
                                 (seq, r["seq"], r["stamp_id"]))
         return made
 
-    def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None) -> None:
-        self.db.execute("UPDATE stamps SET digest = ?, sent = ? WHERE id = ?", (digest, sent, sid))
+    def set_stamp_digest(self, sid: str, digest: str, sent: str | None = None,
+                         report: dict[str, Any] | None = None) -> None:
+        """What was registered, by its digest as stored and as sent, and what the owner's claim says of their report
+        (claims.report_of)."""
+        self.db.execute("UPDATE stamps SET digest = ?, sent = ?, report = ? WHERE id = ?",
+                        (digest, sent, json.dumps(report) if report else None, sid))
 
-    def exact_suffixes(self, prefix: str, limit: int = 5000) -> list[str]:
+    def add_shipped(self, sid: str, shas: list[str]) -> None:
+        """List files that the owner ships and does not claim, by their hashes, none too. Nothing that a check, a
+        conflict or a map asks for reads this table (0.7.9)."""
+        if shas:
+            self.db.insert("shipped", ("stamp_id", "sha256"), [(sid, h) for h in shas])
+        self.db.execute("UPDATE stamps SET shipped = ? WHERE id = ?", (len(shas), sid))
+
+    def exact_suffixes(self, prefix: str, limit: int = 5000) -> tuple[list[str], bool]:
+        """The hashes with this prefix that active stamps claim, each without the prefix, and whether there are more
+        than so many. A client asks this first, so that it sends a full check only for a file that may match. Files that
+        carry no claim are left out (0.7.9)."""
         rows = self.db.query(
-            "SELECT DISTINCT f.sha256 FROM files f JOIN stamps d ON d.id = f.stamp_id "
-            "WHERE f.sha256 >= ? AND f.sha256 < ? AND d.status = 'active' LIMIT ?",
-            (prefix, prefix + "g", limit))
-        return sorted(r["sha256"][len(prefix):] for r in rows)
+            "SELECT DISTINCT f.sha256 FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE f.sha256 >= ? AND "
+            "f.sha256 < ? AND COALESCE(f.third_party, 0) = 0 AND d.status = 'active' ORDER BY f.sha256 LIMIT ?",
+            (prefix, prefix + "g", limit + 1))
+        return [r["sha256"][len(prefix):] for r in rows[:limit]], len(rows) > limit
 
     # ------------------------------------------------------------ events and alerts
     # A check writes and asks for every stamp it found at once: for each by itself, a check that found a dozen took

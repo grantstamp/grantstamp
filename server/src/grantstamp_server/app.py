@@ -103,6 +103,7 @@ MAX_RECIPES_PER_STAMP = 4
 RECIPE_ID = re.compile(r"[0-9a-f]{64}")   # a procedure's digest
 MAX_RECIPES_PER_OWNER = 12
 MAX_FILES_PER_UPLOAD = 5000
+MAX_SHIPPED = 2000   # files that a registration lists as shipped and not claimed (0.7.9)
 MAX_FILE_SIZE = 1 << 46   # bytes, 70 TB. So the sizes of a stamp's files add up to what a database counts (0.7.8)
 MAX_LISTED = 500_000   # places of files that the stamps an upload matches list in one answer, in each of their lists
 MAX_NAMED = 20_000     # and the names of files that one answer holds, in all of its lists together
@@ -188,7 +189,7 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
             "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves", "origin",
-            "uploads-once")
+            "uploads-once", "shipped-files", "room")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -1898,6 +1899,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             return files_in(ev["query_idx"], marking[sid] if ev["marker"] else [],
                             listing[sid] if ev["manifest"] else [])
 
+        def near(sid: str, ev: dict[str, Any]) -> Any:
+            """Of these, the ones that a check would find too, at medium or above. The others share a little, as many
+            files do, and naming them told a newcomer of matches that no check shows (0.7.9)."""
+            some = files_in(ev["support_idx"], marking[sid] if ev["marker"] else [],
+                            listing[sid] if ev["manifest"] else [])
+            return some if len(some) else places(sid, ev)
+
         def decisive(sid: str, ev: dict[str, Any]) -> Any:
             """The newcomer's files that can refuse it over this stamp: copies of its files, and files that carry its
             marker (0.7.7)."""
@@ -2009,7 +2017,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     # found those high: in the lab, 119 of 151 unrelated repositories could not register as exclusive
                     # stamps. A copier can leave any layer out anyway. Such a stamp is listed, and its owner told.
                     if overlaps is not None:
-                        overlaps.append(note(d, r["band"], places(sid, ev), via="similar"))
+                        overlaps.append(note(d, r["band"], near(sid, ev), via="similar"))
                     continue
                 # Signed by the newcomer's own key, which the earlier owner has not proven: the newcomer's copies count
                 # only for copies it signed (0.7.2). Decided on the files that refuse, the copies and those with its
@@ -2315,6 +2323,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                   and not CONTROL_CHARS.search(e["kind"])):
                 raise HTTPException(400, "kind: a word, such as text or code")
 
+    def take_shipped(bundle: Any) -> list[str]:
+        """The files that the owner ships and does not claim, each by its SHA-256 alone: a list in the registration's
+        bundle, apart from the files. They match nothing, and nothing but their hashes is stored (0.7.9)."""
+        got = bundle.get("shipped") if isinstance(bundle, dict) else None
+        if got is None:
+            return []
+        if not isinstance(got, list) or len(got) > MAX_SHIPPED or not all(
+                isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in got) or len(set(got)) < len(got):
+            raise HTTPException(400, f"bundle.shipped: at most {MAX_SHIPPED:,} different SHA-256 hashes in lowercase "
+                                     "hex, of the files that the owner ships and does not claim")
+        return got
+
     def digest_sent(obj: Any) -> str:
         """The digest of an upload as sent. Its numbers must be whole: a fraction has no single form in JSON."""
         try:
@@ -2322,19 +2342,24 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         except (ValueError, RecursionError) as exc:   # nesting too deep for canonical JSON too (twenty-second review)
             raise HTTPException(400, f"the upload cannot be digested: {str(exc) or 'nested too deeply'}") from exc
 
-    def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None) -> None:
+    def most_of(verified: bool) -> tuple[int, int]:
+        """The stamps and the features that one owner may store, with a verified domain or without. 0: no limit."""
+        return (s.quota_stamps_verified, s.quota_features_verified) if verified else (
+            s.quota_stamps_unverified, s.quota_features_unverified)
+
+    def fair_use(oid: str, stamps: int = 0, files: list[dict[str, Any]] | None = None, shipped: int = 0) -> None:
         """Ceilings on what one owner, all unverified owners together, and the whole registry may store.
 
         Features are what fills the database. A file counts as some of them too, and so does a stamp, so that files
-        without features have a limit as well (0.7.8). Per-owner ceilings alone would not stop someone who opens many
-        accounts, so unverified owners also share one pool.
+        without features have a limit as well (0.7.8). One that is ``shipped`` and not claimed counts as a file does.
+        Per-owner ceilings alone would not stop someone who opens many accounts, so unverified owners also share one
+        pool.
         """
         # every upload checked its files with check_leaves before anything else (seventh review: a dry run answered
         # before this point, so it accepted what the registration then refused)
         verified = store.owner_verified(oid)
-        max_stamps = s.quota_stamps_verified if verified else s.quota_stamps_unverified
-        max_feats = s.quota_features_verified if verified else s.quota_features_unverified
-        new = counted(files or []) + STAMP_FEATURES * stamps
+        max_stamps, max_feats = most_of(verified)
+        new = counted(files or []) + STAMP_FEATURES * stamps + FILE_FEATURES * shipped
         use = store.owner_usage(oid)
         hint = ("ask the registry operator to raise the limit" if verified
                 else "verify a domain to raise the limit: POST /v1/owners/{id}/domains")
@@ -2343,8 +2368,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "error": "fair-use limit reached",
                 "usage": {"stamps": use["stamps"], "features": use["features"]}, "this_upload": {"features": new},
                 "limits": {"stamps": max_stamps, "features": max_feats},
-                "counted": f"a file as {FILE_FEATURES} features, an image's hash as {IMAGE_FEATURES} more, and a stamp "
-                           f"as {STAMP_FEATURES}", "hint": hint,
+                "counted": f"a file as {FILE_FEATURES} features, also one that is shipped and not claimed, an image's "
+                           f"hash as {IMAGE_FEATURES} more, and a stamp as {STAMP_FEATURES}", "hint": hint,
             })
         if not new or not (s.quota_features_total or s.quota_features_unverified_total):
             return
@@ -3208,13 +3233,17 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                          "64-hex sha256")
         files = [f for b in got["bundles"] for f in b["files"]]
         check_leaves(files)
+        first = got["uploads"][0]
+        signed = said_in(first["claim"])
+        shipped = take_shipped(got["bundles"][0])
+        if claims.shipped_in(signed) != len(shipped):
+            raise HTTPException(400, "the proof does not hold: the owner signed another number of shipped files")
+        third = third_party(files, oid)   # first, as at a registration: what these files say counts for nothing
         new_recipes: dict[str, Any] = {}
         for b in got["bundles"]:
             new_recipes.update(take_recipes(oid, b.get("recipes"), b["files"]))
-        third = third_party(files, oid)
         passed: list[tuple[str, str, int]] = []
         overlaps: list[Shared] = []
-        first = got["uploads"][0]
         anchored = first["anchor"] if isinstance(first.get("anchor"), dict) else {}
         # "witnessed" is the time the origin's own witnesses gave. The OpenTimestamps proof travels with the
         # export, but this registry does not check it in 0.6: no block number is recorded from the request.
@@ -3284,7 +3313,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         if conflicting:
             raise open_cases(conflicting)
         disputed = disputed_files(files, oid, third)
-        fair_use(oid, stamps=1, files=files)
+        fair_use(oid, stamps=1, files=files, shipped=len(shipped))
         keeps(oid, policy, policy, description, *(x["claim"] for x in (*got["uploads"], *got["later"])))
         seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
@@ -3293,8 +3322,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
             ids: list[int] = []
             counts = store.add_files(sid, oid, files, ids)
+            store.add_shipped(sid, shipped)
             digest = bundles.digest(got["bundles"][0])
-            store.set_stamp_digest(sid, digest, first["opening"]["sent"])
+            store.set_stamp_digest(sid, digest, first["opening"]["sent"], claims.report_of(signed))
             store.record_move(sid, origin)
             store.add_claim(sid, "register", first["kid"], first["claim"])
             entry = store.log_append("stamp.registered", sid, {   # here, every moved file dates from this entry
@@ -3313,7 +3343,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.add_claims([(sid, c["act"], c["kid"], c["claim"]) for c in got["later"]])
             tell_owners(sid, oid, co_owners=found, passed=passed, disputed=disputed, overlaps=overlaps)
         return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
-                "in_dispute": sum(disputed.values()), **shown_of("overlaps", overlaps),
+                "in_dispute": sum(disputed.values()), "shipped": len(shipped), **shown_of("overlaps", overlaps),
                 "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
 
     @app.get("/v1/owners/{oid}/identity/attestation")
@@ -3553,6 +3583,27 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         sender.moved(oid)
         return {"webhook": url, "format": fmt}
 
+    @app.get("/v1/room")
+    async def room_left(request: Request):
+        """How much more an owner can register, for the owner alone, so that a project that does not fit is known before
+        anybody answers a question about it (0.7.9). ``left`` is what every ceiling of fair_use() leaves, or None."""
+        p = await principal(request, await request.body())
+        oid = require_owner(p)
+        verified, use = store.owner_verified(oid), store.owner_usage(oid)
+        most_stamps, most = most_of(verified)
+        left = [most - use["features"]] if most else []
+        if s.quota_features_total or s.quota_features_unverified_total:
+            held = store.features_stored()
+            left += [s.quota_features_total - held["total"]] if s.quota_features_total else []
+            if not verified and s.quota_features_unverified_total:
+                left.append(s.quota_features_unverified_total - held["unverified"])
+        return {"verified_domain": verified,
+                "stamps": {"used": use["stamps"], "most": most_stamps or None,
+                           "left": max(0, most_stamps - use["stamps"]) if most_stamps else None},
+                "features": {"used": use["features"], "most": most or None,
+                             "left": max(0, min(left)) if left else None},
+                "counted": {"file": FILE_FEATURES, "image": IMAGE_FEATURES, "stamp": STAMP_FEATURES}}
+
     @app.get("/v1/alerts")
     async def alerts(request: Request, since: int = 0):
         body = await request.body()
@@ -3620,6 +3671,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         check_leaves(files)   # before the dry run and the search for conflicts, which run on them
+        shipped = take_shipped(bundle)
         sent = digest_sent(bundle)   # before the registry adds anything: what the owner can show again later
         listed = data.get("listed", True) is not False
         exclusive = data.get("exclusive", True) is not False
@@ -3630,6 +3682,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             expect["exclusive"] = exclusive
         if "sent" in claimed:
             expect["sent"] = sent
+        if shipped or "shipped" in claimed:   # how many, in the claim. The list itself is in what was sent (0.7.9)
+            expect["shipped"] = len(shipped)
         claim = take_claim(data, oid, "register", expect)
         require_stamper(oid)
         third = third_party(files, oid)
@@ -3647,7 +3701,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                  "signed_by_others": others, "signed_only": signed_only,
                                  "in_dispute": sum(disputed.values()), **shown_of("overlaps", overlaps)},
                                 status_code=200)
-        fair_use(oid, stamps=1, files=files)
+        fair_use(oid, stamps=1, files=files, shipped=len(shipped))
         keeps(oid, policy, policy, said["description"], claim and claim[1])   # a policy is in the stamp and in the log
         seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
@@ -3657,8 +3711,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                      exclusive)
             ids: list[int] = []
             counts = store.add_files(sid, oid, files, ids)
+            store.add_shipped(sid, shipped)
             digest = bundles.digest(bundle)
-            store.set_stamp_digest(sid, digest, sent)
+            store.set_stamp_digest(sid, digest, sent, claims.report_of(claimed) if claim else None)
             logged = {"owner": oid, "title": title, "bundle": digest, "sent": sent, "policy": policy,
                       "commit": {"root": root.hex(), "parts": nparts}}
             if claim:
@@ -3670,7 +3725,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], **shown_of("co_owners", co_owners),
             "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
-            "in_dispute": sum(disputed.values()), **shown_of("overlaps", overlaps),
+            "in_dispute": sum(disputed.values()), "shipped": len(shipped), **shown_of("overlaps", overlaps),
             "marker": marker(sid),
             "notice": notice(sid, site_base, store.owner_row(oid)["name"]),  # type: ignore[index]
             "page": page_url(sid),
@@ -3711,7 +3766,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if "sent" not in expect or not any(said_in(j).get("sent") == sent
                                                for j in store.files_claims(sid, REPEATS_SEEN)):
                 return None
-            return {"stored": {"files": len(files), "features": 0}, "repeated": True, "conflicts": [], "third_party": 0,
+            return {"stored": {"files": len(files), "features": 0}, "repeated": True, "conflicts": [],
+                    "third_party": store.count_third_party(sid, [e["sha256"] for e in files]),
                     "signed_by_others": [], "in_dispute": 0, "signed_only": 0, **shown_of("co_owners", []),
                     **shown_of("overlaps", [])}
         if (again := repeated()) is not None:
@@ -4483,11 +4539,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
 
     @app.get("/v1/range/{prefix}")
     async def exact_range(prefix: str, request: Request):
+        """The claimed files whose hashes start so. A client asks with five digits of a hash, so nobody learns which
+        file it has. Real hashes start alike more often than an answer lists only among billions of files, so where more
+        do, most are made up. Then the answer says that it does not list all (0.7.9)."""
         if not re.fullmatch(r"[0-9a-f]{5}", prefix):
             raise HTTPException(400, "prefix must be 5 lowercase hex characters of a sha256")
         p = await principal(request, b"")
         ratelimit(request, p, cost=0.5)
-        return {"prefix": prefix, "suffixes": store.exact_suffixes(prefix)}
+        suffixes, more = store.exact_suffixes(prefix)
+        if more:
+            logger.warning("more than %d claimed files have hashes that start with %s, so most are made up",
+                           len(suffixes), prefix)
+        return {"prefix": prefix, "suffixes": suffixes, **({"more": True} if more else {})}
 
     # ================================================================ tokens
     @app.post("/v1/tokens/verify")

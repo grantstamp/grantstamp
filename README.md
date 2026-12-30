@@ -69,6 +69,8 @@ grantstamp owner sign-in                            # one-time sign-in, needed b
 grantstamp register ./build --title "Starfall Courier" --version 0.9.4 --preset standard
 ```
 
+`register` first asks you which files are yours, since most builds also ship files that others made.
+
 AI tools connect through the MCP server (`grantstamp-mcp`), the Claude Code hook (`grantstamp-hook`) or `POST /v1/check`. See [Make your tool ask first](docs/agents.md) and [integrations/](integrations/).
 
 ## Who you have to trust

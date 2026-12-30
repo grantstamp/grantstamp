@@ -109,6 +109,9 @@ def test_a_folder_leaves_out_what_many_projects_carry_word_for_word(tmp_path):
     assert len(fingerprint(root / "LICENSE")["files"]) == 1                      # a file checked on its own
     assert is_boilerplate("a.zip!/LICENSE.txt") and is_boilerplate("docs/CODE_OF_CONDUCT.md")
     assert not is_boilerplate("src/license_check.py") and not is_boilerplate("EULA.txt")
+    # code of those names is a project's own (0.7.9)
+    assert not any(map(is_boilerplate, ("src/license.py", "License.cs", "scripts/license.mts", "copying.c")))
+    assert is_boilerplate("license.md") and is_boilerplate("LICENSE-MIT") and is_boilerplate("COPYING.LESSER")
 
 
 def test_a_feature_listed_many_times_counts_once(reg):

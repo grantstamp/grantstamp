@@ -306,8 +306,9 @@ def parse_query(bundle: dict[str, Any], presence: tuple[str, ...] = ()) -> list[
             q.signer = sb["key"]
         # a client that reads signatures reads those of the Windows executables it reads in full, the only files that
         # can carry one (a signed-only claim names no other kind). A signature whose key it did not give was not
-        # read: such a file proves nothing about its signer
-        q.signer_read = bundle.get("signers") == "read" and not e.get("truncated") \
+        # read: such a file proves nothing about its signer. Nor does one from a client of before 0.7.9, which says
+        # "read": it passes over a signature that stands inside another
+        q.signer_read = bundle.get("signers") == "all" and not e.get("truncated") \
             and (sb is None or q.signer is not None)
         out.append(q)
     return out

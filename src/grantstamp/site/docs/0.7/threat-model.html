@@ -82,8 +82,8 @@
 <tr>
 <td>Claiming third-party components</td>
 <td>register a game that bundles common runtimes</td>
-<td>default excludes<br>files signed with a key the owner has not proven carry no claim<br>without origin, a claim can only ask<br>background lists</td>
-<td>engine and runtime background packs<br>NSRL-style known-file sets</td>
+<td>default excludes<br>files signed with a key the owner has not proven carry no claim<br>from 0.7.9, the owner is asked about files that name someone else, are parts of an engine or lie in a folder for others' code<br>a file in question is claimed only when they say that it is theirs<br>without origin, a claim can only ask<br>background lists</td>
+<td>a question to the earlier owner when a later one says a file is not theirs<br>NIST's list of known files as one more hint<br>engine and runtime background packs</td>
 </tr>
 <tr>
 <td>Griefing with markers</td>
@@ -264,8 +264,8 @@
 </tr>
 <tr>
 <td>Lock out others with a shared runtime</td>
-<td>Files signed with a key the owner has not proven carry no claim and never block other owners</td>
-<td>Unsigned runtimes still conflict unless excluded or in the default list</td>
+<td>Files signed with a key the owner has not proven carry no claim and never block other owners. From 0.7.9, the owner is asked about files that name someone else</td>
+<td>Unsigned runtimes that name nobody still conflict unless excluded or in the default list</td>
 </tr>
 <tr>
 <td>Write instructions into a title or policy message</td>

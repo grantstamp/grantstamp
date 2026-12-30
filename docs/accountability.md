@@ -48,7 +48,9 @@ The design, and what it does not cover, is in [Origin before power](design/0.7.2
 
 ## Third-party files
 
-The owner's copy of grantstamp reads every signature in the folder it registers, offline. A file signed with a key the owner has not proven is listed in the stamp as a third-party file. It carries no claim: it matches nothing, blocks no one and counts for no one. A runtime or library you ship but did not write therefore never locks others out. To claim files signed with your own key, prove the key first, then register them.
+The owner's copy of grantstamp reads every signature in the folder it registers, offline. A file signed with a key the owner has not proven carries no claim: it matches nothing, blocks no one and counts for no one. The stamp lists it as a third-party file, and from release 0.7.9 as shipped and not claimed. A signed runtime or library that you ship but did not write therefore never locks others out. To claim files signed with your own key, prove the key first, then register them.
+
+From release 0.7.9, an owner is also asked about files that others may have made, before anything about the project is sent. Those that the owner says are not theirs are no part of the claim. The stamp lists them apart, as shipped and not claimed, and nothing is matched with them. The questions, and what a stamp says about them, are in [Which files are yours](owners.md#which-files-are-yours). The registry cannot check the answers. They are the owner's word, and the signed claim holds the digest of the report that they are in.
 
 The registry does not check signatures when files are registered. What a registrant says about its files can take a claim away from itself. It can touch another owner's files in one way only: a registrant that proved a key can say another stamp's exact files are signed with it, which puts changed copies of them in dispute, and their owner is told.
 

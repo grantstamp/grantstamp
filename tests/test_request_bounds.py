@@ -1396,6 +1396,10 @@ def test_a_registration_goes_on_when_the_registry_restarts_between_its_uploads(t
     for repeated in (False, True):                              # the second is stored as nothing
         said = upload(files[:1])
         assert said.get("repeated", False) is repeated and said["stored"]["files"] == 1 and stamps()[sid] == 6
+    http.app.state.store.db.execute("UPDATE files SET third_party = 1 WHERE sha256 = ?", (files[0]["sha256"],))
+    assert upload(files[:1])["third_party"] == 1                # how many carry no claim, also when sent again (0.7.9)
+    http.app.state.store.db.execute("UPDATE files SET third_party = NULL WHERE sha256 = ?", (files[0]["sha256"],))
+    assert upload(files[:1])["third_party"] == 0
     monkeypatch.setattr(app_module, "REPEATS_SEEN", 1)          # only the stamp's newest are read (fourteenth)
     upload(files[1:2])
     assert not upload(files[:1]).get("repeated") and stamps()[sid] == 8
