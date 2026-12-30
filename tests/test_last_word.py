@@ -193,6 +193,21 @@ def test_a_folder_that_was_given_up_covers_what_comes_later(tmp_path):
         assert claimed(rep) == SRC and not rep.open and set(paths(rep, rep.follow)) >= {"art/music/web.c", "art/new.c"}
 
 
+def test_a_kept_folder_ends_a_not_mine_only_while_something_of_it_is_there(tmp_path):
+    """art/music/ was the owner's, and a later version does not hold it. All of art/ is refused then, by a question that
+    was not about art/music/. What comes to art/music/ after that did not come with what the owner had kept there."""
+    music = [entry(f"art/music/{k}.c", "Bo Chen") for k in range(3)]
+    art = [entry(f"art/{k}.c", "Ann Bolt") for k in "abc"]
+    release([*music, *OWN], tmp_path, {"art/music": MINE})
+    release([*art, *OWN], tmp_path, {"art": NOT_MINE})
+    rep, _ = job([*art, entry("art/music/web.c"), *OWN], tmp_path)
+    assert claimed(rep) == SRC and paths(rep, rep.follow) == ["art/music/web.c"] and not rep.open
+    # what they had kept is theirs when it comes back, and what else lies there is looked at again then
+    rep, _ = job([*art, *music, entry("art/music/new.c"), *OWN], tmp_path, looks=True)
+    assert set(claimed(rep)) >= {e["path"] for e in music} and "art/music/new.c" in {
+        p for x in rep.open for p in paths(rep, x.at)}
+
+
 def test_not_mine_for_some_files_of_a_folder_says_nothing_of_one_that_is_away(tmp_path):
     """The owner had kept lib/own.c, and a build did not hold it. A "not mine" for others in lib/ took it along."""
     own, some = entry("lib/own.c", "Bo Chen"), [entry(f"lib/{k}.c", "Ann Bolt") for k in range(5)]
@@ -224,11 +239,17 @@ def test_files_that_are_away_take_no_answer_that_claims_more(tmp_path):
                                ("not in this version: gui: debug1.c, debug2.c", NOT_MINE)]
     rep, _ = job([*gui, *OWN], tmp_path)
     assert claimed(rep)[:-3] == ["gui/a.c", "gui/b.c", "gui/c.c"] and not rep.open
-    # an answer about them alone is about them, and one that claims less holds for them too
-    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"]])
-    assert claimed(job([*gui, *OWN], tmp_path)[0])[:-3] == [e["path"] for e in gui]
+    # an answer about them alone is about them
     job([*gui[:3], *OWN], tmp_path)
-    write(tmp_path, lambda doc: [q.update(answer=NOT_MINE) for q in doc["questions"]])
+    assert about(tmp_path)[1] == ("not in this version: gui: debug1.c, debug2.c", NOT_MINE)
+    write(tmp_path, lambda doc: doc["questions"][1].update(answer=MINE))
+    assert claimed(job([*gui, *OWN], tmp_path)[0])[:-3] == [e["path"] for e in gui]
+    # and one that claims less holds for those that are away too
+    (tmp_path / "answers.json").unlink()
+    release([*gui, *OWN], tmp_path, {"gui": MINE})
+    job([*gui[:3], *OWN], tmp_path)
+    assert about(tmp_path) == [("gui/ (3 files), and 2 that are not in this version", MINE)]
+    write(tmp_path, lambda doc: doc["questions"][0].update(answer=NOT_MINE))
     assert claimed(job([*gui, *OWN], tmp_path)[0]) == SRC
     # what nobody had answered for stays open
     (tmp_path / "answers.json").unlink()
@@ -310,6 +331,24 @@ def test_the_next_build_of_a_refused_bundle_is_refused(tmp_path):
         assert paths(rep, rep.follow) == [f"dist/vendor-{two}.js"]    # which the job names
 
 
+def test_what_is_no_next_build_of_a_refused_file(tmp_path):
+    """"Mine" covers no file that comes later, whatever it is called. Two pictures can lie side by side whose names
+    differ in the hash alone. And a file that names the owner, and nobody else, is theirs by its own words."""
+    files = [entry("dist/index-aa11bb.js", "Bo Chen"), entry("img/photo-3f2a1b.png"), *OWN]
+    rep, a, _ = talk(files, ["", "y", "m"])
+    S.take_out(rep, a, [1], "img/photo-3f2a1b.png", set())
+    a.path = tmp_path / "answers.json"
+    a.look(rep, R.settled(rep).ours)
+    a.save()
+    assert claimed(rep) == ["dist/index-aa11bb.js", *SRC]
+    rep, _ = job([entry("dist/index-bb22cc.js", "Bo Chen"), files[1], entry("img/photo-9c8d7e.png"), *OWN], tmp_path)
+    assert [paths(rep, x.at) for x in rep.open] == [["dist/index-bb22cc.js"]] and not rep.follow
+    assert claimed(rep) == ["img/photo-9c8d7e.png", *SRC]
+    mine = entry("img/photo-9c8d7e.png", "Moon Harbor")
+    rep, _ = job([mine, *OWN], tmp_path, known=["Moon Harbor"])
+    assert claimed(rep) == ["img/photo-9c8d7e.png", *SRC] and not rep.follow
+
+
 def test_which_names_hold_a_hash():
     for name, without in (
             ("vendor-3f2a1b.js", "vendor-#.js"), ("vendor.3f2a1b9c.chunk.js", "vendor.#.chunk.js"),
@@ -367,6 +406,38 @@ def test_so_too_where_nothing_in_it_points_at_anybody(tmp_path):
                                      if "lib/own.c" in doc["files"][q["id"]]])
         rep, _ = job(files, tmp_path, known=["Moon Harbor"])
         assert claimed(rep) == ["lib/own.c", *SRC][answer == NOT_MINE:] and not rep.open
+
+
+@pytest.mark.parametrize("old, new, how, called", [
+    ("app/own.c", "lib/own.c", "signed", "app/own.c"),
+    ("app/own.c", "lib/mine.c", "signed", "a file in app/"),   # only the start of a name's hash is kept
+    ("own.c", "lib/mine.c", "signed", "a file in the top folder"),
+    ("app/own.c", "vendor/own.c", "kept", "app/own.c"),
+    ("app/SDL2.dll", "lib/own.dll", "a part", "app/SDL2.dll"),
+])
+def test_what_moved_to_the_files_of_others_is_known_by_the_answers_alone(tmp_path, old, new, how, called):
+    """lib/ is somebody else's, and so is what comes there. One of the owner's own files moves there. The lists of
+    earlier stamps tell that it is theirs. A build machine has none, and only told that the file was left out."""
+    d = new.partition("/")[0]
+    some, own = [entry(f"{d}/{k}.c", "Bo Chen") for k in range(9)], entry(old, *["Ann Bolt"] * (how == "kept"))
+    a = R.Answers(path=tmp_path / "answers.json", parts={old: MINE} if how == "a part" else {})
+    a.save()
+    release([*some, own, *OWN], tmp_path, {d: NOT_MINE, "Ann Bolt": MINE})
+    a = R.Answers.load(tmp_path / "answers.json")
+    a.part_files = {p: own["sha256"][:R.SHORT] for p in a.parts}
+    rep = R.make([*some, own, *OWN], a.ours)
+    a.apply(rep)
+    a.look(rep, R.settled(rep).ours)
+    a.save()
+    assert old in claimed(rep) and not rep.open
+    files = [*some, {**own, "path": new}, entry(f"{d}/other.c"), *OWN]
+    rep, _ = job(files, tmp_path)
+    assert [paths(rep, x.at) for x in rep.open] == [[new]] and paths(rep, rep.follow) == [f"{d}/other.c"]
+    assert f"You registered it before, as {called}. Now it lies in {d}/, and you said that what is there is not " \
+           "yours." in R.describe(rep, rep.open[0])[1]
+    # one that is still where it was did not move
+    rep, _ = job([*files, own], tmp_path)
+    assert not [x for x in rep.open if x.kind == "before"]
 
 
 # ---------------------------------------------------------------- what counts as looked through

@@ -1286,6 +1286,8 @@ class Answers:
         mine = {x.subject for x in self.kept if x.answer == MINE and (
             x.kind != "folder" or x.wide and any(p in here for p in x.files))}
         waits = ("", OPEN_IT, NOT_SURE)
+        if theirs:
+            self._moved(report, by_path, here)
 
         def by_name(words: Iterable[str]) -> bool:
             """Whether all that pointed at a file then is a name that the owner has since said is theirs."""
@@ -1316,14 +1318,13 @@ class Answers:
             return words - {YOU_TOO} <= then and (YOU_TOO in words or YOU_TOO not in then) and (
                 TWIN not in then or files[i]["sha256"][:SHORT] == sha) and (
                 out is None or f"excluded: {out}" in then)   # nothing new, and all that there was
+
         def unchanged(i: int) -> bool:
-            """Whether the owner kept this very file at this path, or looked through it before they signed. What was
-            left out with --exclude since is asked about again."""
+            """Whether the owner kept this very file at this path, or looked through it before they signed."""
             path, sha, x = files[i]["path"], files[i]["sha256"], by_path.get(files[i]["path"])
             if x is not None:
-                return x.answer == MINE and x.files[path][0] == sha[:SHORT] and (
-                    i not in report.was_out or f"excluded: {report.was_out[i]}" in x.files[path][1])
-            return i not in report.was_out and self.looked.get(_folder(path), {}).get(_called(path)) == sha[:BYTES]
+                return x.answer == MINE and x.files[path][0] == sha[:SHORT]
+            return self.looked.get(_folder(path), {}).get(_called(path)) == sha[:BYTES]
         report.same = {i for i in range(len(files)) if i not in report.aside and unchanged(i)}
         for i, e in enumerate(files):   # a copy of a kept file is the owner's too, also where both have a new version
             x, sha = by_path.get(e["path"]), e["sha256"][:SHORT]
@@ -1559,6 +1560,27 @@ class Answers:
         report.lines = _sorted([*out, *(x for x in done.values() if x.at)])
         self._leave_out_copies(report, copies, by_path, {i for i in range(len(files)) if files[i]["path"] in by_path
                                                          and (i in report.sure or waits_itself(i))})
+
+    def _moved(self, report: Report, by_path: dict[str, Kept], here: dict[str, str]) -> None:
+        """Note what the owner kept or signed for and what lies elsewhere now, with the same bytes. The lists of earlier
+        stamps say it too, but a build machine may have none, and an answer has to hold there as well (0.7.10)."""
+        old = {sha: p for p, x in by_path.items() if x.answer == MINE and here.get(p) != (sha := x.files[p][0])}
+        old |= {sha: p for p, sha in self.part_files.items() if self.parts.get(p) == MINE and here.get(p) != sha}
+        there = {(_folder(e["path"]), _called(e["path"]), e["sha256"][:BYTES]) for e in report.files}
+        seen = {(name, sha): d for d, some in self.looked.items() for name, sha in some.items()
+                if sha and (d, name, sha) not in there}
+        folder = {sha: d for (_, sha), d in seen.items()}   # by its bytes alone, where its name is another one too
+        for i, e in enumerate(report.files):
+            path, sha = e["path"], e["sha256"]
+            if i in report.was_mine or path in by_path or not report.asks(i):
+                continue
+            d = seen.get((_called(path), sha[:BYTES]))
+            if (p := old.get(sha[:SHORT])) is not None:
+                report.was_mine[i] = p
+            elif d is not None:
+                report.was_mine[i] = f"{d}/{path.rpartition('/')[2]}".lstrip("/")
+            elif (d := folder.get(sha[:BYTES])) is not None:
+                report.was_mine[i] = f"a file in {d}/" if d else "a file in the top folder"
 
     def _whole_folders(self, report: Report, asked: list[Line], settled: set[int]) -> None:
         """Put what is new in a folder with the question about all of that folder, since "not mine" there would cover
