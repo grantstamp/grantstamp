@@ -151,6 +151,8 @@ def test_a_part_that_was_left_out_after_all_stays_out(shell, registry):
     assert shell["register"](typed=["1", part, "y"])[0] == 0 and part not in listing(shell)
     doc = json.loads(shell["answers"].read_text())
     assert doc["parts"] == {part: NOT_MINE} and said_of_shell(shell)[part] == NOT_MINE
+    report = json.loads((shell["home"] / "reports" / f"{shell['last'][-1]}.json").read_text())
+    assert report["well_known_parts"] == {part: NOT_MINE}
     done, out = shell["register"]("--version", "2", "--no-shipped-list")
     assert done == 0 and part not in listing(shell) and "1 file with the name of a well-known part" in out
 
@@ -296,6 +298,22 @@ def test_a_refused_source_map_stays_out_beside_its_bundle(tmp_path):
     assert claimed(rep) == ["dist/vendor.js.map", "dist/vendor.js", *SRC] and not rep.open
 
 
+def test_the_same_files_and_answers_come_to_the_same_at_a_second_look(tmp_path):
+    """At a terminal the questions are made anew once the owner has chosen names. What the answers had changed in the
+    first report stayed changed, so files were grouped in another way."""
+    m = entry("dist/vendor.js.map", "Meta Platforms, Inc.")
+    release([m, *OWN], tmp_path, {"Meta Platforms, Inc.": NOT_MINE})
+    a = R.Answers.load(tmp_path / "answers.json")
+    first = R.make([m, entry("dist/vendor.js"), *OWN], a.ours)
+    assert first.tied == {0: "dist/vendor.js"}
+    a.apply(first)
+    assert not first.tied and claimed(first) == ["dist/vendor.js", *SRC]
+    second = R.make(first.files, a.ours, like=first)
+    assert second.tied == {0: "dist/vendor.js"} and not second.same and not second.sure
+    a.apply(second)
+    assert not second.tied and claimed(second) == claimed(first) and second.same == first.same
+
+
 def test_the_owners_own_file_does_not_drop_out_with_a_refused_path(tmp_path):
     """src/util.c was somebody else's. The owner put a copy of their own core/util.c in its place. That one was left out
     as "what is not yours", though it had not changed since they signed for it."""
@@ -435,14 +453,61 @@ def test_what_moved_to_the_files_of_others_is_known_by_the_answers_alone(tmp_pat
     a.look(rep, R.settled(rep).ours)
     a.save()
     assert old in claimed(rep) and not rep.open
+    kept = (tmp_path / "answers.json").read_bytes()
     files = [*some, {**own, "path": new}, entry(f"{d}/other.c"), *OWN]
-    rep, _ = job(files, tmp_path)
-    assert [paths(rep, x.at) for x in rep.open] == [[new]] and paths(rep, rep.follow) == [f"{d}/other.c"]
-    assert f"You registered it before, as {called}. Now it lies in {d}/, and you said that what is there is not " \
-           "yours." in R.describe(rep, rep.open[0])[1]
-    # one that is still where it was did not move
+    for _ in range(2):   # also where nobody answered the first time
+        rep, _ = job(files, tmp_path)
+        assert [paths(rep, x.at) for x in rep.open] == [[new]] and paths(rep, rep.follow) == [f"{d}/other.c"]
+        assert f"You registered it before, as {called}. Now it lies in {d}/, and you said that what is there is " \
+               "not yours." in R.describe(rep, rep.open[0])[1]
+    # one that is still where it was did not move, and very small ones are only told of
+    (tmp_path / "answers.json").write_bytes(kept)
     rep, _ = job([*files, own], tmp_path)
     assert not [x for x in rep.open if x.kind == "before"]
+    (tmp_path / "answers.json").write_bytes(kept)
+    if how != "kept":
+        rep, _ = job([*some, {**own, "path": new, "size": 60}, *OWN], tmp_path)
+        assert not rep.open and paths(rep, rep.follow) == [new]
+
+
+def test_a_well_known_part_of_others_that_is_renamed_was_never_the_owners(tmp_path):
+    some, part = [entry(f"lib/{k}.c", "Bo Chen") for k in range(9)], entry("bin/SDL2.dll")
+    a = R.Answers(path=tmp_path / "answers.json", parts={"bin/SDL2.dll": NOT_MINE},
+                  part_files={"bin/SDL2.dll": part["sha256"][:R.SHORT]})
+    a.save()
+    release([*some, *OWN], tmp_path, {"lib": NOT_MINE})
+    rep, _ = job([*some, {**part, "path": "lib/own.dll"}, *OWN], tmp_path)
+    assert not rep.open and paths(rep, rep.follow) == ["lib/own.dll"] and claimed(rep) == SRC
+
+
+def test_what_a_tool_made_from_such_a_file_goes_with_it(tmp_path):
+    """The question is about the file, as with any other, and its answer holds for what was made from it."""
+    some, own = [entry(f"lib/{k}.c", "Bo Chen") for k in range(9)], entry("app/own.c", "Ann Bolt", "Moon Harbor")
+    meta = entry("app/own.c.meta")
+    release([*some, own, meta, *OWN], tmp_path, {"lib": NOT_MINE, "Ann Bolt": MINE}, ours=["Moon Harbor"])
+    a = R.Answers.load(tmp_path / "answers.json")
+    rep = R.make([*some, own, meta, *OWN], a.ours)
+    a.apply(rep)
+    a.look(rep, R.settled(rep).ours)
+    a.save()
+    moved = [{**own, "path": "lib/own.c"}, {**meta, "path": "lib/own.c.meta"}]
+    rep, a = job([*some, *moved, *OWN], tmp_path, looks=True)
+    a.look(rep, R.settled(rep).ours)
+    a.save()
+    assert not rep.open and {"lib/own.c", "lib/own.c.meta"} <= set(claimed(rep))
+    files = [*some, entry("lib/own.c"), moved[1], *OWN]
+    rep, _ = job(files, tmp_path)
+    assert [paths(rep, x.at) for x in rep.open] == [["lib/own.c"]] and claimed(rep) == SRC and not rep.follow
+    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"] if not q["answer"]])
+    rep, _ = job(files, tmp_path)
+    assert not rep.open and {"lib/own.c", "lib/own.c.meta"} <= set(claimed(rep))
+
+
+def test_a_question_without_a_reason_promises_nothing_about_later_files():
+    files = [entry("lib/a.c"), entry("lib/b.c"), entry("lib/c.c", "Bo Chen"), entry("lib/d.c", "Bo Chen")]
+    rep = R.make(files, [])
+    assert [(x.kind, x.what, x.at, x.wide) for x in R.by_reason(rep, [0, 1, 2, 3])] == [
+        ("files", "lib/*", [0, 1], False), ("names", "Bo Chen", [2, 3], True)]
 
 
 # ---------------------------------------------------------------- what counts as looked through
@@ -459,6 +524,65 @@ def test_open_at_the_last_question_is_a_look_at_what_is_kept_then(tmp_path):
     rep, a = job([*files, entry("effects/web.c"), entry("src/new.c")], tmp_path, looks=True)
     assert a.looked_through and [paths(rep, x.at) for x in rep.open] == [["effects/web.c"]]
     assert "src/new.c" in claimed(rep)
+
+
+def test_what_was_said_at_the_last_question_stays_said(tmp_path):
+    """A yes ends what waited there, and "not mine" or "not sure" holds on once something else is registered."""
+    mine = entry("src/me.c", "Moon Harbor")
+    rep, a = job([mine, *OWN], tmp_path, looks=True, known=["Moon Harbor"])
+    assert [x.kind for x in rep.open] == ["rest"]
+    kept = (tmp_path / "answers.json").read_bytes()
+    a = R.Answers.load(tmp_path / "answers.json")
+    a.known = ["Moon Harbor"]
+    rep = R.make([mine, *OWN], a.ours)
+    a.apply(rep)
+    assert a.waits.keys() == set(SRC)
+    a.keep(rep)   # as after each answer at a terminal, and it is open until somebody says yes
+    assert [x.kind for x in a.kept if not x.answer] == ["rest"]
+    a.look(rep, R.settled(rep).ours)
+    a.save()
+    assert not a.waits and not [q for q in about(tmp_path) if not q[1]]
+    a.keep(rep)
+    assert not [x for x in a.kept if not x.answer]
+    for said in (NOT_MINE, NOT_SURE):
+        (tmp_path / "answers.json").write_bytes(kept)
+        write(tmp_path, lambda doc: doc["questions"][0].update(answer=said))
+        for _ in range(3):
+            rep, a = job([mine, *OWN], tmp_path, looks=True, known=["Moon Harbor"])
+            assert claimed(rep) == ["src/me.c"] and not rep.open
+            a.look(rep, R.settled(rep).ours)
+            a.save()
+
+
+def test_a_file_that_waits_is_asked_about_once(tmp_path):
+    """It waited at the last question, and its next version names somebody. Then that is the question about it."""
+    job([entry("src/new.c"), *OWN], tmp_path, looks=True)
+    a = R.Answers.load(tmp_path / "answers.json")
+    rep = R.make([entry("src/new.c", "Bo Chen"), *OWN], a.ours)
+    a.apply(rep)
+    for answer in (None, MINE):
+        rep.lines[0].answer = answer
+        a.keep(rep)
+        assert [(x.kind, x.answer, sorted(x.files)) for x in a.kept] == [
+            ("names", answer or "", ["src/new.c"]), ("rest", "", SRC)]
+
+
+def test_what_was_signed_stays_in_beside_others_that_wait(tmp_path):
+    """Two files of somebody's library came to a file that the owner had signed for. With --leave-out-open, all of the
+    folder was left out."""
+    plain, new = entry("lib/foo/plain.c"), [entry(f"lib/foo/{k}.c", "Bo Chen") for k in "ab"]
+    job([plain, *OWN], tmp_path, looks=True)
+    write(tmp_path, lambda doc: doc["questions"][0].update(answer=MINE))
+    rep, a = job([plain, *OWN], tmp_path, looks=True)
+    a.look(rep, R.settled(rep).ours)
+    a.save()
+    files = [plain, *new, entry("lib/foo/other.c"), *OWN]
+    a = R.Answers.load(tmp_path / "answers.json")
+    rep = R.make(files, a.ours)
+    a.apply(rep, unsure=True)
+    assert [paths(rep, x.at) for x in rep.open] == [["lib/foo/a.c", "lib/foo/b.c"]]
+    S.leave_out(rep.open)
+    assert claimed(rep) == ["lib/foo/plain.c", *SRC]   # and what is new there waits with the two
 
 
 def test_a_folder_that_came_back_with_other_files_was_not_looked_through(tmp_path):

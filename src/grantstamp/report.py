@@ -1572,7 +1572,7 @@ class Answers:
         folder = {sha: d for (_, sha), d in seen.items()}   # by its bytes alone, where its name is another one too
         for i, e in enumerate(report.files):
             path, sha = e["path"], e["sha256"]
-            if i in report.was_mine or path in by_path or not report.asks(i):
+            if i in report.was_mine or not report.asks(i):
                 continue
             d = seen.get((_called(path), sha[:BYTES]))
             if (p := old.get(sha[:SHORT])) is not None:

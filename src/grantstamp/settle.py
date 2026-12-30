@@ -520,7 +520,6 @@ def take_out(report: Report, answers: Answers, at: list[int], called: str, folde
         path = report.files[i]["path"]   # a well-known part that the owner had taken back
         answers.parts[path] = NOT_MINE
         answers.own_parts.discard(path)
-        report.made.discard(i)
     here, under = {e["path"] for e in report.files}, tuple(f"{d}/" for d in folders if d)
     away = sum(p.startswith(under) and p not in here for x in answers.kept if x.answer == MINE for p in x.files)
     also = f", and {away:,} that {'is' if away == 1 else 'are'} not in this version" * bool(away)
