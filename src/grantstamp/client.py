@@ -531,8 +531,15 @@ class Client:
         if witness:
             report["witness"] = self._audit_witness(witness, keys, hash_at)
         for sid in stamps:
-            entries = about[sid] | about[private_subject(sid)]
             proof, pub = self.proof(sid), self.stamp(sid)
+            end = max(hash_at)
+            if any(type(e["seq"]) is int and e["seq"] > end for e in (*proof["log"], *proof.get("owner_log", ()))):
+                # it changed since the log was read. So the log is read again, and has to go on from there (0.7.10)
+                last = hash_at[end]
+                _keys, _head, hash_at = self._verified_log(about)
+                if hash_at.get(end) != last:
+                    raise ValueError(f"the log changed what it held at entry {end} a moment ago")
+            entries = about[sid] | about[private_subject(sid)]
             if entries.difference(e["seq"] for e in proof["log"]):   # a cache can hold it from before the newest entry
                 self.sleep(GONE_WAIT)
                 proof, pub = self.proof(sid), self.stamp(sid)

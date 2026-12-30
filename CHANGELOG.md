@@ -15,6 +15,7 @@ An owner can let go of single files that are not theirs after all, and is asked 
 - **The last question says more.** It lists files that name somebody else and that no question was about, such as a source map. It lists new copies of files that the owner kept. Such a copy is the owner's while its bytes stay the same. "q" stops at every question.
 - **Stamps move with what they let go of.** `owner export` and `owner move` carry the owner's statements. Such a stamp moves only to a registry that runs this release or later.
 - **Fixed: `owner export` and `owner move` right after a registration.** They failed as a whole until the log's witnesses had signed for the new stamp, usually within half an hour. Now they go on with the others, and name that one.
+- **Fixed: an audit during a change.** A stamp that changed after `grantstamp audit` had read the log was called wrong. Now the audit reads the log again.
 - **The case policy names both.** A notice can be out while an owner lets go of files, or withdraws the stamp. The same account cannot register those files again while the case holds. The next release leaves them out and registers the rest.
 - **For operators.** The database gets four tables, three columns and two indexes when the server starts. Once a week, as Thursday begins in UTC, the server counts the lists and asks owners about them. The lists that stamps brought with 0.7.9 count too. `admin stamp-status` also frees what an owner took out of a stamp during a case. `admin export-owner` gives what an owner signed with the files that it covers.
 

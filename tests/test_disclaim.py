@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 
 import httpx
 import pytest
@@ -245,23 +246,51 @@ def test_an_audit_and_a_mirror_check_what_a_registry_itself_logged(registry):
     files, kid = claims.disclaimed_digest([sha(1)], salt), thumbprint(public_jwk(c.key))
 
     def logs(key=c.key, act="disclaim", stamp=None, times=1):
-        """What an audit and a mirror say, once it logged such a statement so many times."""
+        """What an audit and a mirror say, once it logged such a statement so many times. And what a mirror sees by
+        itself, before it runs an audit's checks too."""
         sid = stamped(c, 1, 2, 3, title="One more")
         jws = claims.sign(key, act, stamp=stamp or sid, files=files, n=1)
         for _ in range(times):
             store.keep_disclaimer(sid, c.oid, [sha(1)], kid, jws, salt)
         rec = {"stamp": http.get(f"/v1/stamps/{sid}").json(), "proof": http.get(f"/v1/stamps/{sid}/proof").json()}
         entries = http.get("/v1/log?limit=1000").json()["entries"]
-        said = problems(c, sid), mirror.record_problems(sid, rec, entries)
+        said = problems(c, sid), mirror.record_problems(sid, rec, entries), mirror.tie_problems(sid, rec, entries)
         c.withdraw(sid)
         return said
-    assert logs() == ([], [])
-    twice = "a statement about files that are not the owner's counts more than once"
-    assert logs(times=2) == ([twice], [twice])
-    for says, why in ((logs(stamp=other), "belongs to a different stamp"), (logs(act="attest"), "does not verify"),
-                      (logs(key=stranger), "does not verify")):
-        assert any(why in p for p in says[0]), says
-        assert any(why in p or "the log never recorded" in p or "cannot be read" in p for p in says[1]), says
+    assert logs() == ([], [], [])
+    twice = ["a statement about files that are not the owner's counts more than once"]
+    assert logs(times=2) == (twice, twice, twice)
+    for (audit, mirrored, tied), why, by_itself in (
+            (logs(stamp=other), "belongs to a different stamp", None),   # which the audit's checks see
+            (logs(act="attest"), "does not verify", "cannot be read"),
+            (logs(key=stranger), "does not verify", "but the log never recorded it")):
+        assert any(why in p for p in audit), audit
+        assert any(by_itself in p for p in tied) and mirrored == tied if by_itself else tied == [] and any(
+            why in p for p in mirrored), (tied, mirrored)
+
+
+def test_a_change_during_an_audit_is_no_problem(registry, monkeypatch):
+    """An audit reads the log, and then one stamp after the other. One that changes in between has an entry which the
+    log did not have yet when it was read."""
+    c = own(registry)
+    holds = {stamped(c, k, k + 1, k + 2): sha(k) for k in (1, 4, 7)}
+    sids, reads, real = list(holds), [], Client._verified_log
+
+    def read(self, about=None):
+        keys, head, hash_at = real(self, about)
+        reads.append(len(hash_at))
+        if len(reads) == 1:
+            c.disclaim(sids[1], [holds[sids[1]]])
+        return keys, head, hash_at if lies is None or len(reads) > 1 else {**hash_at, max(hash_at): lies}
+    monkeypatch.setattr(Client, "_verified_log", read)
+    lies = None
+    assert c.audit(sids, witness=None, check_dns=False)["ok"] and reads == [reads[0], reads[0] + 1]
+    # what it held before, it has to hold still
+    reads.clear()
+    lies = "0" * 64
+    sids.append(sids.pop(0))
+    with pytest.raises(ValueError, match="the log changed what it held"):
+        c.audit(sids, witness=None, check_dns=False)
 
 
 def test_what_a_registry_refuses(registry):
@@ -416,7 +445,7 @@ def test_statements_have_the_limits_of_other_changes(registry, monkeypatch):
     """Each is an entry in the public log for good."""
     c, store = own(registry), registry["app"].state.store
     sid, held, c.sleep = stamped(c, *range(1, 7)), [], lambda seconds: None
-    monkeypatch.setitem(registry["settings"].limits, "change", 4)
+    monkeypatch.setitem(registry["settings"].limits, "change", 5)
 
     def refused(says):
         with pytest.raises(RegistryError) as e:
@@ -424,15 +453,19 @@ def test_statements_have_the_limits_of_other_changes(registry, monkeypatch):
         assert e.value.status == 429 and says in str(e.value.detail)
         assert found(registry, 1) == {sid: "exact"}
     real = store.hold_stamp
-    monkeypatch.setattr(store, "hold_stamp", lambda s: (held.append(s), real(s))[1])
+    monkeypatch.setattr(store, "hold_stamp", lambda s: (held.append((s, threading.current_thread().name)), real(s))[1])
     for s in (4, 5):
         c.disclaim(sid, [sha(s)])
-    assert held == [sid] * 2   # as two servers on one database would take the same one twice
+    # held, as two servers on one database would take the same one twice. And in the one thread for what reads much
+    assert held == [(sid, "grantstamp-matching_0")] * 2
     with monkeypatch.context() as m:
         m.setattr(app_module, "CHANGES_A_DAY", 2)
         refused("changed 2 times in the last 24 hours")
         assert c.disclaim(sid, [sha(5)])["repeated"]   # that changes nothing
-    refused("at most 4 a minute are answered")
+    with monkeypatch.context() as m:   # what stays for good has a limit by the day
+        m.setattr(app_module, "KEPT_UNVERIFIED", 1)
+        refused("no more may be added")
+    refused("at most 5 a minute are answered")
 
 
 def test_there_is_an_end_to_how_often(registry, monkeypatch):
@@ -462,8 +495,36 @@ def test_marks_of_a_marker_and_of_an_arbiter_go_with_it(registry):
     store.set_origin(sid, [sha(1), sha(2)], "sha256:" + "0" * 64)
     fid = store.db.one("SELECT id FROM files WHERE sha256 = ?", (sha(1),))["id"]
     store.db.execute("INSERT INTO stamp_markers (stamp_id, file_id) VALUES (?, ?)", (sid, fid))
+    store.db.execute("UPDATE files SET publisher = '{}', cond_key = 'k' WHERE id = ?", (fid,))
     assert c.disclaim(sid, [sha(1)])["stamp"]["origin_confirmed_files"] == 1
     assert store.db.one("SELECT COUNT(*) AS n FROM stamp_markers")["n"] == 0
+    row = store.db.one("SELECT * FROM files WHERE id = ?", (fid,))
+    assert {k for k, v in row.items() if v} == {"id", "stamp_id", "owner_id", "size", "kind", "sha256", "third_party",
+                                                "commit_seq"}
+
+
+def test_a_stamp_that_lists_a_file_which_it_claims(registry):
+    """No client of ours sends that, and a registry can get it. The claim stands, and nobody is asked whether it is
+    theirs because of the same stamp. It is one list, also once the owner lets go of the file."""
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, 1, 2, shipped=[1])
+    assert c.questions() == [] and store.db.query("SELECT * FROM questions") == [] and found(registry, 1) == {
+        sid: "exact"}
+    c.disclaim(sid, [sha(1)])
+    row = store.db.one("SELECT n, let_go FROM lists WHERE owner_id = ? AND sha256 = ?", (c.oid, sha(1)))
+    assert (row["n"], row["let_go"]) == (1, 1) and found(registry, 1) == {} and problems(c, sid) == []
+
+
+def test_a_suspended_stamp_claims_nothing(registry):
+    c, store = own(registry), registry["app"].state.store
+    first, second = stamped(c, 1, 2), stamped(c, 1, 3)
+    stamped(c, 4, shipped=[1, 2])
+    assert {f["sha256"]: f["stamps"] for f in c.questions()} == {sha(1): 2, sha(2): 1}
+    assert store.disowned(c.oid, [sha(1), sha(2)]) == {}   # it is claimed, so it is a question and no answer
+    admin.set_stamp_status(store, first, "suspended")
+    assert [(f["sha256"], f["stamps"], f["stamp"]) for f in c.questions()] == [(sha(1), 1, second)]
+    assert store.disowned(c.oid, [sha(1), sha(2)]) == {sha(2): False}
+    assert c.claiming([sha(1), sha(2)]) == {sha(1): [second]}
 
 
 # ---------------------------------------------------------------- the question
@@ -582,6 +643,27 @@ def test_what_is_told_once_a_week_adds_up_however_it_is_done(registry, monkeypat
     assert {r["owner_id"] for r in rows if r["shown"]} == {a.oid, b.oid}   # nothing of who is suspended
 
 
+def test_a_late_step_tells_of_nothing_from_this_week(registry):
+    """The registry can be asleep as the week begins, and a registration wakes it. The list that this one brings waits
+    for the next week, and so does what somebody signs about a stamp from before. Else the alert would come within the
+    hour, and tell who it was."""
+    c, store = own(registry, "Real Maker"), registry["app"].state.store
+    stamped(c, 1, 2)
+    other = own(registry, "Ships It")
+    before = stamped(other, 10, 11, shipped=[1])
+    store.db.execute("UPDATE stamps SET created = created - ?", (store_module.WEEK,))
+    store.db.execute("DELETE FROM meta WHERE k = 'lists_shown'")   # the week turns
+    stamped(other, 12, shipped=[2])
+    other.disclaim(before, [sha(11)])
+
+    def told():
+        return store.listed_elsewhere(c.oid, map(sha, (1, 2, 11)))
+    assert [a["detail"] for a in store.renew_lists()] == [{"files": 1, "owners": 1}]
+    assert told() == {sha(1): 1}
+    a_week_passes(registry)
+    assert told() == {sha(1): 1, sha(2): 1, sha(11): 1}
+
+
 def test_the_alert_says_what_there_is_to_do(registry, monkeypatch):
     """Also in a webhook, where nobody sees the command line."""
     sent, alerts = [], registry["app"].state.alerts
@@ -650,6 +732,14 @@ def test_a_question_that_waits_ends_with_what_it_is_about(registry):
     c.disclaim(sid, [sha(2)])
     assert a_week_passes(registry) == [] and asked(c) == [] and c.questions() == []
     assert store.db.query("SELECT * FROM questions") == []
+    # a stamp that is suspended meanwhile claims nothing, and is asked about once it does again
+    sid = stamped(c, 4, 5)
+    stamped(own(registry, "Ships It Too"), 11, shipped=[4])
+    store.mark_asked({(c.oid, sha(4)): 0})
+    admin.set_stamp_status(store, sid, "suspended")
+    assert a_week_passes(registry) == [] and store.db.query("SELECT * FROM questions") == []
+    admin.set_stamp_status(store, sid, "active")
+    assert [a["detail"] for a in a_week_passes(registry)] == [{"files": 1, "owners": 1}]
 
 
 def test_the_later_owner_is_told_before_signing(registry):
@@ -781,6 +871,12 @@ def test_an_answer_holds_so_much_at_most_and_the_client_asks_for_the_rest(regist
         assert c.questions() == whole and len(asks) == times, most
     assert [f["sha256"] for f in c.questions(only)] == [f["sha256"] for f in whole]
     assert c.questions("stamp_0000000000000000") == []
+    # parts that hold nothing for a stamp come before the one that does
+    last = max((1, 2, 3), key=sha)
+    late = stamped(c, last, 30, title="Late")
+    monkeypatch.setattr(store_module, "QUESTIONS_READ", 1)
+    asks.clear()
+    assert [f["sha256"] for f in c.questions(late)] == [sha(last)] and len(asks) == 3
     for bad in ("x", ["a"], ["a", 1], ["a" * 65, ""], {}, None):
         with pytest.raises(RegistryError) as e:
             c._request("POST", "/v1/claiming", {"files": [sha(1)], "after": bad}, sign=True)
@@ -1255,6 +1351,16 @@ def test_what_lay_at_the_same_path_before_can_be_the_owners_own(shell, registry)
     assert f"{OLDER} If that was not yours either, `grantstamp disclaim FILE` lets go of it.\n" in out
 
 
+def test_a_copy_of_the_owners_file_in_a_folder_that_is_not_theirs(shell, registry):
+    """What the owner says of the folder takes nothing from the file, neither now nor in an earlier stamp."""
+    game = shell["game"]
+    (game / "third_party" / "util.py").write_bytes((game / "src" / "util.py").read_bytes())
+    assert shell["register"](typed=[*THEIRS, "m", "y"])[0] == 0
+    assert last_stamp(shell, registry)["files"] == 3
+    done, out = shell["register"]("--version", "2", typed=["y"])
+    assert done == 0 and "Earlier stamps" not in out and own_questions(shell) == []
+
+
 def test_a_path_means_the_file_as_the_newest_stamp_has_it(shell, registry):
     """What an earlier release had there can be the owner's own, so that is a question of its own."""
     sids = []
@@ -1337,6 +1443,16 @@ def test_a_file_of_another_project_at_the_same_path_is_another_file(shell, regis
             (("--title", "Beta", "src/util.py"), "nothing was signed: no stamp of that project claims any of those"),
             (("--stamp", alpha, "src/util.py"), f"nothing was signed: {alpha} does not claim any of those files")):
         assert str(shell["run"]("disclaim", *argv)[0]).startswith(says), argv
+
+
+def test_a_stamp_that_cannot_let_go_holds_up_no_other(shell, registry):
+    older = project(shell, "Alpha", util=code(50), more=code(51))
+    newer = project(shell, "Beta", util=code(50))
+    done, out = shell["run"]("disclaim", "src/util.py", "--yes")
+    assert done == 1 and f"NOT DONE for Beta ({newer}): the stamp would claim nothing any more" in out, out
+    assert f"Alpha ({older}) let go of 1 file\n" in out and f"Beta ({newer}) let go" not in out
+    c = own_client(shell, registry)
+    assert (c.stamp(older)["disclaimed"], c.stamp(newer)["disclaimed"]) == (1, 0)
 
 
 def test_a_file_with_the_same_bytes_goes_from_every_project(shell, registry):
@@ -1643,7 +1759,7 @@ def test_the_registry_hears_of_no_file_that_the_owner_keeps_to_themselves(shell,
         heard.append(shas)
         return real(self, shas)
     monkeypatch.setattr(Client, "claiming", claiming)
-    (shell["game"] / "third_party" / "small.c").write_bytes(b"int small(void) { return 42; }\n" * 4)
+    (shell["game"] / "third_party" / "small.c").write_bytes(b"int small(void) { return 42; }\n" * 12)
     zlib, small = (entry_of(shell, f"third_party/{n}.c")["sha256"] for n in ("zlib", "small"))
     assert shell["register"]("--no-shipped-list", typed=THEIRS)[0] == 0
     assert heard == []
