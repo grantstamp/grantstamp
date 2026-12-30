@@ -805,6 +805,7 @@ def test_an_author_with_no_licence_is_told_apart():
     ("Copyright (c) 2010 Washington Post", ["Washington Post"]),
     ("Copyright (C) 1991-2, RSA Data Security, Inc. Created 1991. All rights", ["RSA Data Security Inc"]),
     ("Copyright 2010, created by Bo Chen", ["Bo Chen"]),
+    ("<QPM:ReleaseCopyright>No License</QPM:ReleaseCopyright>", []), ("Copyright: no", []),
     ("Copyright 2020-CURRENT Rafael Lima, Carlos Silva.", ["Rafael Lima", "Carlos Silva"]),
     ("Copyright \u00a9 2010 Tom \u201cButch\u201d Wesley", ["Tom Butch Wesley"]),
     ("Copyright 2013 Kenney \u201cKenney Pixel\u201d is a trademark", ["Kenney"]),

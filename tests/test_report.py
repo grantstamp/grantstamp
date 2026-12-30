@@ -1065,6 +1065,9 @@ def test_an_archive_is_the_owners_only_when_something_in_it_is(tmp_path):
     own = [entry("a.py"), entry("b.py")]
     rep, _ = release([*pack, *own], tmp_path, {"assets/pack.zip!": NOT_MINE})
     assert [x[:2] for x in lines(rep)] == [("folder", "assets/pack.zip!")] and claimed(rep) == ["a.py", "b.py"]
+    # the question said 2 files, so the end does too
+    assert S.outcome(rep, R.Answers()) == [
+        "2 files are left out as someone else's, and so is 1 archive that holds nothing else."]
     assert R.describe(rep, rep.lines[0]) == ("assets/pack.zip (2 files)", ["They name Bo Chen (2)."])
     assert R.settled(rep).theirs == [0, 1, 2]
     # two of its three texts are somebody's, which makes no question of the whole. It stays while one is the owner's

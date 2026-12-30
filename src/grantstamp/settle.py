@@ -700,10 +700,14 @@ def outcome(report: Report, answers: Answers, claimed: set[int] | None = None) -
     folders = [d for d, _ in Counter(stand.near[i] for i in near).most_common()]
     where = ", ".join(hints.tidy(d.removesuffix("!"), 100) + "/" * (d[-1:] != "!") for d in folders[:LISTED]) + (
         f" and {len(folders) - LISTED:,} more folders" if len(folders) > LISTED else "")
+    n = len(set(stand.theirs) & (report.wraps.keys() - report.aside))   # no question counts these, but their files
+    boxes = "" if not n else (
+        f", and so {'is' if n == 1 else 'are'} {count(n, 'archive')} that hold{'s' * (n == 1)} nothing else")
     for n, one, many in (
             (len(claimed.intersection(report.places(MINE))), "stays in as yours, as you said",
              "stay in as yours, as you said"),
-            (len(set(stand.theirs) - report.aside), "is left out as someone else's", "are left out as someone else's"),
+            (len(set(stand.theirs) - report.aside - report.wraps.keys()),
+             f"is left out as someone else's{boxes}", f"are left out as someone else's{boxes}"),
             (len(unsure.intersection(stand.later)), "is left out for now, since you are not sure",
              "are left out for now, since you are not sure"),
             (len(waits.intersection(stand.later)), "is left out for now, since nobody has answered",

@@ -108,7 +108,7 @@ _NOBODY = re.compile(r"^(?:" + _words(
     r"undefined content value com\.example\S* example\.\w+ john_doe jane_doe open_source dictionary",
     "(?:original|modified|derived|derivative)_works? modifications? additions? changes?",
     "(?:the_)?gnu_(?:lesser_|affero_|library_)?general_public(?:_licen[cs]e)?",
-    r"string self text html title const var let return function auto default") +
+    r"string self text html title const var let return function auto default no yes not_applicable") +
     r"|name of (?:the )?(?:copyright |author|owner).*|.*\bcopyright holder\b.*"
     r"|cc[ -]?(?:(?:by|0|zero)\b|attribution|share).*)$", re.I)
 _CONSTANT = re.compile(r"[A-Z\d]+(?:_[A-Z\d]+)+")   # a name in code, such as IDC_STATIC
