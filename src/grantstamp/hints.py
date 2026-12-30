@@ -1010,6 +1010,26 @@ def made_from(path: str) -> str:
     return m[1] if m else ""
 
 
+# what bundlers write for the web, with a hash of what is in the file in its name, as "index-BwZ3x9aK.js" and
+# "vendor.3f2a1b9c.chunk.js" (0.7.10): hex digits, of which some are letters, or eight letters and digits of both cases
+_BUILT = re.compile(r"(.+?)((?:\.(?:chunk|bundle|min|module|legacy|async))*\.(?:[cm]?js|css|wasm|json|svg|png|jpe?g|"
+                    r"gif|webp|avif|ico|woff2?|ttf|otf|eot|mp[34]|webm|ogg|txt|html)(?:\.map)?)", re.I)
+_HEX = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{6,64}(?![0-9A-Za-z])")
+_MIXED = re.compile(r"(?<=[-.])(?=[\w-]*[A-Z])(?=[\w-]*[a-z0-9])(?![a-z]*(?:[A-Z][a-z]+)+\d*$)[0-9A-Za-z_-]{8}$")
+
+
+def unhashed(name: str) -> str:
+    """The name of a file from a bundler without the hash in it, which changes with each build, or "" when it holds
+    none. "MyWidget" in a name is no hash, nor is "Version2" or a date."""
+    m = _BUILT.fullmatch(name) if len(name) <= 300 else None
+    if m is None:
+        return ""
+    for hashed in (_HEX, _MIXED):
+        if (cut := hashed.sub("#", m[1])) != m[1] and cut.strip("#-._"):
+            return cut + m[2]
+    return ""
+
+
 def is_package(archive: str, members: Iterable[str] = ()) -> bool:
     """Whether an archive in a project is a package, as others publish their code, by its name or by what is in it."""
     low = archive.lower()

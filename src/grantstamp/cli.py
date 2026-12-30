@@ -955,8 +955,10 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
     alone = "\n--leave-out-open counts once somebody has looked through what is registered." \
         if getattr(args, "leave_out_open", False) else ""
     if any(line.kind == REST for line in still):
-        print(f"{never}nobody has looked through {'the files that would be registered' if first else 'what is new'} "
-              "yet. Nothing about the project was sent.\n")
+        again = {rep.files[i]["path"] for line in still for i in line.at} <= answers.waits.keys()
+        what = "looked through these files" if first else "said yes to these files" if again else \
+            "looked through what is new"
+        print(f"{never}nobody has {what} yet. Nothing about the project was sent.\n")
         settle_mod.in_words(rep, answers, print, still)
         if came := settle_mod.from_elsewhere(rep, [i for line in still for i in line.at]):
             print("\n".join(["", *came]))
@@ -1030,7 +1032,9 @@ def _report(args) -> None:
             b["files"][i] for i in stand.ours]}, [b["files"][i] for i in stand.theirs], set(stand.ours), [],
             "Is all of that yours?") is not None
         if not yes:
-            print("You did not say that these are yours, so a registration asks about them.")
+            print("You did not say that these are yours, so a registration asks about " + (
+                "them." if not answers.looked_through else "what is new." if answers.waits else
+                "them at a terminal. A build job goes on, as all of them were there when you last looked."))
         print()
         stand = settled(rep)
     if args.json:
@@ -1242,7 +1246,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
     def back() -> None:
         nonlocal b, theirs, claimed
         state, b, theirs, claimed = undo.pop()
-        rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since = state
+        (rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since, rep.made, answers.parts,
+         answers.own_parts) = state
         answers.save()
         print("    Taken back.\n")
     while True:
@@ -1295,6 +1300,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
                 answers.save()
                 return b, theirs, listed
             if low in ("", "n", "no", "q", "quit"):
+                answers.ask_later(rep, claimed)   # a build job must not take what is new for looked through
+                _keep(rep, answers)
                 if c is None:
                     return None
                 _print_cases(before)
@@ -1340,8 +1347,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         if not words:
             print()
             continue
-        undo.append((deepcopy((rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since)), b, theirs,
-                     set(claimed)))
+        undo.append((deepcopy((rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since, rep.made,
+                               answers.parts, answers.own_parts)), b, theirs, set(claimed)))
         names = [d.replace("!/", "/").removesuffix("!") for d in folders]
         for w in words:
             gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w] if places[k] not in bound], w,

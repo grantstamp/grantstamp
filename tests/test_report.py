@@ -2342,7 +2342,8 @@ def test_where_nobody_is_there_somebody_has_to_have_looked_through_the_rest(tmp_
     assert then(files, {"src": MINE, "art": NOT_MINE}) == [
         ("folder", "src", ["src/a.c", "src/deep/b.c"]), ("files", "*", ["top.c"]), ("folder", "art", ["art/x.png"])]
     assert then(files, {"*": MINE}) == [("files", "*", ["top.c"])]
-    assert then(files, looks=True) == [] and set(R.Answers.load(path).looked) == {"", "art", "src", "src/deep"}
+    # a folder of which nothing is the owner's was not looked through
+    assert then(files, looks=True) == [] and set(R.Answers.load(path).looked) == {"", "src", "src/deep"}
     # then only a new folder is asked about, and not what is new in one that somebody looked through
     more = [*files, entry("src/new.c"), entry("other/n.c"), entry("other/m.c", "Moon Harbor")]
     assert then(more) == [("rest", "", ["other/n.c"])]
@@ -2350,7 +2351,7 @@ def test_where_nobody_is_there_somebody_has_to_have_looked_through_the_rest(tmp_
     next(x for x in doc["questions"] if x["kind"] == "rest")["answer"] = "mine"
     path.write_text(json.dumps(doc))
     assert then(more) == [] and "rest" not in path.read_text()
-    assert set(R.Answers.load(path).looked) == {"", "art", "src", "src/deep", "other"}
+    assert set(R.Answers.load(path).looked) == {"", "src", "src/deep", "other"}
     assert then([*more, entry("tiny/t.txt", size=20)]) == []      # too small to be a copy of anything
 
 
@@ -2359,7 +2360,12 @@ def test_a_folder_with_a_file_that_waits_was_not_looked_through():
     a = R.Answers()
     a.apply(rep)
     a.look(rep, [0, 1])
-    assert a.looked == {"a": {"*": "", R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]}}
+    # what was signed there is known, and what comes there later is asked about
+    assert a.looked == {"a": {"*": "", R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]},
+                        "b": {"*": "", "?": "", R.sha256_hex(b"y.c")[:6]: rep.files[1]["sha256"][:8]}}
+    rep = R.make([*rep.files, entry("a/new.c"), entry("b/new.c")])
+    a.apply(rep)
+    assert [paths(rep, x.at) for x in a.unseen(rep)] == [["b/new.c"]]
 
 
 # ---------------------------------------------------------------- after the third first-time tester
@@ -2455,7 +2461,8 @@ def test_files_that_are_new_since_the_owner_last_looked():
     a.apply(rep)
     assert S.new_files(rep, a, set(range(4))) == []       # at the first release all of it is
     a.look(rep, range(4))
-    assert {d: len(v) - 1 for d, v in a.looked.items()} == {"src": 2, "": 1}    # in lib, a file waits for an answer
+    # in lib, a file waits for an answer
+    assert {d: len(v) - 1 for d, v in a.looked.items()} == {"src": 2, "": 1, "lib": 2} and "?" in a.looked["lib"]
     rep.lines[0].answer = NOT_MINE
     a.keep(rep)
     a.look(rep, range(4))
@@ -2675,7 +2682,7 @@ def test_what_was_excluded_before_is_asked_about_once_it_is_not(tmp_path):
     a_path = a.path
     asked, own, said = again(files, NOT_SURE)
     assert asked == [("excluded", "/docs", 2), ("excluded", "/lib/slider.js", 1)] and own == ["a.c"]
-    assert said == ("2 files, such as docs/x.md", ["They were left out before, with --exclude docs."])
+    assert said == ("2 files, such as docs/x.md", ["They fit --exclude docs, which left files out before."])
     asked, own, _ = again(files, NOT_MINE)
     assert len(asked) == 2 and own == ["a.c"]
     assert again([*files, entry("docs/new.md")], None)[:2] == ([], ["a.c"])   # it covers what is new there
@@ -2831,7 +2838,7 @@ def test_with_nobody_there_open_questions_stop_the_registration_before_anything_
     answer(shell, folder="not mine", names="mine")
     # and nobody has seen yet what says nothing of whose it is
     done, out = shell["register"]()
-    assert done == 3 and "NOT REGISTERED: nobody has looked through the files that would be registered yet." in out
+    assert done == 3 and "NOT REGISTERED: nobody has looked through these files yet." in out
     assert "2 files in which no copyright holder was found\n    src/c.py\n    src/util.py\n" in out and "--yes" in out
     assert {m for m, _ in shell["asked"]} == {"GET"} and stamps(registry) == 0
     answer(shell, rest="mine")
@@ -3525,7 +3532,7 @@ def test_what_exclude_left_out_is_not_claimed_later_without_a_word(shell, regist
     assert last_stamp(shell, registry)["files"] == 2
     assert json.loads(shell["answers"].read_text())["excluded"] == ["/src/util.py"]
     done, out = shell["register"]("--version", "2")
-    assert done == 3 and "src/util.py\n    It was left out before, with --exclude src/util.py." in out
+    assert done == 3 and "src/util.py\n    It fits --exclude src/util.py, which left files out before." in out
     assert shell["register"]("--version", "2", "--exclude", "src/util.py")[0] == 0
     done, out = shell["register"]("--version", "3", typed=["m"])
     assert done == 0 and last_stamp(shell, registry)["files"] == 3
@@ -4158,8 +4165,9 @@ def test_what_the_owner_took_back_is_not_told_of_later(tmp_path):
     assert not a.untold
 
 
-def test_a_file_that_was_the_owners_and_goes_with_a_folder_now_is_told_of(tmp_path):
-    """A "mine" moved with a file into a folder that is not the owner's. When the file changed, it went unsaid."""
+def test_a_file_that_was_the_owners_and_would_go_with_a_folder_now_is_asked_about(tmp_path):
+    """A "mine" moved with a file into a folder that is not the owner's. When the file changed, it was left out as the
+    folder is. That went unsaid once, and was only told of until 0.7.10."""
     gui = [entry(f"gui/{n}.c", "Bo Chen") for n in "abcd"]
     own = [entry(f"src/{n}.c") for n in "abcdef"]
     was = entry("src/x.c", "Cy Diaz")
@@ -4167,7 +4175,14 @@ def test_a_file_that_was_the_owners_and_goes_with_a_folder_now_is_told_of(tmp_pa
     moved = {**was, "path": "gui/x.c"}
     assert "gui/x.c" in claimed(release([*gui, moved, *own], tmp_path)[0])
     rep, _ = release([*gui, entry("gui/x.c", "Di Evans"), *own], tmp_path)
-    assert "gui/x.c" not in claimed(rep) and paths(rep, rep.follow) == ["gui/x.c"]
+    assert "gui/x.c" not in claimed(rep) and [paths(rep, x.at) for x in rep.open] == [["gui/x.c"]] and not rep.follow
+    assert R.describe(rep, rep.open[0]) == ("gui/x.c", [
+        "It names Di Evans.", "It is what you said is yours, and other answers of yours would leave it out now."])
+    rep, _ = release([*gui, entry("gui/x.c", "Di Evans"), *own], tmp_path, {"Di Evans": MINE})
+    assert "gui/x.c" in claimed(rep) and not rep.open
+    # a new file there goes with the folder as before, and is told of
+    rep, _ = release([*gui, entry("gui/x.c", "Di Evans"), entry("gui/new.c"), *own], tmp_path)
+    assert "gui/new.c" not in claimed(rep) and paths(rep, rep.follow) == ["gui/new.c"] and not rep.open
 
 
 def test_where_nobody_is_there_the_files_from_elsewhere_are_shown_too(shell, registry):
@@ -4313,7 +4328,7 @@ def test_every_question_can_be_opened_in_the_file(tmp_path, kind):
         why = R.describe(rep, next(x for x in rep.open if paths(rep, x.at) == ["x/a.c"]))[1]
         assert why[0].startswith({"copy": "It is the same, byte for byte, as vendor/p.c",
                                   "beside": "It lies in x with ",
-                                  "excluded": "It was left out before, with --exclude x",
+                                  "excluded": "It fits --exclude x, which left files out before",
                                   "typed": "It was asked about before, and has no answer yet."}[kind]), why
         a.keep(rep)
         a.save()

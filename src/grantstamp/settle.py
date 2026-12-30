@@ -13,9 +13,9 @@ from collections import Counter, deque
 from typing import Any, Callable, Iterable
 
 from . import hints
-from .report import (FILES_SHOWN, MINE, NAMELESS, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report, apart,
-                     by_reason, describe, first_names, in_folders, joined, kept_though, make, part_of, settled, split,
-                     why_of)
+from .report import (CLASH, FILES_SHOWN, MINE, NAMELESS, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report,
+                     apart, by_reason, describe, first_names, in_folders, joined, kept_though, make, part_of, settled,
+                     split, why_of)
 
 Say = Callable[[str], None]
 Ask = Callable[[str], "str | None"]   # a question, and the words typed. None when the input has ended
@@ -311,6 +311,8 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
            + (f": {', '.join(parts[:-1])} and {parts[-1]}." if len(parts) > 1 else none if silent else
               f": {parts[0]}." if parts else ".")]
     kept = [x for x in kept_though(report) if not claimed.isdisjoint(x.at)]
+    named_there = {i for x in kept if x.kind != "copy" for i in x.at}   # a question about a copy asks about them again
+    kept = [x for x in (part_of(report, x, named_there) if x.kind == "copy" else x for x in kept) if x.at]
     if kept:
         out.append("You said that these are yours, though something in them or around them points elsewhere:")
         out += ["  " + _kept(report, x) for x in kept[:LISTED]]
@@ -493,8 +495,9 @@ def stay(report: Report, at: set[int]) -> dict[int, str]:
 
 def take_out(report: Report, answers: Answers, at: list[int], called: str, folders: set[str]) -> str:
     """Leave out files that the owner named at the last question, as not theirs. ``folders``: those that are called so.
-    An answer about a folder covers what is new in it, also when only its name was typed. Returns how many files go,
-    with what a tool made from them, and which they are or where they lie, in words."""
+    An answer about a folder covers what is new in it, also when only its name was typed, and what the owner had kept in
+    it that is away. Returns how many files go, with what a tool made from them, and which they are or where they lie,
+    in words."""
     stand = settled(report)
     before = set(stand.ours)
     # an archive is what is in it
@@ -511,7 +514,16 @@ def take_out(report: Report, answers: Answers, at: list[int], called: str, folde
         groups.setdefault(next((d for d in report.inside[i] if d in folders), ""), []).append(i)
     for d, some in groups.items():
         what = d or (called if len(some) > 1 else report.files[some[0]]["path"])
-        report.lines.append(Line("folder" if d else "files", what, some, Counter(), wide=bool(d), answer=NOT_MINE))
+        report.lines.append(Line("folder" if d else "files", what, some, Counter(), wide=bool(d), answer=NOT_MINE,
+                                 typed=bool(d)))
+    for i in gone & report.made | {i for i in gone if report.files[i]["path"] in answers.own_parts}:
+        path = report.files[i]["path"]   # a well-known part that the owner had taken back
+        answers.parts[path] = NOT_MINE
+        answers.own_parts.discard(path)
+        report.made.discard(i)
+    here, under = {e["path"] for e in report.files}, tuple(f"{d}/" for d in folders if d)
+    away = sum(p.startswith(under) and p not in here for x in answers.kept if x.answer == MINE for p in x.files)
+    also = f", and {away:,} that {'is' if away == 1 else 'are'} not in this version" * bool(away)
     answers.keep(report)
     lost = sorted(before - set(settled(report).ours))
     where: Counter[str] = Counter()
@@ -521,14 +533,14 @@ def take_out(report: Report, answers: Answers, at: list[int], called: str, folde
         where[report.inside[i][-1] if d is None else d] += 1
         by_name += [hints.tidy(report.files[i]["path"], 100)] if d is None else []
     if len(by_name) == len(lost) <= LISTED:
-        return f"{count(len(lost))}: {joined(by_name)}"
+        return f"{count(len(lost))}: {joined(by_name)}{also}"
     most = where.most_common(LISTED)
     some = [(f"{hints.tidy(d, 100)}/" if d else "the top folder", n) for d, n in most]
     if len(some) == 1:
-        return f"{count(len(lost))}, in {some[0][0]}"
+        return f"{count(len(lost))}, in {some[0][0]}{also}"
     more = len(lost) - sum(n for _, n in most)
     return f"{count(len(lost))}: " + joined([f"{n:,} in {d}" for d, n in some]
-                                            + [f"{more:,} in other folders"] * bool(more))
+                                            + [f"{more:,} in other folders"] * bool(more)) + also
 
 
 def new_files(report: Report, answers: Answers, claimed: set[int]) -> list[str]:
@@ -595,7 +607,7 @@ def part_names(report: Report, answers: Answers, read: Callable[[str], dict[str,
         says[p], report.part_files[p] = list(got.get("names") or []), sha
         if not answers.parts.get(p) and sha[:SHORT] in before:   # it moved
             answers.parts[p] = before[sha[:SHORT]]
-        if says[p] and all(n in ours for n in says[p]):
+        if says[p] and all(n in ours for n in says[p]) and answers.parts.get(p) != NOT_MINE:
             answers.own_parts.add(p)
         elif answers.parts.get(p) == MINE and answers.part_files.get(p, sha)[:SHORT] != sha[:SHORT]:
             del answers.parts[p]
@@ -643,10 +655,13 @@ def ask_more(report: Report, answers: Answers, say: Say, ask: Ask, save: Callabl
         n = sum(len(x.at) for x in more if not x.implied)
         if not n:
             continue
-        say(f"\nOf the files that are left, {count(n)} " + (
-            ("is a copy" if n == 1 else "are copies") + " of what is not yours." if more[0].kind == "copy" else
-            ("lies" if n == 1 else "lie") + " beside what you said is not yours." if more[0].kind == "folder" else
-            ("was" if n == 1 else "were") + " left out before, with others that had no answer."))
+        if not more[0].by.keys().isdisjoint(CLASH):
+            say(f"\nOf {count(n)}, your answers say two different things.")
+        else:
+            say(f"\nOf the files that are left, {count(n)} " + (
+                ("is a copy" if n == 1 else "are copies") + " of what is not yours." if more[0].kind == "copy" else
+                ("lies" if n == 1 else "lie") + " beside what you said is not yours." if more[0].kind == "folder" else
+                ("was" if n == 1 else "were") + " left out before, with others that had no answer."))
         ask_lines(report, answers, say, ask, save, told)
         told = True
 

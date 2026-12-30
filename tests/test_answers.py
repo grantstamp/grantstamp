@@ -274,8 +274,12 @@ def test_a_copy_of_a_kept_file_is_named_and_theirs_as_long_as_it_is_the_same(tmp
     assert claimed(rep) == ["lib/a.c", "lib/new.c", *(e["path"] for e in OWN)] and not rep.open
     assert S.new_files(rep, a, set(R.settled(rep).ours))[:2] == [
         "New, and taken for yours too, as it holds the same bytes as what you said is yours:", "    lib/new.c"]
+    # once, but not before a release with it was signed: this one could have stopped at a question
     rep, a = job([lib, twin, *OWN], tmp_path)
-    assert not S.new_files(rep, a, set(R.settled(rep).ours))    # once
+    assert S.new_files(rep, a, set(R.settled(rep).ours))[1:2] == ["    lib/new.c"]
+    a.told(rep)
+    rep, a = job([lib, twin, *OWN], tmp_path)
+    assert not S.new_files(rep, a, set(R.settled(rep).ours))
     kept = (tmp_path / "answers.json").read_bytes()
     # both in a next version, which is the same in both
     next_ = [entry(p, "Bo Chen", sha="2" * 64) for p in ("lib/a.c", "lib/new.c")]
@@ -340,7 +344,7 @@ def test_an_answer_about_one_folder_is_no_look_at_the_others(shell, registry):
         assert shell["register"](*more)[0] == 3
         answer(shell, folder="mine")
         done, out = shell["register"](*more)
-        assert done == 3 and "nobody has looked through the files that would be registered yet" in out
+        assert done == 3 and "nobody has looked through these files yet" in out
         assert "\n    src/c.py\n    src/util.py\n" in out and "New since you last looked" not in out
     answer(shell, rest="mine")
     assert shell["register"]()[0] == 0 and len(listing(shell)) == 8
@@ -449,7 +453,7 @@ def test_what_exclude_leaves_out_is_kept_though_there_is_nothing_else_to_keep(sh
     assert done == 0 and "Keep that file with the project" in out
     assert json.loads(shell["answers"].read_text())["excluded"] == ["c.py"]
     done, out = shell["register"]("--yes", "--version", "2")
-    assert done == 3 and "src/c.py\n    It was left out before, with --exclude c.py." in out
+    assert done == 3 and "src/c.py\n    It fits --exclude c.py, which left files out before." in out
 
 
 def test_what_is_excluded_after_a_mine_is_asked_about(tmp_path):
@@ -466,7 +470,7 @@ def test_what_is_excluded_after_a_mine_is_asked_about(tmp_path):
     rep, a = then(files, "gui")
     assert [x[:3] for x in lines(rep)] == [("folder", "gui", [e["path"] for e in files[:5]])]
     assert R.describe(rep, rep.lines[0]) == ("gui/ (5 of its 6 files)", [
-        "4 of them name Bo Chen (4).", "They were left out before, with --exclude gui.",
+        "4 of them name Bo Chen (4).", "They fit --exclude gui, which left files out before.",
         "One of them names nobody, and only lies beside the others. Open the question to answer about it by itself."])
     rep.lines[0].answer = MINE
     a.keep(rep)
@@ -983,4 +987,5 @@ def test_what_is_taken_back_is_written_at_once(shell, registry):
     """Whoever stops after it, or closes the window, has said nothing of the file."""
     done, _ = shell["register"](typed=[*THEIRS, "util.py", "b"], last="q")
     doc = json.loads(shell["answers"].read_text())
-    assert done == "nothing was registered" and "src/util.py" not in {p for x in doc["files"].values() for p in x}
+    said = {p: q["answer"] for q in doc["questions"] for p in doc["files"][q["id"]]}
+    assert done == "nothing was registered" and said["src/util.py"] == said["src/c.py"] == ""
