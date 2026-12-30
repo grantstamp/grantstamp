@@ -1180,15 +1180,21 @@ def test_a_check_that_takes_long_to_match_costs_more(tmp_path, monkeypatch):
         c.register({"files": [_file(1, chunks=FEATS)]}, title=f"t{i}")
     body = {"bundle": {"files": [_file(1, chunks=FEATS)]}, "use": "port"}
     left = lambda: ratelimit_of(w)._buckets["anonymous:" + w.store.principal_hash("ip:testclient")].tokens  # noqa: E731
+
+    def is_left(want, since):   # half a unit comes back each second, and a slow machine takes many
+        return want - 0.1 <= left() <= want + 0.1 + (time.monotonic() - since) / 2
+
     ratelimit_of(w)._buckets.clear()
-    assert w.http.post("/v1/check", json=body).status_code == 200 and left() == pytest.approx(29, abs=0.1)
+    t = time.monotonic()
+    assert w.http.post("/v1/check", json=body).status_code == 200 and is_left(29, t)
     spent, real = [], app_module.Budget
     monkeypatch.setattr(app_module, "Budget", lambda *a, **k: spent.append(real(*a, **k)) or spent[-1])
     ratelimit_of(w)._buckets.clear()
     assert w.http.post("/v1/check", json=body).status_code == 200
     monkeypatch.setattr(app_module, "CHECK_COST", spent[0].cost / 8.5)
     ratelimit_of(w)._buckets.clear()
-    assert w.http.post("/v1/check", json=body).status_code == 200 and left() == pytest.approx(30 - 8.5, abs=0.1)
+    t = time.monotonic()
+    assert w.http.post("/v1/check", json=body).status_code == 200 and is_left(30 - 8.5, t)
     # one that costs more than its caller has is answered, and the next one waits
     monkeypatch.setattr(app_module, "CHECK_COST", spent[0].cost / 100)
     assert w.http.post("/v1/check", json=body).status_code == 200 and left() < -70
@@ -1196,10 +1202,11 @@ def test_a_check_that_takes_long_to_match_costs_more(tmp_path, monkeypatch):
     # one that is refused in the end pays for what was done until then (eleventh review of 0.7.8)
     ratelimit_of(w)._buckets.clear()
     w.settings.max_cost = spent[0].cost - 1
+    t = time.monotonic()
     assert w.http.post("/v1/check", json=body).status_code == 413
     done = spent[-1].cost
     assert spent[0].cost / 10 < done < spent[0].cost
-    assert left() == pytest.approx(30 - 100 * done / spent[0].cost, abs=0.1)
+    assert is_left(30 - 100 * done / spent[0].cost, t)
 
 
 def test_a_call_for_tokens_that_is_refused_pays_for_its_reading(tmp_path):
