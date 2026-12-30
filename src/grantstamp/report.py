@@ -48,7 +48,8 @@ from .fingerprint.bundle import ANSWERS_SUFFIX
 from .util import AnswersError, digest_json, home_dir, now, sha256_hex
 
 REPORT_FORMAT = "grantstamp.report/1"
-ANSWERS_FORMAT = "grantstamp.answers/1"
+ANSWERS_FORMAT = "grantstamp.answers/2"
+OLD_ANSWERS = "grantstamp.answers/1"   # of 0.7.9, which is read too and written anew
 MINE, NOT_MINE, NOT_SURE = "mine", "not mine", "not sure"
 ANSWERS = (MINE, NOT_MINE, NOT_SURE)
 OPEN_IT = "open"     # in an answers file: ask about this in smaller pieces, as the key o does at a terminal
@@ -1102,8 +1103,9 @@ class Answers:
             raise
         except (OSError, ValueError, RecursionError) as exc:
             raise AnswersError(f"{path} cannot be read: {exc}") from exc
-        if not isinstance(doc, dict) or doc.get("format") != ANSWERS_FORMAT:
-            raise AnswersError(f"{path} is not an answers file of this version ({ANSWERS_FORMAT})")
+        if not isinstance(doc, dict) or doc.get("format") not in (ANSWERS_FORMAT, OLD_ANSWERS):
+            raise AnswersError(f"{path} is not an answers file of this version ({ANSWERS_FORMAT}). A newer version of "
+                               "grantstamp may have written it")
         _only(doc, {"format", "about", "key", "names", "parts", "part_files", "excluded", "looked_at", "not_told",
                     "questions", "files"}, path, "the file")
         out = cls(path=path, text=text, key=doc["key"] if isinstance(doc.get("key"), str) else "",
@@ -1689,10 +1691,10 @@ class Answers:
 
     def _clashes(self, report: Report) -> list[Line]:
         """Questions about files of which the outcome is not what the owner last said of them, and which are in no
-        question of this run. There should be none. What an answer covers is worked out above in many steps, and three
-        reviews found a mistake there each time. So this looks at nothing but the end of it, and at the answers as the
-        command found them. A mistake becomes a question then, and neither a claim that the owner did not make, nor a
-        file of theirs that drops out without a word (0.7.10)."""
+        question of this run. There should be none. What an answer covers is worked out above in many steps, and each
+        review of them found mistakes. So this looks at nothing but the end of it, and at the answers as the command
+        found them. A mistake becomes a question then, and neither a claim that the owner did not make, nor a file of
+        theirs that drops out without a word (0.7.10)."""
         files, first, place = report.files, self.first, {e["path"]: i for i, e in enumerate(report.files)}
         asked = {i for x in report.lines if not x.implied and (x.answer is None or not x.before) for i in x.at}
         asked |= {i for i, main in report.tied.items() if place.get(main) in asked} | report.aside | report.wraps.keys()
