@@ -117,6 +117,7 @@ class Options:
     notes: Notes = field(default_factory=Notes)   # with hints: what each folder says
     excluded: int = field(default=0)
     typed: int = field(default=0)   # how many of those by exclude
+    typed_out: set[str] = field(default_factory=set)   # with hints: which ones, by their paths
     skipped: int = field(default=0)
     truncated: int = field(default=0)
 
@@ -462,7 +463,27 @@ def _typed_out(rel: str, opts: Options) -> bool:
         return False
     opts.used.update(p for p in opts.exclude if _excluded("/" + rel, _patterns((p,))))
     opts.typed += 1
+    if opts.hints:
+        opts.typed_out.add(rel)
     return True
+
+
+def _without_made(files: list[dict[str, Any]], opts: Options) -> list[dict[str, Any]]:
+    """These files, in the order of their paths, without what a tool made from one that a person left out. A source map
+    holds the source, so whoever leaves out "fancy.js" does not claim "fancy.js.map" either. Nor the file that Unity
+    keeps for a folder, where the folder is left out (0.7.10)."""
+    out, gone = [], set(opts.typed_out)
+    folders = {d for d in {"/".join(p[:k]) for p in (x.split("/") for x in gone) for k in range(1, len(p))}
+               if _excluded("/" + d, _patterns(opts.exclude))}
+    for e in files:
+        main = hints_mod.made_from(e["path"])
+        if main in gone or main in folders and e["path"][-5:].lower() == ".meta":
+            gone.add(e["path"])
+        else:
+            out.append(e)
+    opts.typed += len(files) - len(out)
+    opts.excluded += len(files) - len(out)
+    return out
 
 
 def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
@@ -472,10 +493,11 @@ def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
     for p in typed:
         plain = p.replace("\\", "/")
         slash = "/" in plain
-        for at in (Path(p).expanduser(), root / plain.lstrip("/")) if slash else (Path(p),):   # from here, or in it
+        for at in (p, root / plain.lstrip("/")) if slash else (p,):   # from here, or in it
             try:
-                inner = at.resolve().relative_to(root.resolve()).as_posix() if at.exists() else "."
-            except (OSError, ValueError, RuntimeError):   # it lies elsewhere
+                there = Path(at).expanduser() if slash else Path(at)
+                inner = there.resolve().relative_to(root.resolve()).as_posix() if there.exists() else "."
+            except (OSError, ValueError, RuntimeError):   # it lies elsewhere, or is the home of nobody, as "~old/x"
                 continue
             if inner != ".":
                 out += ["/" + escape(inner)] if slash else [p, "/" + escape(inner)]
@@ -558,6 +580,8 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
                     opts.progress(rel)
                 files.extend(entry_from_file(p, rel, opts))
     files.sort(key=lambda e: e["path"])
+    if opts.typed_out:
+        files = _without_made(files, opts)
     if opts.hints:
         for e in files:
             if inner := e.get("local", {}).pop("notes", None):
@@ -587,11 +611,11 @@ def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]
     }
 
 
-def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int, int, int, set[str]]:
+def _work(args: tuple[str, str, dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int, int, int, set[str], set[str]]:
     path, rel, cfg = args
     o = Options(**cfg)
     entries = entry_from_file(Path(path), rel, o)
-    return entries, o.skipped, o.truncated, o.excluded, o.typed, o.used
+    return entries, o.skipped, o.truncated, o.excluded, o.typed, o.used, o.typed_out
 
 
 def whose(files: list[dict[str, Any]], notes: Notes) -> None:
@@ -649,7 +673,7 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
            "hints": opts.hints, "known": opts.known, "exclude": opts.exclude, "boilerplate": opts.boilerplate}
     out: list[dict[str, Any]] = []
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        for (p, rel), (entries, skipped, truncated, excluded, typed, used) in zip(
+        for (p, rel), (entries, skipped, truncated, excluded, typed, used, typed_out) in zip(
                 todo, pool.map(_work, [(str(p), rel, cfg) for p, rel in todo], chunksize=4)):
             if opts.progress:
                 opts.progress(rel)
@@ -659,6 +683,7 @@ def _parallel(todo: list[tuple[Path, str]], opts: Options, workers: int) -> list
             opts.excluded += excluded
             opts.typed += typed
             opts.used |= used
+            opts.typed_out |= typed_out
     return out
 
 

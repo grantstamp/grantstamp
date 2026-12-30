@@ -784,6 +784,7 @@ def test_the_file_holds_the_answers_and_what_they_were_given_for(tmp_path):
             "what": "gui",
             "why": ["names: bo chen"],
             "not_mine_covers_new_files": True,
+            "done": "n",   # taken over by the tool, so another answer beside it was written there since
         }
     ]
     assert doc["files"] == {n: {e["path"]: e["sha256"][:16] + " 0" for e in files[:2]}}
@@ -2341,7 +2342,7 @@ def test_where_nobody_is_there_somebody_has_to_have_looked_through_the_rest(tmp_
     assert then(files, {"src": MINE, "art": NOT_MINE}) == [
         ("folder", "src", ["src/a.c", "src/deep/b.c"]), ("files", "*", ["top.c"]), ("folder", "art", ["art/x.png"])]
     assert then(files, {"*": MINE}) == [("files", "*", ["top.c"])]
-    assert then(files, looks=True) == [] and set(R.Answers.load(path).looked) == {"", "src", "src/deep"}
+    assert then(files, looks=True) == [] and set(R.Answers.load(path).looked) == {"", "art", "src", "src/deep"}
     # then only a new folder is asked about, and not what is new in one that somebody looked through
     more = [*files, entry("src/new.c"), entry("other/n.c"), entry("other/m.c", "Moon Harbor")]
     assert then(more) == [("rest", "", ["other/n.c"])]
@@ -2349,7 +2350,7 @@ def test_where_nobody_is_there_somebody_has_to_have_looked_through_the_rest(tmp_
     next(x for x in doc["questions"] if x["kind"] == "rest")["answer"] = "mine"
     path.write_text(json.dumps(doc))
     assert then(more) == [] and "rest" not in path.read_text()
-    assert set(R.Answers.load(path).looked) == {"", "src", "src/deep", "other"}
+    assert set(R.Answers.load(path).looked) == {"", "art", "src", "src/deep", "other"}
     assert then([*more, entry("tiny/t.txt", size=20)]) == []      # too small to be a copy of anything
 
 
@@ -2358,7 +2359,7 @@ def test_a_folder_with_a_file_that_waits_was_not_looked_through():
     a = R.Answers()
     a.apply(rep)
     a.look(rep, [0, 1])
-    assert a.looked == {"a": {R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]}}
+    assert a.looked == {"a": {"*": "", R.sha256_hex(b"x.c")[:6]: rep.files[0]["sha256"][:8]}}
 
 
 # ---------------------------------------------------------------- after the third first-time tester
@@ -2454,7 +2455,7 @@ def test_files_that_are_new_since_the_owner_last_looked():
     a.apply(rep)
     assert S.new_files(rep, a, set(range(4))) == []       # at the first release all of it is
     a.look(rep, range(4))
-    assert {d: len(v) for d, v in a.looked.items()} == {"src": 2, "": 1}    # in lib, a file waits for an answer
+    assert {d: len(v) - 1 for d, v in a.looked.items()} == {"src": 2, "": 1}    # in lib, a file waits for an answer
     rep.lines[0].answer = NOT_MINE
     a.keep(rep)
     a.look(rep, range(4))
@@ -3624,7 +3625,7 @@ def test_in_a_build_job_only_what_somebody_looked_through_is_signed(shell, regis
     assert shell["register"](typed=THEIRS)[0] == 0
     seen = [R.sha256_hex(n.encode())[:6] + R.sha256_hex((shell["game"] / "src" / n).read_bytes())[:8]
             for n in ("main.py", "util.py", "c.py")]
-    assert json.loads(shell["answers"].read_text())["looked_at"] == {"src": " ".join(sorted(seen))}
+    assert json.loads(shell["answers"].read_text())["looked_at"] == {"src": " ".join(["*", *sorted(seen)])}
     (shell["game"] / "src" / "more.py").write_bytes(code(50))        # beside what the owner has looked through
     assert shell["register"]("--version", "2")[0] == 0 and last_stamp(shell, registry)["files"] == 4
     for name in ("a", "b"):

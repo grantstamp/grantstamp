@@ -1079,7 +1079,7 @@ class Client:
         ``files``, and how many ``more`` there are (0.7.10)."""
         return self._request("GET", "/v1/questions", sign=True)
 
-    def claiming(self, shas: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    def claiming(self, shas: Iterable[str]) -> dict[str, list[str]]:
         """Which live stamps of this owner claim these files, by their SHA-256, the newest first (0.7.10)."""
         shas, out = sorted(set(shas)), {}
         while shas:

@@ -762,12 +762,21 @@ def _load_answers(args, c=None, *, ask: bool, needed: bool):
     Then a person is asked, when ``ask`` says so. Where nobody can be, the command stops when they are ``needed``."""
     from . import hints as hints_mod
     from .crypto import public_jwk, thumbprint
-    from .report import ANSWERS_SUFFIX, Answers, answers_path
+    from .report import ANSWERS_SUFFIX, Answers, answers_places
 
-    path = Path(args.answers).expanduser() if args.answers else answers_path(_project(args))
+    path, belongs, others = (Path(args.answers).expanduser(), None, []) if args.answers else \
+        answers_places(_project(args))
     if not path.parent.is_dir():
         sys.exit(f"there is no folder {path.parent} for the answers")
     answers = Answers.load(path)
+    to = sys.stderr if getattr(args, "json", False) else sys.stdout
+    if belongs is not None:
+        print(f"note: your answers are read from {path}, where they were kept before. "
+              + (f"To keep them with the source, move that file to {belongs}" if belongs.name == ANSWERS_SUFFIX else
+                 f"You can move that file to {belongs}, where a new one would be"), file=to)
+    for p in others:
+        print(f"note: there are answers in {p} too, and they are not read, as those in {path} count. Keep one file for "
+              "a project, or name the right one with --answers", file=to)
     key = c.key if c is not None else load_key("owner", required=False)
     kid = thumbprint(public_jwk(key)) if key is not None else ""
     if answers.text and kid and answers.key != kid:   # whoever answered, it may not have been this owner
@@ -787,7 +796,7 @@ def _load_answers(args, c=None, *, ask: bool, needed: bool):
                   "with --answers. Nothing about the project was sent.")
             sys.exit(EXIT_ASK)
         else:
-            print(said + " They do not count here.\n", file=sys.stderr if getattr(args, "json", False) else sys.stdout)
+            print(said + " They do not count here.\n", file=to)
             answers = Answers()   # not written over
     answers.key = kid or answers.key
     if ask:
@@ -886,7 +895,7 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
             whose(b["files"], opts.notes)
             read_parts = rep.part_files
             rep = _was_out(args, _report_of(b, opts, answers, proven), b, opts, answers)
-            rep.part_files = {p: v for p, v in read_parts.items() if p in rep.parts}
+            rep.part_files = read_parts   # with those taken back, so that a next version of one is noticed
         answers.apply(rep, unsure=not ask)
         if ask:
             return settle_mod.settle(rep, answers, print, _typed)
@@ -910,7 +919,8 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
     from .util import AnswersError
 
     dry, leaves = getattr(args, "dry_run", False), getattr(args, "leave_out_open", False)
-    first = not answers.looked   # then --leave-out-open would leave out nearly all, or sign for what nobody has seen
+    # then --leave-out-open would leave out nearly all, or sign for what nobody has seen
+    first = not answers.looked_through
     if not getattr(args, "yes", False) and not (dry and _terminal()):   # there, a registration asks it at its end
         new = answers.unseen(rep) if leaves or not rep.open else []
         leaves = leaves and not (new and first)
@@ -924,7 +934,7 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
             answers.parts.setdefault(p, "")
         answers.keep(rep)
         try:
-            if answers.kept or answers.parts or answers.looked:
+            if answers.holds_anything:
                 answers.save()
         except AnswersError as exc:   # as on a build machine that keeps nothing: only needed for new answers
             if still and not leaves:
@@ -1095,7 +1105,7 @@ def _registered_before(args, c, b: dict[str, Any], theirs: list[dict[str, Any]],
     finds changed copies that carry an earlier stamp's marker too. Returns the files that are left, those that are
     someone else's, what the owner said, and what the registry says of the files that are left, where it did."""
     from . import settle as settle_mod
-    from .report import MINE, NOT_MINE, SHORT, Kept
+    from .report import MINE, NOT_MINE, answered
 
     ask = _person(args)
     found, pre, _listed = c.registered_before(b, title=kw["title"], policy=kw["policy"], exclusive=kw["exclusive"],
@@ -1132,10 +1142,9 @@ def _registered_before(args, c, b: dict[str, Any], theirs: list[dict[str, Any]],
                 proofs.add(token)
                 print(f"signed refusal saved to {_keep_refusal(token)}")
             if some and answer == NOT_MINE:   # kept, so that the next release leaves them out without asking
-                answers.kept.append(Kept("files", f"registered before as {x['stamp']}", NOT_MINE, False, {
-                    paths[i]: (files[i]["sha256"][:SHORT], frozenset([f"registered: {x['stamp']}"])) for i in some}))
                 theirs = theirs + [files[i] for i in some]
-                answers.save()
+                answered(rep, {paths[i] for i in some}, f"registered before as {x['stamp']}")
+                _keep(rep, answers)
         print()
     return {**b, "files": [e for i, e in enumerate(files) if i not in out]}, theirs, said, pre
 
@@ -1319,7 +1328,7 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
             print((f"Nothing here is called {' or '.join(odd)}, so nothing was left out." if odd else
                    "Nothing here is called that.") + " Type the name of a file or a folder as the list shows it, or "
                   + ("press Enter to stop." if full else "y or n."))
-        if low == "b":
+        if low == "b" and undo:
             back()
             continue
         places, folders = list(some), [d for d in rep.held if d]
@@ -1544,7 +1553,7 @@ def _claimed_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str])
         return letgo.Mine(held, lists, {sha: p for p, sha in theirs.items()}, titles) if held else None
     held, before = {}, known()
     for sid, files in list(lists.items()):
-        some = {sha: n for n, (_p, sha) in files.items() if sha in before}
+        some = {sha for _p, sha in files.values() if sha in before}
         if not some:
             continue
         try:
@@ -1553,9 +1562,9 @@ def _claimed_before(args, c, rep, not_mine: list[dict[str, Any]], own: set[str])
         except RegistryError as exc:
             if exc.status == 404:   # of another registry
                 continue
-        for sha, n in some.items():
-            held.setdefault(sha, []).append({"stamp": sid, "file": n})
-        if len({x["stamp"] for at in held.values() for x in at}) >= 20:
+        for sha in some:
+            held.setdefault(sha, []).append(sid)
+        if len({x for at in held.values() for x in at}) >= 20:
             break
     return letgo.Mine(held, lists, {sha: p for p, sha in theirs.items()}) if held else None
 
@@ -1668,7 +1677,7 @@ def _disclaim(args) -> bool:
         return _sign_off(args, c, mine, sorted(shas), args.stamp)
     got = c.questions()
     files = {f["sha256"]: f for f in got["files"]
-             if not args.stamp or any(x["stamp"] == args.stamp for x in f["stamps"])}
+             if not args.stamp or args.stamp in f["stamps"]}
     mine = letgo.Mine({h: f["stamps"] for h, f in files.items()}, lists, here, titles)
     known = letgo.said_mine().intersection(files)
     if args.json:
@@ -1739,7 +1748,7 @@ def _register(args, sending: list[bool]) -> None:
     from .claims import files_digest
     from .client import DISCLAIM, UNSENT, RegistryError, _lost
     from .fingerprint import REF_CAP, fingerprint, summarize
-    from .report import as_kept, document, settled, summary
+    from .report import NOT_MINE, as_kept, document, settled, summary
     from .util import AnswersError
 
     try:
@@ -1790,6 +1799,8 @@ def _register(args, sending: list[bool]) -> None:
         b, theirs, before, pre = _who_was_first(args, c, b, theirs, rep, answers, kw)
     left = {id(e) for e in b["files"]}
     claimed = {i for i in stand.ours if id(read[i]) in left}
+    if any(x["answer"] == NOT_MINE for x in before):   # which can point at others, as any such answer
+        b, theirs, _gone = _less(rep, answers, read, b, theirs, claimed)
     if person and rep.lines:   # after the last answer
         print()
     for text in settle_mod.outcome(rep, answers, claimed):
@@ -1908,7 +1919,8 @@ def _register(args, sending: list[bool]) -> None:
 
     sending.append(True)
     try:
-        res = c.register(b, keep=keep, report=summary(doc), shows_listed=True, **kw)
+        # what others list was shown to the owner here. Of what only a build's output says, an alert tells them too
+        res = c.register(b, keep=keep, report=summary(doc), shows_listed=person, **kw)
     except KeyboardInterrupt:
         print(f"\nONLY A PART MAY BE REGISTERED: `grantstamp show {sent[0]}` says how many files the stamp holds. To "
               f"take it back, run `grantstamp withdraw {sent[0]}`.\n" if sent else "\n" + cut(), file=sys.stderr)
@@ -1968,7 +1980,7 @@ def _register(args, sending: list[bool]) -> None:
     if doc["questions"]:
         print(f"the report is kept at {reports / (stamp['id'] + '.json')}. The stamp holds its digest, and how many "
               "questions you answered")
-    if answers.path is not None and (answers.kept or answers.chosen or answers.looked):
+    if answers.path is not None and answers.holds_anything:
         print(f"your answers are kept in {answers.path}. Keep that file with the project: the next release asks only "
               "about what is new")
         _print_passed_over(answers.path)

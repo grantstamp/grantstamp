@@ -489,6 +489,8 @@ def export_owner(store: Store, owner_id: str) -> dict[str, Any]:
         "let_go_of": {sid: some for sid in sids if (some := store.disclaimers(sid))},
         "barred": store.db.query("SELECT stamp_id, sha256 FROM barred WHERE owner_id = ? ORDER BY stamp_id, sha256",
                                  (owner_id,)),
+        "asked_about": store.db.query("SELECT sha256, asked FROM questions WHERE owner_id = ? ORDER BY sha256",
+                                      (owner_id,)),
         "alerts": store.alerts_for(owner_id, most=1000)[0],
     }
 

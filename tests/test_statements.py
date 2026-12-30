@@ -102,7 +102,8 @@ def test_an_upload_takes_as_many_statements_for_many_files_as_for_two(tmp_path):
     c.register({"files": [_file(0)]}, title="before", version="1")
     took = [w.statements(lambda: c.register({"files": [_file(k) for k in ks]}, title="t", version="1"))
             for ks in (range(10, 12), range(100, 138))]
-    assert took[0] == took[1] < 50, took
+    # two of them since 0.7.10: which files others list as not theirs, and which a case holds
+    assert took[0] == took[1] < 52, took
     db = w.app.state.store.db
     rows = db.query("SELECT id, sha256, commit_seq FROM files ORDER BY id")
     assert [r["sha256"] for r in rows] == [f"{k + 1:064x}" for k in (0, 10, 11, *range(100, 138))]   # in their order

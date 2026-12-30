@@ -335,11 +335,10 @@ def test_the_earlier_owner_is_asked_once(registry):
     second = own(registry, "Second Come")
     theirs = stamped(second, 10, shipped=[1, 9])
     got = asked(first)
-    assert [(a["stamp_id"], a["detail"]) for a in got] == [(new, {"files": 1, "stamps": 2, "owners": 1})]
+    assert [(a["stamp_id"], a["detail"]) for a in got] == [(None, {"files": 1, "owners": 1})]
     assert second.oid not in json.dumps(got) and theirs not in json.dumps(got) and asked(second) == []
     q = first.questions()
-    assert q == {"files": [{"sha256": sha(1), "size": made(1)["size"], "kind": "code", "owners": 1, "own": False,
-                            "stamps": [{"stamp": new, "file": "#0"}, {"stamp": old, "file": "#0"}]}]}
+    assert q == {"files": [{"sha256": sha(1), "owners": 1, "own": False, "stamps": [new, old]}]}
     # the same file from another owner: it was asked about, so the list says two, and nobody is told again
     stamped(own(registry, "Third Come"), 11, shipped=[1])
     assert len(asked(first)) == 1 and first.questions()["files"][0]["owners"] == 2
@@ -348,13 +347,28 @@ def test_the_earlier_owner_is_asked_once(registry):
     assert len(asked(first)) == 1 and len(first.questions()["files"]) == 3
     assert store.ask_owners() == []
     store.db.execute("UPDATE owners SET asked = asked - 7 * 86400 - 1 WHERE asked IS NOT NULL")
-    assert [a["detail"] for a in store.ask_owners()] == [{"files": 2, "stamps": 2, "owners": 1}]
+    assert [a["detail"] for a in store.ask_owners()] == [{"files": 2, "owners": 1}]
     assert store.ask_owners() == []
+    # nor about the same file in their next release, whoever lists it
+    newest = stamped(first, 1, 2, 5, title="Game 1.2")
+    stamped(own(registry, "Fifth Come"), 13, shipped=[1])
+    store.db.execute("UPDATE owners SET asked = asked - 7 * 86400 - 1 WHERE asked IS NOT NULL")
+    assert store.ask_owners() == [] and first.questions()["files"][0] == {
+        "sha256": sha(1), "owners": 3, "own": False, "stamps": [newest, new, old]}
+    first.withdraw(newest)
     # a list changes nothing by itself
     assert found(registry, 1) == {old: "exact", new: "exact"}
+    held = lambda: {r["sha256"] for r in store.db.query("SELECT sha256 FROM questions WHERE owner_id = ?",  # noqa: E731
+                                                        (first.oid,))}
     first.disclaim(old, [sha(1)])
+    assert held() == {sha(1), sha(2), sha(3)}
     first.disclaim(new, [sha(1)])
     assert sha(1) not in {f["sha256"] for f in first.questions()["files"]} and found(registry, 1) == {}
+    # nothing is kept of a question about a file that no stamp of theirs claims any more
+    assert held() == {sha(2), sha(3)}
+    assert [r["sha256"] for r in admin.export_owner(store, first.oid)["asked_about"]] == sorted([sha(2), sha(3)])
+    first.withdraw(old)
+    assert held() == {sha(2)}
 
 
 def test_the_alert_says_what_there_is_to_do(registry, monkeypatch):
@@ -365,13 +379,13 @@ def test_the_alert_says_what_there_is_to_do(registry, monkeypatch):
     a = own(registry, "One")
     a.set_webhook(a.oid, "https://hooks.example/x", "slack")
     stamped(a, 1, 2, title="Game 1.0")
-    new = stamped(a, 1, 3, title="Game 1.1")
+    stamped(a, 1, 3, title="Game 1.1")
     stamped(own(registry, "Two"), 9, shipped=[1, 3])
     alerts.sweep()
     assert alerts.idle() and sent == [
-        "Grantstamp alert (asked): Game 1.1: 1 other owner(s) ship 2 file(s) that you claim, and say that they are not "
-        "theirs. If you made these files, there is nothing to do. If they are not yours, let go of them: `grantstamp "
-        f"disclaim` shows them, in 2 of your stamps. http://testserver/s/{new}"]
+        "Grantstamp alert (asked): 1 other owner(s) ship 2 file(s) that you claim, and say that they are not theirs. "
+        "If you made these files, there is nothing to do. If they are not yours, let go of them: `grantstamp disclaim` "
+        "shows them."]
 
 
 def test_who_is_not_asked(registry):
@@ -409,7 +423,7 @@ def test_a_list_that_ends_asks_nothing_more(registry):
     fake.withdraw(s1)
     store.db.execute("UPDATE owners SET status = 'suspended' WHERE id = ?", (fake.oid,))
     store.db.execute("UPDATE owners SET asked = NULL")
-    assert [a["detail"] for a in store.ask_owners()] == [{"files": 2, "stamps": 1, "owners": 1}]
+    assert [a["detail"] for a in store.ask_owners()] == [{"files": 2, "owners": 1}]
     assert [f["owners"] for f in c.questions()["files"]] == [1, 1]
     # what nobody lists now is asked about when somebody does
     store.db.execute("UPDATE owners SET asked = NULL")
@@ -433,8 +447,8 @@ def test_the_later_owner_is_told_before_signing(registry):
     # an older client shows nothing, so its owner hears of it by an alert
     old = own(registry, "Old Client")
     stamped(lists, 12, shipped=[21])
-    sid = stamped(old, 20, 21)
-    assert [(a["stamp_id"], a["detail"]["files"]) for a in asked(old)] == [(sid, 1)]
+    stamped(old, 20, 21)
+    assert [a["detail"]["files"] for a in asked(old)] == [1]
     # and so for the files of a later upload
     stamped(lists, 13, shipped=[22])
     late = own(registry, "Late Upload")
@@ -490,17 +504,15 @@ def test_an_owners_own_later_list_counts_too(registry):
     stamped(c, 3, title="Game 1.1", shipped=[1])
     q = c.questions()["files"]
     assert [(f["sha256"], f["owners"], f["own"], f["stamps"]) for f in q] == [
-        (sha(1), 0, True, [{"stamp": old, "file": "#0"}])]
-    assert asked(c) == [] and c.claiming([sha(1), sha(9)]) == {sha(1): [{"stamp": old, "file": "#0"}]}
+        (sha(1), 0, True, [old])]
+    assert asked(c) == [] and c.claiming([sha(1), sha(9)]) == {sha(1): [old]}
 
 
 def test_an_answer_names_so_many_stamps_at_most_and_the_client_asks_for_the_rest(registry, monkeypatch):
     c, store = own(registry), registry["app"].state.store
     sids = [stamped(c, 1, 2, 3 + k, title=f"Game 1.{k}") for k in range(4)]
     stamped(own(registry, "Two"), 20, shipped=[1, 2, 3])
-    whole = {sha(1): [{"stamp": s, "file": "#0"} for s in reversed(sids)],
-             sha(2): [{"stamp": s, "file": "#1"} for s in reversed(sids)],
-             sha(3): [{"stamp": sids[0], "file": "#2"}]}
+    whole = {sha(1): sids[::-1], sha(2): sids[::-1], sha(3): sids[:1]}
     assert c.claiming([sha(1), sha(2), sha(3), sha(99)]) == whole
     assert {f["sha256"]: f["stamps"] for f in c.questions()["files"]} == whole and "more" not in c.questions()
     monkeypatch.setattr(store_module, "CLAIMS_LISTED", 5)
@@ -542,11 +554,11 @@ def test_lists_from_before_are_asked_about_once_the_registry_starts_anew(registr
     stamped(c, 1, 2)
     stamped(own(registry, "Second"), 10, shipped=[2])
     store.db.execute("DELETE FROM alerts")
-    store.db.execute("UPDATE files SET asked = NULL")
+    store.db.execute("DELETE FROM questions")
     store.db.execute("UPDATE owners SET asked = NULL")
     store.db.execute("DELETE FROM meta WHERE k = 'lists_asked'")
     assert [a["detail"]["files"] for a in store.ask_owners()] == [1]
-    store.db.execute("UPDATE files SET asked = NULL")
+    store.db.execute("DELETE FROM questions")
     store.db.execute("UPDATE owners SET asked = NULL")
     assert store.ask_owners() == []
 
@@ -613,7 +625,6 @@ def test_the_numbers_of_the_other_files_stay(registry):
     stamped(b, 3, 4, policy=ALIKE, exclusive=False)
     shared = store.shared_contents(s1, a.oid, 3)
     assert [(f["sha256"], int(p)) for f, p in zip(shared, shared.place)] == [(sha(3), 2)]
-    assert a.claiming([sha(3)]) == {sha(3): [{"stamp": s1, "file": "#2"}]}
     assert re.fullmatch(r"[0-9a-f]{64}", sha(3)) and isinstance(a, Client)
 
 
@@ -711,7 +722,7 @@ def test_files_are_named_by_a_path_a_pattern_a_hash_or_a_file(shell, registry, t
     # on another computer nothing is kept of the paths: a file on this disk is found by its bytes
     monkeypatch.setattr("grantstamp.letgo.kept_lists", dict)
     done, out = shell["run"]("disclaim", str(shell["game"] / "src" / "c.py"), "--yes")
-    assert done == 0 and f"file #0 of Moonrise ({sid})" in out
+    assert done == 0 and f"a file of Moonrise ({sid}), sha256 {entry_of(shell, 'src/c.py')['sha256'][:16]}..." in out
     done, out = shell["run"]("disclaim", "src/util.py", "--path", str(shell["game"]), "--yes")
     assert done == 0 and "    src/util.py\n" in out
     # the last one stays, and that is said
@@ -794,9 +805,13 @@ def test_what_others_list_stops_no_build_job(shell, registry):
         assert "\n    src/util.py\n" in out
     done, out = shell["register"]("--version", "3", "--dry-run")
     assert done == 0 and "note: other owners ship 1 file of these too" in out
-    # each release told its owner, so no alert comes for those
+    # nobody may read that, so an alert says it too, once for a file
     c = own_client(shell, registry)
-    assert [a["stamp_id"] for a in asked(c)] == [first]
+    assert [a["detail"]["files"] for a in asked(c)] == [1]
+    lister(registry, shell, "src/c.py", name="Ships C", seed=72)
+    registry["app"].state.store.db.execute("UPDATE owners SET asked = NULL")
+    c.withdraw(first)
+    assert shell["register"]("--version", "4")[0] == 0 and len(asked(c)) == 2
 
 
 def test_a_registry_that_goes_away_leaves_the_rest_for_the_next_time(shell, registry, monkeypatch):

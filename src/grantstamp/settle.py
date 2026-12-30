@@ -112,10 +112,10 @@ def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
 
 
 def yes_or_no(question: str, ask: Ask) -> bool:
-    """An answer that has to be given, y or n."""
+    """An answer that has to be given, y or n. "q" stops, as at every other question."""
     while True:
         got = ask(question)
-        if got is None:
+        if got is None or got.strip().lower() in ("q", "quit"):
             raise Stopped
         if got.strip().lower() in ("y", "yes", "n", "no"):
             return got.strip().lower()[0] == "y"
@@ -250,9 +250,9 @@ def ask_yours(paths: list[str], say: Say, ask: Ask, all_the_same: bool = True) -
         text, keys = f"{'Are they' if many else 'Is it'} yours? ", keys + ", Enter to leave it for now"
     while True:
         got = ask(f"\n{text}[{keys}] ")
-        if got is None:
+        key = (got or "").strip().lower()
+        if got is None or key in ("q", "quit"):
             raise Stopped
-        key = got.strip().lower()
         if key in ("y", "yes", "n", "no"):
             return dict.fromkeys(range(len(paths)), key[0] == "y")
         if not key and not all_the_same:
@@ -278,15 +278,19 @@ _MEDIA = {ending: what for what, endings in MEDIA.items() for ending in endings.
 _PACKED = tuple(f".{ending}" for ending in "gz tgz bz2 tbz2 xz txz zst lzma lz4 7z rar cab iso".split())
 
 
-def _by_what(report: Report, claimed: set[int]) -> tuple[list[int], list[int], list[int]]:
-    """The files to register that name the owner, those that the owner said are theirs, and those in which no copyright
-    holder was found. An archive goes with what is in it."""
+def _by_what(report: Report, claimed: set[int]) -> tuple[list[int], list[int], list[int], list[int]]:
+    """The files to register that name the owner, those that the owner said are theirs, those in which no copyright
+    holder was found, and those that name somebody else, about which there was no question: what a tool made from
+    another file, and a well-known part that the owner took back. An archive goes with what is in it."""
+    def names(i: int) -> list[str]:
+        return (report.files[i].get("local") or {}).get("names") or []
     said = claimed.intersection(report.places(MINE))
-    named = {i for i in claimed - said if any(n in report.ours for n in (
-        report.files[i].get("local") or {}).get("names") or ())}
+    named = {i for i in claimed - said if any(n in report.ours for n in names(i))}
     for some in (said, named):
         some |= {i for i, inner in report.wraps.items() if i in claimed - said and not some.isdisjoint(inner)}
-    return sorted(named - said), sorted(said), sorted(claimed - said - named)
+    silent = claimed - said - named
+    others = {i for i in silent if names(i)}
+    return sorted(named - said), sorted(said), sorted(silent - others), sorted(others)
 
 
 def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: bool = False) -> list[str]:
@@ -295,9 +299,10 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
     sounds. And whom the licences at the top of the project name beside the owner, as that of a fork does. Without
     ``signs``, what one would sign for. ``asks``: a person is asked next, and can take something out there."""
     drop = "type its name below to leave it out." if asks else "you can leave out with --exclude."
-    named, said_so, silent = _by_what(report, claimed)
+    named, said_so, silent, others = _by_what(report, claimed)
     parts = [f"{len(named):,} name{'s' * (len(named) == 1)} you" if named else "",
              f"{len(said_so):,} {'is' if len(said_so) == 1 else 'are'} yours as you said" if said_so else "",
+             f"{len(others):,} name{'s' * (len(others) == 1)} somebody else" if others else "",
              f"in {len(silent):,} no copyright holder was found" if silent else ""]
     parts = [p for p in parts if p]
     none = f". No copyright holder was found in {'it' if len(silent) == 1 else 'any of them'}."
@@ -311,9 +316,13 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
         out += ["  " + _kept(report, x) for x in kept[:LISTED]]
         out += [f"  and {count(len(kept) - LISTED, 'more answer')}"] if len(kept) > LISTED else []
     asked = {i for x in kept for i in x.at}
+    if others:
+        out.append("This one names somebody else:" if len(others) == 1 else "These name somebody else:")
+        out += ["  " + _names_others(report, i) for i in others[:LISTED]]
+        out += [f"  and {count(len(others) - LISTED, 'more file')}"] if len(others) > LISTED else []
     if len(silent) > FILES_SHOWN and len(most := _mostly([report.files[i]["path"] for i in silent])) > 1:
         out.append(f"Of those with no holder, {joined(most)}.")
-    out += from_elsewhere(report, [*silent, *said_so, *named], asks)
+    out += from_elsewhere(report, [*silent, *others, *said_so, *named], asks)
     kinds: Counter[str] = Counter()
     where: Counter[str] = Counter()
     for i in claimed - asked:
@@ -410,6 +419,16 @@ def from_elsewhere(report: Report, at: list[int], asks: bool = False) -> list[st
               if left else [])]
 
 
+def _names_others(report: Report, i: int) -> str:
+    """A file that names somebody else and is registered without a question about it, in a line: whom, and why."""
+    e = report.files[i]
+    who = [hints.tidy(n) for n in e["local"]["names"]]
+    why = f"A tool made it from {hints.tidy(report.tied[i], 100)}, so it goes with that" if i in report.tied else \
+        "You said that you made it" if i in report.made else ""
+    return f"{hints.tidy(e['path'], 100)}, with the name{'s' * (len(who) > 1)} of " + joined(
+        who[:3] + [f"{len(who) - 3:,} more"] * (len(who) > 3)) + "." + f" {why}." * bool(why)
+
+
 def _kept(report: Report, line: Line) -> str:
     """What the owner kept with one answer, in a line: with the names of the files, where the answer is about some of a
     folder, and with whom they name."""
@@ -434,13 +453,13 @@ def files_to_show(report: Report, claimed: set[int], folder: str = "", among: se
     from elsewhere, or give an author, and then all, those in which no copyright holder was found before the others.
     Many are shown by their folders. ``folder``: only what lies in it, by its name. ``among``: only these, each by
     itself."""
-    named, said, silent = _by_what(report, claimed)
+    named, said, silent, others = _by_what(report, claimed)
 
     def shown(some: list[int]) -> list[int]:
         return [i for i in some if (among is None or i in among) and (
             not folder or (p := report.files[i]["path"]) == folder or p.startswith((f"{folder}/", f"{folder}!")))]
     out: list[str] = []
-    came = elsewhere(report, shown([*silent, *said, *named]))
+    came = elsewhere(report, shown([*silent, *others, *said, *named]))
     by = [(path, joined(who)) for path, who in _by_authors(report, shown(silent))]
     for some, one, many, which in (
             (came, "says that something in it comes from elsewhere", "say that something in them comes from elsewhere",
@@ -454,6 +473,7 @@ def files_to_show(report: Report, claimed: set[int], folder: str = "", among: se
             else:
                 out += [f"    {hints.tidy(p, 160)}: {line}" for p in paths]
     for one, many, some in ((NAMELESS, NAMELESS, silent),
+                            ("that names somebody else", "that name somebody else", others),
                             ("that is yours as you said", "that are yours as you said", said),
                             ("that names you", "that name you", named)):
         paths = [report.files[i]["path"] for i in shown(some)]
@@ -512,14 +532,20 @@ def take_out(report: Report, answers: Answers, at: list[int], called: str, folde
 
 
 def new_files(report: Report, answers: Answers, claimed: set[int]) -> list[str]:
-    """The files to register in which no copyright holder was found and that were not there when the owner last looked,
-    in lines."""
-    if not answers.looked:
-        return []
-    some = answers.new_files(report, claimed)
-    it = "it" if len(some) == 1 else "them"
-    out = [f"New since you last looked, and no copyright holder was found in {it}:"] if some else []
-    return out + ["    " + hints.tidy(p, 160) for p in in_folders([report.files[i]["path"] for i in some])]
+    """The files to register about which nobody was asked and that were not there when the owner last looked, in lines:
+    later copies of what the owner kept, and those in which no copyright holder was found."""
+    out: list[str] = []
+    twins = [i for i in report.twins if i in claimed and i in report.sure]
+    silent = answers.new_files(report, claimed, copies=True) if answers.looked else []
+    since = "New since you last looked" if answers.looked_through else "You have not looked at {these} yet"
+    for some, head in ((twins, "New, and taken for yours too, as {it} the same bytes as what you said is yours:"),
+                       (silent, since + ", and no copyright holder was found in {them}:")):
+        if some:
+            one = len(some) == 1
+            out += [*[""] * bool(out), head.format(it="it holds" if one else "they hold", them="it" if one else "them",
+                                                   these="this file" if one else "these files")]
+            out += ["    " + hints.tidy(p, 160) for p in in_folders([report.files[i]["path"] for i in some])]
+    return out
 
 
 # ---------------------------------------------------------------- well-known parts, left out by name
@@ -619,7 +645,8 @@ def ask_more(report: Report, answers: Answers, say: Say, ask: Ask, save: Callabl
             continue
         say(f"\nOf the files that are left, {count(n)} " + (
             ("is a copy" if n == 1 else "are copies") + " of what is not yours." if more[0].kind == "copy" else
-            ("lies" if n == 1 else "lie") + " beside what you said is not yours."))
+            ("lies" if n == 1 else "lie") + " beside what you said is not yours." if more[0].kind == "folder" else
+            ("was" if n == 1 else "were") + " left out before, with others that had no answer."))
         ask_lines(report, answers, say, ask, save, told)
         told = True
 

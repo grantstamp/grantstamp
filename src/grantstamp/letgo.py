@@ -6,8 +6,8 @@ Other owners list what they ship and do not claim. Where a stamp claims one of t
 it is theirs. If they made it, there is nothing to do: many projects ship what one made. If not, they sign that, and
 their stamps let go of the file, for good. A list by itself, or no answer, changes nothing.
 
-The registry knows a file by its hash and its number in a stamp. This module finds its path, by the lists that the
-client keeps of what it registered (~/.grantstamp/reports), or by a folder that the owner names. What the owner says is
+The registry knows a file by its hash. This module finds its path, by the lists that the client keeps of what it
+registered (~/.grantstamp/reports), or by a folder that the owner names. What the owner says is
 theirs stays on this computer (~/.grantstamp/mine.json), so that nobody asks about it again here. What they sign is kept
 too (~/.grantstamp/disclaimed), as the only proof of which files it covers besides the registry's.
 """
@@ -91,20 +91,23 @@ def say_mine(shas: Iterable[str], yes: bool = True) -> None:
 class Mine:
     """What this owner's live stamps claim of some files."""
 
-    held: dict[str, list[dict[str, Any]]]                          # by hash, each stamp and the file's number in it
+    held: dict[str, list[str]]                                     # by hash, the stamps, the newest first
     lists: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)   # kept_lists()
     here: dict[str, str] = field(default_factory=dict)             # paths by hash, of a folder that the owner named
     titles: dict[str, str] = field(default_factory=dict)           # the stamps' titles and versions
+    _paths: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)   # of the lists, by hash
 
     def path(self, sha: str) -> str:
         """The path of a file, as the newest stamp with a list has it, or what else is known of it."""
         at = self.held.get(sha) or []
-        for x in at:
-            if (known := self.lists.get(x["stamp"], {}).get(x["file"])) and known[1] == sha:
-                return known[0]
+        for sid in at:
+            if sid in self.lists and sid not in self._paths:
+                self._paths[sid] = {h: p for p, h in reversed(self.lists[sid].values())}   # the first of its copies
+            if path := self._paths.get(sid, {}).get(sha):
+                return path
         if sha in self.here:
             return self.here[sha]
-        return f"file {at[0]['file']} of {self.title(at[0]['stamp'])}" if at else sha[:16] + "..."
+        return f"a file of {self.title(at[0])}, sha256 {sha[:16]}..." if at else f"sha256 {sha[:16]}..."
 
     def title(self, sid: str) -> str:
         return f"{hints.tidy(self.titles[sid], 80)} ({sid})" if self.titles.get(sid) else sid
@@ -113,9 +116,9 @@ class Mine:
         """The files that each stamp would let go of, the newest stamp first."""
         out: dict[str, list[str]] = defaultdict(list)
         for sha in shas:
-            for x in self.held.get(sha) or []:
-                if only is None or x["stamp"] == only:
-                    out[x["stamp"]].append(sha)
+            for sid in self.held.get(sha) or []:
+                if only is None or sid == only:
+                    out[sid].append(sha)
         order = {sid: i for i, sid in enumerate(self.titles)}
         return dict(sorted(out.items(), key=lambda x: (order.get(x[0], len(order)), x[0])))
 

@@ -260,6 +260,16 @@ CREATE TABLE IF NOT EXISTS barred (
   PRIMARY KEY (owner_id, sha256, stamp_id)
 );
 
+-- the files that an owner claims and others list as not theirs, or the owner in another stamp, by their hashes: when
+-- the owner was asked whether each is theirs, or 0 where that is to come (0.7.10). By the hash, since an owner can have
+-- the same file in hundreds of stamps, and is asked once
+CREATE TABLE IF NOT EXISTS questions (
+  owner_id TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  asked BIGINT NOT NULL,
+  PRIMARY KEY (owner_id, sha256)
+);
+
 CREATE TABLE IF NOT EXISTS events (
   id {AUTOID},
   ts BIGINT NOT NULL,
@@ -528,7 +538,6 @@ COLUMNS = [
     ("stamps", "disclaimed", "INTEGER"),   # how many of its different files the owner let go of since (0.7.10)
     ("owners", "asked", "BIGINT"),         # when they were last asked about files that others list as not theirs
     ("files", "disclaimed", "BIGINT"),     # the entry of the owner's statement that let go of it
-    ("files", "asked", "BIGINT"),          # when its owner was asked whether it is theirs. 0: to be asked yet
     ("upload_commits", "closed", "TEXT"),  # of its files that were let go of: their leaves in its tree, by their places
 ]
 
@@ -543,9 +552,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS files_uncommitted ON files (stamp_id) WHERE commit_seq IS NULL",
     # the signed-only files alone, which few are: who else registered the bytes of a file so (matching.TWINS)
     "CREATE INDEX IF NOT EXISTS files_signed ON files (sha256) WHERE cond_key IS NOT NULL",
-    # who ships a file and does not claim it, and the files whose owners are asked about them, which few are (0.7.10)
+    # who ships a file and does not claim it, and the owners who are to be asked about one (0.7.10)
     "CREATE INDEX IF NOT EXISTS shipped_sha ON shipped (sha256)",
-    "CREATE INDEX IF NOT EXISTS files_asked ON files (stamp_id, asked) WHERE asked IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS questions_wait ON questions (owner_id) WHERE asked = 0",
     # the alerts that wait to be sent, which every sweep asks for
     "CREATE INDEX IF NOT EXISTS alerts_unsent ON alerts (owner_id, ts) WHERE sent IS NULL",
 ]

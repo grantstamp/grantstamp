@@ -192,8 +192,8 @@ CHECK_ALERTS = ("match", "probing")   # alerts about checks. One check can make 
 RULINGS = ("notice", "lapsed", "decided", "appealed", "appeal_decided", "recovery-approved", "key-replaced")
 KIND_RANK = f"CASE WHEN kind IN {RULINGS} THEN 0 WHEN kind IN {CHECK_ALERTS} THEN 2 ELSE 1 END"
 ALERTS_LISTED = 100   # of each kind, the newest, so that no kind hides another (0.7.8)
-# An owner is asked about files that others list as not theirs once in so many seconds at most. One list marks at most
-# so many files whose owners are to be asked, and at most so many owners are asked at once (0.7.10)
+# An owner is asked about files that others list as not theirs once in so many seconds at most. One list brings at most
+# so many questions, and at most so many owners are asked at once (0.7.10)
 ASK_AGAIN, MARKED_AT_ONCE, ASKED_AT_ONCE = 7 * 86400, 20_000, 500
 # Of an owner's files that others list as not theirs, those that one answer names, and the stamps that one answer names
 # for such files, each file by itself
@@ -208,9 +208,16 @@ RECEIPT_TYP = "grantstamp-receipt+jws"
 
 # A file whose bytes can be a copy of another's: of 1 KiB or more (matching.MIN_EXACT_BYTES), and no third-party file
 _CAN_COPY = "{f}.size >= 1024 AND COALESCE({f}.third_party, 0) = 0"
-# The stamps (l) that list the bytes of a file (f) as shipped and not claimed, but for those of suspended owners
-_LISTED = ("JOIN shipped x ON x.sha256 = f.sha256 JOIN stamps l ON l.id = x.stamp_id "
+# Of a question (q) to an owner about a file: the stamps (l) that list the file as shipped and not claimed, but for
+# those of suspended owners, and whether a live stamp of the owner claims it
+_LISTED = ("JOIN shipped x ON x.sha256 = q.sha256 JOIN stamps l ON l.id = x.stamp_id "
            "JOIN owners o ON o.id = l.owner_id AND o.status = 'active'")
+_CLAIMED = ("EXISTS (SELECT 1 FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE f.sha256 = q.sha256 AND f.owner_id "
+            f"= q.owner_id AND d.status IN ('active', 'conflict') AND {_CAN_COPY.format(f='f')})")
+# In a DELETE of questions: those about files that no stamp of the owner holds any more, but for one that is withdrawn
+_CLAIMS_NO_MORE = ("NOT EXISTS (SELECT 1 FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE f.sha256 = "
+                   "questions.sha256 AND f.owner_id = questions.owner_id AND COALESCE(f.third_party, 0) = 0 AND "
+                   "d.status <> 'withdrawn')")
 
 
 class NoRegistryKey(RuntimeError):
@@ -1633,6 +1640,8 @@ class Store:
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM shipped WHERE stamp_id = ?", (sid,))
             self.db.execute("UPDATE stamps SET shipped = NULL WHERE id = ?", (sid,))   # nor does it count (_held)
+            self.db.execute(f"DELETE FROM questions WHERE owner_id = (SELECT owner_id FROM stamps WHERE id = ?) AND "
+                            f"{_CLAIMS_NO_MORE}", (sid,))
             self.db.execute("DELETE FROM upload_commits WHERE stamp_id = ?", (sid,))   # the seeds open nothing now
             # a withdrawn stamp cannot be the earlier side: its first-map evidence goes, as far as this registry holds
             # it. What was written before 0.7.8 is in the documents of its generations, with that of other stamps
@@ -1785,14 +1794,13 @@ class Store:
                 out.append(row["id"])
         return out
 
-    def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]], ids: list[int] | None = None,
-                  asked: Mapping[str, int] | None = None) -> dict[str, int]:
+    def add_files(self, sid: str, owner_id: str, files: list[dict[str, Any]],
+                  ids: list[int] | None = None) -> dict[str, int]:
         """Store file records and their features. Background features are dropped. With ids, also collect each
-        file's id, in order. A few statements store any number of files (0.7.8). ``asked``: for the hashes that other
-        owners list as not theirs, when this owner was asked about them, 0 for not yet (0.7.10)."""
+        file's id, in order. A few statements store any number of files (0.7.8)."""
         columns = ("id", "stamp_id", "owner_id", "path", "size", "kind", "sha256",
                    *(f"{k}_{x}" for k in SIM_LAYER_NAMES for x in ("s", "k")), "dhash", "recipes", "publisher",
-                   "third_party", "cond_key", "asked")
+                   "third_party", "cond_key")
         rows: list[tuple[Any, ...]] = []
         procedures: dict[str, None] = {}
         marks: list[tuple[str, int]] = []
@@ -1814,8 +1822,7 @@ class Store:
                     if own else None,
                     json.dumps(e["signed_reported"], sort_keys=True) if e.get("signed_reported") else None,
                     (LET_GO if e["third_party"] == LET_GO else 1) if third else 0,
-                    None if third else e.get("conditional_on"),
-                    None if third or not asked else asked.get(str(e["sha256"]).lower())))
+                    None if third else e.get("conditional_on")))
                 procedures.update(dict.fromkeys(own))
                 if sid in ([] if third else e.get("markers", []) or []):
                     marks.append((sid, fid))
@@ -2162,23 +2169,23 @@ class Store:
             f"x.sha256 AND f.third_party = {LET_GO}) THEN 1 ELSE 0 END) AS gone FROM shipped x JOIN stamps l ON "
             "l.id = x.stamp_id WHERE l.owner_id = ? AND x.sha256 IN ({IN}) GROUP BY x.sha256",
             list(dict.fromkeys(shas)), [oid])}
-        for r in self.db.in_batches(
-                "SELECT DISTINCT f.sha256 FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE d.owner_id = ? AND "
-                "d.status IN ('active', 'conflict') AND COALESCE(f.third_party, 0) = 0 AND f.sha256 IN ({IN})",
-                sorted(said), [oid]):
+        for r in self._against(("sha256",), [(h,) for h in sorted(said)],
+                               "SELECT asked.sha256 FROM asked WHERE EXISTS (SELECT 1 FROM files f JOIN stamps d ON "
+                               "d.id = f.stamp_id WHERE f.sha256 = asked.sha256 AND f.owner_id = ? AND d.status IN "
+                               "('active', 'conflict') AND COALESCE(f.third_party, 0) = 0)", (oid,)):
             del said[r["sha256"]]
         return said
 
     def to_ask(self, sid: str, oid: str, shas: Iterable[str]) -> int:
         """A stamp lists these files as not its owner's. So the owners of live stamps that claim one are to be asked
         whether it is theirs, once for each file (ask_owners). Not where the file shows that already: it is signed with
-        a key that its owner proved, or an arbiter confirmed it. This owner's own earlier stamps count as asked about,
-        since the client that registers shows them. Returns how many stamps of others hold such files."""
+        a key that its owner proved, or an arbiter confirmed it. This owner's own claims in earlier stamps count as
+        asked about, since the client that registers shows them. Returns how many questions there are for others."""
         rows: list[dict[str, Any]] = []
         for some in self.db.in_batches_iter(
-                "SELECT f.id, f.stamp_id, f.owner_id, f.publisher FROM files f JOIN stamps d ON d.id = f.stamp_id "
-                f"WHERE f.stamp_id <> ? AND f.asked IS NULL AND f.origin IS NULL AND {_CAN_COPY.format(f='f')} AND "
-                f"d.status IN ('active', 'conflict') AND f.sha256 IN ({{IN}}) LIMIT {MARKED_AT_ONCE}",
+                "SELECT DISTINCT f.owner_id, f.sha256, f.publisher FROM files f JOIN stamps d ON d.id = f.stamp_id "
+                f"WHERE f.stamp_id <> ? AND f.origin IS NULL AND {_CAN_COPY.format(f='f')} AND d.status IN "
+                f"('active', 'conflict') AND f.sha256 IN ({{IN}}) LIMIT {MARKED_AT_ONCE}",
                 list(dict.fromkeys(shas)), [sid]):
             rows += some
             if len(rows) >= MARKED_AT_ONCE:
@@ -2186,47 +2193,50 @@ class Store:
         keys = self.codesign_keys_of({r["owner_id"] for r in rows if r["publisher"]})
         rows = [r for r in rows if not r["publisher"]
                 or json.loads(r["publisher"]).get("key") not in keys[r["owner_id"]]]
-        for when, ids in ((now(), [r["id"] for r in rows if r["owner_id"] == oid]),
-                          (0, [r["id"] for r in rows if r["owner_id"] != oid])):
-            self.db.execute_in("UPDATE files SET asked = ? WHERE id IN ({IN})", ids, [when])
-        return len({r["stamp_id"] for r in rows if r["owner_id"] != oid})
+        self.mark_asked({(r["owner_id"], r["sha256"]): now() for r in rows if r["owner_id"] == oid})
+        others = {(r["owner_id"], r["sha256"]): 0 for r in rows if r["owner_id"] != oid}
+        self.mark_asked(others)
+        return len(others)
+
+    def mark_asked(self, when: Mapping[tuple[str, str], int]) -> None:
+        """When each of these owners was asked about each of these files, 0 for not yet. Who was asked before is not
+        asked again, and who is asked now need not be asked later."""
+        if when:
+            self.db.insert("questions", ("owner_id", "sha256", "asked"), [(*x, t) for x, t in when.items()],
+                           "ON CONFLICT (owner_id, sha256) DO UPDATE SET asked = excluded.asked "
+                           "WHERE questions.asked = 0 AND excluded.asked > 0")
 
     def ask_owners(self) -> list[dict[str, Any]]:
-        """Ask the owners whose files wait for it (to_ask): one alert for each owner, however many of their stamps hold
-        the files, and not again before ASK_AGAIN. It says how many files, stamps and other owners, and names none of
-        those. A file that nobody lists any more waits no longer. Returns the alerts."""
+        """Ask the owners who are to be asked about files (to_ask): one alert for each owner, however many of their
+        stamps hold the files, and not again before ASK_AGAIN. It says how many files and other owners, and names none
+        of those. A file that nobody lists any more, or that the owner claims no more, waits no longer. Returns the
+        alerts."""
         if not self.meta_get("lists_asked"):   # once: the lists that stamps brought before 0.7.10
             for r in self.db.query("SELECT id, owner_id FROM stamps WHERE shipped > 0 ORDER BY created, id"):
-                self.to_ask(r["id"], r["owner_id"], [x["sha256"] for x in self.db.query(
-                    "SELECT sha256 FROM shipped WHERE stamp_id = ?", (r["id"],))])
+                self.to_ask(r["id"], r["owner_id"], self.shipped_of(r["id"]))
             self.meta_set("lists_asked", str(now()))
         with self.db.transaction():
             due = [r["id"] for r in self.db.query(
-                "SELECT w.id FROM owners w WHERE COALESCE(w.asked, 0) <= ? AND w.id IN (SELECT d.owner_id FROM files f "
-                "JOIN stamps d ON d.id = f.stamp_id WHERE f.asked = 0 AND d.status IN ('active', 'conflict')) "
-                "ORDER BY COALESCE(w.asked, 0), w.id LIMIT ?"
+                "SELECT w.id FROM owners w WHERE COALESCE(w.asked, 0) <= ? AND w.id IN (SELECT owner_id FROM questions "
+                "WHERE asked = 0) ORDER BY COALESCE(w.asked, 0), w.id LIMIT ?"
                 + (" FOR UPDATE SKIP LOCKED" if self.db.dialect == "postgres" else ""),
                 (now() - ASK_AGAIN, ASKED_AT_ONCE))]
             if not due:
                 return []
-            waits = ("FROM files f JOIN stamps d ON d.id = f.stamp_id AND d.status IN ('active', 'conflict') "
-                     f"{_LISTED} WHERE f.asked = 0 AND l.owner_id <> f.owner_id AND d.owner_id IN ({{IN}}) ")
+            stands = f"q.asked = 0 AND l.owner_id <> q.owner_id AND {_CLAIMED} AND q.owner_id IN ({{IN}})"
             counts = {r["owner_id"]: r for r in self.db.in_batches(
-                "SELECT d.owner_id, COUNT(DISTINCT f.sha256) AS files, COUNT(DISTINCT f.stamp_id) AS stamps, "
-                f"COUNT(DISTINCT l.owner_id) AS owners {waits} GROUP BY d.owner_id", due)}
-            newest: dict[str, tuple[int, int, str]] = {}
-            for r in self.db.in_batches(f"SELECT DISTINCT d.owner_id, d.id, d.created, d.seq {waits}", due):
-                newest[r["owner_id"]] = max(newest.get(r["owner_id"], (0, 0, "")),
-                                            (int(r["created"]), int(r["seq"] or 0), r["id"]))
-            made = self.create_alerts((oid, newest[oid][2], "asked", {
-                k: int(c[k]) for k in ("files", "stamps", "owners")}) for oid, c in counts.items())
-            of_owners = "stamp_id IN (SELECT id FROM stamps WHERE owner_id IN ({IN}))"
-            self.db.execute_in("UPDATE files SET asked = NULL WHERE asked = 0 AND NOT EXISTS (SELECT 1 FROM shipped x "
-                               "JOIN stamps l ON l.id = x.stamp_id JOIN owners o ON o.id = l.owner_id AND o.status = "
-                               "'active' WHERE x.sha256 = files.sha256 AND l.owner_id <> files.owner_id) AND "
-                               + of_owners, due)
+                "SELECT q.owner_id, COUNT(DISTINCT q.sha256) AS files, COUNT(DISTINCT l.owner_id) AS owners FROM "
+                f"questions q {_LISTED} WHERE {stands} GROUP BY q.owner_id", due)}
+            made = self.create_alerts((oid, None, "asked", {k: int(c[k]) for k in ("files", "owners")})
+                                      for oid, c in counts.items())
+            self.db.execute_in("DELETE FROM questions WHERE asked = 0 AND NOT EXISTS (SELECT 1 FROM shipped x JOIN "
+                               "stamps l ON l.id = x.stamp_id JOIN owners o ON o.id = l.owner_id AND o.status = "
+                               "'active' WHERE x.sha256 = questions.sha256 AND l.owner_id <> questions.owner_id) AND "
+                               "owner_id IN ({IN})", due)
+            self.db.execute_in(f"DELETE FROM questions WHERE asked = 0 AND NOT {_CLAIMED.replace('q.', 'questions.')} "
+                               "AND owner_id IN ({IN})", due)
             told = list(counts)
-            self.db.execute_in(f"UPDATE files SET asked = ? WHERE asked = 0 AND {of_owners}", told, [now()])
+            self.db.execute_in("UPDATE questions SET asked = ? WHERE asked = 0 AND owner_id IN ({IN})", told, [now()])
             self.db.execute_in("UPDATE owners SET asked = ? WHERE id IN ({IN})", told, [now()])
         return made
 
@@ -2235,40 +2245,38 @@ class Store:
         stamp, the ones that most owners list first: at most QUESTIONS_LISTED of them, and how many more there are.
         Each with how many other owners list it, whether this owner does, and which stamps claim it (claiming)."""
         rows = self.db.query(
-            "SELECT f.sha256, MAX(f.size) AS size, MIN(f.kind) AS kind, "
-            "COUNT(DISTINCT CASE WHEN l.owner_id <> f.owner_id THEN l.owner_id END) AS owners, "
-            "MAX(CASE WHEN l.owner_id = f.owner_id THEN 1 ELSE 0 END) AS own, COUNT(*) OVER () AS n FROM files f "
-            f"JOIN stamps d ON d.id = f.stamp_id AND d.owner_id = ? AND d.status IN ('active', 'conflict') {_LISTED} "
-            f"WHERE f.asked IS NOT NULL AND {_CAN_COPY.format(f='f')} AND l.id <> d.id "
-            "GROUP BY f.sha256 ORDER BY owners DESC, f.sha256 LIMIT ?", (oid, QUESTIONS_LISTED))
+            "SELECT q.sha256, COUNT(DISTINCT CASE WHEN l.owner_id <> q.owner_id THEN l.owner_id END) AS owners, "
+            "MAX(CASE WHEN l.owner_id = q.owner_id THEN 1 ELSE 0 END) AS own, COUNT(*) OVER () AS n "
+            f"FROM questions q {_LISTED} WHERE q.owner_id = ? AND {_CLAIMED} "
+            "GROUP BY q.sha256 ORDER BY owners DESC, q.sha256 LIMIT ?", (oid, QUESTIONS_LISTED))
         held, left = self.claiming(oid, [r["sha256"] for r in rows])
         most = len(rows) - len(left)
-        return [{"sha256": r["sha256"], "size": int(r["size"]), "kind": r["kind"], "owners": int(r["owners"]),
-                 "own": bool(r["own"]), "stamps": held.get(r["sha256"], [])} for r in rows[:most]], (
-            int(rows[0]["n"]) - most if rows else 0)
+        return [{"sha256": r["sha256"], "owners": int(r["owners"]), "own": bool(r["own"]),
+                 "stamps": held.get(r["sha256"], [])} for r in rows[:most]], int(rows[0]["n"]) - most if rows else 0
 
-    def claiming(self, oid: str, shas: Iterable[str]) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
-        """Which live stamps of this owner claim each of these files, the newest first, each with the file's number
-        among the stamp's files, as its owner numbers them. An owner can have thousands of stamps with the same files,
-        so the answer ends with the file that reaches CLAIMS_LISTED of them. The files after that one are returned."""
-        shas = list(dict.fromkeys(shas))
-        live = ("FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE d.owner_id = ? AND d.status IN ('active', "
-                "'conflict') AND COALESCE(f.third_party, 0) = 0 AND f.sha256 IN ({IN})")
-        n = {r["sha256"]: int(r["n"]) for r in self.db.in_batches(
-            f"SELECT f.sha256, COUNT(DISTINCT f.stamp_id) AS n {live} GROUP BY f.sha256", shas, [oid])}
-        fit = int(np.searchsorted(np.cumsum([n.get(sha, 0) for sha in shas]), CLAIMS_LISTED)) + 1
-        found: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
-        for r in self.db.in_batches(f"SELECT DISTINCT f.sha256, f.stamp_id, d.created, d.seq {live}", shas[:fit],
-                                    [oid]):
-            found[r["sha256"]].append((int(r["created"]), int(r["seq"] or 0), r["stamp_id"]))
-        number = {(r["stamp_id"], r["sha256"]): int(r["place"]) for r in self._against(
-            ("stamp_id", "sha256"), sorted((sid, sha) for sha, those in found.items() for *_when, sid in those),
-            "SELECT m.stamp_id, m.sha256, MIN(m.place) AS place FROM (SELECT stamp_id, sha256, third_party, "
-            "ROW_NUMBER() OVER (PARTITION BY stamp_id ORDER BY id) - 1 AS place FROM files WHERE stamp_id IN "
-            "(SELECT stamp_id FROM asked)) m JOIN asked ON asked.stamp_id = m.stamp_id AND asked.sha256 = m.sha256 "
-            "WHERE COALESCE(m.third_party, 0) = 0 GROUP BY m.stamp_id, m.sha256")}
-        return {sha: [{"stamp": sid, "file": f"#{number[sid, sha]}"} for *_when, sid in sorted(those, reverse=True)]
-                for sha, those in found.items()}, shas[fit:]
+    def claiming(self, oid: str, shas: Iterable[str]) -> tuple[dict[str, list[str]], list[str]]:
+        """Which live stamps of this owner claim each of these files, the newest first. An owner can have thousands of
+        stamps with the same files, so the answer ends with the file that reaches CLAIMS_LISTED of them, and with the
+        ones before it that were read with it. The files after those are returned."""
+        shas, out = list(dict.fromkeys(shas)), {}
+        some, total = 200, 0   # files at a time, more once few stamps claim them
+        while shas and total < CLAIMS_LISTED:
+            ask, shas = shas[:some], shas[some:]
+            found: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+            for r in self.db.in_batches(
+                    "SELECT DISTINCT f.sha256, f.stamp_id, d.created, d.seq FROM files f JOIN stamps d ON d.id = "
+                    "f.stamp_id WHERE f.owner_id = ? AND d.status IN ('active', 'conflict') AND "
+                    "COALESCE(f.third_party, 0) = 0 AND f.sha256 IN ({IN})", ask, [oid]):
+                found[r["sha256"]].append((int(r["created"]), int(r["seq"] or 0), r["stamp_id"]))
+            for k, sha in enumerate(ask):
+                if total >= CLAIMS_LISTED:
+                    shas = ask[k:] + shas
+                    break
+                if sha in found:
+                    out[sha] = [sid for *_when, sid in sorted(found[sha], reverse=True)]
+                    total += len(out[sha])
+            some *= 5 if total < CLAIMS_LISTED // 20 else 1
+        return out, shas
 
     def let_go(self, sid: str, shas: Iterable[str], kid: str, jws: str, salt: str) -> int:
         """The owner signed that these files of a stamp, by their hashes, are not theirs. The stamp still lists each,
@@ -2284,7 +2292,9 @@ class Store:
         self.db.execute_in("DELETE FROM stamp_markers WHERE stamp_id = ? AND file_id IN ({IN})", ids, [sid])
         gone = ", ".join(f"{n}_{x} = NULL" for n in SIM_LAYER_NAMES for x in ("s", "k"))
         self.db.execute_in(f"UPDATE files SET third_party = {LET_GO}, {gone}, dhash = NULL, recipes = NULL, "
-                           "publisher = NULL, origin = NULL, cond_key = NULL, asked = NULL WHERE id IN ({IN})", ids)
+                           "publisher = NULL, origin = NULL, cond_key = NULL WHERE id IN ({IN})", ids)
+        self.db.execute_in(f"DELETE FROM questions WHERE owner_id = (SELECT owner_id FROM stamps WHERE id = ?) AND "
+                           f"{_CLAIMS_NO_MORE} AND sha256 IN ({{IN}})", shas, [sid])
         return self.keep_disclaimer(sid, shas, kid, jws, salt)
 
     def _close(self, sid: str, rows: Sequence[Mapping[str, Any]]) -> None:

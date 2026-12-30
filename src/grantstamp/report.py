@@ -14,18 +14,21 @@ is one key to leave everything out and none to keep everything, since a wrong "m
 The answers are kept in a file with the project, so the next release asks only about what is new:
 
 - "Mine" holds for the files that it was given for, by their paths, as long as nothing new points at one, and as long
-  as one that named the owner too still does. It never holds for a file that comes later. Given for a folder, it says
-  nothing of the few files in it that point at somebody else by themselves, as one font among the owner's own files
-  does: those are asked about apart.
+  as one that named the owner too still does. It never holds for a file that comes later, but for one with the same
+  bytes. That one is named, and theirs while it is the same (0.7.10). Given for a folder, it says nothing of the few
+  files in it that point at somebody else by themselves, as one font among the owner's own files does: those are asked
+  about apart.
 - "Not mine" holds for its files, whatever their next version says. One that was given for a folder, or for all the
   files of a name, holds for new files there too. Those are left out and shown, as nobody was asked about them.
 - "Not sure", or no answer, leaves a file out for now, with its copies, and it is asked about again until there is one.
 - An answer about a part of a question holds for that part alone. A question that was opened stays in its pieces, and
   each piece is an entry of its own in the file, called by what it holds.
-- A name that the owner says is theirs settles the files that were asked about for that name alone, also later on.
+- A name that the owner says is theirs settles the files that were asked about for that name alone, also later on. What
+  is said of files once the name is theirs, or in the same edit, counts over the name (0.7.10).
 - A file that moved keeps its answer. A copy of a file that is not the owner's is not either, or is asked about, where
-  the answer was about a whole folder.
-- What was left out with --exclude at an earlier release is asked about once it is no longer.
+  the answer was about a whole folder. Where a file's old path holds other bytes, and these have an answer of their own,
+  the answer that claims least counts (0.7.10).
+- What was left out with --exclude at an earlier release is asked about once it is no longer, whatever was said before.
 - An archive is the owner's when something in it is.
 """
 
@@ -38,7 +41,7 @@ import secrets
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Container, Iterable
 
 from . import __version__, hints
 from .fingerprint.bundle import ANSWERS_SUFFIX
@@ -59,7 +62,7 @@ FILES_SHOWN = 30     # files that are listed by themselves. More are shown by th
 DEEP = 64            # folders of a path that are looked at
 SHORT = 16           # hex digits of a file's SHA-256 that an answers file keeps
 GONE_KEPT = 5000     # files that a release no longer holds whose answers are kept
-MAX_ANSWERS = 64 << 20   # bytes of an answers file that is read
+MAX_ANSWERS = 256 << 20   # bytes of an answers file. 400 packages with 460,000 files in them take 69
 # what can point at a file, strongest first
 KINDS = ("names", "signer", "engine", "source", "part", "font", "licence", "maker", "terms", "folder", "package",
          "copy", "beside", "excluded", "before", "others", "disowned", "unsure", "open", "late")
@@ -72,6 +75,8 @@ HEARD = ("others", "disowned")   # what only the registry says of a file (0.7.10
 NAME, BYTES = 6, 8             # hex digits kept of what the owner looked through: of a name, and of its file's SHA-256
 YOU_TOO = "names you"          # kept beside the reasons of a file that names the owner too
 OVER = "settled by a name"     # and of one asked about for others in its folder, whose names turned out the owner's
+TWIN = "the same as a kept one"   # and of a later copy of a file that the owner kept, about which nobody was asked
+WHOLE = "*"                    # in the list of what was looked through in a folder: with all of the project
 REST = "rest"                  # the question where nobody is there: what names no holder, to look through
 NAMELESS = "in which no copyright holder was found"
 
@@ -198,6 +203,8 @@ class Report:
     was_mine: dict[int, str] = field(default_factory=dict)         # and those registered before, by their old paths
     since: dict[int, Why] = field(default_factory=dict)            # what was said before that a file is asked about for
     listed: dict[int, int] = field(default_factory=dict)           # how many other owners say that it is not theirs
+    twins: list[int] = field(default_factory=list)                 # new copies of what the owner kept
+    made: set[int] = field(default_factory=set)                    # well-known parts that the owner said they made
 
     @property
     def open(self) -> list[Line]:
@@ -407,7 +414,7 @@ def make(files: list[dict[str, Any]], ours: Iterable[str] = (), signed: dict[str
     another publisher signed, by its name: they carry no claim, and get no question. Neither do ``parts``. ``like``: an
     earlier report on the same files."""
     if like is not None:   # all but the questions
-        out = replace(like, lines=[], follow=[], sure=set(), late=[], then={}, since={}, ours=Ours(ours))
+        out = replace(like, lines=[], follow=[], sure=set(), late=[], then={}, since={}, twins=[], ours=Ours(ours))
     else:
         files, root = _from_inside(files)
         _fonts(files)
@@ -704,17 +711,23 @@ def listed_line(report: Report, listed: dict[int, int], disowned: Iterable[int] 
     report.listed.update(listed)
     report.since.update({i: ("others", ship_too([n])) for i, n in listed.items()})
     report.since.update(dict.fromkeys(disowned, ("disowned", "")))
-    for x in report.lines:
-        if left := [i for i in x.at if i not in those]:
-            if len(left) < len(x.at):
-                got = _line(report, report.ours, x.kind, x.what, left)
-                x.why, x.by, x.shared, x.under = got.why, got.by, got.shared, got.under
-        x.at = left
-    report.sure -= those
+    _take(report, those)
     new = [_line(report, report.ours, "files", "", sorted(some)) for some in (disowned, listed.keys() - disowned)
            if some]
-    report.lines = _sorted([*(x for x in report.lines if x.at), *new])
+    report.lines = _sorted([*report.lines, *new])
     return new
+
+
+def _take(report: Report, those: Container[int]) -> None:
+    """Take files out of the questions and answers that they are in, and what is said of them there."""
+    for x in report.lines:
+        left = [i for i in x.at if i not in those]
+        if left and len(left) < len(x.at):
+            got = _line(report, report.ours, x.kind, x.what, left)
+            x.why, x.by, x.shared, x.under = got.why, got.by, got.shared, got.under
+        x.at = left
+    report.lines = [x for x in report.lines if x.at]
+    report.sure = {i for i in report.sure if i not in those}
 
 
 def split(report: Report, line: Line) -> list[Line]:
@@ -781,6 +794,13 @@ def _line_of(e: dict[str, Any], ours: Ours) -> str:
     return (local.get("lines") or {}).get(other) or ("" if other else local.get("from")) or local.get("line") or ""
 
 
+def _elsewhere(report: Report, line: Line) -> list[str]:
+    """The files of an answer about a folder that lie in another one now, by their paths: what moved out of it has the
+    answer from there, and so has a later copy of what is in it."""
+    return [report.files[i]["path"] for i in line.at if line.what not in report.inside[i]] if line.kind == "folder" \
+        else []
+
+
 def describe(report: Report, line: Line) -> tuple[str, list[str]]:
     """What a question is about, and what points at its files. The words of files are cleaned (hints.tidy)."""
     n, files = len(line.at), report.files
@@ -791,7 +811,8 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
     you = [i for i in line.at if _names_ours(files[i], report.ours)]
     only = sum(all(x in report.ours for x in _local(files[i])["names"]) for i in you)   # of these, no other holder
     theirs = "A file that is all theirs is not yours to claim."
-    later = any(k in SINCE for k, _ in line.why)   # asked about for what was said before
+    # asked about for what was said before. What --exclude left out then can be asked about for more than that
+    later = line.kind == "excluded" or any(k in SINCE and k != "excluded" for k, _ in line.why)
     before = [report.was_mine[i] for i in line.at if i in report.was_mine] if line.kind != "before" else []
     # how many lie in a folder with others' files, though nothing points at them
     here = {files[i]["path"] for i in line.at}
@@ -804,6 +825,7 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
         if 2 * sum(bool(why_of(files[i], report.ours, report.packages)) for i in there) <= len(there):
             others = not {i for i in report.places(NOT_MINE)}.isdisjoint(there)
             where = f"{named} with files that " + ("you said are not yours" if others else "point at somebody else")
+    kept = len(set(line.at).intersection(report.places(MINE))) if line.kind == "copy" and line.answer is None else 0
     refused = f"in {named}, and you said that what is there is not yours." if line.kind == "before" else ""
     if refused:   # said in one go, and not for the folder's sake as well
         before = [report.since[i][1] for i in line.at if i in report.since]
@@ -817,6 +839,8 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
             said += [theirs]
         if you:
             said += ["It names you, and no other copyright holder." if only else f"It names you too. It {changed}"]
+        if kept:
+            said += ["But you said that it is yours."]
         if author := [hints.tidy(x) for x in _local(first).get("author") or () if x not in report.ours]:
             said += [f"It gives {joined(author)} as its author{'s' * (len(author) > 1)}."]
         if before:
@@ -836,8 +860,13 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
     elif line.kind in ("folder", "package"):   # the files of a package have a place of their own, as "six-1.0.whl!"
         name = line.what[:-1] if line.what.endswith("!") else line.what + "/" if line.what else "The whole project"
         name = "The project's top folder" if line.kind == "package" and not line.what else hints.tidy(name, 200)
-        of = report.held[line.what] if line.kind == "folder" else 0
-        head = f"{name} ({n:,} of its {of:,} files{many})" if n < of else f"{name} ({n:,} files{many})"
+        away = _elsewhere(report, line)
+        inner, of = n - len(away), report.held[line.what] if line.kind == "folder" else 0
+        head = f"{name} ({inner:,} of its {of:,} files{many})" if inner < of else \
+            f"{name} ({inner:,} file{'s' * (inner > 1)}{many})"
+        if away:
+            some = joined([hints.tidy(p, 100) for p in away[:3]] + [f"{len(away) - 3:,} more"] * (len(away) > 3))
+            head = f"{head}, and elsewhere {some}" if inner else f"{some}, from {name}"
     elif line.kind == "files" and all(line.what in report.inside[i] for i in line.at):   # a part of a folder (split)
         last = line.at[-1]
         head = f"{n:,} files, from {hints.tidy(first['path'], 150)} to {hints.tidy(files[last]['path'], 150)}"
@@ -886,6 +915,9 @@ def describe(report: Report, line: Line) -> tuple[str, list[str]]:
             "open": f"{'was' if one else 'were'} asked about before, and {'has' if one else 'have'} no answer yet",
             "late": f"{'was' if one else 'were'} left out before, with other files that had no answer",
         }[k] + ".")
+    if kept:
+        said.append("But you said that they are yours." if kept == n else "But you said that one of them is yours."
+                    if kept == 1 else f"But you said that {kept:,} of them are yours.")
     if line.by["beside"] or line.by and line.by.keys() <= ASKED and not you:
         said.append("No copyright holder was found in them.")
     elif bare == n - len(made) and line.kind == "folder":
@@ -974,14 +1006,22 @@ class Kept:
     wide: bool = False  # whether "not mine" covers what comes there later
     files: dict[str, tuple[str, frozenset[str]]] = field(default_factory=dict)
     about: str = ""     # for whoever reads the file, as the question was shown, and always what it holds
-    done: bool = False  # a "mine" that covers all of its files. One that somebody wrote into the file may not (apart)
+    # whether the tool took this very answer over already. One that somebody wrote into the file since may not cover all
+    # of its files (apart), and was given with the names as the file has them
+    done: bool = False
     many: bool = False  # its files name so many people that it has to be opened before any "mine" (Line.mixed)
     opened: bool = False   # a piece of a question that was opened, which stays that piece when it is asked again
     unasked: bool = False  # nobody was asked about these: they are copies of others, or lie beside them
+    fresh: bool = False    # somebody wrote this answer into the file since, and no name was chosen after it yet
 
     @property
     def subject(self) -> tuple[str, str]:
         return subject(self.kind, self.what)
+
+    @property
+    def is_copy(self) -> bool:
+        """Whether these were left out as copies, without a word of the owner about them."""
+        return self.unasked and self.answer == NOT_MINE
 
     @property
     def apart(self) -> set[str]:
@@ -1000,6 +1040,9 @@ class Kept:
 
 # where a file stands in two answers, as when somebody edits the file, the one that claims least counts
 _CARE = {MINE: 0, OPEN_IT: 1, "": 1, NOT_SURE: 2, NOT_MINE: 3}
+# how the file says that the tool took an answer over. Not in the same words, so that whoever replaces one answer by
+# another all over the file does not change this too
+_DONE = {MINE: True, NOT_MINE: "n", NOT_SURE: "u", OPEN_IT: "o"}
 
 
 @dataclass
@@ -1014,14 +1057,14 @@ class Answers:
     path: Path | None = None
     excluded: list[str] = field(default_factory=list)       # what --exclude left out when something was registered
     # what the owner looked through and signed: by its folder, the start of the SHA-256 of each file's name, and that
-    # of the SHA-256 of its bytes
+    # of the SHA-256 of its bytes. With WHOLE among them where that was with all of the project
     looked: dict[str, dict[str, str]] = field(default_factory=dict)
     known: list[str] = field(default_factory=list)          # the names of the owner's account, which are not kept
     key: str = ""                                           # the owner's key, by its id: whose answers these are
     there: set[str] = field(default_factory=set)            # the files that were left out as the command began
+    unsure: set[str] = field(default_factory=set)           # and those of them that the owner was not sure of
     untold: set[str] = field(default_factory=set)           # those left out unasked that no signed release told of yet
     over: set[str] = field(default_factory=set)             # files whose old question a name has settled since
-    opened: bool = False                                    # whether what nobody looked at is asked about in pieces
     text: bytes = b""                                       # the file as it was read or last written
 
     # ------------------------------------------------------------ on disk
@@ -1060,6 +1103,7 @@ class Answers:
             raise AnswersError(f"{path}: each question needs an id of its own")
         out.kept = [_question(x, files.get(x["id"], {}), path) for x in asked]
         out.there = {p for x in out.kept if x.answer in (NOT_MINE, NOT_SURE) for p in x.files}
+        out.unsure = {p for x in out.kept if x.answer == NOT_SURE for p in x.files}
         return out
 
     def save(self) -> None:
@@ -1090,12 +1134,16 @@ class Answers:
                                      **({"opened": True} if x.opened and x.answer not in (MINE, NOT_MINE) else {}),
                                      **({"unasked": True} if x.unasked and x.answer == NOT_MINE else {}),
                                      **({"waits_with_others": True} if x.unasked and not x.answer else {}),
-                                     **({"done": True} if x.done and x.answer == MINE else {})})
+                                     **({"done": _DONE[x.answer]} if x.done and x.answer else {})})
             doc["files"][n] = {p: " ".join([sha, *map(str, sorted(at[w] for w in words))])
                                for p, (sha, words) in x.files.items()}
         text = written(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
         if text == self.text:
             return
+        if len(text) > MAX_ANSWERS:   # the next run would refuse to read it
+            raise AnswersError(f"the answers about so many files take {len(text) >> 20:,} MiB, more than the "
+                               f"{MAX_ANSWERS >> 20:,} MiB that are read again. Leave out what others made as a whole "
+                               "with --exclude, such as a folder of packages")
         self._unchanged()
         try:
             path = self.path.resolve()   # where a link to it points
@@ -1162,9 +1210,10 @@ class Answers:
         return [p for p in report.parts if self.parts.get(p) not in (MINE, NOT_MINE) and p not in self.own_parts]
 
     def _by_path(self) -> dict[str, Kept]:
+        """The answer about each file that the owner was asked about, by its path."""
         out: dict[str, Kept] = {}
         for x in self.kept:
-            for p in x.files:
+            for p in x.files if not x.is_copy else ():
                 if p not in out or _CARE[x.answer] > _CARE[out[p].answer]:
                     out[p] = x
         return out
@@ -1175,21 +1224,30 @@ class Answers:
         new is asked, and one that was opened comes in the pieces that it had. ``unsure``: "not sure" holds too, where
         nobody can be asked again."""
         ours, files, packages, inside = Ours(self.ours), report.files, report.packages, report.inside
-        for x in [x for x in self.kept if x.kind == REST and x.answer in ("", MINE, OPEN_IT)]:
-            self.kept.remove(x)   # asked again when nothing else is open, about what is there then (unseen)
-            self._looked_through(x)
-            self.opened = x.answer == OPEN_IT or x.opened and not x.answer
+        report.made = {i for i, e in enumerate(files) if self.parts.get(e["path"]) == MINE}
+        for x in [x for x in self.kept if x.kind == REST]:
+            if x.answer in (MINE, OPEN_IT):   # it held all of the project that nothing says anything of
+                for p in x.files:
+                    self.looked.setdefault(_folder(p), {})[WHOLE] = ""
+            if x.answer in ("", MINE):   # asked again when nothing else is open, about what is there then (unseen)
+                self.kept.remove(x)
+                self._looked_through(x)
+            elif x.answer == OPEN_IT:    # its pieces are questions as any others
+                x.kind, x.what, x.opened = "files", rest_of(""), True
         # copies that were left out unasked are looked at again, as what they are copies of can be the owner's now. By
         # their paths, and by their bytes where they moved
-        copies = {q: w[6:] for x in self.kept if x.unasked and x.answer == NOT_MINE
-                  for p, (sha, words) in x.files.items() for w in words if w.startswith("copy: ") for q in (p, sha)}
-        self.kept = [x for x in self.kept if not (x.unasked and x.answer == NOT_MINE)]
-        for x in list(self.kept):   # what a "mine" in the file does not cover has no answer yet
+        copies = {q: w[6:] for x in self.kept if x.is_copy for p, (sha, words) in x.files.items() for w in words
+                  if w.startswith("copy: ") for q in (p, sha)}
+        for x in list(self.kept):
+            if x.fresh:   # an answer that was written there with these names beside it counts over them
+                x.files = {p: (sha, _knowing(words, ours)) for p, (sha, words) in x.files.items()}
+                x.fresh = False
             self._looked_through(x)
-            if some := x.apart:
+            if some := x.apart:   # what a "mine" in the file does not cover has no answer yet
                 self.kept.append(Kept(x.kind, x.what, "", files={p: x.files[p] for p in some}, about=_named(x, some)))
                 x.files = {p: v for p, v in x.files.items() if p not in some}
                 x.about = _named(x, x.files)
+            x.done = bool(x.answer)
         by_path = self._by_path()
         here = {e["path"]: e["sha256"][:SHORT] for e in files}
         moved: dict[str, list[str]] = defaultdict(list)   # by its hash, a file that is no longer at its old path
@@ -1202,7 +1260,7 @@ class Answers:
 
         def by_name(words: Iterable[str]) -> bool:
             """Whether all that pointed at a file then is a name that the owner has since said is theirs."""
-            some = [w.partition(": ") for w in words if w not in (YOU_TOO, OVER)]
+            some = [w.partition(": ") for w in words if w not in (YOU_TOO, OVER, TWIN)]
             return bool(some) and all(kind in (*NAMED, "signer") and what in ours for kind, _, what in some)
 
         void: dict[int, bool] = {}   # by a question of which nobody answered a part
@@ -1211,29 +1269,39 @@ class Answers:
             """Whether a file in a question that nobody answered needs no answer now, as the owner has since said whose
             names are theirs. One that nothing pointed at by itself was asked about for the others in its folder."""
             words = x.files[p][1] - {YOU_TOO}
-            if words or x.kind != "folder":
-                return OVER in words or by_name(words)
+            if words - {OVER} or x.kind != "folder":
+                return by_name(words)
+            if words:
+                return True
             if id(x) not in void:
                 left = sum(not by_name(w) for _, w in x.files.values() if w - {YOU_TOO})
                 void[id(x)] = left < MOST_OF * len(x.files) and any(by_name(w) for _, w in x.files.values())
             return void[id(x)]
 
-        def holds(x: Kept, p: str, e: dict[str, Any], words: frozenset[str]) -> bool:
+        def holds(x: Kept, p: str, i: int, words: frozenset[str]) -> bool:
             """Whether what was said of the file at this path then still counts for this one."""
-            then = x.files[p][1]
-            if x.answer == MINE:   # nothing new points at it, and it names the owner if it did
-                return words - {YOU_TOO} <= then and (YOU_TOO in words or YOU_TOO not in then)
-            return not (x.kind in (*NAMED, "signer") and by_name(then))
+            sha, then = x.files[p]
+            if x.answer != MINE:
+                return not (x.kind in (*NAMED, "signer") and by_name(then))
+            out = report.was_out.get(i)   # with --exclude, which counts over a "mine" from before
+            return words - {YOU_TOO} <= then and (YOU_TOO in words or YOU_TOO not in then) and (
+                TWIN not in then or files[i]["sha256"][:SHORT] == sha) and (
+                out is None or f"excluded: {out}" in then)   # nothing new, and all that there was
+        for i, e in enumerate(files):   # a copy of a kept file is the owner's too, also where both have a new version
+            x, sha = by_path.get(e["path"]), e["sha256"][:SHORT]
+            if x is not None and x.answer == MINE and x.files[e["path"]][0] != sha and holds(
+                    x, e["path"], i, _words_of(e, ours, packages)):
+                moved[sha].append(e["path"])
 
         def earlier(i: int) -> tuple[Kept, str] | None:
-            """What was answered about this very file, and at which path."""
-            e = files[i]
-            if e["path"] in by_path:
-                at: Iterable[str] = (e["path"],)
-            else:
-                at = moved.get(e["sha256"][:SHORT], ()) if report.asks(i) else ()
-            words = _words_of(e, ours, packages) if at else frozenset()
-            fits = [(by_path[p], p) for p in at if holds(by_path[p], p, e, words)]
+            """What was answered about this very file, and at which path. Where its path holds other bytes than then,
+            what was said of these counts too, as when a library moved over a file of the owner's."""
+            path, sha = files[i]["path"], files[i]["sha256"][:SHORT]
+            at = [path] if path in by_path else []
+            if report.asks(i) and not (at and by_path[path].files[path][0] == sha):
+                at += [p for p in moved.get(sha, ()) if p != path]
+            words = _words_of(files[i], ours, packages) if at else frozenset()
+            fits = [(by_path[p], p) for p in at if holds(by_path[p], p, i, words)]
             return max(fits, key=lambda x: _CARE[x[0].answer], default=None)
 
         def covered(i: int) -> Kept | None:
@@ -1279,8 +1347,9 @@ class Answers:
 
         done: dict[int, Line] = {}   # by its entry, what an earlier answer settles
         done_ = Kept("", "", MINE)
-        report.follow, report.sure, report.late, report.then, report.since = [], set(), [], {}, {}
+        report.follow, report.sure, report.late, report.then, report.since, report.twins = [], set(), [], {}, {}, []
         self.over = set()
+        went: set[str] = set()       # the old paths of what moved
 
         def follows(i: int, new: bool = True) -> None:
             """Note a file that an answer about others leaves out, to tell of it until a release is signed. What a tool
@@ -1292,8 +1361,7 @@ class Answers:
         def settle(i: int) -> Line | None:
             """The earlier answer that settles this file, with the others that it settles."""
             x, p = earlier(i) or (None, "")
-            path = files[i]["path"]
-            new = x is None or path not in by_path
+            new = p != files[i]["path"]
             if x is not None:
                 report.then[i] = x.files[p][1]
             if not waits_itself(i) and (x is None or x.answer in waits) and (by := covered(i)) is not None:
@@ -1304,9 +1372,14 @@ class Answers:
                 return None
             if x.answer == MINE:
                 report.sure.add(i)
+                if new and (p in here or p in went):   # the other one is still there, so this is no move
+                    report.then[i] |= {TWIN}
+                    report.twins.append(i)
+                went.add(p)
                 if (why := of_others(x, p)) and why[0] != "excluded":
                     report.since[i] = why
-            line = done.setdefault(id(x), Line(x.kind, x.what, [], Counter(), x.wide, x.answer, True, entry=x))
+            line = done.setdefault(id(x), Line(x.kind, x.what, [], Counter(), x.wide, x.answer, True, opened=x.opened,
+                                               entry=x))
             line.at.append(i)
             if x.answer == NOT_MINE:
                 follows(i, new)
@@ -1363,9 +1436,11 @@ class Answers:
                 there = {files[i]["path"] for i in some}
                 some += [i for i in made if report.tied[i] in there]
             rest.sort()
+            was = {i: ("excluded", report.was_out[i]) for i in rest if i in report.was_out}
+            report.since.update(was)
             if rest:   # it covers no new files where others in it are the owner's
                 kept = any(said == MINE for said, _ in hosts)
-                out.append(line if len(rest) == len(line.at) else _line(
+                out.append(line if len(rest) == len(line.at) and not was else _line(
                     report, ours, line.kind, line.what, rest, wide=line.wide and not kept))
         aside = report.aside
         again: dict[int, tuple[Kept, list[int]]] = {}   # what was asked before and never answered
@@ -1379,7 +1454,7 @@ class Answers:
                     small[report.was_out[i]].append(i)
                 continue
             x, p = earlier(i) or (None, "")
-            if x is None and by_path.get(e["path"], done_).answer in waits:   # its name is the owner's now
+            if x is None and by_path.get(e["path"], done_).answer != MINE:   # its name is the owner's now
                 self.over.add(e["path"])
             later = x is not None and not x.answer and x.unasked
             waited = x is not None and x.answer != MINE and not later
@@ -1467,15 +1542,8 @@ class Answers:
         same |= {i: those[e["sha256"]] for i, e in some if i not in same and e["sha256"] in those}
         report.late = [(i, x) for i, x in report.late if i not in same]
         gone = {files[i]["path"] for i in same}
-        for x in report.lines:
-            left = [i for i in x.at if i not in same and tied.get(i) not in gone]
-            if left and len(left) < len(x.at):
-                got = _line(report, report.ours, x.kind, x.what, left)
-                x.why, x.by, x.shared, x.under = got.why, got.by, got.shared, got.under
-            x.at = left
-        report.lines = _sorted([*(x for x in report.lines if x.at),
-                                *self._same(report, same, alone | set(same.values()))])
-        report.sure -= same.keys()
+        _take(report, same.keys() | {i for i, main in tied.items() if main in gone})
+        report.lines = _sorted([*report.lines, *self._same(report, same, alone | set(same.values()))])
 
     def _not_theirs(self, path: str, by_path: dict[str, Kept]) -> bool:
         """Whether the owner said of the file at this path, or of a well-known part there, that it is not theirs."""
@@ -1496,11 +1564,23 @@ class Answers:
         report.late = [(i, x) for i, x in report.late if i in later]   # the others need no answer now
         return []
 
-    def new_files(self, report: Report, claimed: Iterable[int]) -> list[int]:
+    @property
+    def holds_anything(self) -> bool:
+        """Whether there is anything to keep for the next release."""
+        return bool(self.kept or self.chosen or self.parts or self.looked or self.excluded)
+
+    @property
+    def looked_through(self) -> bool:
+        """Whether all of the project was put before the owner once, at the last question or in the answers file."""
+        return any(WHOLE in some for some in self.looked.values())
+
+    def new_files(self, report: Report, claimed: Iterable[int], copies: bool = False) -> list[int]:
         """Of the files to register in which no holder was found, those that the owner has not looked through: none was
-        called so in their folder then, and none had the same bytes in another, as one that moved has."""
-        said = set(report.places(*ANSWERS)) | report.sure | report.tied.keys() | report.wraps.keys()
-        seen = {x for some in self.looked.values() for x in some.values()}
+        called so in their folder then, and none had the same bytes in another, as one that moved has. ``copies``: with
+        those that have the bytes of one that is still where it was then."""
+        said = {*report.places(*ANSWERS), *report.sure, *report.made, *report.tied, *report.wraps}
+        there = {(_folder(e["path"]), _called(e["path"])): e["sha256"][:BYTES] for e in report.files} if copies else {}
+        seen = {x for d, some in self.looked.items() for n, x in some.items() if there.get((d, n)) != x}
         return [i for i in claimed if i not in said and not _names_ours(e := report.files[i], report.ours)
                 and e["sha256"][:BYTES] not in seen
                 and _called(e["path"]) not in self.looked.get(_folder(e["path"]), {})]
@@ -1508,23 +1588,19 @@ class Answers:
     def unseen(self, report: Report) -> list[Line]:
         """The question where nobody can be asked: what would be registered in which no holder was found, in folders
         that nobody has looked through. At a terminal the last question shows it. Without an answer, a registration in a
-        build job would sign for files that nobody was ever told of."""
-        seen = {"/".join(p.split("/")[:k]) for p in self.looked for k in range(p.count("/") + 2)} | (
-            {""} if self.looked else set())
+        build job would sign for files that nobody was ever told of. An answer about one folder is a look at that one.
+        Only who looked through all of the project saw the folders above it too."""
+        seen = {*self.looked, *("/".join(p.split("/")[:k]) for p, some in self.looked.items() if WHOLE in some
+                                for k in range(p.count("/") + 2))}
         at = [i for i in self.new_files(report, settled(report).ours) if _folder(report.files[i]["path"]) not in seen]
-        if not any(map(report.asks, at)):
-            return []
-        line = Line(REST, "", at, Counter())
-        if not self.opened or len(at) < 2:
-            return [line]
-        return [replace(x, opened=True) for x in split(report, line)]
+        return [Line(REST, "", at, Counter())] if any(map(report.asks, at)) else []
 
     def look(self, report: Report, claimed: Iterable[int]) -> None:
         """Keep that the owner looked through these files, by their folders, names and bytes, but for the folders with
         files that wait for an answer. So a later release can say which are new."""
         waits = {_folder(report.files[i]["path"]) for x in report.lines if x.answer is None or x.unanswered
                  for i in x.at}
-        some: dict[str, dict[str, str]] = defaultdict(dict)
+        some: dict[str, dict[str, str]] = defaultdict(lambda: {WHOLE: ""})
         for i in claimed:
             e = report.files[i]
             some[_folder(e["path"])][_called(e["path"])] = e["sha256"][:BYTES]
@@ -1582,17 +1658,19 @@ class Answers:
         theirs |= {files[i]["sha256"][:SHORT]: files[i]["path"] for i in sorted((i for x in lines for i in x.at),
                                                                               reverse=True)
                    if report.asks(i) and i not in report.tied}
-        alone = {files[i]["path"] for x in lines if x.kind in ITSELF or len(x.entry.files if x.entry else x.at) == 1
-                 for i in x.at} | {p for p in parts if not self.is_part(p)}
+        alone = {files[i]["path"] for x in lines if _by_itself(x) for i in x.at} | {
+            p for p in parts if not self.is_part(p)}
         return theirs, alone
 
     def _same(self, report: Report, same: dict[int, str], alone: set[str]) -> list[Line]:
         """Lines for the copies of files that are not the owner's, by the folders of those: left out where the owner
-        said so of the file itself, and otherwise a question. A question that follows from answers stays the one that it
-        is, as a piece does."""
+        said so of the file itself, and otherwise a question. So is one that the owner kept by itself, as the two
+        answers say different things of the same bytes. A question that follows from answers stays the one that it is,
+        as a piece does."""
+        kept = {i for x in report.lines if x.answer == MINE and x.kind != "copy" and _by_itself(x) for i in x.at}
         found: dict[tuple[str, bool], list[int]] = defaultdict(list)
         for i, p in sorted(same.items()):
-            found[p.rpartition("/")[0], p in alone].append(i)
+            found[p.rpartition("/")[0], p in alone and i not in kept].append(i)
         report.since.update({i: ("copy", p) for i, p in same.items()})
         # nobody is asked about these, so they are told of
         report.follow += [i for (_, said), at in found.items() if said for i in at
@@ -1610,19 +1688,20 @@ class Answers:
         theirs, alone = self._refused(report)
         out = {i for x in report.lines if x.answer != MINE or x.kind == "copy" for i in x.at} | report.aside
 
-        def asked(i: int) -> bool:
+        def asked(i: int, sha: str) -> bool:
             """Whether the owner was asked about this copy before, and kept it."""
             x = by_path.get(p := files[i]["path"])
-            return x is not None and x.answer == MINE and any(w.startswith("copy: ") for w in x.files[p][1])
+            return x is not None and x.answer == MINE and (f"copy: {theirs[sha]}" in x.files[p][1] or sha == x.files[p][
+                0] and any(w.startswith("copy: ") for w in x.files[p][1]))
         return self._same(report, {i: theirs[sha] for i, e in enumerate(files) if (sha := e["sha256"][:SHORT]) in theirs
                                    and i not in out and i not in report.tied and i not in report.wraps
-                                   and report.asks(i) and not self.is_part(e["path"]) and not asked(i)}, alone)
+                                   and report.asks(i) and not self.is_part(e["path"]) and not asked(i, sha)}, alone)
 
     def keep(self, report: Report) -> None:
         """Take over what the report's questions say, and which of them are open. Each question is an entry, and an
         earlier one goes on in its own, which is called by what it holds. An answer about a file that this release does
         not hold stays, in case the file comes back, as a debug library does."""
-        ours, by_path = Ours(self.ours), self._by_path()
+        ours = Ours(self.ours)
         for p in self.parts:
             if p in report.part_files:
                 self.part_files[p] = report.part_files[p][:SHORT]
@@ -1634,8 +1713,8 @@ class Answers:
         for line in report.lines:
             some = apart(report, line)   # which a "mine" does not cover
             at = [i for i in line.at if not (line.kind != "copy" and i in copied or i in report.tied)]
-            unsure = all((old := by_path.get(report.files[i]["path"])) and old.answer == NOT_SURE for i in at)
-            # asked again and not answered, so the owner is still not sure
+            # asked again and not answered, so the owner is still as unsure as before
+            unsure = all(report.files[i]["path"] in self.unsure for i in at)
             x = Kept(line.kind, line.what, line.said or (NOT_SURE if unsure else ""), line.wide, opened=line.opened,
                      unasked=line.implied, many=(part_of(report, line, some) if some else line).mixed)
             for i in at:   # what goes with its file has no entry, and a copy has the one of the question about it
@@ -1645,7 +1724,9 @@ class Answers:
                     words = report.then[i] - {OVER}   # what pointed at it when it was answered
                 else:
                     said = (*LATER, "excluded", "before", *HEARD)   # no word of the file, nor of its place
-                    since = [report.since[i]] if i in report.since else line.why
+                    since = [report.since[i]] if i in report.since else list(line.why)
+                    if i in report.was_out:   # whatever else it was asked about for, this is answered with it
+                        since.append(("excluded", report.was_out[i]))
                     words = _words_of(e, ours, report.packages) | {_word(w) for w in since if w[0] in said} | {
                         w for w in report.then.get(i, ()) if w.partition(": ")[0] in said}
                 x.files[path] = e["sha256"][:SHORT], words
@@ -1692,6 +1773,11 @@ class Answers:
         for n, x in enumerate(self.kept):
             left = {p: (v[0], v[1] | {OVER}) if p in self.over else v for p, v in x.files.items()
                     if p not in put}
+            if x.is_copy:   # what is here is in a line, or is no copy any more
+                left = {p: v for p, v in left.items() if p not in here}
+            elif x.answer in (NOT_MINE, NOT_SURE) and (over := {p: left.pop(p) for p in list(left) if p in self.over}):
+                # a name that was chosen later settles these, so no answer is said of them any more
+                kept.append(Kept(x.kind, x.what, "", files=over))
             if x.answer in ("", OPEN_IT):   # it says no more of what is here and in no question, now or later
                 left = {p: v for p, v in left.items() if p not in here or p in self.over or p in to_come}
             if x.answer in ("", OPEN_IT, NOT_SURE):   # nor of what is gone, once somebody said whose the same bytes are
@@ -1702,7 +1788,8 @@ class Answers:
                 if now.answer == x.answer:   # with the files that are not in this release. A new answer is not theirs
                     now.files.update((p, left.pop(p)) for p in list(left) if p not in here)
                     gone += [(now, p) for p in now.files if p not in here]
-            if left or x.wide and x.answer == NOT_MINE and x.subject not in covers:   # which stays with no file left
+            if left or x.wide and x.answer == NOT_MINE and x.subject not in covers and not (
+                    x.kind in NAMED and x.what in ours):   # one for a folder or a name stays with no file left
                 now = replace(x, files=left, about="")
                 kept.append(now)
                 stood[id(now)] = n
@@ -1729,7 +1816,7 @@ class Answers:
             return x.unasked, stood.get(id(x), at), id(x) not in stood
         self.kept = sorted((x for x in kept if x.files or x.wide and x.answer == NOT_MINE), key=place)
         for x in self.kept:
-            x.done = x.answer == MINE
+            x.done = bool(x.answer)
         out = set(report.places(NOT_MINE))   # but not what the owner took back
         self.untold = {report.files[i]["path"] for i in report.follow if i in out} | self.untold.difference(
             here).intersection(p for x in self.kept for p in x.files)   # a file that is not here now can come back
@@ -1737,6 +1824,11 @@ class Answers:
 
 def _folder(path: str) -> str:
     return path.rpartition("/")[0]
+
+
+def _by_itself(line: Line) -> bool:
+    """Whether an answer is about its files by themselves, and not about the folder that they lie in."""
+    return line.kind in ITSELF or len(line.entry.files if line.entry else line.at) == 1
 
 
 def _named(x: Kept, paths: Iterable[str]) -> str:
@@ -1754,8 +1846,8 @@ def _about(report: Report, line: Line) -> str:
     head, shown = describe(report, line)
     if line.kind == REST and len(line.at) > 1:
         return f"{head}: {', '.join(shown[:12])}"
-    if line.kind == "folder" and 1 < len(line.at) < report.held[line.what]:   # there can be more about it
-        return f"{head}: {first_names([report.files[i]['path'] for i in line.at])}"
+    if line.kind == "folder" and 1 < len(line.at) < report.held[line.what] and not _elsewhere(report, line):
+        return f"{head}: {first_names([report.files[i]['path'] for i in line.at])}"   # there can be more about it
     return head
 
 
@@ -1776,6 +1868,12 @@ def _word(why: Why) -> str:
     return f"{kind}: " + (hints.name_key(what) if kind in NAMED else "" if kind in HEARD else what)
 
 
+def _knowing(words: frozenset[str], ours: Ours) -> frozenset[str]:
+    """What points at a file, for whoever answers about it with these names as theirs."""
+    named = {w for w in words if (x := w.partition(": "))[0] in (*NAMED, "signer") and x[2] in ours}
+    return (words - named - {OVER, TWIN}) | ({YOU_TOO} if any(w.startswith("names: ") for w in named) else set())
+
+
 def _words_of(e: dict[str, Any], ours: Ours, packages: frozenset[str]) -> frozenset[str]:
     """What points at a file, as an answers file keeps it, and whether it names the owner."""
     return frozenset(map(_word, why_of(e, ours, packages))) | ({YOU_TOO} if _names_ours(e, ours) else set())
@@ -1793,9 +1891,10 @@ def _question(x: dict[str, Any], files: Any, path: Path) -> Kept:
     answer = _answer(x.get("answer"), path, about, (*ANSWERS, OPEN_IT))
     # who writes an answer there, beside files that waited with others or were left out with them, has answered
     unasked = x.get("unasked") is True and answer == NOT_MINE or x.get("waits_with_others") is True and not answer
+    done = bool(answer) and x.get("done") == _DONE[answer]
     out = Kept(x["kind"], x["what"], answer, x.get("not_mine_covers_new_files") is True,
-               about=str(x.get("about") or ""), done=x.get("done") is True, many=x.get("open_first") is True,
-               opened=x.get("opened") is True, unasked=unasked)
+               about=str(x.get("about") or ""), done=done, many=x.get("open_first") is True,
+               opened=x.get("opened") is True, unasked=unasked, fresh=bool(answer) and not done)
     if not x["id"].startswith(out.mark + "-"):
         raise AnswersError(f"{path}: the question about {about} has the id of another one, so its files are not known. "
                            "Change the answers alone, and leave the ids as they were written")
@@ -1838,25 +1937,41 @@ def _pairs(value: Any, path: Path, name: str) -> list[tuple[str, str]]:
     return [(k, _answer(v, path, k, (MINE, NOT_MINE))) for k, v in value.items()]
 
 
-def answers_path(project: Path) -> Path:
+def answered(report: Report, paths: set[str], what: str) -> None:
+    """The owner said of these files, by their paths, that they are not theirs, whatever was said of them before."""
+    at = [i for i, e in enumerate(report.files) if e["path"] in paths]
+    _take(report, set(at))
+    report.lines.append(Line("files", what, at, Counter(), answer=NOT_MINE))
+
+
+def answers_places(project: Path) -> tuple[Path, Path | None, list[Path]]:
     """Where the answers for a project are kept: beside its folder, so that a build that empties the folder leaves them,
     and nobody ships them. In the folder when that is a checkout, so that they are kept with the source. In Grantstamp's
-    own folder when nothing can be written there."""
+    own folder when nothing can be written there. A folder can become a checkout later, so where there is no file yet,
+    one in another of these places counts (0.7.10). Returns the file, where it belongs when that is another place, and
+    other files that are not read."""
+    def usable(p: Path) -> bool:
+        try:
+            return len(os.fsencode(p.name)) < 250 and (p.exists() or os.access(p.parent, os.W_OK))
+        except OSError:   # a name too long for this disk
+            return False
     root = project.expanduser().resolve()
-    if root.is_dir() and any((root / x).exists() for x in (".git", ".hg", ".svn")):
-        place = root / ANSWERS_SUFFIX
-    else:
-        place = root.with_name(root.name + ANSWERS_SUFFIX) if root.name else None
-    try:
-        if place is not None and len(os.fsencode(place.name)) < 250 and (place.exists()
-                                                                         or os.access(place.parent, os.W_OK)):
-            return place
-    except OSError:   # a name too long for this disk
-        pass
-    folder = home_dir() / "answers"
-    folder.mkdir(parents=True, exist_ok=True)
+    inside = [root / ANSWERS_SUFFIX] if root.is_dir() else []
+    beside = [root.with_name(root.name + ANSWERS_SUFFIX)] if root.name else []
+    first = inside if inside and any((root / x).exists() for x in (".git", ".hg", ".svn")) else beside
     digest = digest_json(written(str(root)).decode())[:12]
-    return folder / f"{hints.tidy(root.name[:40]) or 'root'}-{digest}{ANSWERS_SUFFIX}"
+    own = home_dir() / "answers" / f"{hints.tidy(root.name[:40]) or 'root'}-{digest}{ANSWERS_SUFFIX}"
+    right = next(filter(usable, first), own)
+    there = [p for p in dict.fromkeys([right, *inside, *beside, own]) if usable(p) and p.is_file()]
+    if not there:
+        right.parent.mkdir(parents=True, exist_ok=True)
+        return right, None, []
+    return there[0], right if there[0] != right else None, there[1:]
+
+
+def answers_path(project: Path) -> Path:
+    """The file that holds the answers for a project, or will."""
+    return answers_places(project)[0]
 
 
 # ---------------------------------------------------------------- what a registration takes from it
@@ -1944,7 +2059,8 @@ def document(report: Report, answers: Answers, claimed: str) -> dict[str, Any]:
                           for x in report.lines if not x.implied and (x.answer != MINE or not (
                               own if x.kind == "copy" else last).isdisjoint(x.at))],
             "signed_by_others": {who: len(at) for who, at in report.signed.items()},
-            "well_known_parts": {p: answers.parts.get(p, "") for p in report.parts}}
+            "well_known_parts": {p: answers.parts.get(p, "") for p in sorted(
+                {*report.parts, *(report.files[i]["path"] for i in report.made)})}}
 
 
 def as_kept(doc: dict[str, Any]) -> bytes:

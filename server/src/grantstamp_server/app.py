@@ -318,10 +318,10 @@ def alert_text(a: dict[str, Any]) -> str:
         return ("another owner account proved a code-signing key that this account proved. Until the registry "
                 "operator decides which account holds it, the key shows origin for neither.")
     if k == "asked":
-        files, owners, stamps = (int(d.get(x) or 0) for x in ("files", "owners", "stamps"))
+        files, owners = (int(d.get(x) or 0) for x in ("files", "owners"))
         return (f"{owners} other owner(s) ship {files} file(s) that you claim, and say that they are not theirs. If "
-                f"you made these files, there is nothing to do. If they are not yours, let go of them: `grantstamp "
-                f"disclaim` shows them{f', in {stamps} of your stamps' if stamps > 1 else ''}.")
+                "you made these files, there is nothing to do. If they are not yours, let go of them: `grantstamp "
+                "disclaim` shows them.")
     if k == "policy-proposed":
         return f"a co-owner ({d.get('from_stamp')}) asks to change the shared policy."
     if k == "dispute":
@@ -2370,16 +2370,15 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 "listed_before": [i for i, sha in at.items() if before.get(sha) is False],
                 "let_go_before": [i for i, sha in at.items() if before.get(sha)]}
 
-    def asked_when(data: dict[str, Any], files: list[dict[str, Any]], said: dict[str, Any]) -> dict[str, int]:
-        """When this owner was asked about the files that others list: now, where the client says that it shows them, or
-        else not yet. An older client shows nothing, so its owner hears of them by an alert (0.7.10)."""
-        when = now() if data.get("listed_shown") is True else 0
-        return {str(files[i]["sha256"]).lower(): when for i in said["listed_by_others"]}
-
-    def ask_others(sid: str, oid: str, not_theirs: Sequence[str], asked: dict[str, int] | None = None) -> None:
-        """This stamp lists files as not its owner's. Ask those who claim them, and this owner about files that others
-        list so, where the client did not (0.7.10)."""
-        if (not_theirs and store.to_ask(sid, oid, not_theirs)) or 0 in (asked or {}).values():
+    def ask_others(sid: str, oid: str, not_theirs: Sequence[str], data: dict[str, Any] | None = None,
+                   files: Sequence[dict[str, Any]] = (), said: dict[str, Any] | None = None) -> None:
+        """This stamp lists files as not its owner's: ask those who claim them. ``said``: which of the stamp's own files
+        others list so (listed_already). The client that sent them says whether it shows that to this owner. An older
+        client shows nothing, so its owner hears of them by an alert (0.7.10)."""
+        shown = data is not None and data.get("listed_shown") is True
+        those = {str(files[i]["sha256"]).lower() for i in (said or {}).get("listed_by_others") or ()}
+        store.mark_asked(dict.fromkeys(((oid, sha) for sha in those), now() if shown else 0))
+        if not_theirs and store.to_ask(sid, oid, not_theirs) or those and not shown:
             keeps_alerts(oid, store.ask_owners())
 
     def digest_sent(obj: Any) -> str:
@@ -3389,8 +3388,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.publish_recipe(oid, rid, doc)
             sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
             ids: list[int] = []
-            asked = asked_when(data, files, already)
-            counts = store.add_files(sid, oid, files, ids, asked)
+            counts = store.add_files(sid, oid, files, ids)
             store.add_shipped(sid, shipped)
             digest = bundles.digest(got["bundles"][0])
             store.set_stamp_digest(sid, digest, first["opening"]["sent"], claims.report_of(signed))
@@ -3413,7 +3411,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             for x in got["disclaimers"]:   # each with an entry of its own here too
                 store.keep_disclaimer(sid, x["files"], x["kid"], x["claim"], x["salt"])
             tell_owners(sid, oid, co_owners=found, passed=passed, disputed=disputed, overlaps=overlaps)
-            ask_others(sid, oid, [*shipped, *gone], asked)
+            ask_others(sid, oid, [*shipped, *gone], data, files, already)
         return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
                 "in_dispute": sum(disputed.values()), "shipped": len(shipped), **shown_of("overlaps", overlaps),
                 "origin": origin, "receipt": registration_receipt(sid, oid, (first["kid"], first["claim"]), entry)}
@@ -3783,8 +3781,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             sid = store.create_stamp(oid, title, said["version"], said["kind"], said["description"], policy, listed,
                                      exclusive)
             ids: list[int] = []
-            asked = asked_when(data, files, already)
-            counts = store.add_files(sid, oid, files, ids, asked)
+            counts = store.add_files(sid, oid, files, ids)
             store.add_shipped(sid, shipped)
             digest = bundles.digest(bundle)
             store.set_stamp_digest(sid, digest, sent, claims.report_of(claimed) if claim else None)
@@ -3796,7 +3793,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             entry = store.log_append("stamp.registered", sid, logged)
             store.log_commitment(entry["seq"], sid, seed, root, nparts, ids)
             tell_owners(sid, oid, co_owners=co_owners, passed=passed, disputed=disputed, overlaps=overlaps)
-            ask_others(sid, oid, shipped, asked)
+            ask_others(sid, oid, shipped, data, files, already)
         return {
             "stamp": store.stamp_public(sid), "stored": counts, "conflicts": [], **shown_of("co_owners", co_owners),
             "outranked": [], "third_party": len(third), "signed_by_others": others, "signed_only": signed_only,
@@ -3887,8 +3884,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
             ids: list[int] = []
-            asked = asked_when(data, files, already)
-            counts = store.add_files(sid, d["owner_id"], files, ids, asked)
+            counts = store.add_files(sid, d["owner_id"], files, ids)
             logged = {"files": bundles.digest(files), "sent": sent,
                       "commit": {"root": root.hex(), "parts": nparts}}
             if claim:
@@ -3899,7 +3895,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             # as on registration (sixteenth review)
             tell_owners(sid, d["owner_id"], co_owners=co_owners, passed=passed, disputed=disputed, overlaps=overlaps,
                         told=told)
-            ask_others(sid, d["owner_id"], (), asked)
+            ask_others(sid, d["owner_id"], (), data, files, already)
         return {"stored": counts, "conflicts": [], "third_party": len(third), "signed_by_others": others,
                 "in_dispute": sum(disputed.values()), "signed_only": sum(1 for e in files if e.get("conditional_on")),
                 **shown_of("co_owners", co_owners), **shown_of("overlaps", overlaps), **already}
