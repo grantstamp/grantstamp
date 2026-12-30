@@ -9,7 +9,7 @@ import pytest
 
 import test_report
 from conftest import make_client
-from grantstamp import claims, commit, mirror, sealmap
+from grantstamp import claims, commit, letgo, mirror, sealmap
 from grantstamp.client import Client, RegistryError
 from grantstamp.crypto import generate_key, public_jwk, thumbprint
 from grantstamp.fingerprint import REF_CAP, Options
@@ -793,6 +793,18 @@ def test_a_withdrawn_stamp_says_nothing_any_more_of_what_it_listed(registry):
     res = c.register(files, title="New", dry_run=True)
     assert (res["listed_before"], res["let_go_before"]) == ([], [])
     assert store.db.one("SELECT COUNT(*) AS n FROM lists")["n"] == 0
+
+
+def test_an_owners_stamps_come_in_the_order_of_the_log(registry):
+    """A path means the file as the newest stamp has it. Two that were made within one second came in any order, on a
+    database that writes a changed row in another place."""
+    c, store = own(registry), registry["app"].state.store
+    sids = [stamped(c, k, version=str(k)) for k in range(1, 7)]
+    store.db.execute("UPDATE stamps SET created = 1800000000")
+    for sid in (sids[4], sids[0], sids[2]):
+        store.db.execute("UPDATE stamps SET updated = updated + 1, title = 'Another' WHERE id = ?", (sid,))
+    assert [d["id"] for d in store.stamps_for_owner(c.oid)] == sids
+    assert list(letgo.titles(c, c.oid)) == sids[::-1]
 
 
 def test_places_add_up_over_several_uploads(registry, monkeypatch):

@@ -1094,9 +1094,10 @@ class Store:
 
     def stamps_for_owner(self, oid: str) -> list[dict[str, Any]]:
         """The owner's stamps, oldest first, as a list of them says each. An owner can have thousands, and a policy can
-        take 25 KB, so those are not read (0.7.8)."""
+        take 25 KB, so those are not read (0.7.8). Which of two came first within one second, the log says (0.7.10)."""
         return self.db.query("SELECT id, title, version, status, listed, created, origin IS NOT NULL AS moved_in "
-                             "FROM stamps WHERE owner_id = ? ORDER BY created", (oid,))
+                             "FROM stamps d WHERE owner_id = ? ORDER BY created, (SELECT MIN(u.seq) FROM "
+                             "upload_commits u WHERE u.stamp_id = d.id)", (oid,))
 
     def stamp_public(self, sid: str) -> dict[str, Any] | None:
         d = self.stamp(sid)
