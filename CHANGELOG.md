@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.9 (2026-12-30)
 
 Before a registration, the owner now says which files are theirs. No fingerprint changes.
 
@@ -12,7 +12,7 @@ Before a registration, the owner now says which files are theirs. No fingerprint
 - **Files that others signed are listed that way too.** A file signed with a key that the owner has not proven was sent whole, and listed as a third-party file. Now only its SHA-256 is sent.
 - **A file that someone registered first no longer stops the rest.** At a terminal, `register` leaves such files out, says whose stamp holds them, and registers the others. For files that the owner says are theirs all the same, it keeps the registry's signed refusal, as proof for a case.
 - **A stamp says what its owner was asked.** The signed claim holds the digest of the report, how many questions the owner answered and how many stayed open. For each kind of question, it holds how many the owner answered with "mine". It also holds how many names in the files the owner said are theirs. The registry shows this and cannot check it. The report itself stays with the owner. `grantstamp audit` compares what a registry shows with the signed claim.
-- **What does not fit is told first.** An account holds only so much. When a project is too large for it, `register` says so before its first question. It registers nothing when what is the owner's does not fit. Before, it stopped after a part of the files. `GET /v1/room` tells an owner how much is left.
+- **What does not fit is told first.** An account holds only so much. When a project is too large for it, `register` says so before its first question. It registers nothing when what is the owner's does not fit. Before, it stopped after a part of the files. It also says when another release of the same size would not fit, in a build job too. `GET /v1/room` tells an owner how much is left.
 - **What `--exclude` left out is remembered.** At a later release without that option, the owner is asked about those files before they are claimed.
 - **Changed: code called `license.py` is fingerprinted.** Files with such names were left out as licence texts, whatever they held.
 - **Changed: `--exclude` reads what people type.** A pattern matches whatever the case of its letters, and the name of a folder leaves out all that is in it. Before, `--exclude Docs` left out nothing and said nothing. The path of something in the project, as `docs/` or `src/main.py`, means that alone. A pattern reaches into archives, and one that leaves out nothing is named.
