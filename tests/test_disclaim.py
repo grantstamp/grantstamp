@@ -897,6 +897,7 @@ def test_a_signed_word_counts_over_an_older_answer(shell, registry):
     assert last_stamp(shell, registry)["shipped"] == 0 and shell["run"]("disclaim", zlib, "--yes")[0] == 0
     done, out = shell["register"]("--version", "2")
     assert done == 0 and told in out and f"\n    {zlib}\n" in out and last_stamp(shell, registry)["shipped"] == 1
+    assert "2 files stay in as yours, as you said." in out                   # and not three, with that one
     # what that release wrote into the answers file can be answered there
     said = [x for x in json.loads(shell["answers"].read_text())["questions"] if "disowned: " in x["why"]]
     assert [(x["about"], x["answer"]) for x in said] == [(zlib, "not mine")]
@@ -942,6 +943,22 @@ def test_that_others_list_a_file_is_news_to_a_folder_that_was_kept(shell, regist
         (shell["home"] / "mine.json").unlink(missing_ok=True)
         done, out = shell["register"]("--version", "4", *more, typed=None if more else [])
         assert done == 0 and "ther owners ship" not in out and last_stamp(shell, registry)["files"] == first - 1
+
+
+def test_what_others_list_is_asked_of_the_right_file_after_a_late_answer(shell, registry):
+    """The registry names files by their places among those that it was asked about. What the owner left out since then
+    moved them, as the rest of a library of which somebody had registered two files first."""
+    lib = shell["game"] / "ext" / "zlib"
+    lib.mkdir(parents=True)
+    for n in "abc":
+        (lib / f"{n}.py").write_bytes(b"# Copyright (c) 2019 Rival Works\n" * (n != "c") + code(80 + ord(n)))
+    own(registry, "Rival Works").register({"files": [entry_of(shell, f"ext/zlib/{n}.py") for n in "ab"]}, title="Lib")
+    lister(registry, shell, "src/c.py")
+    done, out = shell["register"](typed=["", "", "n", "m", "n", "n", "n", "m"])
+    assert done == 0 and "\next/zlib/c.py\n    It lies in ext/zlib with files that you said are not yours.\n" in out
+    asked = out.partition("Other owners ship 1 file of these too")[2]
+    assert "\nsrc/c.py\n    It is shipped by another owner too, who says that it is not theirs.\n" in asked
+    assert last_stamp(shell, registry)["files"] == 3
 
 
 def test_who_lets_go_of_a_file_is_not_remembered_as_its_owner(shell, registry):

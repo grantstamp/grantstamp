@@ -1955,7 +1955,7 @@ def answers_places(project: Path) -> tuple[Path, Path | None, list[Path]]:
             return len(os.fsencode(p.name)) < 250 and (p.exists() or os.access(p.parent, os.W_OK))
         except OSError:   # a name too long for this disk
             return False
-    root = project.expanduser().resolve()
+    root = project.resolve()
     inside = [root / ANSWERS_SUFFIX] if root.is_dir() else []
     beside = [root.with_name(root.name + ANSWERS_SUFFIX)] if root.name else []
     first = inside if inside and any((root / x).exists() for x in (".git", ".hg", ".svn")) else beside

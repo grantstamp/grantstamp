@@ -284,9 +284,10 @@ def load(name_or_path: str) -> dict[str, Any]:
     """A standard recipe by name, or a recipe read from a JSON file."""
     if name_or_path in STANDARD:
         return STANDARD[name_or_path]
+    import os
     from pathlib import Path
 
-    p = Path(name_or_path).expanduser()
+    p = Path(os.path.expanduser(name_or_path))
     if not p.is_file():
         raise RecipeError(f"{name_or_path}: not a standard recipe ({', '.join(STANDARD)}) and not a file")
     try:

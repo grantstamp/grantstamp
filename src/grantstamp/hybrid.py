@@ -22,6 +22,7 @@ here can make or check a pair, and Unsupported says so. The caller must then ref
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -206,4 +207,4 @@ def from_pem(data: bytes) -> Pair:
 
 
 def load(path: str | Path) -> Pair:
-    return from_pem(Path(path).expanduser().read_bytes())
+    return from_pem(Path(os.path.expanduser(path)).read_bytes())

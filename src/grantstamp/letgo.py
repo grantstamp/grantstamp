@@ -147,7 +147,7 @@ def find(words: list[str], lists: dict[str, dict[str, tuple[str, str]]], here: d
             got.update(some[i][1] for i in called(word, names, root))
         some = list(here.items())
         got.update(some[i][0] for i in called(word, [p for _, p in some], root))
-        if not got and (path := Path(word).expanduser()).is_file():
+        if not got and (path := Path(os.path.expanduser(word))).is_file():
             got.add(_hash_of(path))
         out |= got
         odd += [] if got else [word]

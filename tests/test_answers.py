@@ -8,6 +8,7 @@ import zipfile
 import pytest
 
 import test_report
+from grantstamp import letgo
 from grantstamp import report as R
 from grantstamp import settle as S
 from grantstamp.fingerprint import Options, fingerprint
@@ -517,6 +518,8 @@ def test_a_path_that_begins_as_a_home_folder_is_no_error(tmp_path):
     (tmp_path / "~nobody-here" / "x.c").write_bytes(b"x" * 200)
     assert B.called("~nobody-here/x.c", ["~nobody-here/x.c", "y.c"], tmp_path) == [0]
     assert fingerprint(tmp_path, Options(exclude=("~nobody-here/x.c",), hints=True))["files"] == []
+    assert letgo.find(["~nobody-here/x.c", "~nobody-here/y.c"], {}, {}, tmp_path) == (set(), [
+        "~nobody-here/x.c", "~nobody-here/y.c"])       # they are named by a path in the project, or not at all
 
 
 def test_what_somebody_registered_first_and_is_not_theirs_is_not_kept_as_theirs(shell, registry):

@@ -51,7 +51,7 @@ def private_key_from_pem(pem: bytes | str) -> Ed25519PrivateKey:
 
 
 def save_private_key(key: Ed25519PrivateKey, path: str | Path) -> Path:
-    path = Path(path).expanduser()
+    path = Path(os.path.expanduser(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     data = private_key_to_pem(key)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -61,7 +61,7 @@ def save_private_key(key: Ed25519PrivateKey, path: str | Path) -> Path:
 
 
 def load_private_key(path: str | Path) -> Ed25519PrivateKey:
-    return private_key_from_pem(Path(path).expanduser().read_bytes())
+    return private_key_from_pem(Path(os.path.expanduser(path)).read_bytes())
 
 
 def public_jwk(key: Ed25519PrivateKey | Ed25519PublicKey) -> dict[str, str]:

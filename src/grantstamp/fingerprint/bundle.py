@@ -493,11 +493,11 @@ def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
     for p in typed:
         plain = p.replace("\\", "/")
         slash = "/" in plain
-        for at in (p, root / plain.lstrip("/")) if slash else (p,):   # from here, or in it
+        # from here, or in it. "~old/x" is a path as any other where nobody is called "old" (0.7.10)
+        for at in (Path(os.path.expanduser(p)), root / plain.lstrip("/")) if slash else (Path(p),):
             try:
-                there = Path(at).expanduser() if slash else Path(at)
-                inner = there.resolve().relative_to(root.resolve()).as_posix() if there.exists() else "."
-            except (OSError, ValueError, RuntimeError):   # it lies elsewhere, or is the home of nobody, as "~old/x"
+                inner = at.resolve().relative_to(root.resolve()).as_posix() if at.exists() else "."
+            except (OSError, ValueError, RuntimeError):   # it lies elsewhere
                 continue
             if inner != ".":
                 out += ["/" + escape(inner)] if slash else [p, "/" + escape(inner)]
@@ -532,7 +532,7 @@ def _made(folders: list[str], files: list[str]) -> set[str]:
 def fingerprint(path: str | Path, opts: Options | None = None) -> dict[str, Any]:
     """Fingerprint a file or directory into a bundle dict."""
     opts = opts or Options()
-    root = Path(path).expanduser()
+    root = Path(os.path.expanduser(path))
     if not root.exists():
         raise FileNotFoundError(str(root))
     files: list[dict[str, Any]] = []

@@ -121,7 +121,7 @@ def cmd_registries(args):
     if args.registries_cmd == "keygen":
         import os
 
-        target = Path(args.out).expanduser()
+        target = Path(os.path.expanduser(args.out))
         try:   # both halves, Ed25519 and ML-DSA-65 (docs/design/post-quantum.md)
             pair = hybrid.generate()
         except hybrid.Unsupported as exc:
@@ -712,7 +712,7 @@ def _print_not_read(args, b: dict[str, Any], opts) -> None:
 
 
 def _project(args) -> Path:
-    return Path(args.path).expanduser()
+    return Path(os.path.expanduser(args.path))
 
 
 def _report_of(b: dict[str, Any], opts, answers, proven: set[str] | None):
@@ -764,7 +764,7 @@ def _load_answers(args, c=None, *, ask: bool, needed: bool):
     from .crypto import public_jwk, thumbprint
     from .report import ANSWERS_SUFFIX, Answers, answers_places
 
-    path, belongs, others = (Path(args.answers).expanduser(), None, []) if args.answers else \
+    path, belongs, others = (Path(os.path.expanduser(args.answers)), None, []) if args.answers else \
         answers_places(_project(args))
     if not path.parent.is_dir():
         sys.exit(f"there is no folder {path.parent} for the answers")
@@ -1661,7 +1661,7 @@ def _disclaim(args) -> bool:
     if args.stamp and args.stamp not in titles:
         sys.exit(f"{args.stamp} is no stamp of yours here that claims anything")
     lists = {sid: files for sid, files in letgo.kept_lists().items() if sid in titles}
-    root = Path(args.path).expanduser() if args.path else Path(".")
+    root = Path(os.path.expanduser(args.path)) if args.path else Path(".")
     found = fingerprint(root, Options(layers=frozenset(), boilerplate=False))["files"] if args.path else []
     here = {e["sha256"]: e["path"] for e in found}
     if args.file:
@@ -1801,13 +1801,15 @@ def _register(args, sending: list[bool]) -> None:
     claimed = {i for i in stand.ours if id(read[i]) in left}
     if any(x["answer"] == NOT_MINE for x in before):   # which can point at others, as any such answer
         b, theirs, _gone = _less(rep, answers, read, b, theirs, claimed)
+        if len(claimed) < len(left):   # the registry names files by their places among those that it was asked about
+            pre = c.register(b, dry_run=True, **kw) if b["files"] else {}
+    listed_too, disowned = _listed_already(rep, read, b, pre)
     if person and rep.lines:   # after the last answer
         print()
-    for text in settle_mod.outcome(rep, answers, claimed):
+    for text in settle_mod.outcome(rep, answers, claimed - disowned):
         print(text)
     _print_unasked(rep, answers, shown=person)
-    _print_claimed_before(args, c, rep, [read[i] for i in stand.theirs if rep.asks(i)],
-                          {e["sha256"] for e in b["files"]})
+    _print_claimed_before(args, c, rep, [e for e in theirs if rep.asks(at[id(e)])], {e["sha256"] for e in b["files"]})
     print()
     if not b["files"]:
         _print_cases(before)
@@ -1845,7 +1847,6 @@ def _register(args, sending: list[bool]) -> None:
         print(f"note: {pre['in_dispute']} files are, byte for byte, files another owner registered as signed with a "
               "key it proved. Copies that key did not sign are in dispute, so agents will ask about them, whatever "
               "your policy says. That owner will be told. If the files are yours, write to the registry operator.\n")
-    listed_too, disowned = _listed_already(rep, read, b, pre)
     if (listed_too or disowned) and not person:
         b, theirs = _leave_out_listed(rep, answers, read, b, theirs, claimed, listed_too, disowned, not args.dry_run)
         if not b["files"]:
