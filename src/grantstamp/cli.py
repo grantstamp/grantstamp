@@ -893,9 +893,9 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
         if back:
             b["files"].sort(key=lambda e: e["path"])
             whose(b["files"], opts.notes)
-            read_parts = rep.part_files
+            read_parts = rep.part_files, rep.part_says
             rep = _was_out(args, _report_of(b, opts, answers, proven), b, opts, answers)
-            rep.part_files = read_parts   # with those taken back, so that a next version of one is noticed
+            rep.part_files, rep.part_says = read_parts   # with those taken back, so that a next version is noticed
         answers.apply(rep, unsure=not ask)
         if ask:
             return settle_mod.settle(rep, answers, print, _typed)
@@ -920,11 +920,11 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
 
     dry, leaves = getattr(args, "dry_run", False), getattr(args, "leave_out_open", False)
     # then --leave-out-open would leave out nearly all, or sign for what nobody has seen
-    first = not answers.looked_through
+    first, again = not answers.looked_through, settle_mod.parts_again(rep, answers)
     if not getattr(args, "yes", False) and not (dry and _terminal()):   # there, a registration asks it at its end
-        new = answers.unseen(rep) if leaves or not rep.open else []
+        new = answers.unseen(rep) if leaves or not (rep.open or again) else []
         leaves = leaves and not (new and first)
-        if leaves or not rep.open:
+        if leaves or not (rep.open or again):
             rep.lines = [*new, *rep.lines]
     still = rep.open
     if not dry:   # which keeps nothing
@@ -937,17 +937,23 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
             if answers.holds_anything:
                 answers.save()
         except AnswersError as exc:   # as on a build machine that keeps nothing: only needed for new answers
-            if still and not leaves:
+            if (still or again) and not leaves:
                 raise
             print(f"note: {exc}\n")
-    if not still:
+    if not still and not again:
         return
-    n = len(still)
+    n = len(still) + len(again)
+
+    def show() -> None:
+        settle_mod.in_words(rep, answers, print, still)
+        if still and again:
+            print()
+        settle_mod.parts_in_words(rep, again, print)
     if leaves:
-        some = sum(len(line.at) for line in still)
+        some = sum(len(line.at) for line in still) + len(again)
         print(f"left out, since nobody has answered for {'it' if some == 1 else 'them'} yet: "
               f"{settle_mod.count(some)}\n")
-        settle_mod.in_words(rep, answers, print, still)
+        show()
         print()
         settle_mod.leave_out(still)
         return
@@ -955,8 +961,8 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
     alone = "\n--leave-out-open counts once somebody has looked through what is registered." \
         if getattr(args, "leave_out_open", False) else ""
     if any(line.kind == REST for line in still):
-        again = {rep.files[i]["path"] for line in still for i in line.at} <= answers.waits.keys()
-        what = "looked through these files" if first else "said yes to these files" if again else \
+        shown = {rep.files[i]["path"] for line in still for i in line.at} <= answers.waits.keys()
+        what = "looked through these files" if first else "said yes to these files" if shown else \
             "looked through what is new"
         print(f"{never}nobody has {what} yet. Nothing about the project was sent.\n")
         settle_mod.in_words(rep, answers, print, still)
@@ -973,7 +979,7 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
     names = settle_mod.names_left(rep, answers)
     if names:
         print(f"{NAMES_FIRST.format(who='the owner', s='s')}\n    {names}\n")
-    settle_mod.in_words(rep, answers, print, still)
+    show()
     if followed:
         print(f"\nleft out without asking: {followed}.")
     print("\n" + (f"A dry run asks nothing. To answer now: {_to_settle(args)}" if dry else

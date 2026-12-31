@@ -193,6 +193,7 @@ class Report:
     signed: dict[str, list[int]] = field(default_factory=dict)     # files with others' signatures, left out unasked
     parts: list[str] = field(default_factory=list)                 # paths left out by the name of a well-known part
     part_files: dict[str, str] = field(default_factory=dict)       # and the SHA-256 of those that were read
+    part_says: dict[str, list[str]] = field(default_factory=dict)  # and whom these name
     follow: list[int] = field(default_factory=list)                # files that a "not mine" for others leaves out
     told: set[int] = field(default_factory=set)                    # of those, the ones that this run has named already
     root: str = ""                                                 # the project's own name, when that is an archive
@@ -1087,6 +1088,8 @@ class Answers:
     waits: dict[str, tuple[str, frozenset[str]]] = field(default_factory=dict)
     first: dict[str, Kept] = field(default_factory=dict)    # the answer about each file as the command began (_by_path)
     first_parts: dict[str, str] = field(default_factory=dict)   # and those about the well-known parts
+    first_part_files: dict[str, str] = field(default_factory=dict)   # with the start of the SHA-256 of each
+    again: set[str] = field(default_factory=set)   # parts that the owner made, which are other files now, unanswered
     text: bytes = b""                                       # the file as it was read or last written
 
     # ------------------------------------------------------------ on disk
@@ -1113,7 +1116,9 @@ class Answers:
                   parts=dict(_pairs(doc.get("parts"), path, "parts")))
         out.first_parts = dict(out.parts)
         at = doc.get("part_files")
-        out.part_files = {p: v for p, v in at.items() if isinstance(v, str)} if isinstance(at, dict) else {}
+        at = {p: v for p, v in at.items() if isinstance(v, str)} if isinstance(at, dict) else {}
+        out.part_files = {p: v.removesuffix(UNDONE) for p, v in at.items()}
+        out.again, out.first_part_files = {p for p, v in at.items() if v.endswith(UNDONE)}, dict(out.part_files)
         out.excluded = [str(p) for p in doc.get("excluded") or () if p] if isinstance(doc.get("excluded"), list) else []
         out.untold = set(map(str, doc["not_told"])) if isinstance(doc.get("not_told"), list) else set()
         looked = doc.get("looked_at")
@@ -1140,7 +1145,8 @@ class Answers:
                         "\"not mine\" or \"not sure\", and \"open\" asks about a question in smaller pieces. "
                         "Grantstamp reads this file at the next release, and asks only about what is new.",
                "key": self.key, "names": self.names, "parts": self.parts,
-               "part_files": {p: v for p, v in self.part_files.items() if p in self.parts},
+               "part_files": {p: v + UNDONE * (p in self.again and not self.parts[p])
+                              for p, v in self.part_files.items() if p in self.parts},
                **({"excluded": some} if (some := [p for p in self.excluded if p not in self.settled_out]) else {}),
                **({"looked_at": {p or ".": " ".join(sorted(map("".join, v.items())))
                                  for p, v in sorted(self.looked.items())}} if self.looked else {}),
@@ -1511,13 +1517,13 @@ class Answers:
             if i in lined or i in aside or i in report.wraps or self.is_part(e["path"]) or settle(i) is not None \
                     or i in turned:
                 continue
+            x, p = earlier(i) or (None, "")
+            if x is None and by_path.get(e["path"], done_).answer != MINE:   # its name is the owner's now
+                self.over.add(e["path"])
             if i in report.tied or not report.asks(i) and not waits_itself(i):
                 if i in report.was_out and i not in report.tied:
                     small[report.was_out[i]].append(i)
                 continue
-            x, p = earlier(i) or (None, "")
-            if x is None and by_path.get(e["path"], done_).answer != MINE:   # its name is the owner's now
-                self.over.add(e["path"])
             later = x is not None and not x.answer and x.unasked
             waited = x is not None and x.answer != MINE and not later
             if waited and (x.opened or x.answer == OPEN_IT) and not was_ours(x, p):
@@ -1565,7 +1571,8 @@ class Answers:
         """Note what the owner kept or signed for and what lies elsewhere now, with the same bytes. The lists of earlier
         stamps say it too, but a build machine may have none, and an answer has to hold there as well (0.7.10)."""
         old = {sha: p for p, x in by_path.items() if x.answer == MINE and here.get(p) != (sha := x.files[p][0])}
-        old |= {sha: p for p, sha in self.part_files.items() if self.parts.get(p) == MINE and here.get(p) != sha}
+        old |= {sha: p for p, sha in self.first_part_files.items() if self.first_parts.get(p) == MINE
+                and here.get(p) != sha}
         there = {(_folder(e["path"]), _called(e["path"]), e["sha256"][:BYTES]) for e in report.files}
         seen = {(name, sha): d for d, some in self.looked.items() for name, sha in some.items()
                 if sha and (d, name, sha) not in there}
@@ -1798,7 +1805,10 @@ class Answers:
         and not of their folder."""
         files = report.files
         parts = {**{p: sha for p, sha in self.part_files.items() if p in self.parts}, **report.part_files}
-        theirs = {sha[:SHORT]: p for p, sha in parts.items() if not self.is_part(p)}
+        # also as they were at the last release, since an old one can stay under another name (0.7.10)
+        theirs = {sha: p for p, sha in self.first_part_files.items() if p in self.parts and not self.is_part(p)
+                  and self.first_parts.get(p) != MINE}
+        theirs |= {sha[:SHORT]: p for p, sha in parts.items() if not self.is_part(p)}
         lines = [x for x in report.lines if x.answer == NOT_MINE and not x.implied]
         theirs |= {files[i]["sha256"][:SHORT]: files[i]["path"] for i in sorted((i for x in lines for i in x.at),
                                                                               reverse=True)

@@ -579,7 +579,8 @@ def ask_parts(report: Report, answers: Answers, says: dict[str, list[str]], say:
     for k, (name, some) in enumerate(list(groups.items())[:PARTS_SHOWN], 1):
         who = ", ".join(hints.tidy(n) for n in says.get(name) or [])
         say(f"  {k:4}  {hints.tidy(name, 160)}" + (f"   {count(len(some))}" if name.endswith("/") else "")
-            + (f"   it names {who}" if who else ""))
+            + (f"   it names {who}" if who else "")
+            + ("   you made another file of this name" if not answers.again.isdisjoint(some) else ""))
     if len(groups) > PARTS_SHOWN:
         say(f"  and {count(sum(map(len, list(groups.values())[PARTS_SHOWN:])))} more, all in the answers file")
     most = min(len(groups), PARTS_SHOWN)
@@ -597,20 +598,39 @@ def ask_parts(report: Report, answers: Answers, says: dict[str, list[str]], say:
 def part_names(report: Report, answers: Answers, read: Callable[[str], dict[str, Any]]) -> dict[str, list[str]]:
     """Whom the files left out by their names name themselves, by their paths. One that names the owner and nobody else
     is the owner's own by its own words, as any other file is. One that the owner said is theirs is asked about again
-    once its bytes are others. ``read`` gives what a file says (hints.read), and its SHA-256."""
+    once its bytes are others, until somebody answers. ``read`` gives what a file says (hints.read), and its SHA-256."""
     ours, says = Ours(answers.ours), {}
     before = {answers.part_files.get(p, ""): said for p, said in answers.parts.items() if said}
     for p in report.parts:
         got = read(p)
         sha = got["sha256"]
-        says[p], report.part_files[p] = list(got.get("names") or []), sha
+        says[p] = report.part_says[p] = list(got.get("names") or [])
+        report.part_files[p] = sha
         if not answers.parts.get(p) and sha[:SHORT] in before:   # it moved
             answers.parts[p] = before[sha[:SHORT]]
         if says[p] and all(n in ours for n in says[p]) and answers.parts.get(p) != NOT_MINE:
             answers.own_parts.add(p)
         elif answers.parts.get(p) == MINE and answers.part_files.get(p, sha)[:SHORT] != sha[:SHORT]:
-            del answers.parts[p]
+            answers.parts[p] = ""
+            answers.again.add(p)
     return says
+
+
+def parts_again(report: Report, answers: Answers) -> list[str]:
+    """The well-known parts that the owner had made and that are other files now, while nobody has answered for them. A
+    build job left them out as it does with all such parts, so a part of the owner's own dropped out (0.7.10)."""
+    return [p for p in report.parts if p in answers.again and not answers.parts.get(p) and not answers.is_part(p)]
+
+
+def parts_in_words(report: Report, some: list[str], say: Say) -> None:
+    """The questions about these, where nobody is asked."""
+    for n, p in enumerate(some):
+        say("\n" * bool(n) + hints.tidy(p, 200))
+        if who := report.part_says.get(p):
+            say(f"    It names {joined([hints.tidy(w) for w in who])}.")
+        say("    It has the name of a well-known part that many programs ship.")
+        say("    You said that you made the file of this name, and it is another file now.")
+        say('    Its answer goes under "parts" in the answers file: "mine" or "not mine".')
 
 
 # ---------------------------------------------------------------- all of it

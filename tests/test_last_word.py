@@ -166,6 +166,90 @@ def test_a_part_that_was_left_out_and_taken_back_is_as_it_was(shell, registry):
     assert shell["register"]("--version", "2")[0] == 0 and part in listing(shell)
 
 
+def test_an_own_part_that_is_another_file_now_is_asked_about(shell, registry):
+    """The owner builds a file that is called as a well-known part is. Its next build has other bytes, and a build job
+    left it out with the parts of others. At a terminal they were asked, and a job said nothing of its own about it."""
+    part = "steam_api64.dll"
+    plain(shell)
+    put(shell, {part: code(7)})
+    assert shell["register"](typed=["1", "y"])[0] == 0 and part in listing(shell)
+    assert shell["register"]("--version", "2")[0] == 0 and part in listing(shell)
+    put(shell, {part: code(70)})
+    asks = f"\n{part}\n    It has the name of a well-known part that many programs ship.\n    You said that you made " \
+           "the file of this name, and it is another file now.\n    Its answer goes under \"parts\" in the answers " \
+           "file: \"mine\" or \"not mine\".\n"
+    for _ in range(2):   # until somebody answers
+        done, out = shell["register"]("--version", "3")
+        assert done == 3 and "1 question about files that may not be" in out and asks in out
+    done, out = shell["register"]("--version", "3", "--leave-out-open")
+    assert done == 0 and asks in out and "left out, since nobody has answered for it yet: 1 file\n" in out
+    assert part not in listing(shell)
+    kept = shell["answers"].read_bytes()
+    edit(shell, lambda doc: doc["parts"].update({part: MINE}))
+    for v in "45":
+        assert shell["register"]("--version", v)[0] == 0 and part in listing(shell)
+    shell["answers"].write_bytes(kept)
+    edit(shell, lambda doc: doc["parts"].update({part: NOT_MINE}))
+    for n in (70, 71):   # which holds for whatever lies there later
+        put(shell, {part: code(n)})
+        assert shell["register"]("--version", str(n))[0] == 0 and part not in listing(shell)
+    # at a terminal it stands in the list, with the reason
+    shell["answers"].write_bytes(kept)
+    done, out = shell["register"]("--version", "8", typed=["1", "y"])
+    assert done == 0 and f"     1  {part}   you made another file of this name\n" in out and part in listing(shell)
+    # another question can be open beside it
+    put(shell, {part: code(72), "x/y.py": code(41, "# Copyright (c) 2019 Ann Bolt\n")})
+    done, out = shell["register"]("--version", "9")
+    assert done == 3 and "2 questions about files that may not be" in out and asks in out and "\nx/y.py\n" in out
+
+
+def test_an_old_version_of_a_refused_part_stays_out_under_another_name(tmp_path):
+    """A part of somebody else's was updated, and the old file stayed beside it as a spare."""
+    old, new = entry("bin/SDL2_old.dll"), entry("bin/SDL2.dll")
+
+    def look(*files):
+        a = R.Answers.load(tmp_path / "answers.json")
+        rep = R.make([*files, *OWN], a.ours, parts=["bin/SDL2.dll"])
+        S.part_names(rep, a, lambda p: {"sha256": (new if files else old)["sha256"]})
+        a.parts.setdefault("bin/SDL2.dll", NOT_MINE)
+        a.apply(rep)
+        while more := a.more(rep):
+            rep.lines = [*more, *rep.lines]
+        a.keep(rep)
+        a.save()
+        return rep
+    R.Answers(path=tmp_path / "answers.json").save()
+    look()
+    for _ in range(3):   # also once the answers know the new one alone
+        rep = look(old)
+        assert claimed(rep) == SRC and not rep.open
+        assert [(x.kind, x.what, x.answer, x.implied) for x in rep.lines] == [
+            ("copy", "bin/SDL2.dll", NOT_MINE, True)]
+    # where the old one was the owner's, it still is
+    a = R.Answers(path=tmp_path / "b.json", parts={"bin/SDL2.dll": MINE}, part_files={
+        "bin/SDL2.dll": old["sha256"][:R.SHORT]})
+    a.save()
+    a = R.Answers.load(tmp_path / "b.json")
+    rep = R.make([old, *OWN], a.ours, parts=["bin/SDL2.dll"])
+    S.part_names(rep, a, lambda p: {"sha256": new["sha256"]})
+    a.apply(rep)
+    assert a.again == {"bin/SDL2.dll"} and not a.more(rep) and claimed(rep) == ["bin/SDL2_old.dll", *SRC]
+
+
+def test_the_answers_file_says_that_a_name_settled_a_very_small_file(tmp_path):
+    small = {**entry("src/a.txt", "Bo Chen"), "size": 60}
+    release([small, *OWN], tmp_path, {"Bo Chen": NOT_MINE})
+    write(tmp_path, lambda doc: doc["names"].update({"Bo Chen": MINE}))
+    rep, _ = job([small, *OWN], tmp_path)
+    assert claimed(rep) == ["src/a.txt", *SRC] and said_of(tmp_path) == {"src/a.txt": ""}
+    # also where its next version names nobody, and is no question by itself any more
+    (tmp_path / "answers.json").unlink()
+    release([small, *OWN], tmp_path, {"Bo Chen": NOT_MINE})
+    write(tmp_path, lambda doc: doc["names"].update({"Bo Chen": MINE}))
+    rep, _ = job([{**entry("src/a.txt"), "size": 60}, *OWN], tmp_path)
+    assert claimed(rep) == ["src/a.txt", *SRC] and said_of(tmp_path) == {"src/a.txt": ""}
+
+
 def test_not_mine_for_a_part_counts_over_a_name_in_it():
     a = R.Answers(known=["Moon Harbor"], parts={"x/SDL2.dll": NOT_MINE, "y/ogg.dll": ""})
     rep = R.make([*OWN], a.ours, parts=["x/SDL2.dll", "y/ogg.dll", "z/zlib1.dll"])

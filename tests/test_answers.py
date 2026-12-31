@@ -413,6 +413,8 @@ def test_a_part_that_was_the_owners_is_asked_about_once_its_bytes_are_others(she
     assert shell["register"]("--version", "2")[0] == 0 and "steam_api64.dll" in listing(shell)
     dll.write_bytes(code(70, "/* Copyright (c) 2008 Valve Corporation */\n"))
     done, out = shell["register"]("--version", "3")
+    assert done == 3 and "\nsteam_api64.dll\n    It names Valve Corporation.\n    It has the name of a well" in out
+    done, out = shell["register"]("--version", "3", "--leave-out-open")
     assert done == 0 and "steam_api64.dll" not in listing(shell)
     assert "1 file with the name of a well-known part: steam_api64.dll" in out
     # at a terminal it is asked about, and what it says is told before anything is signed
