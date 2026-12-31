@@ -36,6 +36,10 @@ GONE_WAIT, GONE_TRIES = 5.0, 12
 # between the two reads. So before an audit says that something is wrong, it reads both again, under an address that no
 # cache has a copy for, after each of these pauses in seconds (0.7.10)
 READ_AGAIN = (0.0, GONE_WAIT, 60.0)
+# When that one is right, what everybody reads has to be right too, once a cache can have no copy from before. Else a
+# registry could tell an audit by such an address, and hide something from all others
+HIDDEN = "others are shown this, and only who asks past caches gets another record. A cache should keep one for a " \
+         "minute at most"
 UNSHOWN = "the log records that the stamp let go of files, and the owner's statement is missing"
 # A registry that says so stores a later upload sent again once. Then one is sent again after a connection lost on the
 # way too, and after a gateway's answer for a registry that went away (0.7.8)
@@ -43,6 +47,7 @@ UPLOADS_ONCE = "uploads-once"
 SHIPPED = "shipped-files"   # lists files that the owner ships and does not claim, from 0.7.9
 ROOM = "room"               # says how much more an owner can register, from 0.7.9
 DISCLAIM = "disclaim"       # lets an owner let go of files of a stamp, and asks about them, from 0.7.10
+SALTED = "salted-uploads"   # reads the salt of an upload, which the digests in its claim cover, from 0.7.10
 
 
 class RegistryError(Exception):
@@ -125,24 +130,27 @@ def _merge_answers(res: dict[str, Any], more: dict[str, Any], start: int = 0) ->
             res[key] = (res.get(key) or 0) + more[key]
     if more.get("signed_by_others"):
         res["signed_by_others"] = sorted(set(res.get("signed_by_others") or []) | set(more["signed_by_others"]))
-    if listed := listed_places(more):   # by their places in the whole registration (0.7.10)
-        res["listed_by_others"] = {**listed_places(res), **{i + start: n for i, n in listed.items()}}
-    for key in ("listed_before", "let_go_before", "held_by_case"):
+    for key in ("listed_by_others", "let_go_before"):   # by their places in the whole registration (0.7.10)
+        if some := by_places(more, key):
+            res[key] = {**by_places(res, key), **{i + start: n for i, n in some.items()}}
+    for key in ("listed_before", "held_by_case"):
         if before := said_before(more, key):
             res[key] = [*said_before(res, key), *(i + start for i in before)]
 
 
-def listed_places(answer: dict[str, Any] | None) -> dict[int, int]:
-    """The files, by their places in what was asked about, that other owners list as shipped and not theirs, each with
-    how many owners. Empty where the registry does not say it, as before 0.7.10."""
-    said = (answer or {}).get("listed_by_others")
+def by_places(answer: dict[str, Any] | None, key: str) -> dict[int, int]:
+    """Files by their places in what was asked about, each with a number: those that other owners list as shipped and
+    not theirs, with how many owners (``listed_by_others``), or that a stamp of this owner let go of and none claimed
+    since, with the log's entry of the statement (``let_go_before``). Empty where the registry does not say it, as
+    before 0.7.10."""
+    said = (answer or {}).get(key)
     return {int(i): n for i, n in said.items() if str(i).isdigit() and type(n) is int and n > 0} \
         if isinstance(said, dict) else {}
 
 
 def said_before(answer: dict[str, Any] | None, key: str) -> list[int]:
-    """The files, by their places, that this owner said are not theirs, and claims in no stamp now: those that stand in
-    the list of another stamp (``listed_before``), or that a stamp let go of (``let_go_before``)."""
+    """The files, by their places, that this owner said are not theirs in the list of another stamp, and claims in no
+    stamp now (``listed_before``), or that they took out of a stamp while a case held it (``held_by_case``)."""
     said = (answer or {}).get(key)
     return [i for i in said if type(i) is int and i >= 0] if isinstance(said, list) else []
 
@@ -563,13 +571,18 @@ class Client:
             return res
         pauses = READ_AGAIN
         for sid in stamps:
-            res = look(sid)
-            for pause in pauses if res["problems"] else ():
-                if pause:
+            res = shown = look(sid)
+            left = list(pauses)
+            while res["problems"] and left:
+                if pause := left.pop(0):
                     self.sleep(pause)
-                if not (res := look(sid, fresh=True))["problems"]:
-                    break
-            if res["problems"]:
+                res = look(sid, fresh=True)
+            if shown["problems"] and not res["problems"]:
+                while (shown := look(sid))["problems"] and left:
+                    self.sleep(left.pop(0))
+                if shown["problems"]:
+                    res = {**shown, "problems": [*shown["problems"], HIDDEN]}
+            if not left:
                 pauses = pauses[:1]   # no copy from before is left by now, for the other stamps either
             if UNSHOWN in res["problems"] and not self.supports(DISCLAIM):
                 res["problems"][res["problems"].index(UNSHOWN)] += \
@@ -894,13 +907,15 @@ class Client:
         ``bundle["shipped"]``: the SHA-256 of files that the owner ships and does not claim, apart from its files. The
         first upload carries them, to a registry that lists them, and the claim says how many they are. ``report``: what
         the claim says of the report that the owner answered (report.summary) (0.7.9). ``shows_listed``: the caller
-        shows the owner which of the files others list as not theirs (listed_places), so no alert has to (0.7.10)."""
+        shows the owner which of the files others list as not theirs (by_places), so no alert has to (0.7.10)."""
         if dry_run and not self.supports("dry-run"):
             # an older registry would ignore the flag and register for real
             raise RegistryError(501, "this registry does not support dry runs (it runs an older version)")
         shows = {"listed_shown": True} if shows_listed else {}
         shipped = list(bundle.get("shipped") or ())
         shipped = shipped if shipped and not dry_run and self.supports(SHIPPED) else []
+        # one for all of the uploads, so that one which is sent again stays the same
+        salt = {"salt": secrets.token_hex(16)} if not dry_run and self.supports(SALTED) else {}
         bundle = registration_bundle(bundle)   # no file names or paths leave this machine
         files = bundle["files"]
         parts: list[list[dict[str, Any]]] = []
@@ -918,7 +933,10 @@ class Client:
 
         def first_upload(part: list[dict[str, Any]]) -> dict[str, Any]:
             return {**{k: v for k, v in bundle.items() if k != "files"}, **({"shipped": shipped} if shipped else {}),
-                    "files": part}
+                    **salt, "files": part}
+
+        def later_upload(part: list[dict[str, Any]]) -> dict[str, Any]:
+            return {"files": part, "recipes": bundle.get("recipes"), **salt}
 
         def patient(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
             """A call that waits for the owner's rate to refill, rather than leave a registration half sent. The
@@ -940,7 +958,7 @@ class Client:
                 # none for a dry run: whoever got one could store the stamp with it (0.7.9)
                 claim = None if dry else self._claim(
                     "register", title=title, version=version, policy=claims.policy_digest(policy),
-                    files=claims.files_digest(part), n=len(part), listed=listed, exclusive=exclusive,
+                    files=claims.files_digest(part, **salt), n=len(part), listed=listed, exclusive=exclusive,
                     sent=digest_json(body), **({"shipped": len(shipped)} if shipped else {}),
                     **({"report": report} if report else {}))
                 return self._request("POST", "/v1/stamps", {
@@ -950,10 +968,10 @@ class Client:
             return patient(send)
 
         def add(part: list[dict[str, Any]], sid: str) -> dict[str, Any]:
-            body = {"files": part, "recipes": bundle.get("recipes")}
+            body = later_upload(part)
 
             def send() -> dict[str, Any]:
-                claim = self._claim("files", stamp=sid, files=claims.files_digest(part), n=len(part),
+                claim = self._claim("files", stamp=sid, files=claims.files_digest(part, **salt), n=len(part),
                                     sent=digest_json(body))
                 return self._request("POST", f"/v1/stamps/{sid}/files", {**body, "claim": claim, **shows}, sign=True,
                                      busy_tries=max(self.busy_tries, RATE_TRIES))
@@ -997,7 +1015,7 @@ class Client:
                 sid = res["stamp"]["id"]
                 sent_parts.append(first_upload(part))
             else:
-                sent_parts.append({"files": part, "recipes": bundle.get("recipes")})
+                sent_parts.append(later_upload(part))
                 res["stored"]["files"] += more["stored"]["files"]
                 res["stored"]["features"] += more["stored"]["features"]
                 res["conflicts"].extend(more["conflicts"])
@@ -1052,7 +1070,8 @@ class Client:
                          **({"recipes": bundle["recipes"]} if whole and bundle.get("recipes") else {}),
                          "files": [light[i] for i in left]}, title=title, policy=policy, exclusive=exclusive,
                         dry_run=True)
-                    elsewhere.update((left[i], n) for i, n in listed_places(answer).items() if i < len(left))
+                    elsewhere.update((left[i], n) for i, n in by_places(answer, "listed_by_others").items()
+                                     if i < len(left))
                     break
                 except RegistryError as exc:
                     found = exc.detail.get("existing") if isinstance(exc.detail, dict) else None

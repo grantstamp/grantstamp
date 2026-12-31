@@ -213,9 +213,9 @@ def test_an_audit_and_a_mirror_see_a_registry_that_lies_about_it(registry):
     audit, tied = says(hide)
     seq = next(e["seq"] for e in entries if e["kind"] == "stamp.disclaimed")
     assert audit == [f"the registry leaves out what its log records of this stamp: entry {seq}"] and tied
-    with_one_more = iter([lambda pub, proof: hide(pub, proof), lambda pub, proof: None])
+    # a copy from before in a cache is no lie, once everybody is shown the new one
     pubs, proofs = [], []
-    for change in with_one_more:
+    for change in (hide, lambda pub, proof: None, lambda pub, proof: None):
         pub, proof = real_stamp(sid), json.loads(json.dumps(real_proof(sid)))
         change(pub, proof)
         pubs.append(pub)
@@ -520,7 +520,7 @@ def test_a_suspended_stamp_claims_nothing(registry):
     assert store.disowned(c.oid, [sha(1), sha(2)]) == {}   # it is claimed, so it is a question and no answer
     admin.set_stamp_status(store, first, "suspended")
     assert [(f["sha256"], f["stamps"], f["stamp"]) for f in c.questions()] == [(sha(1), 1, second)]
-    assert store.disowned(c.oid, [sha(1), sha(2)]) == {sha(2): False}
+    assert store.disowned(c.oid, [sha(1), sha(2)]) == {sha(2): 0}
     assert c.claiming([sha(1), sha(2)]) == {sha(1): [second]}
 
 
@@ -623,18 +623,22 @@ def test_what_is_told_once_a_week_adds_up_however_it_is_done(registry, monkeypat
     store.db.execute("UPDATE lists SET n = 7")
     real, calls = store._renew, []
 
-    def stops(start, week):
-        calls.append(start)
-        if len(calls) == 9:
+    def stops(start, end, week):
+        n = store.db.one("SELECT COUNT(DISTINCT sha256) AS n FROM shipped WHERE sha256 >= ? AND sha256 < ?", (
+            start, end))["n"]
+        calls.append((start, end))
+        assert n <= 3   # the first one, and as many rows after it as may be in one part
+        if len(calls) == 4:
             raise RuntimeError("stopped")
-        real(start, week)
+        real(start, end, week)
     monkeypatch.setattr(store_module, "ROWS_AT_ONCE", 2)
     monkeypatch.setattr(store, "_renew", stops)
     with pytest.raises(RuntimeError):
         a_week_passes(registry)
-    assert calls == list("012345678") and asked(c) == []
-    assert [a["detail"] for a in store.renew_lists()] == [{"files": 8, "owners": 2}]
-    assert calls[9:] == list("0123456789abcdef") and store.renew_lists() == [] and len(calls) == 25
+    assert asked(c) == [] and [a["detail"] for a in store.renew_lists()] == [{"files": 8, "owners": 2}]
+    whole, n = calls[4:], len(calls)
+    assert whole[0][0] == "" and whole[-1][1] == "g" and [a for a, _b in whole[1:]] == [b for _a, b in whole[:-1]]
+    assert whole[:4] == calls[:4] and store.renew_lists() == [] and len(calls) == n > 8
     rows = store.db.query("SELECT * FROM lists")
     assert {(r["owner_id"], r["sha256"]): (r["n"], r["let_go"]) for r in rows} == by_hand
     assert {r["owner_id"] for r in rows if r["shown"]} == {a.oid, b.oid}   # nothing of who is suspended
@@ -770,7 +774,9 @@ def test_what_an_owner_said_before_comes_back_in_the_answer(registry):
 
     def before(c=c, **kw):
         res = c.register({"files": files}, title="New", **kw)
-        return res["listed_before"], res["let_go_before"]
+        entry = max([e["seq"] for e in c.log() if e["kind"] == "stamp.disclaimed"], default=0)
+        assert set(res["let_go_before"].values()) <= {entry}   # each with the entry of the statement
+        return res["listed_before"], sorted(map(int, res["let_go_before"]))
     assert before(dry_run=True) == ([0], [])   # 1 is claimed in a stamp still
     c.disclaim(old, [sha(1), sha(2)])
     assert before(dry_run=True) == ([0], [1, 2])   # the list has 1 too, and what was signed counts
@@ -784,11 +790,11 @@ def test_a_withdrawn_stamp_says_nothing_any_more_of_what_it_listed(registry):
     c.disclaim(let, [sha(2)])
     files = {"files": [made(5), made(2)]}
     res = c.register(files, title="New", dry_run=True)
-    assert (res["listed_before"], res["let_go_before"]) == ([0], [1])
+    assert (res["listed_before"], list(res["let_go_before"])) == ([0], ["1"])
     c.withdraw(listed)
     c.withdraw(let)
     res = c.register(files, title="New", dry_run=True)
-    assert (res["listed_before"], res["let_go_before"]) == ([], [])
+    assert (res["listed_before"], res["let_go_before"]) == ([], {})
     assert store.db.one("SELECT COUNT(*) AS n FROM lists")["n"] == 0
 
 
@@ -812,9 +818,10 @@ def test_places_add_up_over_several_uploads(registry, monkeypatch):
     monkeypatch.setattr(client_mod, "UPLOAD_MAX_FILES", 2)
     c = own(registry)
     files = [made(s) for s in (7, 1, 8, 9, 4, 5)]
-    assert client_mod.listed_places(c.register({"files": files}, title="Six", dry_run=True)) == {1: 1, 4: 1, 5: 1}
+    others = "listed_by_others"
+    assert client_mod.by_places(c.register({"files": files}, title="Six", dry_run=True), others) == {1: 1, 4: 1, 5: 1}
     assert c.registered_before({"files": files}, title="Six")[2] == {1: 1, 4: 1, 5: 1}
-    assert client_mod.listed_places(c.register({"files": files}, title="Six")) == {1: 1, 4: 1, 5: 1}
+    assert client_mod.by_places(c.register({"files": files}, title="Six"), others) == {1: 1, 4: 1, 5: 1}
 
 
 def test_places_of_what_an_owner_said_before_add_up_too(registry, monkeypatch):
@@ -829,11 +836,12 @@ def test_places_of_what_an_owner_said_before_add_up_too(registry, monkeypatch):
     files = [made(s) for s in (7, 1, 8, 9, 4, 5, 6)]
     res = c.register({"files": files}, title="Seven", dry_run=True)
     assert client_mod.said_before(res, "listed_before") == [0, 3, 5]
-    assert client_mod.said_before(res, "let_go_before") == [1, 2, 4, 6]
+    one, two = (e["seq"] for e in c.log() if e["kind"] == "stamp.disclaimed")
+    assert client_mod.by_places(res, "let_go_before") == {1: one, 2: two, 4: one, 6: two}
     assert client_mod.said_before(res, "held_by_case") == [2, 6]
     res = c.register({"files": [f for f in files if f["sha256"] not in (sha(8), sha(6))]}, title="Five")
     assert client_mod.said_before(res, "listed_before") == [0, 2, 4]
-    assert client_mod.said_before(res, "let_go_before") == [1, 3] and "held_by_case" not in res
+    assert client_mod.by_places(res, "let_go_before") == {1: one, 3: one} and "held_by_case" not in res
 
 
 def test_an_owners_own_later_list_counts_too(registry):
@@ -1134,9 +1142,9 @@ def test_files_are_named_by_a_path_a_pattern_a_hash_or_a_file(shell, registry, t
     # on another computer nothing is kept of the paths: a file on this disk is found by its bytes
     monkeypatch.setattr("grantstamp.letgo.kept_lists", dict)
     done, out = shell["run"]("disclaim", str(shell["game"] / "src" / "c.py"), "--yes")
-    assert done == 0 and f"  Moonrise ({sid}):\n    {shell['game']}/src/c.py\n" in out
+    assert done == 0 and f"  Moonrise ({sid}):\n    {shell['game']}/src/c.py, as it is called here\n" in out
     done, out = shell["run"]("disclaim", "src/util.py", "--path", str(shell["game"]), "--yes")
-    assert done == 0 and "    src/util.py\n" in out
+    assert done == 0 and "    src/util.py, as it is called here\n" in out
     # the last one stays, and that is said
     done, out = shell["run"]("disclaim", str(shell["game"] / "src" / "main.py"), "--yes")
     assert done == 1 and "NOT DONE for Moonrise" in out and "Withdraw it instead" in out
@@ -1682,7 +1690,7 @@ def test_a_signed_word_counts_over_an_older_answer(shell, registry):
     assert 'If it is yours after all, write "mine" for it into the answers file.' in out
     assert "2 files stay in as yours, as you said." in out                   # and not three, with that one
     # what that release wrote into the answers file can be answered there
-    said = [x for x in json.loads(shell["answers"].read_text())["questions"] if "disowned: " in x["why"]]
+    said = [x for x in json.loads(shell["answers"].read_text())["questions"] if "disowned: " in " ".join(x["why"])]
     assert [(x["about"], x["answer"]) for x in said] == [(zlib, "not mine")]
     doc = json.loads(shell["answers"].read_text())
     next(x for x in doc["questions"] if x["id"] == said[0]["id"])["answer"] = "mine"

@@ -2212,14 +2212,15 @@ class Store:
             "SELECT sha256, COUNT(*) AS owners FROM lists WHERE shown = 1 AND owner_id <> ? AND sha256 IN ({IN}) "
             "GROUP BY sha256", list(dict.fromkeys(shas)), [oid], self.db.wide)}
 
-    def disowned(self, oid: str, shas: Iterable[str]) -> dict[str, bool]:
-        """Which of these files the owner said are not theirs, each with whether a stamp let go of it, by a statement
-        that they signed. That counts over what their stamps claimed before it, and ends where they claimed the file
-        anew since. The others stand in the list that came with a stamp, and are claimed in no live stamp."""
+    def disowned(self, oid: str, shas: Iterable[str]) -> dict[str, int]:
+        """Which of these files the owner said are not theirs. For one that a stamp let go of, by a statement that they
+        signed, the log's entry of the newest one. That counts over what their stamps claimed before it, and ends where
+        they claimed the file anew since. 0 for the others, which stand in the list that came with a stamp, and are
+        claimed in no live stamp."""
         said = {r["sha256"]: int(r["let_go"]) > 0 for r in self.db.in_batches(
             "SELECT sha256, let_go FROM lists WHERE owner_id = ? AND n > 0 AND sha256 IN ({IN})",
             list(dict.fromkeys(shas)), [oid], self.db.wide)}
-        again = set(self.claims_of(oid, [h for h, signed in said.items() if not signed]))
+        again, last = set(self.claims_of(oid, [h for h, signed in said.items() if not signed])), {}
         if signed := [h for h, x in said.items() if x]:   # both by the log's entries, which stand in one order
             last = {r["sha256"]: int(r["at"]) for r in self.db.in_batches(
                 "SELECT x.sha256, MAX(x.disclaimed) AS at FROM shipped x JOIN stamps l ON l.id = x.stamp_id WHERE "
@@ -2230,7 +2231,7 @@ class Store:
                 "WHERE f.owner_id = ? AND d.status IN ('active', 'conflict') AND COALESCE(f.third_party, 0) = 0 AND "
                 "f.sha256 IN ({IN}) GROUP BY f.sha256", signed, [oid], self.db.wide)
                 if int(r["at"]) > last.get(r["sha256"], 0)}
-        return {h: x for h, x in said.items() if h not in again}
+        return {h: last.get(h, 0) for h in said if h not in again}
 
     def claims_of(self, oid: str, shas: Iterable[str], sid: str | None = None, but: str = "") -> dict[
             str, tuple[int, str]]:
@@ -2269,20 +2270,23 @@ class Store:
         week = now() // WEEK * WEEK
         if int(self.meta_get("lists_shown") or 0) >= week:
             return []
-        n = int(self.db.one("SELECT COUNT(*) AS n FROM shipped")["n"])   # type: ignore[index]
-        digits = 0 if n <= ROWS_AT_ONCE else 1 if n <= 16 * ROWS_AT_ONCE else 2
-        for i in range(16 ** digits):   # each by itself, so that requests go on in between
-            self._renew(f"{i:0{digits}x}" if digits else "", week)
+        start: str | None = ""
+        while start is not None:   # a part at a time, so that requests go on in between. By the rows, and not by the
+            # first digits: nobody checks that a listed hash is one of a real file, so many of them can begin alike
+            end = self.db.one("SELECT sha256 FROM shipped WHERE sha256 > ? ORDER BY sha256 LIMIT 1 OFFSET ?",
+                              (start, ROWS_AT_ONCE))
+            self._renew(start, end["sha256"] if end else "g", week)
+            start = end["sha256"] if end else None
         made: list[dict[str, Any]] = []
         while (some := self._ask_some()) is not None:
             made += some
         self.meta_set("lists_shown", str(week))
         return made
 
-    def _renew(self, start: str, week: int) -> None:
-        """renew_lists() for the files whose hashes start so. Counted anew from the lists that stamps hold now, so that
-        whatever an older registry wrote on this database counts too."""
-        part, those = (start, start + "g"), "{0}.sha256 >= ? AND {0}.sha256 < ?"   # named for each table that is read
+    def _renew(self, start: str, end: str, week: int) -> None:
+        """renew_lists() for the files whose hashes lie between these two, the first one among them. Counted anew from
+        the lists that stamps hold now, so that whatever an older registry wrote on this database counts too."""
+        part, those = (start, end), "{0}.sha256 >= ? AND {0}.sha256 < ?"   # named for each table that is read
         with self.db.transaction():
             self.hold_lists()
             self.db.execute(f"DELETE FROM lists WHERE {those.format('lists')} AND NOT EXISTS (SELECT 1 FROM shipped x "
@@ -2300,20 +2304,19 @@ class Store:
             # who claims one of them and was not asked about it, but for files that show whose they are: signed with a
             # key that their owner proved, or confirmed by an arbiter. Each owner and file once, before it is looked for
             # who else lists it: thousands of an owner's stamps can hold a file that dozens of others list
-            claimed = ("SELECT DISTINCT f.owner_id, f.sha256{0} FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE "
-                       f"{those.format('f')} AND f.sha256 IN (SELECT l.sha256 FROM lists l WHERE {those.format('l')} "
-                       f"AND l.shown = 1) AND f.origin IS NULL AND {_CAN_COPY.format(f='f')} AND d.status IN "
-                       "('active', 'conflict') AND f.publisher IS {1}NULL")
-            due = ("SELECT c.* FROM ({0}) c WHERE EXISTS (SELECT 1 FROM lists s WHERE s.sha256 = c.sha256 AND s.shown "
-                   "= 1 AND s.owner_id <> c.owner_id) AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.owner_id = "
-                   "c.owner_id AND q.sha256 = c.sha256)")
-            signed = self.db.query(due.format(claimed.format(", f.publisher", "NOT ")), (*part, *part))
+            # What a client reports of a signer is a text of some thousand bytes, so none is read into memory. Its key
+            # stands in it as add_files() writes it, and a quote within another value has a backslash there
+            due = ("SELECT c.owner_id, c.sha256 FROM (SELECT DISTINCT f.owner_id, f.sha256 FROM files f JOIN stamps d "
+                   f"ON d.id = f.stamp_id WHERE {those.format('f')} AND f.sha256 IN (SELECT l.sha256 FROM lists l "
+                   f"WHERE {those.format('l')} AND l.shown = 1) AND f.origin IS NULL AND {_CAN_COPY.format(f='f')} AND "
+                   "d.status IN ('active', 'conflict') AND (f.publisher IS NULL OR NOT EXISTS (SELECT 1 FROM "
+                   "codesign_keys k WHERE k.owner_id = f.owner_id AND f.publisher LIKE '%\"key\": \"' || k.key || "
+                   "'\"%'))) c WHERE EXISTS (SELECT 1 FROM lists s WHERE s.sha256 = c.sha256 AND s.shown = 1 AND "
+                   "s.owner_id <> c.owner_id) AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.owner_id = c.owner_id "
+                   "AND q.sha256 = c.sha256)")
             self.db.execute("INSERT INTO questions (owner_id, sha256, asked) SELECT x.owner_id, x.sha256, 0 FROM ("
-                            f"{due.format(claimed.format('', ''))}) x WHERE 1 = 1 ORDER BY 1, 2 "   # so that SQLite
-                            "ON CONFLICT (owner_id, sha256) DO NOTHING", (*part, *part))   # takes ON for no join
-            keys = self.codesign_keys_of({r["owner_id"] for r in signed})
-            self.mark_asked({(r["owner_id"], r["sha256"]): 0 for r in signed
-                             if json.loads(r["publisher"]).get("key") not in keys[r["owner_id"]]})
+                            f"{due}) x WHERE 1 = 1 ORDER BY 1, 2 "   # so that SQLite takes the ON below for no join
+                            "ON CONFLICT (owner_id, sha256) DO NOTHING", (*part, *part))
 
     def _ask_some(self) -> list[dict[str, Any]] | None:
         """Ask some of the owners who are to be asked: one alert for each, however many files it is about and of their

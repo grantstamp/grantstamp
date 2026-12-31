@@ -123,17 +123,26 @@ class Mine:
 
     def name(self, sha: str, sid: str = "") -> str:
         """What to call a file: by its path in a stamp, or in the newest one with a list that has it, with those of its
-        copies there. Or by what else is known of it. The owner signs about what is called so."""
+        copies there. Or by what else is known of it. The owner signs about what is called so. So where the list of the
+        stamp itself is not here, as on another computer, it says whose path that is: the file can have another one."""
         from .report import joined
 
-        some = [sid] if sid else [*self.titles, *self.lists]
-        paths = next((p for x in some if (p := self.paths(sha, x))), None) or [p for p, h in self.here if h == sha]
+        every = [*self.titles, *self.lists]
+        paths, of = next((p for x in ([sid] if sid else every) if (p := self.paths(sha, x))), None), ""
+        if not paths and (paths := [p for p, h in self.here if h == sha]):
+            of = ", as it is called here" * bool(sid)
+        elif not paths and sid and (at := next((x for x in every if self.paths(sha, x)), "")):
+            paths, of = self.paths(sha, at)[:1], f", as {self.title(at)} has it"
         if paths:
             copies = [hints.short(p, 120) for p in paths[1:3]] + [f"{len(paths) - 3:,} more"] * (len(paths) > 3)
             return hints.short(paths[0], WHOLE_NAME) + (f", and its cop{'y' if len(paths) == 2 else 'ies'} "
-                                                        f"{joined(copies)}" if copies else "")
+                                                        f"{joined(copies)}" if copies else "") + of
         of = "" if sid else next(iter(self.held.get(sha) or []), "")
         return (f"a file of {self.title(of)}, sha256 " if of else "sha256 ") + f"{sha[:16]}..."
+
+    def by_its_list(self, sha: str) -> bool:
+        """Whether the list of a stamp that claims a file is here, so that the owner sees the path that it has there."""
+        return any(self.paths(sha, sid) for sid in self.held.get(sha, ()))
 
     def claims(self, sid: str, sha: str) -> bool:
         """Whether a stamp claims a file. "" stands for any of them."""
@@ -278,6 +287,16 @@ def find(words: list[str], lists: dict[str, dict[str, tuple[str, str]]], here: l
         elif word not in many:
             odd.append(word)
     return out, odd, many
+
+
+def on_disk(word: str) -> set[str]:
+    """The hashes of what a word names on this disk: a file, or all that is in a folder."""
+    from .fingerprint import Options, fingerprint
+
+    path = Path(os.path.expanduser(word))
+    if path.is_dir():
+        return {e["sha256"] for e in fingerprint(path, Options(layers=frozenset(), boilerplate=False))["files"]}
+    return {_hash_of(path)} if path.is_file() else set()
 
 
 def as_now(found: Iterable[dict[str, str]]) -> tuple[set[str], set[str]]:

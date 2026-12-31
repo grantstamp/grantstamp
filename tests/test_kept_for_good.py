@@ -2019,7 +2019,7 @@ def test_a_request_that_fails_leaves_nothing_behind(tmp_path, monkeypatch):
         "a withdrawal under a case": lambda: a.withdraw(held),
         "files let go of": lambda: a.disclaim(several, [_file(40)["sha256"]]),
         "a list of files": lambda: a.register({"files": [_file(48)], "shipped": [_file(47)["sha256"]]}, title="n"),
-        "the lists of a week": lambda: w.store._renew("", int(time.time()) + 9),
+        "the lists of a week": lambda: w.store._renew("", "g", int(time.time()) + 9),
         "the questions of a week": lambda: w.store._ask_some(),
         "a ticket": lambda: a.move_ticket(a.oid, "https://z.example", [plain]),
         "a revocation": lambda: a.revoke("some"),

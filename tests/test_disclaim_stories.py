@@ -183,7 +183,7 @@ def test_a_random_story_agrees_with_a_simple_model(registry, seed):
         listed = {free[int(k)]: n for k, n in dry["listed_by_others"].items()}
         assert listed == {f: n for f, n in others.items() if f in free}, o
         went = m.went(o)
-        assert {free[k] for k in dry["let_go_before"]} == went & set(free), o
+        assert {free[int(k)] for k in dry["let_go_before"]} == went & set(free), o
         assert {free[k] for k in dry["listed_before"]} == (m.lists(o) - mine - went) & set(free), o
         assert {free[k] for k in dry.get("held_by_case", [])} == m.held(o) & set(free), o
     entries = []

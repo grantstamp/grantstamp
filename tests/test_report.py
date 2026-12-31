@@ -2730,11 +2730,14 @@ def test_the_room_that_is_left_is_told_to_the_owner_alone(registry):
     assert got["features"]["left"] - now["features"]["left"] == room_for([made(1, "a.py")], got["counted"])
     assert now["stamps"]["used"] == 1 and now["verified_domain"] is False
     assert registry["http"].get("/v1/room").status_code == 401
-    # what all owners without a domain share, and the whole registry's, count too
-    registry["settings"].quota_features_unverified_total = now["features"]["used"] + 7
-    assert c.room()["features"]["left"] == 7
-    registry["settings"].quota_features_total = now["features"]["used"] + 3
-    assert c.room()["features"]["left"] == 3
+    # what all owners without a domain share, and the whole registry's, count too. In round numbers: how much either
+    # changes when a stamp lets go of a file would tell everybody which one that was
+    used = now["features"]["used"]
+    for most in ("quota_features_unverified_total", "quota_features_total"):
+        for left, told in ((23_456, 30_000), (20_000, 20_000), (7, 10_000), (0, 0), (-7, 0)):
+            setattr(registry["settings"], most, used + left)
+            assert c.room()["features"]["left"] == told, (most, left)
+        setattr(registry["settings"], most, 0)
 
 
 def test_a_match_that_no_check_shows_is_not_named(registry):

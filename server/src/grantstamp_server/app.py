@@ -192,7 +192,7 @@ CLAIMS_VERIFIED = re.compile(r"\(\s*verified|verified\s*:", re.I)
 FEATURES = ("claims", "search", "accountability", "terms", "exclusive-stamps", "dry-run", "shared-policy-changes",
             "cases", "recipes", "publisher-signatures", "tiled-log", "check-map", "purpose-scopes",
             "signed-refusals", "identity-attestations", "appeals", "arbiter-decisions", "moves", "origin",
-            "uploads-once", "shipped-files", "room", "disclaim")
+            "uploads-once", "shipped-files", "room", "disclaim", "salted-uploads")
 
 
 logger = logging.getLogger("grantstamp")  # not "log": a route below is called log
@@ -2372,18 +2372,18 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             str, Any]:
         """The files of an upload that other owners list as shipped and not theirs, by their places, each with how many
         owners (``listed_by_others``), as it stood when the week began. And those that this owner listed so in another
-        stamp and claims in none (``listed_before``), or let go of by a signed statement and did not claim since
-        (``let_go_before``). Not those that carry no claim, or that are signed with a key that this owner proved. The
-        first two leave out what is too small to be a copy. ``held``: those that a case keeps out (``held_by_case``,
-        taken_out) (0.7.10)."""
+        stamp and claims in none (``listed_before``), or let go of by a signed statement and did not claim since, each
+        with the log's entry of the newest one (``let_go_before``). Not those that carry no claim, or that are signed
+        with a key that this owner proved. The first two leave out what is too small to be a copy. ``held``: those that
+        a case keeps out (``held_by_case``, taken_out) (0.7.10)."""
         keys = {k["key"] for k in store.codesign_keys(oid)}
         every = {i: str(e["sha256"]).lower() for i, e in enumerate(files) if i not in third
                  and (e.get("signed_reported") or {}).get("key") not in keys}
         at = {i: sha for i, sha in every.items() if int(files[i].get("size", 0)) >= MIN_EXACT_BYTES}
         n, before = store.listed_elsewhere(oid, at.values()), store.disowned(oid, every.values())
         return {"listed_by_others": {i: n[sha] for i, sha in at.items() if sha in n},
-                "listed_before": [i for i, sha in at.items() if before.get(sha) is False],
-                "let_go_before": [i for i, sha in every.items() if before.get(sha)],
+                "listed_before": [i for i, sha in at.items() if before.get(sha) == 0],
+                "let_go_before": {i: before[sha] for i, sha in every.items() if before.get(sha)},
                 **({"held_by_case": sorted(held)} if held else {})}
 
     def taken_out(oid: str, files: Sequence[Mapping[str, Any]], but: Container[int] = ()) -> dict[int, str]:
@@ -2404,6 +2404,14 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         when = now() if data.get("listed_shown") is True else 0
         store.mark_asked({(oid, str(files[i]["sha256"]).lower()): when for i in said["listed_by_others"]})
         store.still_claimed(sid, oid, not_theirs)
+
+    def salt_in(upload: dict[str, Any]) -> dict[str, str]:
+        """The salt that an upload holds, for the digests that say what was sent. They stand in public claims and
+        payloads, where one without a salt confirms a guess at the owner's files (0.7.10)."""
+        try:
+            return {"salt": salt} if (salt := claims.salt_of(upload)) else {}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     def digest_sent(obj: Any) -> str:
         """The digest of an upload as sent. Its numbers must be whole: a fraction has no single form in JSON."""
@@ -3427,7 +3435,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.add_claims([(sid, "files", u["kid"], u["claim"]) for u in got["uploads"][1:]])
             if got["uploads"][1:]:
                 store.log_append_all([("stamp.files", sid, {
-                    "files": bundles.digest(b["files"]), "sent": u["opening"]["sent"],
+                    "files": bundles.digest({"files": b["files"], **salt_in(b)} if salt_in(b) else b["files"]),
+                    "sent": u["opening"]["sent"],
                     "claim": u["opening"]["claim"],
                     "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"],
                                "witnessed": u["witnessed"]}}) for u, b in zip(got["uploads"][1:], got["bundles"][1:])])
@@ -3681,7 +3690,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     @app.get("/v1/room")
     async def room_left(request: Request):
         """How much more an owner can register, for the owner alone, so that a project that does not fit is known before
-        anybody answers a question about it (0.7.9). ``left`` is what every ceiling of fair_use() leaves, or None."""
+        anybody answers a question about it (0.7.9). ``left`` is what every ceiling of fair_use() leaves, or None. What
+        those of all owners together leave is given in steps, as on the status page, and never as less than it is."""
         p = await principal(request, await request.body())
         oid = require_owner(p)
         verified, use = store.owner_verified(oid), store.owner_usage(oid)
@@ -3689,9 +3699,10 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         left = [most - use["features"]] if most else []
         if s.quota_features_total or s.quota_features_unverified_total:
             held = store.features_stored()
-            left += [s.quota_features_total - held["total"]] if s.quota_features_total else []
+            shared = [s.quota_features_total - held["total"]] if s.quota_features_total else []
             if not verified and s.quota_features_unverified_total:
-                left.append(s.quota_features_unverified_total - held["unverified"])
+                shared.append(s.quota_features_unverified_total - held["unverified"])
+            left += [-(-n // SHOWN_BY) * SHOWN_BY for n in shared]
         return {"verified_domain": verified,
                 "stamps": {"used": use["stamps"], "most": most_stamps or None,
                            "left": max(0, most_stamps - use["stamps"]) if most_stamps else None},
@@ -3766,12 +3777,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         check_leaves(files)   # before the dry run and the search for conflicts, which run on them
-        shipped = take_shipped(bundle)
+        shipped, salt = take_shipped(bundle), salt_in(bundle)
         sent = digest_sent(bundle)   # before the registry adds anything: what the owner can show again later
         listed = data.get("listed", True) is not False
         exclusive = data.get("exclusive", True) is not False
         expect = {"title": title, "version": data.get("version"), "policy": digest_json(policy),
-                  "files": claims.files_digest(files), "n": len(files), "listed": listed}
+                  "files": claims.files_digest(files, **salt), "n": len(files), "listed": listed}
         claimed = claim_says(data)
         if "exclusive" in claimed:   # clients from 0.3 also sign this, and from 0.6 the upload as sent
             expect["exclusive"] = exclusive
@@ -3854,8 +3865,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             if not isinstance(e, dict) or not isinstance(e.get("sha256"), str) or len(e["sha256"]) != 64:
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         check_leaves(files)
-        sent = digest_sent({"files": files, "recipes": data.get("recipes")})
-        expect = {"stamp": sid, "files": claims.files_digest(files), "n": len(files)}
+        salt = salt_in(data)
+        sent = digest_sent({"files": files, "recipes": data.get("recipes"), **salt})
+        expect = {"stamp": sid, "files": claims.files_digest(files, **salt), "n": len(files)}
         if "sent" in claim_says(data):
             expect["sent"] = sent
         claim = take_claim(data, d["owner_id"], "files", expect)
@@ -3931,7 +3943,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 store.publish_recipe(d["owner_id"], rid, doc)
             ids: list[int] = []
             counts = store.add_files(sid, d["owner_id"], files, ids)
-            logged = {"files": bundles.digest(files), "sent": sent,
+            logged = {"files": bundles.digest({"files": files, **salt} if salt else files), "sent": sent,
                       "commit": {"root": root.hex(), "parts": nparts}}
             if claim:
                 logged["claim"] = "sha256:" + sha256_hex(claim[1].encode())
@@ -4114,27 +4126,35 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 raise HTTPException(409, "this stamp was withdrawn, so it claims no file" if status == "withdrawn" else
                                     f"this stamp is {status}, so it claims nothing now. You can withdraw it, or write "
                                     "to the registry operator")
+
+        def is_taken() -> bool:
+            """Whether the stamp let go of all of these already, as when it is sent again after a lost answer. Else it
+            has to claim each of them, and something more."""
+            if len(store.let_go_of(sid, shas)) == len(shas):
+                return True
+            may_change(sid, STAMP_CHANGES)
+            missing = sorted(set(shas) - store.claimed_shas(sid, shas))
+            if missing:
+                raise HTTPException(400, detail={"error": f"the stamp does not claim {len(missing):,} of these files",
+                                                 "files": missing[:20]})
+            if store.claims_n(sid) == len(shas):
+                raise HTTPException(409, "the stamp would claim nothing any more. Withdraw it instead: "
+                                         f"`grantstamp withdraw {sid}`")
+            if len(store.disclaimers(sid)) >= MAX_DISCLAIMERS:
+                raise HTTPException(409, f"you let go of files of this stamp {MAX_DISCLAIMERS} times, the most there "
+                                         "can be. Withdraw it, and register what is yours in a new stamp")
+            return False
         still_claims(d["status"])
         if d["disclaimed"]:   # what an older registry on this database took back in goes first (Store.close_again)
             store.close_again(sid)
+        is_taken()   # before anything that takes long: what is refused is not logged, so it can come again and again
         for _ in range(CLOSE_TRIES):
             ready = store.closing(sid, shas)   # seconds for large files, so nobody waits for it (0.7.10)
             with store.db.transaction():
                 store.hold_lists()
                 still_claims(store.hold_stamp(sid)["status"])   # another process's change comes before or after
-                if again := len(store.let_go_of(sid, shas)) == len(shas):   # sent again, as after a lost answer
+                if again := is_taken():
                     break
-                may_change(sid, STAMP_CHANGES)
-                missing = sorted(set(shas) - store.claimed_shas(sid, shas))
-                if missing:
-                    raise HTTPException(400, detail={"error": f"the stamp does not claim {len(missing):,} of these "
-                                                              "files", "files": missing[:20]})
-                if store.claims_n(sid) == len(shas):
-                    raise HTTPException(409, "the stamp would claim nothing any more. Withdraw it instead: "
-                                             f"`grantstamp withdraw {sid}`")
-                if len(store.disclaimers(sid)) >= MAX_DISCLAIMERS:
-                    raise HTTPException(409, f"you let go of files of this stamp {MAX_DISCLAIMERS} times, the most "
-                                             "there can be. Withdraw it, and register what is yours in a new stamp")
                 if store.as_read(sid, shas, ready):
                     keeps(oid, claim[1], salt)
                     store.bar(sid, shas)

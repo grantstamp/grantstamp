@@ -36,9 +36,9 @@ def test_a_statement_says_nothing_more_once_its_stamp_is_withdrawn(registry):
     sid = stamped(c, 1, 2)
     stamped(c, 3, shipped=[1], title="Another")
     c.disclaim(sid, [sha(1)])
-    assert store.disowned(c.oid, [sha(1)]) == {sha(1): True}
+    assert store.disowned(c.oid, [sha(1)]) == {sha(1): c.log()[-1]["seq"]}
     c.withdraw(sid)
-    assert store.disowned(c.oid, [sha(1)]) == {sha(1): False}
+    assert store.disowned(c.oid, [sha(1)]) == {sha(1): 0}
 
 
 def test_a_question_ends_when_nobody_lists_the_file_any_more(registry):

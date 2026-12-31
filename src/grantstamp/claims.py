@@ -27,8 +27,11 @@ disclaim    stamp, files, n  (files that are not the owner's after all)
 ``policy`` is the digest of the normalized policy, so it can be compared with
 the policy the registry publishes. ``files`` is the digest of the sorted
 SHA-256 list of the files in that upload. ``sent`` is the digest of the upload
-as sent. ``shipped`` is how many files the upload lists as shipped with the
-owner's and not claimed (0.7.9). Every payload carries ``iat``.
+as sent. Claims are public, and these two would confirm a guess at what an
+owner claims and what they say is not theirs. So from 0.7.10 the upload holds
+a random salt, and both digests cover it. ``shipped`` is how many files the
+upload lists as shipped with the owner's and not claimed (0.7.9). Every payload
+carries ``iat``.
 
 ``report`` is the owner's word on what they were asked before registering
 (0.7.9): the ``digest`` of the report's file, how many ``questions`` the owner
@@ -86,10 +89,20 @@ def shipped_in(payload: dict[str, Any]) -> int:
     return n if type(n) is int and n > 0 else 0
 
 
-def files_digest(files: list[dict[str, Any]]) -> str:
-    """Digest of an upload's file list: SHA-256 over the sorted, newline-joined file hashes."""
+def files_digest(files: list[dict[str, Any]], salt: str = "") -> str:
+    """Digest of an upload's file list: SHA-256 over the upload's salt, where it has one, and the sorted file hashes,
+    newline-joined."""
     hashes = sorted(str(f["sha256"]).lower() for f in files)
-    return "sha256:" + sha256_hex("\n".join(hashes).encode("ascii"))
+    return "sha256:" + sha256_hex("\n".join([salt, *hashes] if salt else hashes).encode("ascii"))
+
+
+def salt_of(upload: dict[str, Any]) -> str:
+    """The salt of an upload: 32 random hex digits, which only the owner and their registries know. "" for one without,
+    as from a client before 0.7.10."""
+    salt = upload.get("salt")
+    if salt is not None and not (isinstance(salt, str) and re.fullmatch(r"[0-9a-f]{32}", salt)):
+        raise ValueError("salt: 32 random hex digits in lowercase")
+    return salt or ""
 
 
 def disclaimed_digest(shas: Iterable[str], salt: str) -> str:

@@ -1416,18 +1416,19 @@ def _what_is_left(rep, read: list[dict[str, Any]], b: dict[str, Any], theirs: li
     return {**b, "files": [read[i] for i in sorted(claimed)]}, theirs + [read[i] for i in gone], gone
 
 
-def _listed_already(rep, read: list[dict[str, Any]], b: dict[str, Any],
-                    pre: dict[str, Any]) -> tuple[dict[int, int], dict[int, bool], dict[int, bool]]:
+def _listed_already(rep, read: list[dict[str, Any]], b: dict[str, Any], pre: dict[str, Any]) -> tuple[
+        dict[int, int], dict[int, int], dict[int, int], dict[int, int]]:
     """The files to register that other owners ship too and say are not theirs, as the registry's dry run says, by their
     places in what was read, each with how many owners. And those that another stamp of this owner says so of. And those
-    that the owner took out of a stamp while a case held it, which are in neither. Each of the last two with whether the
-    owner signed that by the file's name.
+    that the owner took out of a stamp while a case held it, which are in neither. Then those of the second kind that no
+    question is about by themselves: what a tool made from a file, which goes with that, and an archive, which is what
+    is in it. Each of the last three with the log's entry of the statement by which the owner let go of it, or 0.
 
-    Not one of which the owner said "mine" when told so before. Not what a tool made from a file, nor an archive, which
-    is what is in it. That others ship a file which names the owner says nothing. A list from before is no more than an
-    answer from before, so a "mine" in the answers file counts over it. But what the owner signed since, to let go of a
-    file, counts over that (0.7.10)."""
-    from .client import listed_places, said_before
+    Not one of which the owner said "mine" when told so before. That others ship a file which names the owner says
+    nothing, nor that they ship what a tool made, or an archive. A list from before is no more than an answer from
+    before, so a "mine" in the answers file counts over it. But what the owner signed, to let go of a file, counts over
+    a "mine" from before that, and only one that was said when told of that statement counts over it (0.7.10)."""
+    from .client import by_places, said_before
     from .letgo import said_mine
     from .report import MINE, heard, only_yours
 
@@ -1435,29 +1436,84 @@ def _listed_already(rep, read: list[dict[str, Any]], b: dict[str, Any],
 
     def places(key: str) -> set[int]:
         return {at[id(files[k])] for k in said_before(pre, key) if k < len(files)}
-    held, by_name = places("held_by_case"), places("let_go_before")
-    others = {at[id(files[k])]: n for k, n in listed_places(pre).items() if k < len(files)}
+    others, signed = ({at[id(files[k])]: n for k, n in by_places(pre, key).items() if k < len(files)}
+                      for key in ("listed_by_others", "let_go_before"))
+    held, by_name = places("held_by_case"), signed.keys()
     aside, mine = held | rep.tied.keys() | rep.wraps.keys(), said_mine() if others else set()
     told = aside | heard(rep, "others") if others else aside
-    disowned = (by_name - aside - heard(rep, "disowned")) | (
-        places("listed_before") - aside - rep.made - set(rep.places(MINE)))
-    return {i: n for i, n in others.items() if i not in told and read[i]["sha256"] not in mine
-            and not only_yours(rep, i)}, {i: i in by_name for i in disowned}, {i: i in by_name for i in held}
+    before, kept = by_name | places("listed_before"), set(rep.places(MINE))
+    main = {e["path"]: i for i, e in enumerate(rep.files)} if rep.tied else {}
+    whole = {i for i in before - held if i in rep.tied or i in rep.wraps or rep.files[i]["path"] in rep.packages}
+    whole -= {i for i in whole - by_name if i in kept or main.get(rep.tied.get(i, "")) in kept
+              or not kept.isdisjoint(_in_it(rep, i))}
+    disowned = (by_name - heard(rep, "disowned", signed) | (before - by_name - rep.made - kept)) - aside - whole
+    return ({i: n for i, n in others.items() if i not in told and read[i]["sha256"] not in mine
+             and not only_yours(rep, i)}, *({i: signed.get(i, 0) for i in some} for some in (disowned, held, whole)))
 
 
-def _print_files(rep, some: Iterable[int]) -> None:
+def _in_it(rep, i: int) -> set[int]:
+    """The places of all that is in an archive, or of nothing for another file."""
+    box = rep.files[i]["path"]
+    everything = bool(rep.root) and box == rep.root + "!"
+    return {k for k, e in enumerate(rep.files) if k != i and (everything or e["path"].startswith(box + "!/"))}
+
+
+def _leave_out_whole(rep, read: list[dict[str, Any]], b: dict[str, Any], claimed: set[int], gone: dict[int, int],
+                     others: tuple[dict[int, Any], ...], ask: bool) -> dict[str, Any]:
+    """Files of which the owner said in another stamp that they are not theirs, and that no question is about by
+    themselves: what a tool made from a file, and archives. They stay out, each archive with all that is in it, as
+    those are the bytes that the owner spoke of. Nothing keeps that here, and the registry says it again at the next
+    release. ``ask``: a person can say that they are theirs after all. Returns what is left to register. ``claimed``
+    loses the others, and so do the lists of ``others`` by their places (0.7.10)."""
+    from . import letgo
+    from . import settle as settle_mod
+
+    def named(rep, i: int) -> str:
+        n = len(_in_it(rep, i))
+        return rep.path_of(rep.files[i]["path"]) + f" (with the {settle_mod.count(n)} in it)" * (n > 0)
+    for signed, says in ((True, "let go of"), (False, "lists as not yours")):
+        if not (some := sorted(i for i, entry in gone.items() if bool(entry) is signed)):
+            continue
+        it, are = ("it", "it is") if len(some) == 1 else ("them", "they are")
+        if not ask:
+            print(f"\nleft out without asking: {settle_mod.count(len(some))} that another stamp of yours {says}. If "
+                  f"{are} yours after all, register once at a terminal, where you are asked.\n")
+            _print_files(rep, some, named)
+            continue
+        n = settle_mod.count(len(some))
+        print("\nAnother stamp of yours " + (f"let go of {n} of these" if signed else f"lists {n} of these as not "
+                                             "yours") + ". What you do not call yours now is left out:\n")
+        _print_files(rep, some, named)
+        try:
+            said = settle_mod.ask_yours([named(rep, i) for i in some], print, _typed, all_the_same=False)
+        except settle_mod.Stopped:
+            sys.exit("\nStopped. Nothing was registered.")
+        mine = {i for k, i in enumerate(some) if said.get(k)}
+        letgo.say_mine(read[i]["sha256"] for i in mine)
+        for known in (gone, *others):   # that others say so too is no second question
+            for i in mine & known.keys():
+                del known[i]
+    out = set(gone).union(*(_in_it(rep, i) for i in gone))
+    claimed -= out
+    for known in others:
+        for i in out & known.keys():
+            del known[i]
+    return {**b, "files": [read[i] for i in sorted(claimed)]}
+
+
+def _print_files(rep, some: Iterable[int], name: Any = None) -> None:
     """The names of some files, by their places in what was read."""
     from .hints import short
     from .letgo import SHOWN
 
-    names = sorted(rep.path_of(rep.files[i]["path"]) for i in some)
+    names = sorted(name(rep, i) if name else rep.path_of(rep.files[i]["path"]) for i in some)
     for p in names[:SHOWN]:
         print("    " + short(p, 160))
     print(f"    and {len(names) - SHOWN:,} more\n" if len(names) > SHOWN else "")
 
 
 def _leave_out_held(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
-                    claimed: set[int], held: dict[int, bool], keep: bool):
+                    claimed: set[int], held: dict[int, int], keep: bool):
     """Files that this owner took out of a stamp while a case held it. The registry takes none of them back while the
     case holds, so there is nothing to ask, and the rest is registered without them. Those that the owner let go of by
     name are not theirs, as they signed. Of the others, which went with a whole stamp, the owner said nothing: they are
@@ -1471,14 +1527,14 @@ def _leave_out_held(rep, answers, read: list[dict[str, Any]], b: dict[str, Any],
           f"a case about it was open, or after one that went against you. {'It' if one else 'They'} cannot be "
           "registered again while that stands. The registry's operator can say more, and end it.\n")
     _print_files(rep, held)
-    if said := {i: True for i, by_name in held.items() if by_name}:
+    if said := {i: entry for i, entry in held.items() if entry}:
         b, theirs = _not_mine(rep, answers, read, b, theirs, claimed, said, keep)
     claimed -= held.keys()
     return {**b, "files": [read[i] for i in sorted(claimed)]}, theirs
 
 
 def _not_mine(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
-              claimed: set[int], disowned: dict[int, bool], keep: bool):
+              claimed: set[int], disowned: dict[int, int], keep: bool):
     """Take what the owner said in another stamp as their answer here. What follows from it is asked at the next
     release. What only stands in such a stamp's list is none of their words: up to 0.7.9, it held files that they were
     never asked about. So the answers file does not keep it, and the registry says it again at the next release. Returns
@@ -1487,9 +1543,9 @@ def _not_mine(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], their
     from .util import AnswersError
 
     for signed in (True, False):
-        for line in listed_line(rep, {}, [i for i, by_name in disowned.items() if by_name is signed]):
+        for line in listed_line(rep, {}, {i: entry for i, entry in disowned.items() if bool(entry) is signed}):
             line.answer, line.elsewhere, line.passing = NOT_MINE, True, not signed
-    rep.never |= {i for i, by_name in disowned.items() if not by_name}
+    rep.never |= {i for i, entry in disowned.items() if not entry}
     answers.keep(rep)
     try:
         if keep:
@@ -1501,7 +1557,7 @@ def _not_mine(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], their
 
 
 def _ask_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
-                claimed: set[int], listed: dict[int, int], disowned: dict[int, bool]):
+                claimed: set[int], listed: dict[int, int], disowned: dict[int, int]):
     """Ask about those files as about any other. Returns the files that are left, and those that are someone else's."""
     from . import letgo
     from . import settle as settle_mod
@@ -1525,7 +1581,7 @@ def _ask_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], the
 
 
 def _leave_out_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], theirs: list[dict[str, Any]],
-                      claimed: set[int], listed: dict[int, int], disowned: dict[int, bool], keep: bool):
+                      claimed: set[int], listed: dict[int, int], disowned: dict[int, int], keep: bool):
     """Where nobody is there to ask: what this owner said is not theirs, in another stamp, stays out, as with any answer
     from before. What others say stops nothing, and is told, else a stranger could stop a release (0.7.10). ``keep``:
     whether the answers file learns of it. Returns the files that are left, and those that are someone else's."""
@@ -1533,7 +1589,7 @@ def _leave_out_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any
 
     for signed, says, how in ((True, "let go of", "write \"mine\" for {it} into the answers file."),
                               (False, "lists as not yours", "register once at a terminal, where you are asked.")):
-        if some := [i for i, by_name in disowned.items() if by_name is signed]:
+        if some := [i for i, entry in disowned.items() if bool(entry) is signed]:
             it, are = ("it", "it is") if len(some) == 1 else ("them", "they are")
             print(f"\nleft out without asking: {settle_mod.count(len(some))} that another stamp of yours {says}. If "
                   f"{are} yours after all, {how.format(it=it)}\n")
@@ -1691,14 +1747,19 @@ def _print_claimed_before(args, c, rep, answers, not_mine: Iterable[int], own: s
     how = "You are asked about them once this is registered" if asks else \
         "`grantstamp disclaim FILE` lets go of single files in all of your stamps" if c.supports(DISCLAIM) else \
         "`grantstamp withdraw <stamp>` takes a whole stamp back, with all of its files"
-    if same:
+    away = {h for h in same if not mine.by_its_list(h)}
+    for some, so in ((same - away, how), (away, how if not asks else   # as after a release from another computer
+                     "This computer has no list of their files, so you are not asked about them. `grantstamp disclaim "
+                     "FILE` lets go of one in all of your stamps")):
+        if not some:
+            continue
         print("\nEarlier stamps of yours claim files that you now say are not yours. A new stamp does not end that. "
-              f"{how}:")
-        found = list(mine.by_stamp(same).items())
+              f"{so}:")
+        found = list(mine.by_stamp(some).items())
         for sid, shas in found[:8]:
             names = sorted(mine.name(h, sid) for h in shas)
-            some = "; ".join(names[:3]) + (f"; and {len(names) - 3:,} more" if len(names) > 3 else "")
-            print(f"  {mine.title(sid)}  {count(len(names))}: {some}")
+            print(f"  {mine.title(sid)}  {count(len(names))}: {'; '.join(names[:3])}"
+                  + (f"; and {len(names) - 3:,} more" if len(names) > 3 else ""))
         if len(found) > 8:
             print(f"  and {len(found) - 8} more")
     if before:   # which can be the owner's own, so nothing says that they are not
@@ -1830,7 +1891,7 @@ def _ask_older(mine, shas: Iterable[str], only: set[str] | None = None) -> set[s
     if len(names) > letgo.SHOWN:
         print(f"    and {len(names) - letgo.SHOWN:,} more")
     try:
-        said = ask_yours(names, print, _typed, all_the_same=False)
+        said = ask_yours(names, print, _typed, all_the_same=False, keep=lambda k, yes: letgo.say_mine(some[k:k + yes]))
     except Stopped:
         return set()
     letgo.say_mine(h for k, h in enumerate(some) if said.get(k))
@@ -1881,7 +1942,16 @@ def _disclaim(args) -> bool:
                      f"{', '.join(json.dumps(w, ensure_ascii=False) for w in odd)}. The paths are kept on the computer "
                      "that registered them. On another one, add --path PROJECT, or name a file on this disk")
         named = {h for some in got.values() for files in some.values() for h in files.values()}
-        mine = letgo.Mine(c.claiming(letgo.around(lists, named, here)), lists, here, titles)
+        # a path means what the lists here call so. But the file on this disk can be one of a project that another
+        # computer registered, of which no list is here
+        disk = {word: letgo.on_disk(word) - named for word in got} if only is None and not args.path else {}
+        mine = letgo.Mine(c.claiming(letgo.around(lists, named.union(*disk.values()), here)), lists, here, titles)
+        for word, some in disk.items():
+            if other := next((h for h in sorted(some) if mine.claims("", h) and not mine.by_its_list(h)), None):
+                listed = next(sid for sid in got[word])
+                sys.exit(f"nothing was signed: {json.dumps(word, ensure_ascii=False)} is another file on this disk, "
+                         f"which {mine.title(mine.stamps(other)[0])} claims, than the one of {mine.title(listed)}. Add "
+                         "--path with the folder of its project for the one on this disk, or --stamp for the other")
         pairs = [_which_project(word, some, mine) for word, some in got.items()]
         shas = set().union(*(now for now, _older in pairs))
         older = {h for h in set().union(*(older for _now, older in pairs)) - shas if mine.by_stamp([h], only)}
@@ -1909,6 +1979,19 @@ def _disclaim(args) -> bool:
         out({"files": [{"paths": mine.known(h), **f, "said_mine": h in known} for h, f in files.items()]}, True)
         return True
     new = [h for h in files if args.all or h not in known]
+    # nobody can say of a SHA-256 whose file it is. So what no list here names is told, and not asked about
+    if dark := [h for h in new if not mine.known(h)]:
+        new = [h for h in new if mine.known(h)]
+        by = list(dict.fromkeys(files[h]["stamp"] for h in dark))
+        it, are = ("it", "it is") if len(dark) == 1 else ("them", "they are")
+        print(f"\nOf {settle_mod.count(len(dark))} that you claim, this computer knows no name, as it has no list of "
+              f"the files of {mine.title(by[0])}" + (f" and {len(by) - 1:,} more stamps" if len(by) > 2 else
+                                                     f" and {mine.title(by[1])}" if by[1:] else "")
+              + f". Others who ship {it} say that {are} not theirs, or another stamp of yours says so. To be asked "
+              f"about {it}, run this on the computer that registered the stamp, or add --path with the folder of its "
+              "project.")
+        if not new:
+            return True
     if not new:
         print("Nobody lists a file that you claim as not theirs." if not files else
               f"Others ship {settle_mod.count(len(files))} that you said {'is' if len(files) == 1 else 'are'} yours, "
@@ -1938,9 +2021,10 @@ def _disclaim(args) -> bool:
         if not _terminal():
             continue
         try:
-            said = settle_mod.ask_yours([shown(h) for h in some], print, _typed, all_the_same=False)
+            said = settle_mod.ask_yours([shown(h) for h in some], print, _typed, all_the_same=False,
+                                        keep=lambda k, yes, some=some: letgo.say_mine(some[k:k + yes]))
         except settle_mod.Stopped:
-            print("\nStopped. Nothing was signed.")
+            print("\nStopped. Nothing was signed. What you said is yours is kept, and the rest is asked again.")
             return True
         letgo.say_mine(h for k, h in enumerate(some) if said.get(k))
         gone += [h for k, h in enumerate(some) if said.get(k) is False]
@@ -2027,13 +2111,16 @@ def _register(args, sending: list[bool]) -> None:
         b, theirs, _gone = _less(rep, answers, read, b, theirs, claimed)
         if len(claimed) < len(left):   # the registry names files by their places among those that it was asked about
             pre = c.register(b, dry_run=True, **kw) if b["files"] else {}
-    listed_too, disowned, held = _listed_already(rep, read, b, pre)
+    listed_too, disowned, held, whole = _listed_already(rep, read, b, pre)
     paths = [e["path"] for e in b["files"]]   # what the registry's answer names by their places
     if person and rep.lines:   # after the last answer
         print()
     if held:
         b, theirs = _leave_out_held(rep, answers, read, b, theirs, claimed, held, not args.dry_run)
-    for text in settle_mod.outcome(rep, answers, claimed - disowned.keys()):
+    if whole and (args.dry_run or not person):
+        b = _leave_out_whole(rep, read, b, claimed, whole, (listed_too, disowned), ask=False)
+    for text in settle_mod.outcome(rep, answers, claimed - disowned.keys() - set(whole).union(
+            *(_in_it(rep, i) for i in whole))):
         print(text)
     _print_unasked(rep, answers, shown=person)
     _print_claimed_before(args, c, rep, answers, [at[id(e)] for e in theirs], {e["sha256"] for e in b["files"]})
@@ -2097,10 +2184,12 @@ def _register(args, sending: list[bool]) -> None:
         print()
     if others and not args.yes and not person:
         sys.exit("nothing was registered: there is nobody to ask. To register as a co-owner, run again with --yes")
-    if (listed_too or disowned) and person:
+    if person and whole:
+        b = _leave_out_whole(rep, read, b, claimed, whole, (listed_too, disowned), ask=True)
+    if person and (listed_too or disowned):
         b, theirs = _ask_listed(rep, answers, read, b, theirs, claimed, listed_too, disowned)
-        if not b["files"]:
-            sys.exit("nothing was registered: no file is left to register")
+    if not b["files"]:
+        sys.exit("nothing was registered: no file is left to register")
     b, theirs, listed = _last_question(args, c, rep, answers, read, b, theirs, claimed, before, "Register " + (
         "as a co-owner?" if others else "anyway?" if overlaps else "them?"), set(stand.ours), room)
     if said := _does_not_fit(room, b["files"], len(listed)):
@@ -2247,6 +2336,9 @@ def _and_before(args, c, rep, not_mine: Iterable[int], own: set[str]) -> None:
     if found:
         mine, same, before, never = found
         held, gone = same | before | never, set()
+        # only what the page can show by its path in the stamp. Else it shows what the file is called in this project,
+        # as in a folder of others, and the owner does not see that it is one of their own in the other
+        same = {h for h in same if mine.by_its_list(h)}
         one = len(same) == 1
         if same and _yes_or_no(f"\nEarlier stamps of yours still claim {count(len(same))} that you say "
                                f"{'is' if one else 'are'} not yours. Let go of {'it' if one else 'them'} there too? "

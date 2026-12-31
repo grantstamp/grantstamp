@@ -56,7 +56,7 @@ Run it again to update. It fetches only what is new, and checks everything befor
 
 *Rules out:* rewriting or truncating history after it has been witnessed. Anyone can keep their own witness file too: `curl https://registry.grantstamp.io/v1/log/head >> my-heads.jsonl`, then `grantstamp audit --witness my-heads.jsonl`.
 
-**3. The owner signed the stamp.** When an owner registers, changes a policy, lists, unlists or withdraws, the client signs a small statement called a *claim* with the owner's key. The registry stores the claims and publishes them at `/v1/stamps/{id}/proof`. The audit verifies each signature and compares the signed title, version, policy and listing with what the registry shows now. When an owner lets go of files of a stamp, they sign that too (0.7.10). The log records each such statement and how many files it is about, and the audit compares both with what the stamp shows. Since it has read the whole log, it also finds an entry about the stamp that the registry leaves out. A cache on the way can hold an older copy for a while. So the audit reads the stamp's record and proof again, past any cache, before it says that something is wrong. It waits a minute at most for that.
+**3. The owner signed the stamp.** When an owner registers, changes a policy, lists, unlists or withdraws, the client signs a small statement called a *claim* with the owner's key. The registry stores the claims and publishes them at `/v1/stamps/{id}/proof`. The audit verifies each signature and compares the signed title, version, policy and listing with what the registry shows now. When an owner lets go of files of a stamp, they sign that too (0.7.10). The log records each such statement and how many files it is about, and the audit compares both with what the stamp shows. Since it has read the whole log, it also finds an entry about the stamp that the registry leaves out. A cache on the way can hold an older copy for a while. So the audit reads the stamp's record and proof again, past any cache, before it says that something is wrong. Then it reads what everybody is shown once more, which has to be right too. Else a registry could tell the truth to an audit alone. It waits about a minute at most for a cache.
 
 *Rules out:* the registry inventing a stamp, renaming one, loosening or tightening a policy, saying that an owner let go of files, or withdrawing a stamp on its own. It would need the owner's private key. It also rules out that a registry hides what its own log records of a stamp.
 
@@ -128,7 +128,7 @@ A claim is a compact JWS signed with EdDSA, with the header `{"alg": "EdDSA", "t
 | `withdraw` | `stamp` |
 | `attest` | `stamp`, `title`, `version`, `policy`, `n` |
 
-`policy` is `sha256:` plus the SHA-256 of the canonical JSON of the policy as published. `files` is `sha256:` plus the SHA-256 of the upload's file hashes, lower-case, sorted and joined with newlines. Every payload also has `iat`.
+`policy` is `sha256:` plus the SHA-256 of the canonical JSON of the policy as published. `files` is `sha256:` plus the SHA-256 of the upload's file hashes, lower-case, sorted and joined with newlines. From release 0.7.10, an upload also holds a random salt, which comes before the hashes there, and which `sent` covers too. Only the owner and the registry see it, so these digests confirm no guess at the files. Every payload also has `iat`.
 
 ## For owners
 

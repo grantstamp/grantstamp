@@ -41,7 +41,7 @@ import secrets
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Container, Iterable
+from typing import Any, Callable, Container, Iterable, Mapping
 
 from . import __version__, hints
 from .fingerprint.bundle import ANSWERS_SUFFIX
@@ -728,10 +728,9 @@ def _shelves(report: Report) -> set[str]:
 
 def _unasked(report: Report) -> set[int]:
     """The files that an earlier "not mine" leaves out, and of which the owner never said it: those that came to a
-    folder or a name later. And those that lie where a refused one lay, when nothing that pointed at that one points at
-    them. Such a file can be its next version, and it can be any other."""
-    return report.never | {i for i in report.older if report.then.get(i, frozenset()).isdisjoint(
-        map(_word, why_of(report.files[i], report.ours, report.packages)))}
+    folder or a name later, and those that lie where a refused one lay and hold something else. Such a file can be the
+    next version of that one, and it can be one of the owner's own that another project of theirs has claimed."""
+    return report.never | report.older.keys()
 
 
 def said_not_mine(report: Report) -> set[int]:
@@ -755,11 +754,18 @@ def said_not_mine(report: Report) -> set[int]:
     return out
 
 
-def heard(report: Report, kind: str) -> set[int]:
+def heard(report: Report, kind: str, signed: Mapping[int, int] | None = None) -> set[int]:
     """The files of which the owner said "mine", and was told at an earlier release what the registry says of them now:
     that others ship them and say that they are not theirs, or that the owner said so before. A "mine" without that is
-    no answer to it, as nothing else that is new has one (0.7.10)."""
-    return {i for i in {*report.sure, *report.places(MINE)} if f"{kind}: " in report.then.get(i, ())}
+    no answer to it, as nothing else that is new has one. ``signed``: by which statement each was let go of, as the
+    log's entry. What was said before that one is no answer to it either (0.7.10)."""
+    return {i for i in {*report.sure, *report.places(MINE)}
+            if _word((kind, _entry((signed or {}).get(i, 0)))) in report.then.get(i, ())}
+
+
+def _entry(n: int) -> str:
+    """The statement by which a stamp let go of a file, as the answers have it, or "" for a word in a list alone."""
+    return str(n or "")
 
 
 def only_yours(report: Report, i: int) -> bool:
@@ -768,23 +774,23 @@ def only_yours(report: Report, i: int) -> bool:
     return _names_ours(e, report.ours) and not why_of(e, report.ours, report.packages)
 
 
-def listed_line(report: Report, listed: dict[int, int], disowned: Iterable[int] = ()) -> list[Line]:
+def listed_line(report: Report, listed: Mapping[int, int], disowned: Mapping[int, int] | None = None) -> list[Line]:
     """Add the questions about files that other owners ship too and say are not theirs, and about those that this owner
-    said so of before (``disowned``). ``listed``: how many owners say so of each. They count as any other question, and
-    the registry says it only once those are answered. So a file goes out of the question that it was in, whatever was
-    said there (0.7.10)."""
-    disowned = set(disowned)
-    those = disowned | listed.keys()
+    said so of before (``disowned``), each with the log's entry of the statement that they signed, or 0. ``listed``: how
+    many owners say so of each. They count as any other question, and the registry says it only once those are
+    answered. So a file goes out of the question that it was in, whatever was said there (0.7.10)."""
+    disowned = disowned or {}
+    those = disowned.keys() | listed.keys()
     for i in those & report.since.keys():   # what it was asked about for stays known, so that this is not asked again
         report.then[i] = report.then.get(i, frozenset()) | {_word(report.since[i])}
     report.listed.update(listed)
     report.since.update({i: ("others", ship_too([n])) for i, n in listed.items()})
-    report.since.update(dict.fromkeys(disowned, ("disowned", "")))
+    report.since.update({i: ("disowned", _entry(n)) for i, n in disowned.items()})
     if not those:
         return []
     _take(report, those)
-    new = [_line(report, report.ours, "files", "", sorted(some)) for some in (disowned, listed.keys() - disowned)
-           if some]
+    new = [_line(report, report.ours, "files", "", sorted(some)) for some in (
+        disowned, listed.keys() - disowned.keys()) if some]
     report.lines = _sorted([*report.lines, *new])
     return new
 
@@ -2662,7 +2668,7 @@ def last_and_said(value: str) -> tuple[str, str]:
 
 def _word(why: Why) -> str:
     kind, what = why
-    return f"{kind}: " + (hints.name_key(what) if kind in NAMED else "" if kind in HEARD else what)
+    return f"{kind}: " + (hints.name_key(what) if kind in NAMED else "" if kind == "others" else what)
 
 
 def _knowing(words: frozenset[str], ours: Ours) -> frozenset[str]:

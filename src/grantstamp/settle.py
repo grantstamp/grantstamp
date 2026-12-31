@@ -234,9 +234,11 @@ def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callab
             break
 
 
-def ask_yours(paths: list[str], say: Say, ask: Ask, all_the_same: bool = True) -> dict[int, bool]:
+def ask_yours(paths: list[str], say: Say, ask: Ask, all_the_same: bool = True,
+              keep: Callable[[int, bool], None] = lambda k, yes: None) -> dict[int, bool]:
     """Whether files are the owner's: all of them, or each by itself. The answers by the places in the list. With
-    ``all_the_same``, somebody registered them first. Without it, Enter leaves a file without an answer (0.7.10)."""
+    ``all_the_same``, somebody registered them first. Without it, Enter leaves a file without an answer (0.7.10).
+    ``keep``: takes each answer that is given one by one, as the next question can be where they stop."""
     many = len(paths) > 1
     keys = "y n, s to see all, o for one by one" if many else "y/n" if all_the_same else "y n"
     if all_the_same:
@@ -259,7 +261,9 @@ def ask_yours(paths: list[str], say: Say, ask: Ask, all_the_same: bool = True) -
             out = {}
             for k, p in enumerate(paths):
                 say(f"\n{k + 1} of {len(paths)}: {hints.short(p, 160)}")
-                out.update({k: yes for yes in ask_yours([p], say, ask, all_the_same).values()})
+                for yes in ask_yours([p], say, ask, all_the_same).values():
+                    out[k] = yes
+                    keep(k, yes)
             return out
 
 

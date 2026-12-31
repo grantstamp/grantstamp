@@ -216,7 +216,11 @@ def _check_stamp(item: dict[str, Any], policy: note.Policy, owner_key: Callable[
             raise MoveError("an upload holds a value that cannot be digested") from exc
         if opening.get("sent") != sent or claimed.get("sent") != sent:
             raise MoveError("the upload differs from the one the owner signed and the log records")
-        if claimed.get("files") != claims.files_digest(bundle["files"]):
+        try:
+            salt = claims.salt_of(bundle)
+        except ValueError as exc:
+            raise MoveError(f"an upload holds a value that no registry takes: {exc}") from exc
+        if claimed.get("files") != claims.files_digest(bundle["files"], salt):
             raise MoveError("the files differ from the ones the owner signed")
         if n == 0:
             if claimed.get("policy") != digest_json(opening.get("policy")) or claimed.get("title") != opening.get("title"):

@@ -1175,13 +1175,14 @@ def test_answers_that_another_owner_gave_do_not_count_in_a_build_job(shell, regi
 
 # ---------------------------------------------------------------- what goes to the registry
 def test_what_only_lies_at_a_refused_place_is_not_called_refused(tmp_path):
-    """The list of a stamp holds what its owner said is not theirs. A file that names the same person as the refused
-    one did is its next version. One that names nobody can be any file, also one of the owner's own."""
+    """The list of a stamp holds what its owner said is not theirs. What lies at the place of a refused file by now and
+    holds something else can be its next version, or any other file, also one of the owner's own. They said no word of
+    it, whomever it names."""
     release([entry("src/x.c", "Bo Chen"), entry("src/y.c", "Bo Chen"), *OWN], tmp_path, {"Bo Chen": NOT_MINE})
     files = [entry("src/x.c", "Bo Chen", sha="5" * 64), entry("src/y.c", sha="6" * 64), *OWN]
     for _ in range(2):
         rep, _ = job(files, tmp_path)
-        assert claimed(rep) == SRC and paths(rep, sorted(R.said_not_mine(rep))) == ["src/x.c"]
+        assert claimed(rep) == SRC and R.said_not_mine(rep) == set()
 
 
 # ---------------------------------------------------------------- a small world, where each file is known by its bytes
