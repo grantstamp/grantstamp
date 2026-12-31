@@ -365,6 +365,19 @@ def test_not_sure_reaches_the_later_version_of_a_kept_file(tmp_path, name):
         assert not rep.open and sorted(claimed(rep)) == sorted(["src/net/c.py", *SRC])
 
 
+def test_the_next_version_of_a_kept_file_stays_beside_what_is_in_doubt(tmp_path):
+    """The owner was not sure of two files in lib/ogg, and kept a third one there. Its next version was left out at a
+    terminal, as it lies beside the two, and registered by the build job after that."""
+    lib = [entry("lib/ogg/f.c", "Di Evans"), entry("lib/ogg/g.c", "Di Evans")]
+    looked([*lib, entry("lib/ogg/d.c", "Cy Diaz"), *OWN], tmp_path, ["", "y", "o", "u", "m"])
+    assert said_of(tmp_path) == {"lib/ogg/f.c": NOT_SURE, "lib/ogg/g.c": NOT_SURE, "lib/ogg/d.c": MINE}
+    files = [*lib, entry("lib/ogg/d.c", "Cy Diaz", sha="7" * 64), *OWN]
+    rep, *_ = terminal(files, tmp_path, ["u"])
+    assert claimed(rep) == ["lib/ogg/d.c", *SRC]
+    rep, _ = job(files, tmp_path)
+    assert claimed(rep) == ["lib/ogg/d.c", *SRC]
+
+
 def test_a_copy_of_what_came_to_a_kept_place_is_no_copy_of_the_owners_file(tmp_path):
     """The owner was not sure of out/a.py. Then its bytes came to src/net/c.py too, which is theirs, and to a new file.
     The new one was registered in a build job, as a copy of what the owner had said is theirs."""
@@ -645,6 +658,27 @@ def test_a_doubt_is_not_ended_by_the_place_that_a_file_comes_to(shell, registry)
     assert said_of_shell(shell)["docs/f.py"] == NOT_SURE
 
 
+def test_a_doubt_is_not_ended_where_nobody_was_asked(shell, registry):
+    """The owner was not sure of docs/f.py. Then steam_api64.dll, which is not theirs, held the same bytes, and a copy
+    of it under another name was left out with it, unasked. With that, the doubt was forgotten. So when the bytes came
+    to the place of a file of the owner's, a build job registered them."""
+    plain(shell)
+    put(shell, {"steam_api64.dll": code(7), "docs/f.py": code(60)})
+    assert shell["register"](typed=["", "y"])[0] == 0 and "docs/f.py" in listing(shell)
+    assert shell["register"]("--version", "2", typed=["docs/f.py"])[0] == 0
+    edit(shell, lambda doc: [q.update(answer=NOT_SURE) for q in doc["questions"] if q["about"] == "docs/f.py"])
+    assert shell["register"]("--version", "3")[0] == 0 and "docs/f.py" not in listing(shell)
+    (shell["game"] / "docs" / "f.py").unlink()
+    put(shell, {"steam_api64.dll": code(60), "src/copy.py": code(60)})
+    for v in "45":
+        assert shell["register"]("--version", v)[0] == 0 and "src/copy.py" not in listing(shell)
+        assert said_of_shell(shell)["docs/f.py"] == NOT_SURE
+    (shell["game"] / "src" / "copy.py").unlink()
+    put(shell, {"steam_api64.dll": code(7), "src/c.py": code(60)})
+    done, out = shell["register"]("--version", "6")
+    assert done == 3 and "\nsrc/c.py\n" in out and "1 question" in out
+
+
 def test_an_answer_ends_the_doubt_about_what_lay_elsewhere(tmp_path):
     """The owner was not sure of out/a.c. Then another file lay there, and they said of the first one, which lay in lib/
     by now, that it is theirs. The file kept the doubt as well. So out/a.c was left out when it came back, "as you were
@@ -790,6 +824,25 @@ def test_what_comes_back_to_a_place_that_was_given_up_is_asked_about(tmp_path, h
     for lib in (one, two, one):
         rep, _ = job([lib, *OWN], tmp_path)
         assert claimed(rep) == SRC and not rep.open
+
+
+def test_what_the_owner_kept_is_no_copy_when_it_is_back(tmp_path):
+    """lib/v.py is the owner's, as they said. A copy of a refused file lay at its place for one release. When it was
+    back, the file called it a copy of itself, about which nobody was asked. So their word was forgotten as soon as
+    something else lay there again."""
+    own, other = entry("lib/v.py", "Bo Chen"), entry("x/r.py", "Ann Bolt")
+    looked([own, other, *OWN], tmp_path, ["", "y", "n", "m"])
+    assert said_of(tmp_path) == {"lib/v.py": MINE, "x/r.py": NOT_MINE}
+    rep, _ = job([at("lib/v.py", other, "Ann Bolt"), other, *OWN], tmp_path)
+    assert not rep.open and claimed(rep) == SRC
+    rep, _ = job([own, other, *OWN], tmp_path)
+    assert not rep.open and claimed(rep) == ["lib/v.py", *SRC]
+    assert R.TWIN not in json.loads((tmp_path / "answers.json").read_text())["questions"][0]["why"]
+    third = entry("lib/v.py", "Cy Diaz", sha="7" * 64)
+    looked([third, other, *OWN], tmp_path, ["", "y", "n"])
+    for _ in range(2):
+        rep, _ = job([own, other, *OWN], tmp_path)
+        assert asked(rep) == [["lib/v.py"]] and claimed(rep) == SRC
 
 
 def test_what_comes_back_to_a_place_of_the_owners_is_left_out_and_told_of(tmp_path):

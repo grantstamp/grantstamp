@@ -1717,7 +1717,7 @@ class Answers:
             if x.answer == MINE:
                 report.sure.add(i)
                 path = files[i]["path"]
-                if new and (p in here or p in went):   # the other one is still there, so this is no move
+                if p != path and (p in here or p in went):   # the other one is still there, so this is no move
                     report.then[i] |= {TWIN}
                     report.twins.append(i)
                 elif TWIN in x.files[p][1] and path in self.untold:   # and no release with it was signed since
@@ -2409,8 +2409,9 @@ class Answers:
         new += with_them.values()
         covers = {x.subject for x in new if x.wide and x.answer == NOT_MINE}
         to_come = {report.files[i]["path"] for i in late}
+        # not where it is so by its place alone, nor where nobody was asked
         said_of = {report.files[i]["sha256"][:SHORT] for x in report.lines if x.said in (MINE, NOT_MINE) for i in x.at
-                   if report.asks(i) and not (x.quiet and i in report.older)}   # not where it is so by its place alone
+                   if report.asks(i) and not (x.quiet and (i in report.older or i in report.never))}
         given_up, said = _typed_folders(report), _spoken(new)
         # each where it stood before, and what is new at the end, so that the file of a next release differs by little
         stood: dict[Any, int] = {}
@@ -2751,13 +2752,14 @@ def settled(report: Report) -> Standing:
     near: dict[int, str] = {}
     if later:
         # but a later version of a kept file counts as the bytes that it is, as nobody spoke of those
-        fixed = theirs | report.made | {i for x in report.lines if x.answer == MINE and not x.before for i in x.at} | {
-            *report.places(MINE), *report.sure} - report.older.keys()
+        kept = {*report.places(MINE), *report.sure}
+        fixed = theirs | report.made | {i for x in report.lines if x.answer == MINE and not x.before for i in x.at} | (
+            kept - report.older.keys())
         # which says nothing of their copies, as long as nobody answered
         unseen = {i for x in report.lines if x.kind == REST and not x.said for i in x.at}
         same = {files[i]["sha256"] for i in later - unseen if report.asks(i) and i not in report.tied}
         later |= {i for i, e in enumerate(files) if e["sha256"] in same} - fixed
-        fixed |= report.same   # what the owner kept or signed stays, whatever lies beside it
+        fixed |= report.same | kept   # what the owner kept or signed stays, whatever lies beside it
         if shelves := _libraries(report, NOT_SURE, None):
             near = {i: d for i, inside in enumerate(report.inside) if i not in fixed and i not in later
                     and (d := next((d for d in inside if d in shelves), ""))}
