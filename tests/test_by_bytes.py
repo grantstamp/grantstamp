@@ -1139,6 +1139,20 @@ def test_what_got_no_yes_gets_none_at_the_place_of_a_kept_file(tmp_path):
     assert rep.open == [] and {*claimed(rep)} == {*SRC, "src/tool.c"}
 
 
+def test_what_got_no_yes_twice_waits_on_at_the_place_of_a_kept_file(tmp_path):
+    """The second time it lay at that place already."""
+    kept, new = entry("src/tool.c", "Bo Chen"), entry("src/found.c")
+    looked([kept, *OWN], tmp_path, ["", "y", "m"])
+    for files in ([kept, new, *OWN], [at("src/tool.c", new), *OWN]):
+        rep, a, _ = terminal(files, tmp_path, [])
+        a.path = tmp_path / "answers.json"
+        assert a.ask_later(rep, R.settled(rep).ours)
+        a.keep(rep)
+        a.save()
+    rep, _ = job(files, tmp_path, looks=True)
+    assert asked(rep) == [["src/tool.c"]] and claimed(rep) == SRC
+
+
 def test_a_package_that_names_the_owner_can_hold_others_files():
     """A copy of a library can name anybody, also the one who packed it."""
     e = entry("six-1.0.whl!/six.py", "Moon Harbor", "Bo Chen")

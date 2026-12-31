@@ -2435,7 +2435,7 @@ class Answers:
         goes_on: dict[int, Kept] = {}   # by an entry from before, what becomes of it
         stand, lines = settled(report), [x for x in report.lines if not x.passing]
         if self.waits and not any(x.kind == REST and x.answer is None for x in lines):   # it stays open until a yes
-            lined = {i for x in lines for i in x.at}
+            lined = {i for x in lines for i in x.at if not (x.before and x.answer == MINE and i in report.older)}
             if at := sorted(self._shown(report, stand.ours) - lined):
                 lines.append(Line(REST, "", at, Counter()))
         for x in lines:   # with what waited and is not in this version
