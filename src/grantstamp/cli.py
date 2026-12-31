@@ -742,7 +742,7 @@ def _was_out(args, rep, b: dict[str, Any], opts, answers):
     for p in answers.excluded:
         for i in fits(p, [e["path"] for e in b["files"]]):
             rep.was_out.setdefault(i, p)
-    if any(x.wide and x.answer == "not mine" for x in answers.kept):   # no other answer covers what is new
+    if any(x.answer in ("not mine", "not sure") for x in answers.kept):   # these can cover one that moved
         old = {sha: p.partition("!/")[2] or p if rep.root else p for _, files in reversed(_listings())
                for p, sha in files}
         there = {(e["sha256"], e["path"]) for e in rep.files}
@@ -913,7 +913,7 @@ def _settled(args, b: dict[str, Any], opts, answers, proven: set[str] | None, *,
         if ask:
             return settle_mod.settle(rep, answers, print, _typed)
     except settle_mod.Stopped:
-        followed = settle_mod.followed(rep)
+        followed = settle_mod.followed(rep, answers)
         sys.exit("\nStopped. Nothing was registered." + (f" Left out: {followed}." if followed else "")
                  + f" The answers so far are in {answers.path}. {TO_CHANGE} Then run the same command again, and it "
                    "asks what is left")
@@ -969,7 +969,8 @@ def _ask_in_file(args, rep, answers, registers: bool = True) -> None:
         print()
         settle_mod.leave_out(still)
         return
-    never, followed = "NOT REGISTERED: " if registers else "", settle_mod.followed(rep)   # until a release is signed
+    never = "NOT REGISTERED: " if registers else ""
+    followed = settle_mod.followed(rep, answers)   # until a release is signed
     alone = "\n--leave-out-open counts once somebody has looked through what is registered." \
         if getattr(args, "leave_out_open", False) else ""
     if any(line.kind == REST for line in still):
@@ -1010,7 +1011,7 @@ def _print_unasked(rep, answers, shown: bool = False) -> None:
     """What carries no claim though nobody was asked about it. ``shown``: the new files among them were shown before."""
     from . import settle as settle_mod
 
-    left = settle_mod.left_out(rep, answers)[1 if shown and settle_mod.followed(rep) else 0:]
+    left = settle_mod.left_out(rep, answers)[1 if shown and settle_mod.followed(rep, answers) else 0:]
     if left:
         print("\nleft out without asking:")
         for text in left:
@@ -1265,8 +1266,8 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
     def back() -> None:
         nonlocal b, theirs, claimed
         state, b, theirs, claimed = undo.pop()
-        (rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since, rep.made, answers.parts,
-         answers.own_parts) = state
+        (rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since, rep.made, rep.never, rep.older, rep.sure,
+         answers.parts, answers.own_parts, answers.asked_parts) = state
         answers.save()
         print("    Taken back.\n")
     while True:
@@ -1373,8 +1374,9 @@ def _last_question(args, c, rep, answers, read: list[dict[str, Any]], b: dict[st
         if not words:
             print()
             continue
-        undo.append((deepcopy((rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since, rep.made,
-                               answers.parts, answers.own_parts)), b, theirs, set(claimed)))
+        undo.append((deepcopy((rep.lines, answers.kept, rep.late, rep.follow, rep.told, rep.since, rep.made, rep.never,
+                               rep.older, rep.sure, answers.parts, answers.own_parts, answers.asked_parts)), b, theirs,
+                     set(claimed)))
         names = [d.replace("!/", "/").removesuffix("!") for d in folders]
         for w in words:
             gone = settle_mod.take_out(rep, answers, [places[k] for k in hits[w] if places[k] not in bound], w,
@@ -2005,7 +2007,7 @@ def _register(args, sending: list[bool]) -> None:
     rep = _settled(args, b, opts, answers, proven, ask=True)
     if not person:
         _ask_in_file(args, rep, answers)
-    elif followed := settle_mod.followed(rep):   # shown before anything can fail
+    elif followed := settle_mod.followed(rep, answers):   # shown before anything can fail
         print(f"\nleft out without asking: {followed}.")
     stand, read = settled(rep), b["files"]
     at = {id(e): i for i, e in enumerate(read)}

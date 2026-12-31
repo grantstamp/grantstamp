@@ -1187,6 +1187,39 @@ def test_a_registration_asks_about_what_others_list(shell, registry):
     assert done == 0 and head[:12] not in out and last_stamp(shell, registry)["files"] == 3
 
 
+def test_an_own_part_that_others_list_is_asked_about_once(shell, registry):
+    """The owner makes steam_api64.dll, though it has the name of a well-known part. What they said when they were told
+    that others ship it too was not looked at again. So each release at a terminal asked it anew, and a "not mine"
+    counted for nothing at the next one."""
+    part, told = "steam_api64.dll", "Other owners ship 1 file of these too"
+    for path in ("src/shade.py", "third_party/zlib.c", "third_party/README.txt"):
+        (shell["game"] / path).unlink()
+    lister(registry, shell, part)
+
+    def releases(*versions, files):
+        for version in versions:
+            (shell["home"] / "mine.json").unlink(missing_ok=True)   # as on another computer
+            done, out = shell["register"]("--version", version, typed=[])
+            assert done == 0 and told not in out and last_stamp(shell, registry)["files"] == files
+
+    def kept():
+        return json.loads(shell["answers"].read_text())["parts"]
+    done, out = shell["register"](typed=["1", "n"])
+    assert done == 0 and told in out and last_stamp(shell, registry)["files"] == 3 and kept() == {part: "not mine"}
+    releases("2", "3", files=3)   # it is left out by its name from then on
+    shell["answers"].unlink()
+    done, out = shell["register"]("--version", "4", typed=["1", "m"])
+    assert done == 0 and told in out and last_stamp(shell, registry)["files"] == 4 and kept() == {part: "mine"}
+    releases("5", "6", files=4)
+    # and when they change that answer in the file, as any other
+    doc = json.loads(shell["answers"].read_text())
+    [question] = [q for q in doc["questions"] if q["about"] == part]
+    question["answer"] = "not mine"
+    shell["answers"].write_text(json.dumps(doc))
+    releases("7", "8", files=3)
+    assert kept() == {part: "not mine"}
+
+
 def test_who_registers_at_a_terminal_hears_of_the_open_questions(shell, registry):
     """Few owners read their alerts, and the registry sends no mail."""
     assert shell["register"](typed=THEIRS)[0] == 0

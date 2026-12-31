@@ -14,8 +14,8 @@ from typing import Any, Callable, Iterable
 
 from . import hints
 from .report import (CLASH, FILES_SHOWN, MINE, NAMELESS, NOT_MINE, NOT_SURE, SHORT, Answers, Line, Ours, Report,
-                     apart, by_reason, describe, first_names, in_folders, joined, kept_though, make, part_of, settled,
-                     split, why_of)
+                     apart, by_reason, describe, first_names, in_folders, joined, kept_though, last_and_said, make,
+                     part_of, settled, split, why_of)
 
 Say = Callable[[str], None]
 Ask = Callable[[str], "str | None"]   # a question, and the words typed. None when the input has ended
@@ -597,6 +597,8 @@ def ask_parts(report: Report, answers: Answers, says: dict[str, list[str]], say:
         say(f"Type numbers from 1 to {most}, each by itself and with a space between them, or nothing.")
     for k, some in enumerate(groups.values(), 1):
         answers.parts.update(dict.fromkeys(some, MINE if k in chosen else NOT_MINE))
+        # with the bytes that it is about, as the terminal can close at the next prompt
+        answers.part_files.update({p: report.part_files[p][:SHORT] for p in some if p in report.part_files})
     say("")
 
 
@@ -605,17 +607,22 @@ def part_names(report: Report, answers: Answers, read: Callable[[str], dict[str,
     is the owner's own by its own words, as any other file is. One that the owner said is theirs is asked about again
     once its bytes are others, until somebody answers. ``read`` gives what a file says (hints.read), and its SHA-256."""
     ours, says = Ours(answers.ours), {}
-    before = {answers.part_files.get(p, ""): said for p, said in answers.parts.items() if said}
+    # one that somebody changed in the file, at a question about this part
+    now = {p: x.answer for x in answers.kept if x.fresh and x.answer in (MINE, NOT_MINE) for p in x.files}
+    before = {sha: said for p, said in answers.parts.items() if said
+              for sha in last_and_said(answers.part_files.get(p, ""))}
     for p in report.parts:
         got = read(p)
         sha = got["sha256"]
         says[p] = report.part_says[p] = list(got.get("names") or [])
         report.part_files[p] = sha
+        if p in now:
+            answers.parts[p], answers.part_files[p] = now[p], sha[:SHORT]
         if not answers.parts.get(p) and sha[:SHORT] in before:   # it moved
             answers.parts[p] = before[sha[:SHORT]]
         if says[p] and all(n in ours for n in says[p]) and answers.parts.get(p) != NOT_MINE:
             answers.own_parts.add(p)
-        elif answers.parts.get(p) == MINE and answers.part_files.get(p, sha)[:SHORT] != sha[:SHORT]:
+        elif answers.parts.get(p) == MINE and last_and_said(answers.part_files.get(p, sha))[0][:SHORT] != sha[:SHORT]:
             answers.parts[p] = ""
             answers.again.add(p)
     return says
@@ -720,19 +727,28 @@ def _named(report: Report, places: list[int], most: int = LISTED) -> str:
     return ", ".join(some) + (f" and {len(names) - most:,} more" if len(names) > most else "")
 
 
-def followed(report: Report) -> str:
+def followed(report: Report, answers: Answers) -> str:
     """The files that an answer about others leaves out and that nobody was asked about, in words, or "". But for those
     that this run has named already."""
     some = [i for i in report.follow if i not in report.told]
-    if not some:
-        return ""
-    return (f"{count(len(some))} that you were not asked about, as what you said was not yours covers "
-            f"{'it' if len(some) == 1 else 'them'}: {_named(report, some)}")
+    # the copies of a well-known part of which nobody has said anything yet
+    parts = {i for i in some if (why := report.since.get(i, ("", "")))[0] == "copy" and why[1] in report.part_files
+             and answers.parts.get(why[1]) != NOT_MINE}
+    rest, alike = [i for i in some if i not in parts], [i for i in some if i in parts]
+    said = []
+    if rest:
+        said.append(f"{count(len(rest))} that you were not asked about, as what you said was not yours covers "
+                    f"{'it' if len(rest) == 1 else 'them'}: {_named(report, rest)}")
+    if alike:
+        said.append(f"{count(len(alike))} that you were not asked about, as " + (
+            "it holds the same bytes as a file" if len(alike) == 1 else "they hold the same bytes as files")
+            + f" with the name of a well-known part: {_named(report, alike)}")
+    return ", and ".join(said)
 
 
 def left_out(report: Report, answers: Answers) -> list[str]:
     """What carries no claim though nobody was asked about it, in words."""
-    out = [x for x in (followed(report),) if x]
+    out = [x for x in (followed(report, answers),) if x]
     waits = [i for x in report.lines if x.before and x.answer == NOT_SURE for i in x.at]
     if waits:
         out.append(f"{count(len(waits))} that you were not sure about: {_named(report, waits)}")

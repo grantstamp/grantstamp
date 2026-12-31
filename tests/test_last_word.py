@@ -199,8 +199,14 @@ def test_a_part_that_was_refused_as_any_other_file_can_be_taken_back(shell, regi
     put(shell, {"steam_api64.dll": code(20)})
     done, out = shell["register"]("--no-default-excludes", typed=["n", "y"])
     assert done == 0 and "steam_api64.dll" not in listing(shell)
-    done, out = shell["register"]("--version", "2", typed=["1", "y"])
-    assert done == 0 and "steam_api64.dll" in listing(shell) and "you said is not yours" not in out
+    # its name leaves it out from now on, and nobody asks whether they made it, as they have said so
+    done, out = shell["register"]("--version", "2", typed=["y"])
+    assert done == 0 and "steam_api64.dll" not in listing(shell) and "Did you make any" not in out
+    edit(shell, lambda doc: doc["parts"].update({"steam_api64.dll": MINE}))
+    for v in "34":
+        done, out = shell["register"]("--version", v)
+        assert done == 0 and "steam_api64.dll" in listing(shell) and "you said is not yours" not in out
+    assert "steam_api64.dll" not in said_of_shell(shell)   # the other answer is gone
 
 
 def test_an_own_part_that_is_another_file_now_is_asked_about(shell, registry):
@@ -250,6 +256,46 @@ def test_an_own_part_that_is_another_file_now_is_asked_about(shell, registry):
     put(shell, {part: code(72), "x/y.py": code(41, "# Copyright (c) 2019 Ann Bolt\n")})
     done, out = shell["register"]("--version", "9")
     assert done == 3 and "2 questions about files that may not be" in out and asks in out and "\nx/y.py\n" in out
+
+
+def test_an_answer_about_a_part_is_kept_when_the_window_is_closed_at_the_next_question(shell, registry):
+    """The owner said once more that they made it, and closed the window. The next build job asked about it again."""
+    part = "steam_api64.dll"
+    plain(shell)
+    put(shell, {part: code(7)})
+    assert shell["register"](typed=["1", "y"])[0] == 0 and part in listing(shell)
+    put(shell, {part: code(70), "x/y.py": code(41, BO)})
+    with pytest.raises(Killed):
+        shell["register"]("--version", "2", typed=["1", "", "y", "^K"])
+    done, out = shell["register"]("--version", "2")
+    assert done == 3 and "1 question about files that may not be the" in out and "\nx/y.py\n" in out
+    assert "it is another file now" not in out
+
+
+@pytest.mark.parametrize("names", ["# Copyright (c) 2026 Moon Harbor Games\n", ""])
+def test_an_own_part_with_the_bytes_of_a_file_that_waits_is_asked_about_once(shell, registry, names):
+    """The owner's own part lies in a folder for others' code too, of which they were not sure. So it was left out with
+    that file, and each build job asked about it. The answer in the file was never read, as nobody had thought of a
+    question about such a part."""
+    part = "steam_api64.dll"
+    plain(shell)
+    put(shell, {part: code(7, names)})
+    assert shell["register"](typed=["1"] * (not names) + ["y"])[0] == 0 and part in listing(shell)
+    put(shell, {"third_party/box/a.bin": code(7, names), "third_party/box/b.py": code(8, BO)})
+    for said, holds in ((MINE, True), (NOT_SURE, False), (NOT_MINE, False)):
+        asked = 0
+        while (got := shell["register"]("--version", "2"))[0] == 3 and asked < 3:
+            asked += part in got[1]
+            edit(shell, lambda doc: [q.update(answer=said if part in doc["files"][q["id"]] else NOT_SURE)
+                                     for q in doc["questions"] if not q["answer"]])
+        assert got[0] == 0 and asked <= bool(names) and (part in listing(shell)) == (holds or not names), got[1]
+        assert "third_party/box/a.bin" not in listing(shell)
+        for v in "34":   # and it stays so
+            assert shell["register"]("--version", v)[0] == 0 and (part in listing(shell)) == (holds or not names)
+        if names:   # the owner thinks again, and writes it at the same question
+            kept = json.loads(shell["answers"].read_text())["parts"]
+            assert kept[part] == (NOT_MINE if said == NOT_MINE else MINE)
+            edit(shell, lambda doc: [q.update(answer="") for q in doc["questions"] if part in doc["files"][q["id"]]])
 
 
 def test_an_old_version_of_a_refused_part_stays_out_under_another_name(tmp_path):
@@ -304,7 +350,49 @@ def test_only_the_old_bytes_of_a_refused_part_are_refused(tmp_path, said):
         a.keep(rep)
         a.save()
         assert not rep.open and claimed(rep) == ["bin/tbb_old.dll"] * (said != NOT_MINE) + SRC, v
-        assert a.part_files == {"bin/tbb12.dll": new["sha256"][:R.SHORT]}
+        # with the one that they spoke of, where that is another one
+        assert R.last_and_said(a.part_files["bin/tbb12.dll"]) == tuple(
+            e["sha256"][:R.SHORT] for e in (new, old if said == NOT_MINE else new))
+
+
+def test_a_file_of_the_owners_at_the_place_of_a_refused_part_says_nothing_of_it(shell, registry):
+    """steam_api64.dll was refused, and src/api.py is the owner's. Then a copy of that one lay at the other's place. Its
+    name leaves out what lies there, whatever it is. But the file kept the new bytes as if they had refused those. So
+    the second build job after that stopped: "the same as steam_api64.dll, which is not yours"."""
+    plain(shell)
+    put(shell, {"steam_api64.dll": code(7), "src/api.py": code(70, BO)})
+    assert shell["register"](typed=["", "", "y", "m"])[0] == 0 and "src/api.py" in listing(shell)
+    put(shell, {"steam_api64.dll": code(70, BO)})
+    for v in "2345":
+        done, out = shell["register"]("--version", v)
+        assert done == 0 and "src/api.py" in listing(shell) and "steam_api64.dll" not in listing(shell), out
+    # the first one is refused wherever it lies
+    put(shell, {"src/old.py": code(7)})
+    done, out = shell["register"]("--version", "6")
+    assert done == 0 and "src/old.py" not in listing(shell) and "covers it: src/old.py" in out
+
+
+def test_the_bytes_of_a_refused_part_are_refused_at_the_place_of_a_kept_copy_too(shell, registry):
+    """The owner kept steam_api64.dll and its copy src/api.py. Then another file lay at the part's place, and they said
+    that they had not made it. When that one took the place of the copy, a build job signed for it: the copy had been
+    kept beside the part, so it was taken for the next version of both."""
+    part = "steam_api64.dll"
+    plain(shell)
+    assert shell["register"](typed=["y"])[0] == 0
+    put(shell, {part: code(7), "src/api.py": code(7)})
+    done, out = shell["register"]("--version", "2")   # nobody has said anything of the part yet
+    assert done == 0 and "src/api.py" not in listing(shell) and "1 file that you were not asked about, as it holds " \
+        "the same bytes as a file with the name of a well-known part: src/api.py" in " ".join(out.split())
+    edit(shell, lambda doc: doc["parts"].update({part: MINE}))
+    assert shell["register"]("--version", "3")[0] == 3
+    edit(shell, lambda doc: [q.update(answer=MINE) for q in doc["questions"] if "src/api.py" in doc["files"][q["id"]]])
+    assert shell["register"]("--version", "3")[0] == 0 and {part, "src/api.py"} <= set(listing(shell))
+    put(shell, {part: code(70)})
+    assert shell["register"]("--version", "4", typed=["", "y"])[0] == 0 and part not in listing(shell)
+    assert "src/api.py" in listing(shell)
+    put(shell, {part: code(71), "src/api.py": code(70)})
+    done, out = shell["register"]("--version", "5")
+    assert done == 0 and "src/api.py" not in listing(shell) and "covers it: src/api.py" in out
 
 
 def test_an_old_version_of_a_refused_part_stays_out_after_a_stop(shell, registry):
@@ -321,7 +409,7 @@ def test_an_old_version_of_a_refused_part_stays_out_after_a_stop(shell, registry
         done, out = shell["register"]("--version", v, "--leave-out-open", "--yes")
         assert done == 0 and "steam_old.dll" not in listing(shell) and (v == "3" or "not yours covers it" in out)
     kept = json.loads(shell["answers"].read_text())["part_files"]["steam_api64.dll"]
-    assert kept == R.sha256_hex(code(70))[:R.SHORT]
+    assert kept == "~".join(R.sha256_hex(code(k))[:R.SHORT] for k in (70, 7))   # what lies there, and what they refused
 
 
 def test_the_names_that_were_chosen_are_kept_when_the_first_question_is_the_last(shell, registry):
@@ -331,6 +419,77 @@ def test_the_names_that_were_chosen_are_kept_when_the_first_question_is_the_last
         shell["register"](typed=["Bo Chen", "y", "^K"])
     names = json.loads(shell["answers"].read_text())["names"]
     assert names["Bo Chen"] == MINE and set(names) <= {"Bo Chen", "Ann Bolt"}
+
+
+def test_a_kept_file_that_lies_at_two_places_is_asked_about_when_one_is_taken_out(shell, registry):
+    """The owner had kept kit/x.py, which lay under a licence of others. Later it lay in src/ and in src/deep/, and they
+    took out src/deep. The other one went too, "as it holds the same bytes", as if that "mine" had been for a folder.
+    The next build job counted it as said of the file itself, so it stopped and asked."""
+    plain(shell)
+    mit = b"MIT License\n\nCopyright (c) 2020 Bo Chen\n\nPermission is hereby granted, free of charge, to any person " \
+          b"obtaining a copy\n"
+    put(shell, {"kit/x.py": code(50), "kit/LICENSE": mit})
+    assert shell["register"](typed=["", "y", "m"])[0] == 0 and "kit/x.py" in listing(shell)
+    (shell["game"] / "kit" / "x.py").unlink()
+    put(shell, {"src/x.py": code(50), "src/deep/y.py": code(50)})
+    for said in ("m", "n"):
+        first = shell["answers"].read_bytes()
+        done, out = shell["register"]("--version", "3", typed=["src/deep", said])
+        assert done == 0 and "\nsrc/x.py\n    It is the same, byte for byte, as src/deep/y.py, which is not yours.\n" \
+            "    But you said that it is yours.\n" in out and ("src/x.py" in listing(shell)) == (said == "m")
+        for v in "45":
+            assert shell["register"]("--version", v)[0] == 0 and ("src/x.py" in listing(shell)) == (said == "m")
+        shell["answers"].write_bytes(first)
+
+
+def test_a_small_file_waits_for_an_answer_that_the_owner_opened(shell, registry):
+    """A refused file has a new version, of 60 bytes, which names nobody. The owner wrote "open" at its answer, and
+    closed the window when they were asked. The next build job signed for it, as nobody asks about so small a file."""
+    plain(shell)
+    put(shell, {"x/y.py": code(41, BO)})
+    assert by_file(shell, ["src"])[0] == 0
+    put(shell, {"x/y.py": b"x = 1\n" * 10})
+    edit(shell, lambda doc: [q.update(answer=OPEN) for q in doc["questions"] if q["answer"] == NOT_MINE])
+    with pytest.raises(Killed):
+        shell["register"]("--version", "2", typed=["^K"])
+    for _ in range(2):
+        done, out = shell["register"]("--version", "2")
+        assert done == 3 and "\nx/y.py\n    It was asked about before, and has no answer yet.\n" in out
+    for said in (NOT_MINE, MINE):
+        edit(shell, lambda doc: [q.update(answer=said) for q in doc["questions"] if "x/y.py" in doc["files"][q["id"]]
+                                 and not doc["files"][q["id"]]["x/y.py"].startswith("-")])
+        assert shell["register"]("--version", "2")[0] == 0 and ("x/y.py" in listing(shell)) == (said == MINE)
+
+
+def test_a_small_file_that_was_signed_stays_beside_refused_ones(shell, registry):
+    """A small file goes along with the others of its folder, where most of those are left out. At the last question the
+    owner took out two files there, and signed for the rest. In the next version the two are left with the small one,
+    and a build job left that out too, though nothing had changed in it."""
+    plain(shell)
+    own = {f"kit/{n}.py": code(k) for k, n in enumerate("cdefghijklm", 60)}
+    put(shell, {"kit/a.py": code(50, BO), "kit/b.py": code(51, BO.replace("Bo Chen", "Ann Bolt")),
+                "kit/size.txt": b"16\n", **own})
+    done, out = shell["register"](typed=["", "y", "m", "m", "kit/a.py, kit/b.py"])
+    assert done == 0 and "kit/size.txt" in listing(shell) and "kit/a.py" not in listing(shell), out
+    for path in own:
+        (shell["game"] / path).unlink()
+    for v in "23":
+        done, out = shell["register"]("--version", v)
+        assert done == 0 and "kit/size.txt" in listing(shell) and "kit/a.py" not in listing(shell), out
+
+
+def test_a_part_that_is_taken_out_no_longer_speaks_for_its_folder(shell, registry):
+    """lib/ holds two libraries of others, and zlib1.dll, which names the owner. So nothing else there was asked about.
+    At the last question they took out zlib1.dll. The next build job did not look at it, and stopped to ask about the
+    rest of lib/, though the release before had been signed with it."""
+    plain(shell)
+    put(shell, {"lib/a/x.py": code(50, BO), "lib/b/y.py": code(51, BO.replace("Bo Chen", "Ann Bolt")),
+                "lib/c.py": code(52), "lib/zlib1.dll": code(53, "# Copyright (c) 2026 Moon Harbor Games\n")})
+    done, out = shell["register"](typed=["", "y", "n", "n", "lib/zlib1.dll", "m"])
+    assert done == 0 and "Of the files that are left, 1 file lies beside what you said is not yours." in out
+    assert "lib/c.py" in listing(shell) and "lib/zlib1.dll" not in listing(shell)
+    for v in "23":
+        assert shell["register"]("--version", v)[0] == 0 and "lib/c.py" in listing(shell)
 
 
 def test_a_stop_forgets_no_copy_of_a_file_that_is_asked_about_again(tmp_path):
@@ -511,13 +670,25 @@ def test_a_refused_source_map_stays_out_beside_its_bundle(tmp_path):
         rep, _ = job([m, entry("dist/vendor.js"), *OWN], tmp_path)
         assert claimed(rep) == ["dist/vendor.js", *SRC] and said_of(tmp_path)["dist/vendor.js.map"] == said
         (tmp_path / "answers.json").unlink()
-    # one that nobody answered for is asked about, and one that is the owner's goes with its bundle from then on
+    # one that nobody answered for is asked about
     release([m, *OWN], tmp_path)
     rep, _ = job([m, entry("dist/vendor.js"), *OWN], tmp_path)
     assert [paths(rep, x.at) for x in rep.open] == [["dist/vendor.js.map"]]
     write(tmp_path, lambda doc: doc["questions"][0].update(answer=MINE))
     rep, _ = job([m, entry("dist/vendor.js"), *OWN], tmp_path)
     assert claimed(rep) == ["dist/vendor.js.map", "dist/vendor.js", *SRC] and not rep.open
+
+
+def test_what_the_owner_said_of_a_source_map_itself_counts(tmp_path):
+    """They were asked about it alone, as they had not been sure of it, and said "mine". Its bundle was refused at the
+    same time. A release later it went out with the bundle, and no word was said."""
+    def files(k):
+        return [entry("dist/app.js.map", "Ann Bolt", sha=f"{k}" * 64), entry("dist/app.js", "Bo Chen"), *OWN]
+    release([files(1)[0], *OWN], tmp_path, {"Ann Bolt": NOT_SURE})
+    rep, _ = release(files(1), tmp_path, {"Ann Bolt": MINE, "Bo Chen": NOT_MINE})
+    for k in (1, 1, 2, 3):   # and so do its next versions, as of any other file
+        assert claimed(rep) == ["dist/app.js.map", *SRC] and not rep.open
+        rep, _ = job(files(k), tmp_path)
 
 
 def test_the_same_files_and_answers_come_to_the_same_at_a_second_look(tmp_path):
@@ -545,11 +716,7 @@ def test_the_owners_own_file_does_not_drop_out_with_a_refused_path(tmp_path):
     a.look(rep, R.settled(rep).ours)
     a.save()
     files[0] = entry("src/util.c", sha=files[1]["sha256"])
-    rep, _ = job(files, tmp_path)
-    assert [paths(rep, x.at) for x in rep.open] == [["core/util.c"]] and "src/util.c" not in claimed(rep)
-    assert "But you said that it is yours." in R.describe(rep, rep.open[0])[1]
-    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"] if not q["answer"]])
-    for _ in range(2):   # it is asked once
+    for _ in range(2):   # nor is there anything to ask, as they had refused another file there (test_by_bytes.py)
         rep, _ = job(files, tmp_path, looks=True)
         assert claimed(rep) == ["core/util.c", *SRC] and not rep.open
 

@@ -1,5 +1,5 @@
-"""0.7.10: letting go of files, looked at a second time: how much of the database one owner's statement takes, files that
-came back, words and answers that signed away more than their owner meant, and what an audit says in between."""
+"""0.7.10: letting go of files, looked at a second time: how much of the database one owner's statement takes, files
+that came back, words and answers that signed away more than their owner meant, and what an audit says in between."""
 
 import contextlib
 import json
@@ -98,7 +98,7 @@ def test_who_claims_a_file_is_found_with_few_statements_for_many_stamps(registry
 
 
 def test_the_public_count_is_a_round_number(registry, monkeypatch):
-    """How far it fell when a stamp let go of a file told which file that was, to anybody who had a list of candidates."""
+    """How far it fell when a stamp let go of a file told which file that was, to whoever had a list of candidates."""
     http, store = registry["http"], registry["app"].state.store
     monkeypatch.setattr(store, "features_stored", lambda: {"total": 23_456})
     assert http.get("/v1/status").json()["database"]["features"] == 20_000
@@ -387,7 +387,8 @@ def away(shell, sid):
 
 def test_a_file_that_nobody_was_asked_about_is_never_called_refused(shell, registry):
     """The owner's own file, copied to a folder that is not theirs. At the second release after that, the output said
-    that they had called it not theirs, and asked them to let go of it in its own project. Two yeses, and it was gone."""
+    that they had called it not theirs, and asked them to let go of it in its own project. After two yeses it was
+    gone."""
     alpha = project(shell, "Alpha", tool=code(950), main=code(951))
     away(shell, alpha)
     assert shell["register"](typed=THEIRS)[0] == 0   # what is in third_party is not
@@ -438,9 +439,9 @@ def test_what_the_owner_said_is_theirs_is_not_offered_again(shell, registry):
     """They had refused it in this project once, and said later, when asked by name, that it is theirs."""
     alpha = project(shell, "Alpha", util=code(41), main=code(42))
     away(shell, alpha)
-    assert shell["register"](typed=[*THEIRS, "src/util.py", "y", "n"], last="")[0] == 0
-    assert made(41)["sha256"] != entry_of(shell, "src/util.py")["sha256"]
     (shell["game"] / "src" / "util.py").write_bytes(code(41))
+    done, out = shell["register"](typed=[*THEIRS, "src/util.py", "y", "n"], last="")
+    assert done == 0 and "Earlier stamps of yours still claim 1 file that you say is not yours" in out
     done, out = shell["register"]("--version", "2", typed=["y", "n"], last="")
     assert done == 0 and "Earlier stamps of yours still claim 1 file that you say is not yours" in out
     letgo.say_mine([sha(41)])
@@ -451,6 +452,28 @@ def test_what_the_owner_said_is_theirs_is_not_offered_again(shell, registry):
     project(shell, "Beta", c=(shell["game"] / "src" / "c.py").read_bytes(), more=code(43))
     done, out = shell["register"]("--version", "4", typed=["src/c.py", "y", "n"], last="")
     assert done == 0 and "Earlier stamps of yours still claim 1 file that you say is not yours" in out
+
+
+def test_another_file_at_a_refused_place_is_not_offered(shell, registry):
+    """It can be the next version of what the owner refused there, or any other file, as their own one from another
+    project here. Nobody was asked about it, so they are told that it is left out, and it is not put up to be signed
+    away with a single "y"."""
+    alpha = project(shell, "Alpha", util=code(41), main=code(42))
+    away(shell, alpha)
+    assert shell["register"](typed=[*THEIRS, "src/util.py", "y"], last="")[0] == 0
+    assert last_stamp(shell, registry)["shipped"] == 4
+    (shell["game"] / "src" / "util.py").write_bytes(code(41))
+    done, out = shell["register"]("--version", "2", typed=["y"], last="")
+    assert done == 0 and NOW_LEFT in out and "Earlier stamps of yours still claim" not in out
+    assert last_stamp(shell, registry)["shipped"] == 3   # nor does the new stamp say that it is not theirs
+    # once they say so of this very file, it is
+    doc = json.loads(shell["answers"].read_text())
+    [question] = [q for q in doc["questions"] if "src/util.py" in doc["files"][q["id"]]]
+    question["answer"] = "open"
+    shell["answers"].write_text(json.dumps(doc))
+    done, out = shell["register"]("--version", "3", typed=["n", "y", "n"], last="")
+    assert done == 0 and "Earlier stamps of yours still claim 1 file that you say is not yours" in out
+    assert last_stamp(shell, registry)["shipped"] == 4
 
 
 def test_an_owner_whose_stamps_disagree_is_asked_which_is_right(shell, registry):
@@ -641,8 +664,9 @@ def test_a_question_that_fails_stops_no_release(shell, registry, monkeypatch, fa
     down = 99
     done, out = shell["register"](typed=[*THEIRS, "y"], last="")
     assert done == 0 and asked and "registered stamp" in out
-    assert "\nnote: the registry could not say whether earlier stamps of yours claim what is not yours now: " + (
-        "it could not be reached" if fails == "timeout" else "it is busy") + ". The next release asks it again.\n" in out
+    why = "it could not be reached" if fails == "timeout" else "it is busy"
+    assert "\nnote: the registry could not say whether earlier stamps of yours claim what is not yours now: " \
+           f"{why}. The next release asks it again.\n" in out
     down = 0
     done, out = shell["register"]("--version", "2")
     assert done == 0 and "Earlier stamps of yours claim files that you now say are not yours" in out
@@ -650,8 +674,10 @@ def test_a_question_that_fails_stops_no_release(shell, registry, monkeypatch, fa
 
 def test_alerts_say_what_they_are_about(shell, registry, monkeypatch):
     """Those about an appeal, and any that a newer registry sends, were three times "None"."""
-    some = [("appealed", {"case": "case_1"}), ("appeal_decided", {"case": "case_1", "status": "rejected", "note": "x"}),
-            ("match", {"band": "exact", "use": "port", "ptype": "anonymous", "principal": "p"}), ("something", {"x": 1})]
+    some = [("appealed", {"case": "case_1"}),
+            ("appeal_decided", {"case": "case_1", "status": "rejected", "note": "x"}),
+            ("match", {"band": "exact", "use": "port", "ptype": "anonymous", "principal": "p"}),
+            ("something", {"x": 1})]
     monkeypatch.setattr(Client, "alerts", lambda self, since=0: {
         "alerts": [{"kind": k, "ts": 1, "stamp_id": "stamp_x", "detail": d} for k, d in some], "summary": []})
     out = shell["run"]("alerts")[1]
