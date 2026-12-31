@@ -3,6 +3,7 @@ a place which holds another file by now took the answer along, and that the answ
 
 import json
 import random
+import re
 
 import pytest
 
@@ -354,8 +355,11 @@ def test_not_sure_reaches_the_later_version_of_a_kept_file(tmp_path, name):
     two = [at("src/net/c.py", new, *name), *OWN]
     looked(two, tmp_path, [])
     three = [*two, at("third_party/z/x.py", new), entry("third_party/z/y.py")]
+    rep, _ = job(three, tmp_path)   # nobody has said anything of these bytes yet but that they are theirs
+    assert asked(rep) == [["third_party/z/x.py", "third_party/z/y.py"]] and "src/net/c.py" in claimed(rep)
+    write(tmp_path, lambda doc: [q.update(answer=NOT_SURE) for q in doc["questions"] if not q["answer"]])
     rep, _ = job(three, tmp_path)
-    assert ["src/net/c.py"] in asked(rep) and "src/net/c.py" not in claimed(rep)
+    assert asked(rep) == [["src/net/c.py"]] and claimed(rep) == SRC
     write(tmp_path, lambda doc: [q.update(answer=NOT_SURE) for q in doc["questions"] if not q["answer"]])
     rep, _ = job(three, tmp_path)
     assert not rep.open and claimed(rep) == SRC
@@ -871,6 +875,189 @@ def test_what_was_kept_and_is_away_is_asked_about_when_the_answer_changed_meanwh
         for _ in range(2):
             rep, _ = job(files, tmp_path)
             assert asked(rep) == [["kit/a.c"]], gone_first
+
+
+def as_0_7_9_wrote_it(tmp_path):
+    """Give the answers file the form that it had there: it says of a "mine" alone that it was taken over."""
+    def change(doc):
+        doc["format"] = "grantstamp.answers/1"
+        for q in doc["questions"]:
+            if q.get("done") is not True:
+                q.pop("done", None)
+        for some in doc["files"].values():   # no word of what is away, nor of which version was spoken of
+            some.update({p: re.sub(r"~[0-9a-f]+", "", v.removeprefix("-")) for p, v in some.items()})
+    write(tmp_path, change)
+
+
+@pytest.mark.parametrize("answer", [NOT_MINE, NOT_SURE])
+def test_an_answers_file_of_0_7_9_speaks_of_what_lay_there_then(tmp_path, answer):
+    """It did not say which of its answers were new. All of them were taken for new ones, and so for answers about what
+    lies at these paths now. The first release after the update left a file of the owner's out for good, and signed for
+    the one that they had refused."""
+    files = [entry("util/hash.c", "Bo Chen"), NEW, *OWN]
+    refused_one = files[0]
+    release(files, tmp_path, {"Bo Chen": answer})
+    job(files, tmp_path, looks=True)
+    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"] if q["kind"] == R.REST])
+    rep, _ = job(files, tmp_path)
+    assert {*claimed(rep)} == {*SRC, "src/own_hash.c"} and rep.open == []
+    as_0_7_9_wrote_it(tmp_path)
+    after = [at("util/hash.c", NEW), at("src/old_hash.c", refused_one, "Bo Chen"), *OWN]
+    for _ in range(2):   # the owner's is asked about or registered, and the other one is neither
+        rep, _ = job(after, tmp_path)
+        assert "src/old_hash.c" not in claimed(rep) and "util/hash.c" in {*claimed(rep), *sum(asked(rep), [])}
+    assert said_of(tmp_path)["src/old_hash.c"] == answer
+
+
+def test_whoever_took_a_mine_back_in_a_file_of_0_7_9_speaks_of_what_is_there_now(tmp_path):
+    """A "mine" that was taken over is marked there, so another answer with that mark is a new one."""
+    files = [entry("src/x.c", "Bo Chen"), *OWN]
+    release(files, tmp_path, {"Bo Chen": MINE})
+    as_0_7_9_wrote_it(tmp_path)
+    write(tmp_path, lambda doc: [q.update(answer=NOT_MINE) for q in doc["questions"]])
+    now = [entry("src/x.c", "Bo Chen", sha="7" * 64), at("src/y.c", files[0], "Bo Chen"), *OWN]
+    rep, _ = job(now, tmp_path)
+    assert claimed(rep) == SRC and asked(rep) == [["src/y.c"]]   # which was theirs until then
+
+
+# ---------------------------------------------------------------- a place of which something else was said since
+def now_theirs(tmp_path):
+    """src/x.c was refused. The owner wrote their own since, and says so in the file."""
+    (tmp_path / "answers.json").unlink(missing_ok=True)
+    release([entry("src/x.c", "Bo Chen"), *OWN], tmp_path, {"Bo Chen": NOT_MINE})
+    mine = entry("src/x.c", sha="2" * 64)
+    rep, _ = job([mine, *OWN], tmp_path)
+    assert claimed(rep) == SRC and rep.open == []   # it counts as the next version of the old one
+    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"]])
+    rep, _ = job([mine, *OWN], tmp_path)
+    assert {*claimed(rep)} == {*SRC, "src/x.c"} and rep.open == []
+
+
+@pytest.mark.parametrize("away", [0, 1, 2])
+def test_an_older_answer_does_not_come_back_with_the_file(tmp_path, away):
+    """The old one goes on for the bytes that were refused there. It counted for the place too, once the owner's own
+    file was missing from one release, as from a build of another kind. So their next version was left out."""
+    now_theirs(tmp_path)
+    for _ in range(away):
+        assert claimed(job(OWN, tmp_path)[0]) == SRC
+    for sha in "34":
+        rep, _ = job([entry("src/x.c", sha=sha * 64), *OWN], tmp_path)
+        assert {*claimed(rep)} == {*SRC, "src/x.c"} and rep.open == [] and paths(rep, rep.follow) == []
+    # and the refused one stays out, at its old place too
+    for path in ("src/old.c", "src/x.c"):
+        rep, _ = job([entry(path, "Bo Chen", sha=entry("src/x.c")["sha256"]), *OWN], tmp_path)
+        assert claimed(rep) == SRC and rep.open == [], path
+
+
+@pytest.mark.parametrize("version", "45")
+def test_what_the_owner_looked_through_is_the_last_word_about_its_place(tmp_path, version):
+    """They had refused a file there, and then kept one that names them and somebody else. The next one names nobody,
+    and they signed for it. A build job after it left that out, or its next version, by the oldest of the three
+    answers."""
+    you = {"known": ["Moon Harbor Games"]}
+    release([entry("src/x.c", "Bo Chen"), *OWN], tmp_path, {"Bo Chen": NOT_MINE})
+    second = [entry("src/x.c", "Bo Chen", "Moon Harbor Games", sha="2" * 64), *OWN]
+    assert claimed(job(second, tmp_path, **you)[0]) == SRC   # as the next version of the old one
+    write(tmp_path, lambda doc: [q.update(answer=OPEN) for q in doc["questions"]])
+    assert asked(job(second, tmp_path, **you)[0]) == [["src/x.c"]]
+    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"] if not q["answer"] or q[
+        "answer"] == OPEN])
+    assert "src/x.c" in claimed(job(second, tmp_path, **you)[0])
+    rep = looked([entry("src/x.c", sha="4" * 64), *OWN], tmp_path, [])
+    assert "src/x.c" in claimed(rep)
+    assert about(tmp_path) == [("not in this version: an earlier src/x.c", x) for x in (MINE, NOT_MINE)]
+    rep, _ = job([entry("src/x.c", sha=version * 64), *OWN], tmp_path, **you)
+    assert {*claimed(rep)} == {*SRC, "src/x.c"} and rep.open == [] and rep.follow == []
+
+
+def test_a_new_answer_about_an_earlier_file_is_about_that_one(tmp_path):
+    """Its entry is called "an earlier src/x.c". What lies there now has an answer of its own."""
+    now_theirs(tmp_path)
+    old = entry("src/old.c", "Bo Chen", sha=entry("src/x.c")["sha256"])
+
+    def change(doc):
+        [q] = [q for q in doc["questions"] if q["about"] == "not in this version: an earlier src/x.c"]
+        assert doc["files"][q["id"]]["src/x.c"].startswith("--") and q["answer"] == NOT_MINE
+        q["answer"] = MINE
+    write(tmp_path, change)
+    for _ in range(2):   # they were wrong about it
+        rep, _ = job([entry("src/x.c", sha="2" * 64), old, *OWN], tmp_path)
+        assert {*claimed(rep)} == {*SRC, "src/x.c", "src/old.c"} and rep.open == []
+
+
+def test_what_was_refused_at_the_last_question_and_opened_since_is_a_question_of_its_own(tmp_path):
+    """The owner refused two nameless files at the last question, and wrote "open" there later, when one of them had
+    moved. That one went back to the files that nobody had looked at, which --yes registers without a look."""
+    two = [entry("gui/f.c"), entry("gui/g.c")]
+    job([*two, *OWN], tmp_path, looks=True)
+    write(tmp_path, lambda doc: [q.update(answer=MINE) for q in doc["questions"]])
+    job([*two, *OWN], tmp_path)
+    new = [entry("ui/x.c"), entry("ui/y.c")]
+    assert asked(job([*new, *two, *OWN], tmp_path, looks=True)[0]) == [["ui/x.c", "ui/y.c"]]
+    write(tmp_path, lambda doc: [q.update(answer=NOT_MINE) for q in doc["questions"] if q["kind"] == R.REST])
+    assert "ui/x.c" not in claimed(job([*new, *two, *OWN], tmp_path)[0])
+    write(tmp_path, lambda doc: [q.update(answer=OPEN) for q in doc["questions"]])
+    moved = [at("net/x.c", new[0]), new[1], *two, *OWN]
+    for _ in range(2):   # as with --yes
+        rep, _ = job(moved, tmp_path)
+        assert not {"net/x.c", "ui/y.c"} & {*claimed(rep)} and sorted(sum(asked(rep), [])) == ["net/x.c", "ui/y.c"]
+
+
+def test_what_a_tool_made_has_no_answer_by_the_bytes_of_another_file(tmp_path):
+    """It goes with its file. That the owner kept the same bytes elsewhere took it from there in the next build job."""
+    lib, main = entry("src/lib.c", "Bo Chen"), entry("src/b.c", "Ann Bolt")
+    files = [lib, main, at("src/b.c.meta", lib), *OWN]
+    rep, _ = release(files, tmp_path, {"Bo Chen": MINE, "Ann Bolt": NOT_SURE})
+    first = claimed(rep)
+    assert "src/lib.c" in first and not {"src/b.c", "src/b.c.meta"} & {*first}
+    assert claimed(job(files, tmp_path)[0]) == first
+
+
+# ---------------------------------------------------------------- what went with others, and lies elsewhere now
+def went_along(tmp_path, answer=NOT_MINE):
+    """lib/kit is not the owner's. A file of theirs came there later, and went out with the others."""
+    (tmp_path / "answers.json").unlink(missing_ok=True)
+    kit = [entry(f"lib/kit/{n}.c", "Bo Chen") for n in "abc"]
+    release([*kit, *OWN], tmp_path, {"lib/kit": answer})
+    mine = entry("lib/kit/mine.c")
+    rep, _ = job([*kit, mine, *OWN], tmp_path)
+    assert claimed(rep) == SRC and rep.open == [] and paths(rep, sorted(rep.never)) == ["lib/kit/mine.c"]
+    return kit, mine
+
+
+@pytest.mark.parametrize("said", [MINE, NOT_MINE])
+def test_a_file_that_only_went_with_others_is_asked_about_where_it_lies_without_them(tmp_path, said):
+    """Nobody ever spoke of it. The answer about the folder went along with the file when it left that, so a file of
+    the owner's that was made in the wrong folder stayed left out for good, with one line at one release."""
+    kit, mine = went_along(tmp_path)
+    files = [*kit, at("src/mine.c", mine), *OWN]
+    for _ in range(2):
+        rep, _ = job(files, tmp_path)
+        assert asked(rep) == [["src/mine.c"]] and claimed(rep) == SRC
+        assert says(rep) == ["It lay in lib/kit before, and was left out there with what is not yours.",
+                             "No copyright holder was found in it."]
+    write(tmp_path, lambda doc: [q.update(answer=said) for q in doc["questions"] if not q["answer"]])
+    for files in (files, files, [*kit, at("src/net/mine.c", mine), *OWN]):   # and that is an answer about the file
+        rep, _ = job(files, tmp_path)
+        assert rep.open == [] and {*claimed(rep)} == {*SRC, *[files[3]["path"]] * (said == MINE)}
+
+
+def test_a_file_that_went_with_others_and_names_the_owner_needs_no_question(tmp_path):
+    kit, mine = went_along(tmp_path)
+    rep, _ = job([*kit, at("src/mine.c", mine, "Moon Harbor Games"), *OWN], tmp_path, known=["Moon Harbor Games"])
+    assert rep.open == [] and {*claimed(rep)} == {*SRC, "src/mine.c"}
+
+
+def test_a_folder_that_is_renamed_is_one_question_about_what_came_there_unasked(tmp_path):
+    """What the owner refused stays out wherever it lies. The rest went with it, and still lies beside it."""
+    kit, _ = went_along(tmp_path)
+    more = [entry(f"lib/kit/{d}/{n}.c") for d in ("in", "out") for n in "xyz"]
+    rep, _ = job([*kit, *more, *OWN], tmp_path)
+    assert claimed(rep) == SRC and rep.open == []
+    there = [{**e, "path": e["path"].replace("lib/kit", "vendored/kit")} for e in (*kit, *more)]
+    rep, _ = job([*there, *OWN], tmp_path)
+    [line] = rep.open
+    assert (line.kind, line.what, len(line.at)) == ("folder", "vendored/kit", 6) and claimed(rep) == SRC
 
 
 def test_a_package_that_names_the_owner_can_hold_others_files():

@@ -1481,12 +1481,14 @@ def _not_mine(rep, answers, read: list[dict[str, Any]], b: dict[str, Any], their
               claimed: set[int], disowned: dict[int, bool], keep: bool):
     """Take what the owner said in another stamp as their answer here. What follows from it is asked at the next
     release. What only stands in such a stamp's list is none of their words: up to 0.7.9, it held files that they were
-    never asked about. Returns the files that are left, and those that are someone else's."""
+    never asked about. So the answers file does not keep it, and the registry says it again at the next release. Returns
+    the files that are left, and those that are someone else's."""
     from .report import NOT_MINE, listed_line
     from .util import AnswersError
 
-    for line in listed_line(rep, {}, disowned):
-        line.answer, line.elsewhere = NOT_MINE, True
+    for signed in (True, False):
+        for line in listed_line(rep, {}, [i for i, by_name in disowned.items() if by_name is signed]):
+            line.answer, line.elsewhere, line.passing = NOT_MINE, True, not signed
     rep.never |= {i for i, by_name in disowned.items() if not by_name}
     answers.keep(rep)
     try:
@@ -1529,12 +1531,14 @@ def _leave_out_listed(rep, answers, read: list[dict[str, Any]], b: dict[str, Any
     whether the answers file learns of it. Returns the files that are left, and those that are someone else's."""
     from . import settle as settle_mod
 
+    for signed, says, how in ((True, "let go of", "write \"mine\" for {it} into the answers file."),
+                              (False, "lists as not yours", "register once at a terminal, where you are asked.")):
+        if some := [i for i, by_name in disowned.items() if by_name is signed]:
+            it, are = ("it", "it is") if len(some) == 1 else ("them", "they are")
+            print(f"\nleft out without asking: {settle_mod.count(len(some))} that another stamp of yours {says}. If "
+                  f"{are} yours after all, {how.format(it=it)}\n")
+            _print_files(rep, some)
     if disowned:
-        one = len(disowned) == 1
-        print(f"\nleft out without asking: {settle_mod.count(len(disowned))} that another stamp of yours says "
-              f"{'is' if one else 'are'} not yours. If {'it is' if one else 'they are'} after all, register once at a "
-              f"terminal, or write \"mine\" for {'it' if one else 'them'} into the answers file.\n")
-        _print_files(rep, disowned)
         b, theirs = _not_mine(rep, answers, read, b, theirs, claimed, disowned, keep)
     if left := listed.keys() - disowned.keys():
         one = len(left) == 1

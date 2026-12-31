@@ -1422,14 +1422,13 @@ def test_a_file_in_an_archive_is_typed_as_the_list_shows_it(shell, registry):
     assert "kit.zip!/ui/b.py" in listing(shell) and "kit.zip!/ui/a.py" not in listing(shell)
 
 
-@pytest.mark.parametrize("answer", [NOT_SURE, OPEN])
-def test_a_signed_copy_waits_with_a_file_that_the_owner_is_not_sure_of(shell, registry, answer):
+def test_a_signed_copy_waits_with_a_file_that_the_owner_is_not_sure_of(shell, registry):
     """The guide says that exact copies wait with it. One that the owner had signed for went on being claimed, and
     nothing was said of it."""
     plain(shell)
     put(shell, {"vendor/fancy.py": code(20), "app/fancy.py": code(20)})
     assert shell["register"](typed=["m", "y"])[0] == 0 and "app/fancy.py" in listing(shell)
-    edit(shell, lambda doc: [q.update(answer=answer) for q in doc["questions"]])
+    edit(shell, lambda doc: [q.update(answer=NOT_SURE) for q in doc["questions"]])
     first = shell["answers"].read_bytes()
     done, out = shell["register"]("--version", "2")
     asks = "\napp/fancy.py\n    It is what you said is yours, and the same, byte for byte, as vendor/fancy.py, which " \
@@ -1444,6 +1443,27 @@ def test_a_signed_copy_waits_with_a_file_that_the_owner_is_not_sure_of(shell, re
     assert "app/fancy.py" in listing(shell) and "vendor/fancy.py" not in listing(shell)
     for v in "45":
         assert shell["register"]("--version", v)[0] == 0 and "app/fancy.py" in listing(shell)
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_signed_file_waits_for_no_copy_that_nobody_answered_about(shell, registry, opened):
+    """A build copied two files of the owner's into a folder that is called as one for others' code is. With
+    --leave-out-open, the next release lost the originals too, which the owner had signed for in each one before."""
+    plain(shell)
+    copy = {"vendor/fancy.py": code(20)}
+    put(shell, {"app/fancy.py": code(20), **(copy if opened else {})})
+    assert shell["register"](typed=["m", "y"] if opened else ["y"])[0] == 0
+    edit(shell, lambda doc: [q.update(answer=OPEN) for q in doc["questions"]])
+    put(shell, copy)
+    done, out = shell["register"]("--version", "2")
+    assert done == 3 and "\nvendor/fancy.py\n" in out and "app/fancy.py" not in out
+    for v in "23":
+        done, out = shell["register"]("--version", v, "--leave-out-open")
+        assert done == 0 and "app/fancy.py" in listing(shell) and "vendor/fancy.py" not in listing(shell)
+    # what is said of the copy then holds for the bytes, so they are asked about the other one
+    done, out = shell["register"]("--version", "4", typed=["n", "n", "y"])
+    assert done == 0 and "the same, byte for byte, as vendor/fancy.py, which is not yours" in out
+    assert "fancy" not in str(listing(shell))
 
 
 def test_an_answer_about_one_file_is_no_look_at_its_folder(shell, registry):

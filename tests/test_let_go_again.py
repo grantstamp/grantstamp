@@ -487,8 +487,9 @@ def test_an_owner_whose_stamps_disagree_is_asked_which_is_right(shell, registry)
 
 @pytest.mark.parametrize("signed", [False, True])
 def test_what_only_the_list_of_another_stamp_says_is_not_passed_on(shell, registry, signed):
-    """Up to 0.7.9 such a list held files that the owner was never asked about. A build job leaves the file out, and
-    does not say in the owner's name that it is not theirs. What they signed about it by its hash is another matter."""
+    """Up to 0.7.9 such a list held files that the owner was never asked about. A build job leaves the file out at each
+    release, and does not say in the owner's name that it is not theirs: neither in the new stamp nor in the answers.
+    What they signed about it by its hash is another matter."""
     assert shell["register"](typed=THEIRS)[0] == 0
     c = own_client(shell, registry)
     sid = c.register({"files": [made(77), *([made(41)] if signed else [])],
@@ -499,8 +500,30 @@ def test_what_only_the_list_of_another_stamp_says_is_not_passed_on(shell, regist
     for version in "23":
         done, out = shell["register"]("--version", version)
         assert done == 0 and last_stamp(shell, registry)["shipped"] == 3 + signed, out
-        assert ("that another stamp of yours says is not yours" in out) == (version == "2")
+        assert ('1 file that another stamp of yours let go of. If it is yours after all, write "mine" for it into the '
+                "answers file." in out) == (signed and version == "2")
+        assert ("1 file that another stamp of yours lists as not yours. If it is yours after all, register once at a "
+                "terminal, where you are asked." in out) == (not signed)
         assert found(registry, 41) == {} and "Earlier stamps of yours" not in out and NOW_LEFT not in out
+
+
+def test_a_list_that_differs_from_what_the_owner_signed_here_stops_no_second_job(shell, registry):
+    """They looked through the files and said yes, and another stamp of theirs lists one of them. The first build job
+    left it out and wrote that down as their answer. The next one, with nothing changed, stopped at a question about two
+    answers of theirs that differ."""
+    c = own_client(shell, registry)
+    c.register({"files": [made(77)], "shipped": [sha(41)]}, title="Another")
+    (shell["game"] / "src" / "util.py").write_bytes(code(41))
+    done, _ = shell["run"]("report", str(shell["game"]), "--settle", typed=[*THEIRS, "y"])
+    assert done == 0
+    for version in "123":
+        done, out = shell["register"]("--version", version)
+        assert done == 0 and "    src/util.py\n" in out and found(registry, 41) == {}, out
+    # at a terminal they are asked, and what they say holds
+    done, out = shell["register"]("--version", "4", typed=["m"])
+    assert done == 0 and "It is not yours, as another stamp of yours says." in out
+    done, out = shell["register"]("--version", "5")
+    assert done == 0 and "another stamp of yours" not in out and found(registry, 41) != {}
 
 
 # ---------------------------------------------------------------- what a word names
@@ -635,7 +658,7 @@ def test_the_next_release_names_each_file_that_was_let_go_of(shell, registry):
     for name in ("src/small.py", "src/util.py"):
         assert shell["run"]("disclaim", name, "--title", "Moonrise", "--yes")[0] == 0
     done, out = shell["register"]("--version", "2")   # nobody is there
-    assert done == 0 and "left out without asking: 2 files that another stamp of yours says are not yours." in out
+    assert done == 0 and "left out without asking: 2 files that another stamp of yours let go of." in out
     assert "\n    src/small.py\n    src/util.py\n" in out and last_stamp(shell, registry)["files"] == 2
     assert list(found(registry, 50)) == [other]
     # what the owner registers again after that is theirs, whatever they signed before

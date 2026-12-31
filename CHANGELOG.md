@@ -26,6 +26,7 @@ An owner can let go of single files that are not theirs after all, and is asked 
 - **Fixed: names that were cut short.** A long path was cut at its end, where the file's name is. Now it is cut in its middle, and shown whole where the owner signs about it.
 - **Fixed: alerts without words.** `grantstamp alerts` showed an alert about an appeal as "None" three times.
 - **The case policy names both.** A notice can be out while an owner lets go of files, or withdraws the stamp. The same account cannot register those files again while the case holds. The next release leaves them out and registers the rest.
+- **A page for AI coding tools.** `AGENTS.md` tells them which licence holds for which part of this code, what it asks for, and what to tell the people who use them. Many such tools read that file by themselves.
 - **For operators.** The database gets four tables, three columns and two indexes when the server starts. Once a week, as Thursday begins in UTC, the server counts the lists and asks owners about them. The lists that stamps brought with 0.7.9 count too. Every ten minutes, it closes files that an older version on the same database took back into a stamp. The public status gives the number of stored features in steps of 10,000. `admin stamp-status` also frees what an owner took out of a stamp during a case. `admin export-owner` gives what an owner signed with the files that it covers.
 
 ## 0.7.9 (2026-12-30)

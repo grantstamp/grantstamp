@@ -1638,7 +1638,7 @@ def test_a_build_that_cannot_keep_its_answers_goes_on(shell, registry, monkeypat
     monkeypatch.setattr(report.Answers, "save", save)
     for version in "23":
         done, out = shell["register"]("--version", version)
-        assert done == 0 and "left out without asking: 1 file that another stamp of yours says is not yours." in out
+        assert done == 0 and "left out without asking: 1 file that another stamp of yours let go of." in out
         assert "note: the answers cannot be kept in /x: Read-only file system" in out
         assert last_stamp(shell, registry)["files"] == 2 and shell["answers"].read_text() == answers
 
@@ -1650,7 +1650,7 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
     answers = shell["answers"].read_text()
     assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
     done, out = shell["register"]("--version", "2", "--dry-run")
-    told = "left out without asking: 1 file that another stamp of yours says is not yours."
+    told = "left out without asking: 1 file that another stamp of yours let go of."
     assert done == 0 and told in out and "2 files would be registered" in out
     assert shell["answers"].read_text() == answers
     done, out = shell["register"]("--version", "2")
@@ -1673,12 +1673,13 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
 def test_a_signed_word_counts_over_an_older_answer(shell, registry):
     """The answers file says "mine" of a folder. A file in it that the owner let go of since must not come back with the
     next release, though that file knows nothing of it."""
-    zlib, told = "third_party/zlib.c", "left out without asking: 1 file that another stamp of yours says is not yours."
+    zlib, told = "third_party/zlib.c", "left out without asking: 1 file that another stamp of yours let go of."
     assert shell["register"](typed=ALL_MINE)[0] == 0
     kept = shell["answers"].read_text()
     assert last_stamp(shell, registry)["shipped"] == 0 and shell["run"]("disclaim", zlib, "--yes")[0] == 0
     done, out = shell["register"]("--version", "2")
     assert done == 0 and told in out and f"\n    {zlib}\n" in out and last_stamp(shell, registry)["shipped"] == 1
+    assert 'If it is yours after all, write "mine" for it into the answers file.' in out
     assert "2 files stay in as yours, as you said." in out                   # and not three, with that one
     # what that release wrote into the answers file can be answered there
     said = [x for x in json.loads(shell["answers"].read_text())["questions"] if "disowned: " in x["why"]]

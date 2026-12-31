@@ -180,6 +180,35 @@ def test_a_package_and_what_is_in_it_are_one_question_and_so_are_the_packages_be
     assert [e["path"] for e in rep.files] == claimed(rep) == ["game-1.0.whl!", "game.py", "METADATA"]
 
 
+def test_a_question_about_a_package_opens_down_to_its_files(tmp_path):
+    """A project's own wheel can hold one file that somebody else made. "open" in the answers file came back as the same
+    question at every run, since the folders in a package were opened no further than the first."""
+    box = "dist/mytool-1.0.whl"
+    files = [entry("src/a.py"), entry(box), *(entry(f"{box}!/{p}") for p in (
+        "mytool/core.py", "mytool/net/hash.py", "mytool/net/http.py", "mytool-1.0.dist-info/METADATA"))]
+    rep = R.make(files)
+    [whole] = rep.lines
+    top = R.split(rep, whole)
+    assert [(x.what, len(x.at)) for x in top] == [(f"{box}!/mytool", 3), (box, 1), (f"{box}!/mytool-1.0.dist-info", 1)]
+    assert R.describe(rep, top[0])[0] == f"{box}!/mytool/ (3 files)"
+    inner = R.split(rep, top[0])
+    assert [(x.what, len(x.at)) for x in inner] == [(f"{box}!/mytool/net", 2), (f"{box}!/mytool/core.py", 1)]
+    assert [x.what for x in R.split(rep, inner[0])] == [f"{box}!/mytool/net/{n}.py" for n in ("hash", "http")]
+    # and so in the file, at one run after the other
+    answers = tmp_path / "answers.json"
+    for n in (1, 3, 4, 5):
+        a = R.Answers.load(answers)
+        rep = R.make(files)
+        a.apply(rep, unsure=True)
+        a.keep(rep)
+        a.save()
+        assert len(rep.open) == n
+        doc = json.loads(answers.read_text())
+        for q in doc["questions"]:
+            q["answer"] = "open"
+        answers.write_text(json.dumps(doc))
+
+
 def test_the_package_of_a_tool_is_one_question_with_its_other_files(tmp_path):
     jar = "gradle/wrapper/gradle-wrapper.jar"
     tool = [entry(jar), entry(f"{jar}!/org/gradle/A.class"), entry(f"{jar}!/META-INF/x"), entry("gradlew")]
