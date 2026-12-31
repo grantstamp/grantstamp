@@ -794,7 +794,8 @@ def test_what_a_change_tells_others_counts_as_what_it_adds(world, monkeypatch):
         first.register({"files": [_file(1)]}, title=f"t{i}", exclusive=False)
     limiter, key = ratelimit_of(world), f"kept:{second.oid}"
     left = lambda k=key: limiter._buckets[k].tokens  # noqa: E731
-    limiter._buckets.clear()
+    monkeypatch.setattr(ratelimit, "time", SimpleNamespace(monotonic=lambda now=time.monotonic(): now))
+    limiter._buckets.clear()    # and the clock stands still: a slow machine gets no room back while it works
     second.register({"files": [_file(9)]}, title="alone", exclusive=False)
     alone = app_module.KEPT_UNVERIFIED - left()
     before, pool = left(), left(f"kept:{ACCOUNTS}")
