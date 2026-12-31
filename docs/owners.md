@@ -132,6 +132,8 @@ This is the one place that shows files in which no copyright holder was found, s
 - Type the name of a file or a folder that is not yours, or a pattern such as `*.png`, and it is left out. The name of an author leaves out the files that give it. For more than one, put commas between them. You are told which files went, or how many in which folders. That is kept like any other answer. A folder goes with all that is in it, also with what you kept there before, and with what comes there later. What a tool made from a file, such as a source map, goes with that file. Only `--exclude` leaves it out by itself.
 - Type `b` to take back the last thing that you left out.
 
+An answer here can settle a file that waited with others, such as a copy of one that you were not sure about. The registry was not asked about that file, so the page names it, and says how to register it too.
+
 At a later release, it lists the files that are new since you last looked and in which no copyright holder was found. A library that somebody put among your own files is found there. It lists new copies of files that you kept as well.
 
 **Your answers** are kept beside the folder, in `build.grantstamp-answers.json`. When the folder is a checkout, they are in it, in `.grantstamp-answers.json`. When you put the folder under version control later, the file beside it goes on counting, and `register` tells you where to move it. So the next release asks only about what is new:
