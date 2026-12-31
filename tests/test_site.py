@@ -161,6 +161,20 @@ def test_the_readme_asks_for_the_same_addresses_as_the_site():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_the_page_for_ai_tools_gives_the_licences_as_they_are():
+    """Such tools read AGENTS.md by themselves. What it says of a licence must not differ from what the packages say."""
+    page = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    rows = [row for row in page.splitlines() if row.startswith("| ")]
+    rows = {row.split("|")[1].strip().split(",")[0].strip("`"): row for row in rows}
+    for part, project in (("server/", "server/pyproject.toml"), ("Everything else", "pyproject.toml")):
+        said = re.search(r'^license = "(.+)"$', (ROOT / project).read_text(encoding="utf-8"), re.M)[1]
+        assert f"[{said}](" in rows[part], part
+    notice = " ".join((ROOT / "NOTICE").read_text(encoding="utf-8").split())
+    assert "CC BY 4.0" in rows["spec/"] and "spec/ (the protocol specification text)" in notice
+    for link in re.findall(r"\]\((?!https?:)([^)#]+)\)", page):
+        assert (ROOT / link).is_file(), link
+
+
 def test_the_status_page_reads_a_mirrors_size_and_newest_cosignature(tmp_path):
     """The status page says how far behind each mirror is, from the copy's own checkpoint (0.7)."""
     import base64
