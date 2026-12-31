@@ -15,6 +15,7 @@ import time
 import zlib
 from array import array
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
@@ -185,6 +186,7 @@ def counted(files: list[dict[str, Any]]) -> int:
 LOG_GENESIS = "0" * 64
 LOG_LOCK = 0x67736C6F67   # what a process holds in Postgres while it adds to the log (0.7.8)
 EVIDENCE_LOCK = 0x6773657669   # and while it drops or withdraws first-map evidence, after LOG_LOCK if it takes both
+LISTS_LOCK = 0x67736C73   # and while it changes who lists a file, or whom that asks: before any other of these (0.7.10)
 LOG_PAGE = 1000           # entries of the log that are read at once, for an answer that can hold very many (0.7.8)
 WAITING_DOMAINS = 100     # domains of one owner that wait to be proven (0.7.8)
 CHECK_ALERTS = ("match", "probing")   # alerts about checks. One check can make thousands, so others go first
@@ -200,11 +202,23 @@ WEEK, ROWS_AT_ONCE, ASKED_AT_ONCE = 7 * 86400, 20_000, 500
 # each file by itself (0.7.10)
 QUESTIONS_READ, CLAIMS_LISTED = 1000, 5000
 LET_GO = 2   # files.third_party of a file that its owner let go of: it carries no claim, as one signed by others
+# How many files' features are read at once to let go of them, and how often it is tried when something changes the
+# same stamp meanwhile (Store.closing, 0.7.10)
+CLOSED_AT_ONCE, CLOSE_TRIES = 1000, 5
 # The cases that hold what an owner takes out of a stamp meanwhile (Store.bar)
 HOLDING = ("noticed", "answered", "appealed", "upheld", "lapsed")
 UNTOLD = "untold"   # the note of a request to recover a key that log and owner hear of once it is proven (0.7.8)
 LOGHEAD_TYP = "grantstamp-loghead+jws"
 RECEIPT_TYP = "grantstamp-receipt+jws"
+
+
+@dataclass(frozen=True)
+class Closing:
+    """What letting go of some files of a stamp does, worked out beforehand (Store.closing)."""
+
+    rows: dict[int, int | None]   # the rows that claim them, each with the entry of its upload
+    before: dict[int, int]        # by upload: how long the text is that it kept of its files until now
+    kept: dict[int, str]          # and the text that it keeps from then on
 
 
 # A file whose bytes can be a copy of another's: of 1 KiB or more (matching.MIN_EXACT_BYTES), and no third-party file
@@ -1047,10 +1061,18 @@ class Store:
         if self.db.dialect == "postgres":
             self.db.query("SELECT pg_advisory_xact_lock(?)", (EVIDENCE_LOCK,))
 
-    def hold_stamp(self, sid: str) -> None:
-        """In a transaction: no one else changes this stamp until that ends, as for dispute() (0.7.8)."""
+    def hold_lists(self) -> None:
+        """In a transaction, before it holds anything else: no other process changes who lists a file, or whom that
+        asks, until this ends. The weekly step counts the lists anew. While a new version starts, one process could
+        count them as another let go of files, and write the older count over the newer one (0.7.10)."""
         if self.db.dialect == "postgres":
-            self.db.query("SELECT id FROM stamps WHERE id = ? FOR UPDATE", (sid,))
+            self.db.query("SELECT pg_advisory_xact_lock(?)", (LISTS_LOCK,))
+
+    def hold_stamp(self, sid: str) -> dict[str, Any]:
+        """In a transaction: no one else changes this stamp until that ends, as for dispute() (0.7.8). Returns what it
+        is by now: its status, and of how many files it let go."""
+        return self.db.one("SELECT status, COALESCE(disclaimed, 0) AS disclaimed FROM stamps WHERE id = ?"
+                           + " FOR UPDATE" * (self.db.dialect == "postgres"), (sid,)) or {}
 
     def stamps_of(self, sids: Iterable[str], whole: bool = False) -> dict[str, dict[str, Any]]:
         """What an answer says of each of many stamps, in one read for some thousands. One that does not exist is left
@@ -1635,11 +1657,14 @@ class Store:
     def purge_files(self, sid: str) -> None:
         """Delete a stamp's fingerprints (after the owner withdraws it). The stamp record and log stay."""
         with self.db.transaction():
+            self.hold_lists()   # for a caller that holds something by now, this is held too (hold_lists)
             self.hold_evidence()
             self.db.execute("DELETE FROM feats WHERE file_id IN (SELECT id FROM files WHERE stamp_id = ?)", (sid,))
             self.db.execute("DELETE FROM stamp_markers WHERE stamp_id = ?", (sid,))
             self.db.execute("DELETE FROM files WHERE stamp_id = ?", (sid,))
             self._unlist(sid)
+            # and what could tell which files the owner's statements are about, as somebody who guesses them could
+            self.db.execute("UPDATE disclaimers SET salt = '' WHERE stamp_id = ?", (sid,))
             self.db.execute("UPDATE stamps SET shipped = NULL WHERE id = ?", (sid,))   # nor does it count (_held)
             self.db.execute(f"DELETE FROM questions WHERE owner_id = (SELECT owner_id FROM stamps WHERE id = ?) AND "
                             f"{_CLAIMS_NO_MORE}", (sid,))
@@ -2188,14 +2213,24 @@ class Store:
             "GROUP BY sha256", list(dict.fromkeys(shas)), [oid], self.db.wide)}
 
     def disowned(self, oid: str, shas: Iterable[str]) -> dict[str, bool]:
-        """Which of these files the owner said are not theirs, and claims in no live stamp: each with whether a stamp
-        let go of it, by a statement that they signed. The others stand in the list that came with a stamp."""
+        """Which of these files the owner said are not theirs, each with whether a stamp let go of it, by a statement
+        that they signed. That counts over what their stamps claimed before it, and ends where they claimed the file
+        anew since. The others stand in the list that came with a stamp, and are claimed in no live stamp."""
         said = {r["sha256"]: int(r["let_go"]) > 0 for r in self.db.in_batches(
             "SELECT sha256, let_go FROM lists WHERE owner_id = ? AND n > 0 AND sha256 IN ({IN})",
             list(dict.fromkeys(shas)), [oid], self.db.wide)}
-        for sha in self.claims_of(oid, said):
-            del said[sha]
-        return said
+        again = set(self.claims_of(oid, [h for h, signed in said.items() if not signed]))
+        if signed := [h for h, x in said.items() if x]:   # both by the log's entries, which stand in one order
+            last = {r["sha256"]: int(r["at"]) for r in self.db.in_batches(
+                "SELECT x.sha256, MAX(x.disclaimed) AS at FROM shipped x JOIN stamps l ON l.id = x.stamp_id WHERE "
+                "l.owner_id = ? AND x.disclaimed IS NOT NULL AND x.sha256 IN ({IN}) GROUP BY x.sha256", signed, [oid],
+                self.db.wide)}
+            again |= {r["sha256"] for r in self.db.in_batches(
+                "SELECT f.sha256, MAX(COALESCE(f.commit_seq, 0)) AS at FROM files f JOIN stamps d ON d.id = f.stamp_id "
+                "WHERE f.owner_id = ? AND d.status IN ('active', 'conflict') AND COALESCE(f.third_party, 0) = 0 AND "
+                "f.sha256 IN ({IN}) GROUP BY f.sha256", signed, [oid], self.db.wide)
+                if int(r["at"]) > last.get(r["sha256"], 0)}
+        return {h: x for h, x in said.items() if h not in again}
 
     def claims_of(self, oid: str, shas: Iterable[str], sid: str | None = None, but: str = "") -> dict[
             str, tuple[int, str]]:
@@ -2249,6 +2284,7 @@ class Store:
         whatever an older registry wrote on this database counts too."""
         part, those = (start, start + "g"), "{0}.sha256 >= ? AND {0}.sha256 < ?"   # named for each table that is read
         with self.db.transaction():
+            self.hold_lists()
             self.db.execute(f"DELETE FROM lists WHERE {those.format('lists')} AND NOT EXISTS (SELECT 1 FROM shipped x "
                             f"JOIN stamps l ON l.id = x.stamp_id WHERE {those.format('x')} AND x.sha256 = lists.sha256 "
                             "AND l.owner_id = lists.owner_id)", (*part, *part))
@@ -2262,17 +2298,19 @@ class Store:
                 "excluded.shown WHERE lists.n <> excluded.n OR lists.let_go <> excluded.let_go OR lists.shown <> "
                 "excluded.shown", (week, *part))
             # who claims one of them and was not asked about it, but for files that show whose they are: signed with a
-            # key that their owner proved, or confirmed by an arbiter
-            claimed = ("FROM lists s JOIN files f ON f.sha256 = s.sha256 AND f.owner_id <> s.owner_id JOIN stamps d ON "
-                       "d.id = f.stamp_id LEFT JOIN questions q ON q.owner_id = f.owner_id AND q.sha256 = f.sha256 "
-                       f"WHERE {those.format('s')} AND {those.format('f')} AND s.shown = 1 AND q.owner_id IS NULL AND "
-                       f"f.origin IS NULL AND {_CAN_COPY.format(f='f')} AND d.status IN ('active', 'conflict') AND "
-                       "f.publisher IS {}NULL")
-            signed = self.db.query("SELECT DISTINCT f.owner_id, f.sha256, f.publisher " + claimed.format("NOT "),
-                                   (*part, *part))
-            self.db.execute("INSERT INTO questions (owner_id, sha256, asked) SELECT DISTINCT f.owner_id, f.sha256, 0 "
-                            f"{claimed.format('')} ORDER BY 1, 2 ON CONFLICT (owner_id, sha256) DO NOTHING",
-                            (*part, *part))
+            # key that their owner proved, or confirmed by an arbiter. Each owner and file once, before it is looked for
+            # who else lists it: thousands of an owner's stamps can hold a file that dozens of others list
+            claimed = ("SELECT DISTINCT f.owner_id, f.sha256{0} FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE "
+                       f"{those.format('f')} AND f.sha256 IN (SELECT l.sha256 FROM lists l WHERE {those.format('l')} "
+                       f"AND l.shown = 1) AND f.origin IS NULL AND {_CAN_COPY.format(f='f')} AND d.status IN "
+                       "('active', 'conflict') AND f.publisher IS {1}NULL")
+            due = ("SELECT c.* FROM ({0}) c WHERE EXISTS (SELECT 1 FROM lists s WHERE s.sha256 = c.sha256 AND s.shown "
+                   "= 1 AND s.owner_id <> c.owner_id) AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.owner_id = "
+                   "c.owner_id AND q.sha256 = c.sha256)")
+            signed = self.db.query(due.format(claimed.format(", f.publisher", "NOT ")), (*part, *part))
+            self.db.execute("INSERT INTO questions (owner_id, sha256, asked) SELECT x.owner_id, x.sha256, 0 FROM ("
+                            f"{due.format(claimed.format('', ''))}) x WHERE 1 = 1 ORDER BY 1, 2 "   # so that SQLite
+                            "ON CONFLICT (owner_id, sha256) DO NOTHING", (*part, *part))   # takes ON for no join
             keys = self.codesign_keys_of({r["owner_id"] for r in signed})
             self.mark_asked({(r["owner_id"], r["sha256"]): 0 for r in signed
                              if json.loads(r["publisher"]).get("key") not in keys[r["owner_id"]]})
@@ -2282,10 +2320,9 @@ class Store:
         stamps hold them. It says how many files and other owners, and names none of those. A file that nobody lists
         any more, or that the owner claims no more, waits no longer. None when nobody is left to ask."""
         with self.db.transaction():
-            # two servers on one database do this one after the other, and then the second finds nobody left to ask
-            due = [r["id"] for r in self.db.query(
-                "SELECT w.id FROM owners w WHERE w.id IN (SELECT owner_id FROM questions WHERE asked = 0) ORDER BY "
-                "w.id LIMIT ?" + (" FOR UPDATE" if self.db.dialect == "postgres" else ""), (ASKED_AT_ONCE,))]
+            self.hold_lists()   # two servers on one database do this one after the other: nobody is asked twice
+            due = [r["owner_id"] for r in self.db.query(
+                "SELECT DISTINCT owner_id FROM questions WHERE asked = 0 ORDER BY owner_id LIMIT ?", (ASKED_AT_ONCE,))]
             if not due:
                 return None
             counts = {r["owner_id"]: r for r in self.db.in_batches(
@@ -2322,75 +2359,144 @@ class Store:
         same files, so an answer names CLAIMS_LISTED of them at most, each file by itself. They come in the order of the
         hashes and of the stamps' ids, from the one after ``after`` on. The second value is the last one, when there
         can be more."""
-        shas, out, left = sorted(h for h in set(shas) if h >= after[0]), {}, CLAIMS_LISTED
-        some = 5   # files at a time, more once few stamps claim them
-        while shas and left:
-            ask, shas = shas[:some], shas[some:]
+        live = ("FROM files f JOIN stamps d ON d.id = f.stamp_id WHERE f.owner_id = ? AND d.status IN ('active', "
+                "'conflict') AND COALESCE(f.third_party, 0) = 0 AND ")
+        # most of what a client asks about is claimed nowhere, and that is found at once
+        held = sorted(r["sha256"] for r in self._against(
+            ("sha256",), [(h,) for h in sorted(set(shas)) if h >= after[0]],
+            f"SELECT asked.sha256 FROM asked WHERE EXISTS (SELECT 1 {live}f.sha256 = asked.sha256)", (oid,)))
+        out: dict[str, list[str]] = {}
+        left, some = CLAIMS_LISTED, 20   # files at a time: more while few stamps claim them, and fewer where many do
+        while held and left:
+            ask, held, found = held[:some], held[some:], 0
             for r in self.db.in_batches(
-                    "SELECT * FROM (SELECT DISTINCT f.sha256, f.stamp_id FROM files f JOIN stamps d ON d.id = "
-                    "f.stamp_id WHERE f.owner_id = ? AND d.status IN ('active', 'conflict') AND "
-                    "COALESCE(f.third_party, 0) = 0 AND (f.sha256 > ? OR f.sha256 = ? AND f.stamp_id > ?) AND "
-                    f"f.sha256 IN ({{IN}}) ORDER BY f.sha256, f.stamp_id LIMIT {left}) x", ask,
+                    f"SELECT * FROM (SELECT DISTINCT f.sha256, f.stamp_id {live}(f.sha256 > ? OR f.sha256 = ? AND "
+                    f"f.stamp_id > ?) AND f.sha256 IN ({{IN}}) ORDER BY f.sha256, f.stamp_id LIMIT {left}) x", ask,
                     [oid, after[0], after[0], after[1]]):
                 out.setdefault(r["sha256"], []).append(r["stamp_id"])
-                after, left = (r["sha256"], r["stamp_id"]), left - 1
-            some = min(some * 5, 900) if left > CLAIMS_LISTED // 2 else some
+                after, left, found = (r["sha256"], r["stamp_id"]), left - 1, found + 1
+            some = min(some * 5, 900) if found < 1000 else max(some // 5, 5)
         return out, None if left else after
 
-    def let_go(self, sid: str, oid: str, shas: Iterable[str], kid: str, jws: str, salt: str) -> int:
+    def closing(self, sid: str, shas: Iterable[str]) -> "Closing":
+        """What it takes to let go of these files of a stamp. For each upload with one of them, that is what stays of
+        its files in place of their values: their leaves in its tree (commit.Closed). All of their features are read and
+        hashed for it, which takes seconds for a large file. So it is worked out before the transaction, for which
+        everybody else waits, and as_read() says in it whether anything changed since."""
+        rows = self._claiming_rows(sid, shas)
+        uploads: dict[int, set[int]] = defaultdict(set)
+        for f, seq in rows.items():
+            if seq is not None:   # one from before 0.6.4 gets its commitment later, as it is then
+                uploads[seq].add(f)
+        seeds, tops, before = {}, {}, {}
+        todo: list[tuple[int, int, int]] = []   # the upload, the file's place in it, and the file
+        for some in self.db.in_batches_iter("SELECT seq, seed, files, closed FROM upload_commits WHERE stamp_id = ? "
+                                            "AND seq IN ({IN})", sorted(uploads), [sid], 200):
+            for up in some:
+                seq = int(up["seq"])
+                seeds[seq], tops[seq] = bytes.fromhex(up["seed"]), json.loads(up["closed"] or "{}")
+                before[seq] = len(up["closed"] or "")
+                todo += [(seq, i, f) for i, f in enumerate(map(int, json.loads(up["files"]))) if f in uploads[seq]]
+        for k in range(0, len(todo), CLOSED_AT_ONCE):
+            parts = self.parts_by_file([f for _seq, _i, f in todo[k:k + CLOSED_AT_ONCE]])
+            for seq, i, f in todo[k:k + CLOSED_AT_ONCE]:
+                tops[seq][str(i)] = b"".join(commit.close(seeds[seq], i, parts[f])).hex()
+        return Closing(rows, before, {seq: json.dumps(x, separators=(",", ":")) for seq, x in tops.items()})
+
+    def _claiming_rows(self, sid: str, shas: Iterable[str]) -> dict[int, int | None]:
+        """The rows of a stamp that claim these files, by their ids, each with the entry of its upload."""
+        return {int(r["id"]): None if r["commit_seq"] is None else int(r["commit_seq"]) for r in self.db.in_batches(
+            "SELECT id, commit_seq FROM files WHERE stamp_id = ? AND COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})",
+            sorted(set(shas)), [sid], self.db.wide)}
+
+    def as_read(self, sid: str, shas: Sequence[str], ready: "Closing") -> bool:
+        """Whether the stamp is still as closing() read it. An upload or another statement changes that, as one that
+        another process took meanwhile. What is kept of an upload's files only grows."""
+        return self._claiming_rows(sid, shas) == ready.rows and {
+            int(r["seq"]): int(r["n"] or 0) for r in self.db.in_batches(
+                "SELECT seq, LENGTH(closed) AS n FROM upload_commits WHERE stamp_id = ? AND seq IN ({IN})",
+                sorted(ready.before), [sid], self.db.wide)} == ready.before
+
+    def let_go(self, sid: str, oid: str, shas: Iterable[str], kid: str, jws: str, salt: str, ready: "Closing") -> int:
         """The owner signed that these files of a stamp, by their hashes, are not theirs. The stamp still lists each,
         and claims it no longer, as with a file that somebody else signed: no check, conflict, lookup or map finds it.
         All that the registry holds of it goes, but for its hash, and the leaves of its parts in its upload's tree, with
-        which the upload's other files still open. In a transaction. Returns the entry that logs it."""
+        which the upload's other files still open. In a transaction. ``ready``: closing() of these files, which
+        as_read() found unchanged. Returns the entry that logs it."""
         shas = list(dict.fromkeys(shas))
-        rows = self.db.in_batches("SELECT id, commit_seq FROM files WHERE stamp_id = ? AND "
-                                  "COALESCE(third_party, 0) = 0 AND sha256 IN ({IN})", shas, [sid], self.db.wide)
-        self._close(sid, rows)
-        ids = [int(r["id"]) for r in rows]
+        self._shut(sid, ready)
+        self.db.execute_in(f"DELETE FROM questions WHERE owner_id = ? AND {_CLAIMS_NO_MORE} AND sha256 IN ({{IN}})",
+                           shas, [oid])
+        return self.keep_disclaimers(sid, oid, [(shas, kid, jws, salt)])[0]
+
+    def _shut(self, sid: str, ready: "Closing") -> None:
+        """Take the values of the files of closing() out, and their claim."""
+        self.db.executemany("UPDATE upload_commits SET closed = ? WHERE seq = ? AND stamp_id = ?",
+                            [(tops, seq, sid) for seq, tops in ready.kept.items()])
+        ids = sorted(ready.rows)
         self.db.execute_in("DELETE FROM feats WHERE file_id IN ({IN})", ids)
         self.db.execute_in("DELETE FROM stamp_markers WHERE stamp_id = ? AND file_id IN ({IN})", ids, [sid])
         gone = ", ".join(f"{n}_{x} = NULL" for n in SIM_LAYER_NAMES for x in ("s", "k"))
         self.db.execute_in(f"UPDATE files SET third_party = {LET_GO}, {gone}, dhash = NULL, recipes = NULL, "
                            "publisher = NULL, origin = NULL, cond_key = NULL WHERE id IN ({IN})", ids)
-        self.db.execute_in(f"DELETE FROM questions WHERE owner_id = ? AND {_CLAIMS_NO_MORE} AND sha256 IN ({{IN}})",
-                           shas, [oid])
-        return self.keep_disclaimer(sid, oid, shas, kid, jws, salt)
 
-    def _close(self, sid: str, rows: Sequence[Mapping[str, Any]]) -> None:
-        """Keep, of files whose values are about to go, their leaves in the trees of their uploads (commit.Closed)."""
-        uploads: dict[int, set[int]] = defaultdict(set)
-        for r in rows:
-            if r["commit_seq"] is not None:   # one from before 0.6.4 gets its commitment later, as it is then
-                uploads[int(r["commit_seq"])].add(int(r["id"]))
-        for seq, those in uploads.items():
-            up = self.db.one("SELECT seed, files, closed FROM upload_commits WHERE seq = ? AND stamp_id = ?",
-                             (seq, sid))
-            if up is None:
-                continue
-            seed, closed = bytes.fromhex(up["seed"]), json.loads(up["closed"] or "{}")
-            at = [(i, f) for i, f in enumerate(map(int, json.loads(up["files"]))) if f in those]
-            for k in range(0, len(at), 300):   # the features of some files at a time
-                parts = self.parts_by_file([f for _i, f in at[k:k + 300]])
-                closed.update((str(i), b"".join(commit.close(seed, i, parts[f])).hex()) for i, f in at[k:k + 300])
-            self.db.execute("UPDATE upload_commits SET closed = ? WHERE seq = ? AND stamp_id = ?",
-                            (json.dumps(closed, separators=(",", ":")), seq, sid))
+    def close_again(self, sid: str | None = None) -> int:
+        """A file that a stamp let go of can be claimed in it once more. A registry from before 0.7.10 on this database
+        takes it back, as while a new version starts, or after it was set back. Then it goes again: what the owner
+        signed about it stands. Of one stamp, or of all that got an upload since the last time. Returns how many files
+        it was."""
+        top, stamps = int((self.db.one("SELECT MAX(seq) AS n FROM log") or {}).get("n") or 0), [sid] if sid else []
+        if sid is None:   # an entry of the log is there for all once a later one is (log_append_all)
+            if (since := int(self.meta_get("closed_again") or 0)) >= top:
+                return 0
+            stamps = [r["stamp_id"] for r in self.db.query(
+                "SELECT DISTINCT u.stamp_id FROM upload_commits u JOIN disclaimers t ON t.stamp_id = u.stamp_id AND "
+                "t.seq < u.seq WHERE u.seq > ?", (since,))]
+        back: dict[str, list[str]] = defaultdict(list)
+        for r in self.db.in_batches(
+                "SELECT DISTINCT f.stamp_id, f.sha256 FROM files f JOIN shipped x ON x.stamp_id = f.stamp_id AND "
+                "x.sha256 = f.sha256 WHERE COALESCE(f.third_party, 0) = 0 AND f.commit_seq > x.disclaimed AND "
+                "f.stamp_id IN ({IN})", stamps):
+            back[r["stamp_id"]].append(r["sha256"])
+        left = 0
+        for one, shas in back.items():
+            for _ in range(CLOSE_TRIES):
+                ready = self.closing(one, shas)
+                with self.db.transaction():
+                    self.hold_stamp(one)
+                    if self.as_read(one, shas, ready):
+                        self._shut(one, ready)
+                        self.db.execute("UPDATE stamps SET updated = ? WHERE id = ?", (now(), one))
+                        break
+            else:
+                left += 1
+        if back:   # no entry of the log tells the check map of it (nodemap.MapService.needs_build)
+            self.meta_set("map_outdated", str(top))
+        if sid is None and not left:
+            self.meta_set("closed_again", str(top))
+        return sum(map(len, back.values()))
 
-    def keep_disclaimer(self, sid: str, oid: str, shas: Sequence[str], kid: str, jws: str, salt: str) -> int:
-        """Log and keep what an owner signed about files that a stamp lets go of, which it lists as shipped and not
-        claimed from now on. In a transaction. Returns the entry."""
-        seq = int(self.log_append("stamp.disclaimed", sid, {"claim": "sha256:" + sha256_hex(jws.encode()),
-                                                            "files": len(shas)})["seq"])
+    def keep_disclaimers(self, sid: str, oid: str, said: Sequence[tuple[Sequence[str], str, str, str]]) -> list[int]:
+        """Log and keep what an owner signed about files that a stamp lets go of: for each claim its files, the id of
+        its key, its text and its salt. The stamp lists the files as shipped and not claimed from now on. In a
+        transaction, with as many statements for a hundred claims as for one, since a stamp moves here with all of its
+        own. Returns the entries."""
+        seqs = [int(e["seq"]) for e in self.log_append_all([
+            ("stamp.disclaimed", sid, {"claim": "sha256:" + sha256_hex(jws.encode()), "files": len(shas)})
+            for shas, _kid, jws, _salt in said])]
         self.db.insert("disclaimers", ("stamp_id", "seq", "kid", "jws", "salt", "n", "ts"),
-                       [(sid, seq, kid, jws, salt, len(shas), now())])
+                       [(sid, seq, kid, jws, salt, len(shas), now())
+                        for seq, (shas, kid, jws, salt) in zip(seqs, said)])
+        of = {h: seq for seq, (shas, *_rest) in zip(seqs, said) for h in shas}
         listed = {r["sha256"] for r in self.db.in_batches(   # it claimed some of them, and listed them too
-            "SELECT sha256 FROM shipped WHERE stamp_id = ? AND sha256 IN ({IN})", shas, [sid], self.db.wide)}
-        self.db.insert("shipped", ("stamp_id", "sha256", "disclaimed"), [(sid, h, seq) for h in shas],
+            "SELECT sha256 FROM shipped WHERE stamp_id = ? AND sha256 IN ({IN})", list(of), [sid], self.db.wide)}
+        self.db.insert("shipped", ("stamp_id", "sha256", "disclaimed"), [(sid, h, seq) for h, seq in of.items()],
                        "ON CONFLICT (stamp_id, sha256) DO UPDATE SET disclaimed = excluded.disclaimed")
-        self._list(oid, [h for h in shas if h not in listed], 1, 1)
+        self._list(oid, [h for h in of if h not in listed], 1, 1)
         self._list(oid, sorted(listed), 0, 1)
         self.db.execute("UPDATE stamps SET disclaimed = COALESCE(disclaimed, 0) + ?, updated = ? WHERE id = ?",
-                        (len(shas), now(), sid))
-        return seq
+                        (sum(len(shas) for shas, *_rest in said), now(), sid))
+        return seqs
 
     def let_go_of(self, sid: str, shas: Iterable[str]) -> set[str]:
         """Which of these files the stamp's owner let go of. They cannot come back into it."""
@@ -2411,11 +2517,10 @@ class Store:
         return int(self.db.one("SELECT COUNT(*) AS n FROM shipped WHERE stamp_id = ? AND disclaimed IS NOT NULL",
                                (sid,))["n"])   # type: ignore[index]
 
-    def claims_other_than(self, sid: str, shas: Iterable[str]) -> bool:
-        """Whether a stamp claims any file but these."""
-        row = self.db.one("SELECT COUNT(DISTINCT sha256) AS n FROM files WHERE stamp_id = ? AND "
-                          "COALESCE(third_party, 0) = 0", (sid,))
-        return int(row["n"]) > len(self.claimed_shas(sid, list(shas)))  # type: ignore[index]
+    def claims_n(self, sid: str) -> int:
+        """How many different files a stamp claims."""
+        return int(self.db.one("SELECT COUNT(DISTINCT sha256) AS n FROM files WHERE stamp_id = ? AND "
+                               "COALESCE(third_party, 0) = 0", (sid,))["n"])   # type: ignore[index]
 
     def disclaimers(self, sid: str) -> list[dict[str, Any]]:
         """What the owner signed about files that the stamp let go of, oldest first."""

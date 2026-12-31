@@ -82,8 +82,8 @@ from . import arbiter as arbiter_mod
 from . import rules
 from . import wake as wake_mod
 from .peers import describe as describe_peers, parse_peers
-from .store import (COMMIT_KINDS, FILE_FEATURES, IMAGE_FEATURES, LET_GO, LEVEL_LABEL, PUBLIC_NAME_LEVELS, RECEIPT_TYP,
-                    SIM_LAYER_NAMES, STAMP_FEATURES, Contents, Store, counted, file_parts, identity_level)
+from .store import (CLOSE_TRIES, COMMIT_KINDS, FILE_FEATURES, IMAGE_FEATURES, LET_GO, LEVEL_LABEL, PUBLIC_NAME_LEVELS,
+                    RECEIPT_TYP, SIM_LAYER_NAMES, STAMP_FEATURES, Contents, Store, counted, file_parts, identity_level)
 
 ID_RE = re.compile(r"^[a-z]{3,5}_[0-9a-z]{16}$")
 STAMP_PAGE = re.compile(r"/s/[a-z]{3,5}_[0-9a-z]{16}")   # a stamp's page, without its QR codes and badge
@@ -133,6 +133,7 @@ OWNER_CHANGES = ("owner.contact", "owner.terms", "owner.identity", "owner.key", 
 REVOKED_A_DAY = 1000   # and the tokens that an owner revokes in 24 hours
 MAX_ATTESTED = 50      # times that a stamp is attested in all. A proof shows every attestation, and each can take 4 KB
 MAX_DISCLAIMERS = 100    # and that its owner lets go of files of it. A proof shows each of those too (0.7.10)
+SHOWN_BY = 10_000        # the status page gives the features that the registry holds in steps of so many (0.7.10)
 CHANGES_FROM_ONE = 500   # and the changes of accounts that come from one address in a day, whichever they are
 WAITS_A_DAY = 20       # changes of a stamp's policy in a day that wait for other owners, whom each one tells
 CASES_A_DAY = 100      # cases that one caller opens in a day
@@ -333,6 +334,11 @@ def alert_text(a: dict[str, Any]) -> str:
         return f"case {d.get('case')}: no answer by the date; the stamp is suspended."
     if k == "decided":
         return f"case {d.get('case')} was decided: {d.get('status')}."
+    if k == "appealed":
+        return (f"case {d.get('case')}: the claimant appealed the decision. It stays in effect until an arbiter "
+                "decides the appeal.")
+    if k == "appeal_decided":
+        return f"the appeal in case {d.get('case')} was decided: {d.get('status')}."
     if k == "recovery-requested":
         return (f"someone asked for a new key to take over this owner account (recovery {d.get('recovery')}). If it "
                 f"was not you, run: grantstamp owner recover --cancel {d.get('recovery')}")
@@ -1061,6 +1067,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             cache.pop("trim", None)   # so many since the last time that the next one cannot wait
         if events:
             step(lambda: cached("trim", 3600, lambda: store.trim_checks(events, told)), "the end of old events")
+        # what an older registry took back into a stamp that had let go of it, as during a deploy (0.7.10)
+        step(lambda: cached("closed", 600, store.close_again), "the files that owners let go of")
         step(lambda: cached("lists", 3600, store.renew_lists), "the lists, and the questions to owners")
         step(sender.sweep, "the alerts")
         if tree.policy.witness_urls:  # new checkpoints go to the witnesses, off the request path
@@ -1119,7 +1127,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             db = {"ok": True, "ms": round((time.perf_counter() - t0) * 1000, 1), "engine": store.db.dialect,
                   "bytes": store.database_bytes(), "bytes_limit": room or None}
             held = cached(features_key, 60, store.features_stored)   # the sweep keeps its own count
-            db["features"] = held["total"]
+            # in round numbers: how much it falls when a stamp lets go of a file would tell which one it was (0.7.10)
+            db["features"] = held["total"] // SHOWN_BY * SHOWN_BY
             db["features_limit"] = s.quota_features_total or None
         except Resting:
             raise   # resting is not failing: this look is not taken
@@ -2362,18 +2371,19 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
     def listed_already(oid: str, files: list[dict[str, Any]], third: set[int], held: Iterable[int] = ()) -> dict[
             str, Any]:
         """The files of an upload that other owners list as shipped and not theirs, by their places, each with how many
-        owners (``listed_by_others``), as it stood when the week began. And those that this owner claims in no stamp
-        now, and listed so in another one (``listed_before``) or let go of (``let_go_before``). Not those that carry no
-        claim, that are too small to be a copy, or that are signed with a key that this owner proved. ``held``: those
-        that a case keeps out (``held_by_case``, taken_out) (0.7.10)."""
+        owners (``listed_by_others``), as it stood when the week began. And those that this owner listed so in another
+        stamp and claims in none (``listed_before``), or let go of by a signed statement and did not claim since
+        (``let_go_before``). Not those that carry no claim, or that are signed with a key that this owner proved. The
+        first two leave out what is too small to be a copy. ``held``: those that a case keeps out (``held_by_case``,
+        taken_out) (0.7.10)."""
         keys = {k["key"] for k in store.codesign_keys(oid)}
-        at = {i: str(e["sha256"]).lower() for i, e in enumerate(files) if i not in third
-              and int(e.get("size", 0)) >= MIN_EXACT_BYTES
-              and (e.get("signed_reported") or {}).get("key") not in keys}
-        n, before = store.listed_elsewhere(oid, at.values()), store.disowned(oid, at.values())
+        every = {i: str(e["sha256"]).lower() for i, e in enumerate(files) if i not in third
+                 and (e.get("signed_reported") or {}).get("key") not in keys}
+        at = {i: sha for i, sha in every.items() if int(files[i].get("size", 0)) >= MIN_EXACT_BYTES}
+        n, before = store.listed_elsewhere(oid, at.values()), store.disowned(oid, every.values())
         return {"listed_by_others": {i: n[sha] for i, sha in at.items() if sha in n},
                 "listed_before": [i for i, sha in at.items() if before.get(sha) is False],
-                "let_go_before": [i for i, sha in at.items() if before.get(sha)],
+                "let_go_before": [i for i, sha in every.items() if before.get(sha)],
                 **({"held_by_case": sorted(held)} if held else {})}
 
     def taken_out(oid: str, files: Sequence[Mapping[str, Any]], but: Container[int] = ()) -> dict[int, str]:
@@ -3397,6 +3407,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                                        *got["disclaimers"])))
         seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
+            store.hold_lists()
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
             sid = store.create_stamp(oid, title, version, kind, description, policy, listed, exclusive)
@@ -3421,8 +3432,9 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     "origin": {"seq": u["entry"]["seq"], "hash": u["entry"]["hash"],
                                "witnessed": u["witnessed"]}}) for u, b in zip(got["uploads"][1:], got["bundles"][1:])])
             store.add_claims([(sid, c["act"], c["kid"], c["claim"]) for c in got["later"]])
-            for x in got["disclaimers"]:   # each with an entry of its own here too
-                store.keep_disclaimer(sid, oid, x["files"], x["kid"], x["claim"], x["salt"])
+            if got["disclaimers"]:   # each with an entry of its own here too
+                store.keep_disclaimers(sid, oid, [(x["files"], x["kid"], x["claim"], x["salt"])
+                                                  for x in got["disclaimers"]])
             tell_owners(sid, oid, co_owners=found, passed=passed, disputed=disputed, overlaps=overlaps)
             note_questions(sid, oid, [*shipped, *gone], data, files, listed_already(oid, files, third))
         return {"stamp": store.stamp_public(sid), "page": page_url(sid), "stored": counts,
@@ -3791,6 +3803,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         keeps(oid, policy, policy, said["description"], claim and claim[1])   # a policy is in the stamp and in the log
         seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
+            if shipped or already["listed_by_others"]:
+                store.hold_lists()
             for rid, doc in new_recipes.items():
                 store.publish_recipe(oid, rid, doc)
             sid = store.create_stamp(oid, title, said["version"], said["kind"], said["description"], policy, listed,
@@ -3859,12 +3873,22 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                     **shown_of("overlaps", []), **listed_already(d["owner_id"], [], set())}
         if (again := repeated()) is not None:
             return again
-        if d["disclaimed"] and (gone := store.let_go_of(sid, [str(e["sha256"]).lower() for e in files])):
-            raise HTTPException(409, f"you let go of {len(gone):,} of these files, for good in this stamp (0.7.10). If "
-                                     "they are yours after all, register them in a new stamp")
-        if d["disclaimed"] and store.let_go_known(sid) < int(d["disclaimed"]):   # as the operator purged it
-            raise HTTPException(409, "you let go of files of this stamp, and the registry no longer holds which ones. "
-                                     "So it takes no more files. Register them in a new stamp")
+
+        def takes(is_now: Mapping[str, Any]) -> int:
+            """See that the stamp takes these files: none that it let go of, and none at all where nobody knows which
+            those are, as after the operator purged it. ``is_now``: the stamp. Returns of how many files it let go."""
+            if is_now["status"] == "withdrawn":
+                raise HTTPException(409, "this stamp was withdrawn, so it takes no more files. Register a new one")
+            if not (n := int(is_now["disclaimed"] or 0)):
+                return n
+            if gone := store.let_go_of(sid, [str(e["sha256"]).lower() for e in files]):
+                raise HTTPException(409, f"you let go of {len(gone):,} of these files, for good in this stamp "
+                                         "(0.7.10). If they are yours after all, register them in a new stamp")
+            if store.let_go_known(sid) < n:
+                raise HTTPException(409, "you let go of files of this stamp, and the registry no longer holds which "
+                                         "ones. So it takes no more files. Register them in a new stamp")
+            return n
+        gone_then = takes(d)
         require_stamper(d["owner_id"])
         third = third_party(files, d["owner_id"])
         new_recipes = take_recipes(d["owner_id"], data.get("recipes"), files)
@@ -3896,9 +3920,13 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         keeps(d["owner_id"], claim and claim[1])
         seed, (root, nparts) = commitment(files, budget)
         with store.db.transaction():
-            store.hold_stamp(sid)   # another process's upload of it at once comes before or after this one
+            if already["listed_by_others"]:
+                store.hold_lists()
+            by_now = store.hold_stamp(sid)   # another process's upload of it at once comes before or after this one
             if (again := repeated()) is not None:
                 return again
+            if by_now["status"] == "withdrawn" or int(by_now["disclaimed"]) != gone_then:
+                takes(by_now)   # as while a new version starts, when two processes serve requests (0.7.10)
             for rid, doc in new_recipes.items():
                 store.publish_recipe(d["owner_id"], rid, doc)
             ids: list[int] = []
@@ -4043,6 +4071,7 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
             store.purge_files(sid)       # those that came after it was withdrawn, as they could before 0.7.8
             return {"stamp": store.stamp_public(sid)}
         with store.db.transaction():
+            store.hold_lists()
             store.hold_stamp(sid)   # a decision about a case, in another process, comes before or after
             store.bar(sid)          # what a case holds does not come back in another stamp of this owner (0.7.10)
             store.set_stamp_status(sid, "withdrawn", cause={"by": "owner"})
@@ -4079,30 +4108,43 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                                    "n": len(shas)})
         if not claim:
             raise HTTPException(400, "claim is required")
-        if d["status"] not in ("active", "conflict"):
-            raise HTTPException(409, "this stamp was withdrawn, so it claims no file" if d["status"] == "withdrawn" else
-                                f"this stamp is {d['status']}, so it claims nothing now. You can withdraw it, or write "
-                                "to the registry operator")
-        with store.db.transaction():
-            store.hold_stamp(sid)   # what another process does with it comes before or after, so it is read here
-            if len(store.let_go_of(sid, shas)) == len(shas):   # sent again, as after a lost answer
-                return {"stamp": store.stamp_public(sid), "disclaimed": len(shas), "repeated": True}
-            may_change(sid, STAMP_CHANGES)
-            missing = sorted(set(shas) - store.claimed_shas(sid, shas))
-            if missing:
-                raise HTTPException(400, detail={"error": f"the stamp does not claim {len(missing):,} of these files",
-                                                 "files": missing[:20]})
-            if not store.claims_other_than(sid, shas):
-                raise HTTPException(409, "the stamp would claim nothing any more. Withdraw it instead: `grantstamp "
-                                         f"withdraw {sid}`")
-            if len(store.disclaimers(sid)) >= MAX_DISCLAIMERS:
-                raise HTTPException(409, f"you let go of files of this stamp {MAX_DISCLAIMERS} times, the most there "
-                                         "can be. Withdraw it, and register what is yours in a new stamp")
-            keeps(oid, claim[1], salt)
-            store.bar(sid, shas)
-            store.let_go(sid, oid, shas, *claim, salt)
-            store.still_claimed(sid, oid, shas)
-        return {"stamp": store.stamp_public(sid), "disclaimed": len(shas)}
+
+        def still_claims(status: str) -> None:
+            if status not in ("active", "conflict"):
+                raise HTTPException(409, "this stamp was withdrawn, so it claims no file" if status == "withdrawn" else
+                                    f"this stamp is {status}, so it claims nothing now. You can withdraw it, or write "
+                                    "to the registry operator")
+        still_claims(d["status"])
+        if d["disclaimed"]:   # what an older registry on this database took back in goes first (Store.close_again)
+            store.close_again(sid)
+        for _ in range(CLOSE_TRIES):
+            ready = store.closing(sid, shas)   # seconds for large files, so nobody waits for it (0.7.10)
+            with store.db.transaction():
+                store.hold_lists()
+                still_claims(store.hold_stamp(sid)["status"])   # another process's change comes before or after
+                if again := len(store.let_go_of(sid, shas)) == len(shas):   # sent again, as after a lost answer
+                    break
+                may_change(sid, STAMP_CHANGES)
+                missing = sorted(set(shas) - store.claimed_shas(sid, shas))
+                if missing:
+                    raise HTTPException(400, detail={"error": f"the stamp does not claim {len(missing):,} of these "
+                                                              "files", "files": missing[:20]})
+                if store.claims_n(sid) == len(shas):
+                    raise HTTPException(409, "the stamp would claim nothing any more. Withdraw it instead: "
+                                             f"`grantstamp withdraw {sid}`")
+                if len(store.disclaimers(sid)) >= MAX_DISCLAIMERS:
+                    raise HTTPException(409, f"you let go of files of this stamp {MAX_DISCLAIMERS} times, the most "
+                                             "there can be. Withdraw it, and register what is yours in a new stamp")
+                if store.as_read(sid, shas, ready):
+                    keeps(oid, claim[1], salt)
+                    store.bar(sid, shas)
+                    store.let_go(sid, oid, shas, *claim, salt, ready)
+                    store.still_claimed(sid, oid, shas)
+                    break
+        else:
+            raise HTTPException(503, "this stamp changes at the same time in another process. Try again",
+                                headers={"Retry-After": "30"})
+        return {"stamp": store.stamp_public(sid), "disclaimed": len(shas), **({"repeated": True} if again else {})}
 
     @app.get("/v1/stamps/{sid}/disclaimers")
     async def disclaimers(sid: str, request: Request, after: int = 0):

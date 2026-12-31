@@ -914,6 +914,8 @@ class MapService:
             return True
         if latest["notice"].get("format") != sealmap.FORMAT:   # made by another version: 0.7.4, after a rollback
             return True
+        if int(self.store.meta_get("map_outdated") or 0) >= latest["seq"]:   # Store.close_again (0.7.10)
+            return True
         return self.changed_since(latest["seq"])
 
     def changed_since(self, seq: int) -> bool:
