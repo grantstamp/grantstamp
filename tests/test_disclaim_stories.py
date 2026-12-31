@@ -36,15 +36,12 @@ class Model:
         return {f for x in self.of(o) for f in self.claims(x)}
 
     def lists(self, o):
-        return {f for x in self.of(o, "active", "suspended") for f in x["ship"] | x["gone"]}
+        return {f for x in self.of(o, "active", "suspended") for f in x["ship"] | x["gone"]} | self.went(o)
 
     def went(self, o):
-        """What a stamp of the owner let go of and none of theirs claimed since. Older claims do not count."""
-        gone = {}
-        for x in self.of(o, "active", "suspended"):
-            for f in x["gone"]:
-                gone[f] = max(gone.get(f, -1), x["at"][f])
-        return {f for f, at in gone.items() if not any(f in self.claims(x) and x["at"][f] > at for x in self.of(o))}
+        """What a stamp of the owner let go of. It holds for good, also after a later claim and after the stamp was
+        withdrawn (0.7.10, the last look)."""
+        return {f for x in self.of(o, "active", "suspended", "withdrawn") for f in x["gone"]}
 
     def held(self, o):
         """What the owner took out of a stamp that a case holds."""
@@ -127,9 +124,11 @@ def test_a_random_story_agrees_with_a_simple_model(registry, seed):
                 x["at"].update(dict.fromkeys(files, step))
                 assert x["status"] != "withdrawn" and not set(files) & x["gone"], (step, act, files, x)
                 assert not m.refuses(x["o"], files) or x["status"] == "suspended", (step, act, files, x)
+                assert not set(files) & m.went(x["o"]), (step, act, files, x)   # an upload with no salt (0.7.10)
             except RegistryError as e:
                 assert e.status == 409 and (x["status"] == "withdrawn" or set(files) & x["gone"]
-                                            or m.refuses(x["o"], files)), (step, act, e.detail, files, x)
+                                            or m.refuses(x["o"], files) or set(files) & m.went(x["o"])), (
+                    step, act, e.detail, files, x)
         elif act == "let go":
             files = set(r.sample(sorted(set(x["files"])), r.randint(1, len(set(x["files"])))))
             fits = x["status"] == "active" and not files & x["gone"] and bool(there - files)

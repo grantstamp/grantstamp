@@ -4,6 +4,7 @@ that came back, words and answers that signed away more than their owner meant, 
 import contextlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -59,8 +60,8 @@ def test_a_statement_about_many_uploads_holds_up_nobody_for_longer(registry, mon
     taken = []
     for uploads in (2, 12):
         sid = stamped(c, 500, title=f"With {uploads}")
-        for k in range(uploads):
-            c._request("POST", f"/v1/stamps/{sid}/files", {"files": [made(k)]}, sign=True)
+        for k in range(uploads):   # as a client of 0.7.10 sends it, with a salt: two of them were let go of before
+            c._request("POST", f"/v1/stamps/{sid}/files", {"files": [made(k)], "salt": "a" * 32}, sign=True)
         with counted(store, monkeypatch) as seen:
             c.disclaim(sid, [sha(k) for k in range(uploads)])
         taken.append(seen[0])
@@ -112,6 +113,7 @@ def by_an_older_registry(c, monkeypatch, sid, *seeds):
     with monkeypatch.context() as m:
         m.setattr(store_module.Store, "let_go_of", lambda self, sid, shas: set())
         m.setattr(store_module.Store, "let_go_known", lambda self, sid: 10 ** 9)
+        m.setattr(store_module.Store, "disowned", lambda self, oid, shas: {})
         c._request("POST", f"/v1/stamps/{sid}/files", {"files": [made(s) for s in seeds]}, sign=True)
 
 
@@ -690,14 +692,15 @@ def test_the_next_release_names_each_file_that_was_let_go_of(shell, registry):
     assert done == 0 and "left out without asking: 2 files that another stamp of yours let go of." in out
     assert "\n    src/small.py\n    src/util.py\n" in out and last_stamp(shell, registry)["files"] == 2
     assert list(found(registry, 50)) == [other]
-    # what the owner registers again after that is theirs, whatever they signed before
+    # what the owner registers again after that is in the new stamp. What they signed holds for the next release all
+    # the same, which asks them, or leaves it out and names it (0.7.10, the last look)
     c = own_client(shell, registry)
     files = {"files": [entry_of(shell, "src/small.py"), entry_of(shell, "src/util.py")]}
     for e in files["files"]:
         e["path"] = "#0"
     assert len(c.register(files, title="Moonrise", dry_run=True)["let_go_before"]) == 2
     c.register(files, title="Moonrise")
-    assert c.register(files, title="Moonrise", dry_run=True)["let_go_before"] == {}
+    assert len(c.register(files, title="Moonrise", dry_run=True)["let_go_before"]) == 2
 
 
 @pytest.mark.parametrize("fails", [429, 500, 503, "timeout"])
@@ -832,8 +835,10 @@ def test_what_no_answer_is_about_is_not_claimed_again_either(shell, registry, wh
     assert f"\n    {named}\n" in shell["register"]("--version", "5", "--dry-run", "--yes")[1]
     done, out = shell["register"]("--version", "5", typed=["y"])
     assert done == 0 and last_stamp(shell, registry)["files"] == claimed and claims_it() == shell["last"][-1:], out
+    # what was signed holds: a build job leaves it out again, and names it (0.7.10, the last look)
     done, out = shell["register"]("--version", "6")
-    assert done == 0 and "let go of" not in out and last_stamp(shell, registry)["files"] == claimed, out
+    assert done == 0 and "left out without asking: 1 file that another stamp of yours let go of." in out, out
+    assert f"\n    {named}\n" in out and last_stamp(shell, registry)["files"] == claimed - 1 - inside
 
 
 def test_answers_given_one_by_one_are_kept_as_they_come(shell, registry):
@@ -1018,3 +1023,124 @@ def test_the_public_digests_confirm_no_guess_at_the_owners_files(registry, monke
         with pytest.raises(RegistryError) as exc:
             c._request("POST", "/v1/stamps", {"title": "Odd", "bundle": {"files": files[:1], "salt": salt}}, sign=True)
         assert exc.value.status == 400 and "salt" in str(exc.value.detail)
+
+
+# ---------------------------------------------------------------- what the last look found the second time
+def test_a_withdrawal_does_not_undo_what_was_let_go_of(shell, registry):
+    """The owner let go of a file and then withdrew the stamp. The next release claimed the file again without a word,
+    as the registry had deleted what the stamp let go of (0.7.10, the last look)."""
+    assert shell["register"](typed=THEIRS)[0] == 0
+    first = shell["last"][-1]
+    assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
+    assert shell["run"]("withdraw", first)[0] == 0
+    done, out = shell["register"]("--version", "2")
+    assert done == 0 and "left out without asking: 1 file that another stamp of yours let go of." in out, out
+    assert "\n    src/util.py\n" in out and last_stamp(shell, registry)["files"] == 2
+
+
+def test_a_program_from_before_0_7_10_claims_nothing_that_was_let_go_of(registry):
+    """It sends no salt, and does not tell its owner of a statement. Its release claimed the file again without a word
+    (0.7.10, the last look). Its dry run is as before."""
+    c = own(registry)
+    sid = stamped(c, 1, 2, 3)
+    c.disclaim(sid, [sha(1)])
+    said = c.log()[-1]["seq"]
+    old = {"title": "Moonrise", "version": "2", "policy": {"preset": "standard"},
+           "bundle": {"files": [made(1), made(4)]}}
+    assert c._request("POST", "/v1/stamps", {**old, "dry_run": True}, sign=True)["let_go_before"] == {"0": said}
+    with pytest.raises(RegistryError) as exc:
+        c._request("POST", "/v1/stamps", old, sign=True)
+    assert exc.value.status == 409 and "1 of these files were let go of by a stamp of yours" in exc.value.detail
+    other = stamped(c, 4, title="Other")
+    with pytest.raises(RegistryError) as exc:
+        c._request("POST", f"/v1/stamps/{other}/files", {"files": [made(1)]}, sign=True)
+    assert exc.value.status == 409 and "programs from before 0.7.10 do not know" in exc.value.detail
+    c._request("POST", f"/v1/stamps/{other}/files", {"files": [made(5)]}, sign=True)   # what was not let go of
+    assert found(registry, 1) == {} and list(found(registry, 5)) == [other]
+
+
+def test_a_list_of_what_is_not_the_owners_goes_only_with_a_salt(registry):
+    """Without one, the digests of the public claim confirm a guess at the list. Clients from before 0.7.10 send none
+    (0.7.10, the last look). They can still register without the list."""
+    c = own(registry)
+    old = {"title": "Moonrise", "version": "1", "policy": {"preset": "standard"},
+           "bundle": {"files": [made(1)], "shipped": [sha(9)]}}
+    assert c._request("POST", "/v1/stamps", {**old, "dry_run": True}, sign=True)["dry_run"]
+    with pytest.raises(RegistryError) as exc:
+        c._request("POST", "/v1/stamps", old, sign=True)
+    assert exc.value.status == 400 and "--no-shipped-list" in exc.value.detail
+    assert c._request("POST", "/v1/stamps", {**old, "bundle": {"files": [made(1)]}}, sign=True)["stamp"]["id"]
+    assert c.register({"files": [made(2)], "shipped": [sha(9)]}, title="New")["shipped"] == 1   # with a salt
+
+
+def test_a_statement_past_the_bytes_of_a_day_reads_no_file(registry, monkeypatch):
+    """That refusal came after the files were read. One account could send such statements on and on, and everybody
+    else's checks waited (0.7.10, the last look)."""
+    from test_kept_for_good import ratelimit_of
+
+    c, store = own(registry), registry["app"].state.store
+    sid = stamped(c, *range(1, 6))
+    bucket = ratelimit_of(SimpleNamespace(app=registry["app"]))._buckets[f"kept:{c.oid}"]
+    left, bucket.tokens = bucket.tokens, 0   # the account's bytes of the day are spent
+
+    def closing(*args):
+        raise AssertionError("the files were read")
+    with monkeypatch.context() as m:
+        m.setattr(store, "closing", closing)
+        with pytest.raises(RegistryError) as exc:
+            c.disclaim(sid, [sha(1)])
+        assert exc.value.status == 429 and "this account" in str(exc.value.detail)
+    bucket.tokens = left
+    c.disclaim(sid, [sha(1)])
+    assert c.stamp(sid)["disclaimed"] == 1
+
+
+def test_a_path_in_a_project_that_let_go_of_it_means_no_other_project(shell, registry, monkeypatch):
+    """Alpha and Beta, both registered here, each with a src/util.py of its own. After Alpha let go of its own, the same
+    command in Alpha's folder let go of Beta's, with --yes and without a question (0.7.10, the last look)."""
+    alpha, beta = (project(shell, name, util=code(k), main=code(k + 1)) for name, k in (("Alpha", 11), ("Beta", 21)))
+    monkeypatch.chdir(shell["game"].parent / "alpha")
+    assert shell["run"]("disclaim", "./src/util.py", "--title", "Alpha", "--yes")[0] == 0
+    done, out = shell["run"]("disclaim", "./src/util.py", "--yes")
+    assert "names different files in 2 of your projects" in str(done) + out
+    assert [make_client(registry).stamp(s)["disclaimed"] for s in (alpha, beta)] == [1, 0]
+
+
+def test_answers_one_by_one_about_what_was_let_go_of_are_kept_as_they_come(shell, registry):
+    """The archives that the owner let go of are asked about at the next release. Whoever stopped after saying of the
+    first one that it is theirs was asked about it again (0.7.10, the last look)."""
+    small = {f"icon{k}": b"<svg>" + b"%d" % k * 90 + b"</svg>" for k in range(9)}
+    paths = ["art/one.zip", "art/two.zip"]
+    for k, path in enumerate(paths):
+        zipped(shell["game"] / path, **small, **{f"part{k}": code(80 + k)})
+    assert shell["register"](typed=THEIRS)[0] == 0
+    listed(shell, registry, *paths)
+    done, out = at_terminal(shell, typed=["n", "y"])
+    assert done == 0 and make_client(registry).stamp(shell["last"][-1])["disclaimed"] == 2, out
+    done, out = shell["register"]("--version", "2", typed=["o", "y", "q"])
+    assert "Stopped. Nothing was registered." in str(done) + out
+    assert letgo.said_mine() == {entry_of(shell, paths[0])["sha256"]}
+
+
+def test_each_stamp_of_an_audit_waits_a_minute_before_others_are_said_to_see_something_else(registry, monkeypatch):
+    """The first stamp took the pauses, as one that is wrong for whoever asks. A later one that changed while the audit
+    ran was said to show others something else, while a cache still had its copy from before (0.7.10, the last
+    look)."""
+    c = own(registry)
+    wrong, later = stamped(c, 1, 2, 3), stamped(c, 4, 5, 6, title="Later")
+    old = c.proof(later)
+    c.disclaim(later, [sha(5)])
+    real, waits = c._request, []
+    monkeypatch.setattr(client_mod, "READ_AGAIN", (0.0, 5.0, 60.0))
+    monkeypatch.setattr(c, "sleep", waits.append)
+
+    def request(method, path, body=None, *, params=None, **kw):
+        got = real(method, path, body, params=params, **kw)
+        if path == f"/v1/stamps/{wrong}":
+            return {**got, "title": "Another"}
+        if path == f"/v1/stamps/{later}/proof" and not params and sum(waits) < 66:
+            return json.loads(json.dumps(old))   # a cache keeps it for a minute from the statement
+        return got
+    monkeypatch.setattr(c, "_request", request)
+    res = c.audit([wrong, later], witness=None, check_dns=False)
+    assert res["stamps"][0]["problems"] and res["stamps"][1]["problems"] == [] and waits == [5.0, 60.0, 60.0]

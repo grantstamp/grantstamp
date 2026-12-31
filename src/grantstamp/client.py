@@ -578,6 +578,8 @@ class Client:
                     self.sleep(pause)
                 res = look(sid, fresh=True)
             if shown["problems"] and not res["problems"]:
+                # a cache keeps a copy for a minute, also of what changed since the audit began (0.7.10, the last look)
+                left = left or [READ_AGAIN[-1]]
                 while (shown := look(sid))["problems"] and left:
                     self.sleep(left.pop(0))
                 if shown["problems"]:

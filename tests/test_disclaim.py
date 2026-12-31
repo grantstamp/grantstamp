@@ -362,14 +362,20 @@ def test_no_other_way_leads_back_into_the_stamp(registry):
         with pytest.raises(RegistryError) as e:
             add(c, sid, made(8), odd)
         assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
-    # the operator deleted what the registry held of it, also which files these were, and set the stamp free again
+    # the operator deleted what the registry held of it, but for which files the stamp let go of (0.7.10, the last
+    # look), and set the stamp free again
     admin.purge_stamp(store, sid, "to free the space")
     admin.set_stamp_status(store, sid, "active")
-    for f in (made(2), made(1)):
-        with pytest.raises(RegistryError) as e:
-            add(c, sid, f)
-        assert e.value.status == 409 and "no longer holds which ones" in e.value.detail
-    assert found(registry, 2) == {} and c.stamp(sid)["disclaimed"] == 1
+    with pytest.raises(RegistryError) as e:
+        add(c, sid, made(2))
+    assert e.value.status == 409 and "you let go of 1 of these files" in e.value.detail
+    add(c, sid, made(1))
+    assert found(registry, 2) == {} and list(found(registry, 1)) == [sid] and c.stamp(sid)["disclaimed"] == 1
+    # where the registry no longer knows them, as after a registry from before 0.7.10 deleted them, it takes nothing
+    store.db.execute("DELETE FROM shipped WHERE stamp_id = ?", (sid,))
+    with pytest.raises(RegistryError) as e:
+        add(c, sid, made(3))
+    assert e.value.status == 409 and "no longer holds which ones" in e.value.detail
     # one that let go of nothing takes them, as before
     plain = stamped(c, 5)
     admin.purge_stamp(store, plain, "to free the space")
@@ -781,10 +787,12 @@ def test_what_an_owner_said_before_comes_back_in_the_answer(registry):
     c.disclaim(old, [sha(1), sha(2)])
     assert before(dry_run=True) == ([0], [1, 2])   # the list has 1 too, and what was signed counts
     assert before(own(registry, "Another"), dry_run=True) == ([], [])
-    assert before() == ([0], [1, 2]) and before(dry_run=True) == ([], [])
+    # a later claim does not end what was signed: a program from before 0.7.10 makes one without a word. Only the
+    # owner's answer, when told of the statement, counts over it (0.7.10, the last look)
+    assert before() == ([0], [1, 2]) and before(dry_run=True) == ([], [1, 2])
 
 
-def test_a_withdrawn_stamp_says_nothing_any_more_of_what_it_listed(registry):
+def test_a_withdrawn_stamp_says_nothing_any_more_of_what_it_only_listed(registry):
     c, store = own(registry), registry["app"].state.store
     listed, let = stamped(c, 1, shipped=[5]), stamped(c, 2, 3)
     c.disclaim(let, [sha(2)])
@@ -794,8 +802,8 @@ def test_a_withdrawn_stamp_says_nothing_any_more_of_what_it_listed(registry):
     c.withdraw(listed)
     c.withdraw(let)
     res = c.register(files, title="New", dry_run=True)
-    assert (res["listed_before"], res["let_go_before"]) == ([], {})
-    assert store.db.one("SELECT COUNT(*) AS n FROM lists")["n"] == 0
+    assert (res["listed_before"], list(res["let_go_before"])) == ([], ["1"])   # what was signed holds (0.7.10)
+    assert store.db.one("SELECT COUNT(*) AS n FROM lists")["n"] == 1
 
 
 def test_an_owners_stamps_come_in_the_order_of_the_log(registry):
@@ -1668,14 +1676,17 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
     # the answers file has learned it, so the next one needs no registry for that
     done, out = shell["register"]("--version", "3")
     assert done == 0 and told not in out and last_stamp(shell, registry)["files"] == 2
-    # at a terminal the owner is asked, and can take it back in a new stamp, which the next release follows
+    # at a terminal the owner is asked, and can take it back in a new stamp. The answers file keeps that, and the next
+    # release follows it. One that knows nothing of it leaves the file out again, and names it (0.7.10, the last look)
     shell["answers"].write_text(answers)
     done, out = shell["register"]("--version", "4", typed=["m"])
     assert done == 0 and "It is not yours, as another stamp of yours says." in out
     assert "Other owners ship" not in out and last_stamp(shell, registry)["files"] == 3
-    shell["answers"].write_text(answers)
     done, out = shell["register"]("--version", "5")
     assert done == 0 and told not in out and last_stamp(shell, registry)["files"] == 3
+    shell["answers"].write_text(answers)
+    done, out = shell["register"]("--version", "6")
+    assert done == 0 and told in out and "\n    src/util.py\n" in out and last_stamp(shell, registry)["files"] == 2
 
 
 def test_a_signed_word_counts_over_an_older_answer(shell, registry):

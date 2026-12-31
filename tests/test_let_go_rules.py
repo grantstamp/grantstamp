@@ -7,8 +7,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from conftest import make_client
 from grantstamp import claims, letgo, mirror, report as R
-from grantstamp.client import Client, RegistryError
+from grantstamp.client import HIDDEN, Client, RegistryError
 from grantstamp.crypto import generate_key, public_jwk, thumbprint
 from grantstamp.fingerprint import REF_CAP, Options, fingerprint
 from grantstamp.fingerprint.bundle import entry_from_bytes
@@ -30,15 +31,17 @@ SMALL = entry_from_bytes(b"int small(void) { return 42; }\n" * 4, "small.c", Opt
 
 
 # ---------------------------------------------------------------- who is asked about what
-def test_a_statement_says_nothing_more_once_its_stamp_is_withdrawn(registry):
-    """Another stamp lists the file too. That goes on counting, as a list and not as a signed word."""
+def test_a_statement_holds_after_its_stamp_is_withdrawn(registry):
+    """The owner signed that the file is not theirs. Once the stamp was withdrawn, the next release claimed it again
+    without a word (0.7.10, the last look). Another stamp lists the file too, and goes on doing so."""
     c, store = own(registry), registry["app"].state.store
     sid = stamped(c, 1, 2)
     stamped(c, 3, shipped=[1], title="Another")
     c.disclaim(sid, [sha(1)])
-    assert store.disowned(c.oid, [sha(1)]) == {sha(1): c.log()[-1]["seq"]}
+    said = c.log()[-1]["seq"]
+    assert store.disowned(c.oid, [sha(1)]) == {sha(1): said}
     c.withdraw(sid)
-    assert store.disowned(c.oid, [sha(1)]) == {sha(1): 0}
+    assert store.disowned(c.oid, [sha(1)]) == {sha(1): said}
 
 
 def test_a_question_ends_when_nobody_lists_the_file_any_more(registry):
@@ -153,15 +156,16 @@ def test_a_statement_is_worked_out_again_after_another_about_the_same_upload(reg
     assert problems(c, sid) == []
 
 
-def test_nothing_is_left_that_tells_what_a_withdrawn_stamp_let_go_of(registry):
-    """With the salt, whoever guesses the file could see in the public statement that it was this one."""
+def test_a_withdrawn_stamp_keeps_what_it_let_go_of_and_not_the_salt(registry):
+    """With the salt, whoever guesses the file could see in the public statement that it was this one. Which files the
+    stamp let go of stays known to the registry alone, so that the owner's later stamps go by it (0.7.10)."""
     c, store = own(registry), registry["app"].state.store
-    sid = stamped(c, 1, 2, 3)
+    sid = stamped(c, 1, 2, 3, shipped=[9])
     c.disclaim(sid, [sha(1)])
     assert [len(r["salt"]) for r in store.db.query("SELECT salt FROM disclaimers")] == [32]
     c.withdraw(sid)
     assert [r["salt"] for r in store.db.query("SELECT salt FROM disclaimers")] == [""]
-    assert store.db.query("SELECT * FROM shipped") == []
+    assert [r["sha256"] for r in store.db.query("SELECT sha256 FROM shipped")] == [sha(1)]   # and not what it listed
 
 
 def test_only_what_a_stamp_let_go_of_makes_its_marker_void(registry):
@@ -214,17 +218,22 @@ def test_an_audit_takes_no_statement_without_a_number_of_files(registry, monkeyp
                for p in problems(c, sid)), problems(c, sid)
 
 
-def test_a_mirror_keeps_a_stamp_whose_record_came_from_a_cache_at_first(registry, tmp_path):
-    """The first answer is from before a statement. A mirror that looked once dropped the stamp."""
+@pytest.mark.parametrize("cache", ["for a minute", "for good"])
+def test_a_mirror_keeps_a_stamp_whose_record_came_from_a_cache_at_first(registry, tmp_path, monkeypatch, cache):
+    """The first answer is from before a statement. A mirror that looked once dropped the stamp. Then it took what it
+    read past caches, and said nothing of what everybody else was shown. That has to be right too, once a cache can
+    have no copy from before (0.7.10, the last look)."""
     c = own(registry)
     sid = stamped(c, 1, 2, 3)
     old = c.proof(sid)
     c.disclaim(sid, [sha(2)])
-    src, real, seen = source(registry), registry["http"], []
+    src, real, seen, paused = source(registry), registry["http"], [], []
+    monkeypatch.setattr(mirror, "_pause", paused.append)
+    monkeypatch.setattr("grantstamp.client.READ_AGAIN", (0.0, 5.0, 60.0))
 
     def answer(request):
         path = request.url.raw_path.decode()
-        if path == f"/v1/stamps/{sid}/proof":
+        if path == f"/v1/stamps/{sid}/proof" and (cache == "for good" or not paused):
             seen.append(path)
             return httpx.Response(200, json=old)
         got = real.request(request.method, path, content=request.content)
@@ -233,7 +242,11 @@ def test_a_mirror_keeps_a_stamp_whose_record_came_from_a_cache_at_first(registry
     src.http = httpx.Client(transport=httpx.MockTransport(answer))
     rep = mirror.pull(src, tmp_path / "mirror", policy_of(registry), registry="http://testserver",
                       audit_record=mirror.record_problems)
-    assert seen and rep["problems"] == [] and rep["records"] == 1
+    assert seen and paused == [60.0] and rep["records"] == 1
+    if cache == "for good":   # it shows the statement only to who asks past caches
+        assert len(rep["problems"]) == 1 and rep["problems"][0].startswith(sid) and HIDDEN in rep["problems"][0]
+    else:
+        assert rep["problems"] == []
 
 
 def test_a_stamp_moves_with_so_many_statements_at_most(monkeypatch):
@@ -264,13 +277,18 @@ def test_older_contents_that_nothing_claims_any_more_are_not_told_of(shell, regi
     assert done == 0 and "let go of 1 file" in out and "other contents" not in out
 
 
-def test_a_project_that_claims_nothing_of_that_name_any_more_is_not_offered(shell, registry):
-    """Both had a src/util.py of their own. One of them let go of it, so the other one is meant."""
+def test_a_project_that_claims_nothing_of_that_name_any_more_is_still_one_that_it_names(shell, registry):
+    """Both had a src/util.py of their own, and one of them let go of it. The word can still mean the file on the disk
+    of that one. So the command does not choose. When it did, the other project lost its own file (0.7.10, the last
+    look)."""
     alpha, beta = project(shell, "Alpha", util=code(91), main=code(92)), project(shell, "Beta", util=code(93),
                                                                                  app=code(94))
     assert shell["run"]("disclaim", "src/util.py", "--title", "Beta", "--yes")[0] == 0
     done, out = shell["run"]("disclaim", "src/util.py", "--yes")
-    assert done == 0 and f"Alpha ({alpha}) let go of 1 file" in out and beta not in out
+    assert str(done).startswith('nothing was signed: "src/util.py" names different files in 2 of your projects')
+    assert [make_client(registry).stamp(s)["disclaimed"] for s in (alpha, beta)] == [0, 1]
+    done, out = shell["run"]("disclaim", "src/util.py", "--title", "Alpha", "--yes")
+    assert done == 0 and f"Alpha ({alpha}) let go of 1 file" in out
 
 
 def test_an_archive_that_others_list_is_no_question(shell, registry):

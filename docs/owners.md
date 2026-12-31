@@ -192,7 +192,7 @@ grantstamp disclaim assets/fonts --stamp stamp_...   # of a folder, in one stamp
 
 Without a name, the command asks you about the files that you claim, and that other owners ship and say are not theirs. If you made such a file, there is nothing to do. Your stamp keeps it when you never answer, and however many owners list it. Only your own signature takes a file out of your stamp. An alert tells you of new ones, once a week at most, and once for each file. At a terminal, `register` tells you at its end when there are some that you have not answered.
 
-Name a file or a folder by its whole path, as you registered it, and it is that one alone. A part of a path, such as `util.py`, does too while only one thing is called so. When several are and they differ, nothing is signed, and the command names them. A pattern such as `*.png` takes all that fit.
+Name a file or a folder by its whole path, as you registered it, and it is that one alone. A part of a path, such as `util.py`, does too while only one thing is called so. When several are and they differ, nothing is signed, and the command names them. So it does when a path names different files in two of your projects, also where one of them let go of its file there. Add `--title` to say which. A pattern such as `*.png` takes all that fit.
 
 What you name goes byte for byte. A path means the file as the newest stamp with that path has it, in each of your stamps that holds the same bytes. An earlier release can have something else there: an older version, or a file of your own that was there before. You are asked about that apart, and Enter leaves it. A script only hears of it, unless you add `--older`. Before you sign, the command shows what each stamp lets go of, with the copies of each file. An archive goes with the last of its files.
 
@@ -200,13 +200,13 @@ When you say that a file is not yours, you sign that, and this happens to your s
 
 - The file matches nothing any more and refuses nobody. The other files stay as they were, with their place in line.
 - The registry deletes its fingerprints, and their room is yours again. It keeps the file's SHA-256, in the list of what you ship and do not claim. So others who claim that file are asked about it as well.
-- It is for good in that stamp. A new stamp could claim the file again, with a later date.
+- It is for good in that stamp. Your next releases leave the file out too, and name it, also after you withdraw the stamp. At a terminal you are asked, and can take it back in a new stamp, with a later date. Your answers file keeps that. A release whose answers file knows nothing of it leaves the file out again. So does each release for an archive or what a tool made, since those have no answers.
 - Your signed statement is public, in the stamp's proof and as a digest in the log. It says how many files it covers, and not which. Your copy names them, in `~/.grantstamp/disclaimed/`. But whoever checked a file before that and checks it again sees that it matches no more.
 - The stamp's page shows how many files the stamp no longer claims.
 
 A stamp cannot let go of its last file. Withdraw it in that case. What you take out of a stamp while an arbiter acts on a case about it, you cannot register again unless the case ends in your favour (see the [case policy](DISPUTES.md)). Your next release leaves those files out and names them, and the rest registers.
 
-After you withdraw a stamp, the registry no longer holds which files it had let go of. Your signed statement stays public, and only your own copy names the files. Another limit: when you once put the stamp's marker into such a file, a check that a client makes on its own machine can still find it.
+After you withdraw a stamp, the registry still holds which files it had let go of, for your later stamps. It forgets the random number of your statement, so that nobody can test a guess with it. Your own copy keeps it. A client from before 0.7.10 knows nothing of your statements. So the registry refuses its upload of such a file, and says why. Update it. Another limit: when you once put the stamp's marker into such a file, a check that a client makes on its own machine can still find it.
 
 Files are named by the paths that you registered them with, which only the computer that did so knows. On another one, add `--path` with the project's folder, or name a file on its disk. Where the command knows no path of a file, it does not ask you about it, and says so. Nobody can tell from a SHA-256 whose file it is. When you answer one by one and stop, what you said is yours is kept. In a script, add `--yes`. The `--yes` of `register` is about the registration alone, and signs nothing away.
 

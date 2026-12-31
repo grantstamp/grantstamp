@@ -1485,7 +1485,9 @@ def _leave_out_whole(rep, read: list[dict[str, Any]], b: dict[str, Any], claimed
                                              "yours") + ". What you do not call yours now is left out:\n")
         _print_files(rep, some, named)
         try:
-            said = settle_mod.ask_yours([named(rep, i) for i in some], print, _typed, all_the_same=False)
+            said = settle_mod.ask_yours([named(rep, i) for i in some], print, _typed, all_the_same=False,
+                                        keep=lambda k, yes, some=some: letgo.say_mine(read[i]["sha256"]
+                                                                                       for i in some[k:k + yes]))
         except settle_mod.Stopped:
             sys.exit("\nStopped. Nothing was registered.")
         mine = {i for k, i in enumerate(some) if said.get(k)}
@@ -1850,9 +1852,7 @@ def _which_project(word: str, found: dict[str, dict[str, str]], mine) -> tuple[s
         if some is None:
             by.append((title, some := {}))
         some[sid] = files
-    # not a project of which nothing is claimed there any more
-    by = [(t, some) for t, some in by if any(mine.claims(sid, h) for sid, files in some.items()
-                                             for h in files.values())] or by
+    # also a project of which nothing is claimed there any more: the word can mean the file there, as on its disk
     of = [letgo.as_now(some.values()) for _t, some in by]
     if all(now == of[0][0] for now, _older in of):
         return of[0][0], set().union(*(older for _now, older in of))

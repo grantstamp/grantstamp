@@ -2189,14 +2189,14 @@ class Store:
                        "let_go = lists.let_go + excluded.let_go")
 
     def _unlist(self, sid: str) -> None:
-        """A stamp's lists go with it. What others are told of a file changes only with the next week."""
+        """A stamp's lists go with it. What others are told of a file changes only with the next week. What the stamp
+        let go of stays: its owner signed that those files are not theirs, and their later stamps go by that too. Else
+        the next release claims them again (0.7.10, the last look)."""
         here = ("owner_id = (SELECT owner_id FROM stamps WHERE id = ?) AND sha256 IN (SELECT sha256 FROM shipped "
-                "WHERE stamp_id = ?)")
-        self.db.execute("UPDATE lists SET n = n - 1, let_go = let_go - CASE WHEN sha256 IN (SELECT sha256 FROM shipped "
-                        f"WHERE stamp_id = ? AND disclaimed IS NOT NULL) THEN 1 ELSE 0 END WHERE {here}",
-                        (sid, sid, sid))
+                "WHERE stamp_id = ? AND disclaimed IS NULL)")
+        self.db.execute(f"UPDATE lists SET n = n - 1 WHERE {here}", (sid, sid))
         self.db.execute(f"DELETE FROM lists WHERE n <= 0 AND shown = 0 AND {here}", (sid, sid))
-        self.db.execute("DELETE FROM shipped WHERE stamp_id = ?", (sid,))
+        self.db.execute("DELETE FROM shipped WHERE stamp_id = ? AND disclaimed IS NULL", (sid,))
 
     def shipped_of(self, sid: str) -> list[str]:
         """The hashes of what a stamp's owner ships and does not claim, for the owner alone. Also of what the stamp let
@@ -2214,23 +2214,19 @@ class Store:
 
     def disowned(self, oid: str, shas: Iterable[str]) -> dict[str, int]:
         """Which of these files the owner said are not theirs. For one that a stamp let go of, by a statement that they
-        signed, the log's entry of the newest one. That counts over what their stamps claimed before it, and ends where
-        they claimed the file anew since. 0 for the others, which stand in the list that came with a stamp, and are
-        claimed in no live stamp."""
+        signed, the log's entry of the newest one. It holds for good, also over what their stamps claimed since: a
+        program from before 0.7.10 claims such a file without a word. Only what the owner answers after they were
+        told of it counts over it, in their answers (0.7.10, the last look). 0 for the others, which stand in the list
+        that came with a stamp, and are claimed in no live stamp."""
         said = {r["sha256"]: int(r["let_go"]) > 0 for r in self.db.in_batches(
             "SELECT sha256, let_go FROM lists WHERE owner_id = ? AND n > 0 AND sha256 IN ({IN})",
             list(dict.fromkeys(shas)), [oid], self.db.wide)}
         again, last = set(self.claims_of(oid, [h for h, signed in said.items() if not signed])), {}
-        if signed := [h for h, x in said.items() if x]:   # both by the log's entries, which stand in one order
+        if signed := [h for h, x in said.items() if x]:
             last = {r["sha256"]: int(r["at"]) for r in self.db.in_batches(
                 "SELECT x.sha256, MAX(x.disclaimed) AS at FROM shipped x JOIN stamps l ON l.id = x.stamp_id WHERE "
                 "l.owner_id = ? AND x.disclaimed IS NOT NULL AND x.sha256 IN ({IN}) GROUP BY x.sha256", signed, [oid],
                 self.db.wide)}
-            again |= {r["sha256"] for r in self.db.in_batches(
-                "SELECT f.sha256, MAX(COALESCE(f.commit_seq, 0)) AS at FROM files f JOIN stamps d ON d.id = f.stamp_id "
-                "WHERE f.owner_id = ? AND d.status IN ('active', 'conflict') AND COALESCE(f.third_party, 0) = 0 AND "
-                "f.sha256 IN ({IN}) GROUP BY f.sha256", signed, [oid], self.db.wide)
-                if int(r["at"]) > last.get(r["sha256"], 0)}
         return {h: last.get(h, 0) for h in said if h not in again}
 
     def claims_of(self, oid: str, shas: Iterable[str], sid: str | None = None, but: str = "") -> dict[

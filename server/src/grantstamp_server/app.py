@@ -134,6 +134,16 @@ REVOKED_A_DAY = 1000   # and the tokens that an owner revokes in 24 hours
 MAX_ATTESTED = 50      # times that a stamp is attested in all. A proof shows every attestation, and each can take 4 KB
 MAX_DISCLAIMERS = 100    # and that its owner lets go of files of it. A proof shows each of those too (0.7.10)
 SHOWN_BY = 10_000        # the status page gives the features that the registry holds in steps of so many (0.7.10)
+# A client from before 0.7.10 sends no salt, so the digests in its public claim confirm a guess at its list of what is
+# not the owner's. And it does not tell its owner of a file that they let go of. So such an upload is refused (0.7.10)
+OLD_LIST = ("a list of the files that you ship and do not claim goes only with a random salt, which grantstamp 0.7.10 "
+            "and later send. Update it with: pip install --upgrade grantstamp. Or register without the list "
+            "(--no-shipped-list)")
+
+
+def old_let_go(n: int) -> str:
+    return (f"{n:,} of these files were let go of by a stamp of yours, and programs from before 0.7.10 do not know "
+            "that. Update grantstamp with: pip install --upgrade grantstamp. It leaves them out, or asks you")
 CHANGES_FROM_ONE = 500   # and the changes of accounts that come from one address in a day, whichever they are
 WAITS_A_DAY = 20       # changes of a stamp's policy in a day that wait for other owners, whom each one tells
 CASES_A_DAY = 100      # cases that one caller opens in a day
@@ -1593,11 +1603,12 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         shared = [] if proven else [(part, part, KEPT_SHARED[part])]
         return [*own, *shared, ("all", "all accounts together", KEPT_ALL)]
 
-    def takes(size: int, counts: list[tuple[str, str, int]], few: bool = True) -> None:
+    def takes(size: int, counts: list[tuple[str, str, int]], few: bool = True, only_ask: bool = False) -> None:
         """Count bytes that a request leaves for good, and refuse one past what may be added in a day. The last half of
         what many share is for addresses that add little (KEPT_LITTLE), and whose wider networks add little too.
         ``few``: whether the request is also one of few of its kind from there that day, as brings_a_key() asks.
-        Nothing counts for a request that one of them refuses (fifteenth review)."""
+        Nothing counts for a request that one of them refuses (fifteenth review). ``only_ask``: refuse, and count
+        nothing yet."""
         littles = [(f"little:{store.principal_hash('ip:' + net)}", KEPT_LITTLE * times)
                    for net, times in counted_by((db_scope.get() or {}).get("address", ""))]
         little = few and all(limiter.allow(key, "kept", size, cap=most, per=86_400, charge=False)[0]
@@ -1617,6 +1628,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 if key == STRANGERS:
                     said = {"error": said, "hint": SIGNED_CASE, "sign": True}
                 raise HTTPException(429, said, headers={"Retry-After": "3600"})
+        if only_ask:
+            return
         for key, _whose, most in counts:   # each took it, so each counts it
             limiter.spend(f"kept:{key}", "kept", size, cap=most, per=86_400)
         for key, most in littles:
@@ -1626,11 +1639,11 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         """The bytes that these take in the database: texts as they are, and anything else as JSON."""
         return sum(len(x.encode()) if isinstance(x, str) else len(json.dumps(x)) for x in said if x)
 
-    def keeps(oid: str, *said: Any) -> None:
+    def keeps(oid: str, *said: Any, only_ask: bool = False) -> None:
         """Count what a change leaves in the database for good, and refuse one past what an owner adds in a day, or all
-        owners together (KEPT_A_DAY)."""
+        owners together (KEPT_A_DAY). ``only_ask``: refuse, and count nothing yet."""
         needs_room()
-        takes(1000 + stored(*said), kept_by(oid))
+        takes(1000 + stored(*said), kept_by(oid), only_ask=only_ask)
 
     def keeps_alerts(oid: str, made: Sequence[Any]) -> None:
         """Count the alerts that a change of this owner's wrote for others. How many is known only then, so the change
@@ -3778,6 +3791,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                 raise HTTPException(400, "every file needs a 64-hex sha256")
         check_leaves(files)   # before the dry run and the search for conflicts, which run on them
         shipped, salt = take_shipped(bundle), salt_in(bundle)
+        if shipped and not salt and data.get("dry_run") is not True:
+            raise HTTPException(400, OLD_LIST)
         sent = digest_sent(bundle)   # before the registry adds anything: what the owner can show again later
         listed = data.get("listed", True) is not False
         exclusive = data.get("exclusive", True) is not False
@@ -3810,6 +3825,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
                                  "signed_by_others": others, "signed_only": signed_only,
                                  "in_dispute": sum(disputed.values()), **shown_of("overlaps", overlaps), **already},
                                 status_code=200)
+        if already["let_go_before"] and not salt:
+            raise HTTPException(409, old_let_go(len(already["let_go_before"])))
         fair_use(oid, stamps=1, files=files, shipped=len(shipped))
         keeps(oid, policy, policy, said["description"], claim and claim[1])   # a policy is in the stamp and in the log
         seed, (root, nparts) = commitment(files, budget)
@@ -3928,6 +3945,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         others = sorted({files[i]["signed_reported"]["publisher"] or "a publisher with no name" for i in third})
         disputed = disputed_files(files, d["owner_id"], third)
         already = listed_already(d["owner_id"], files, third)
+        if already["let_go_before"] and not salt:
+            raise HTTPException(409, old_let_go(len(already["let_go_before"])))
         fair_use(d["owner_id"], files=files)
         keeps(d["owner_id"], claim and claim[1])
         seed, (root, nparts) = commitment(files, budget)
@@ -4147,7 +4166,8 @@ def create_app(settings: Settings | None = None, verifier: Verifier | None = Non
         still_claims(d["status"])
         if d["disclaimed"]:   # what an older registry on this database took back in goes first (Store.close_again)
             store.close_again(sid)
-        is_taken()   # before anything that takes long: what is refused is not logged, so it can come again and again
+        if not is_taken():   # before anything that takes long: what is refused is not logged, so it can come again
+            keeps(oid, claim[1], salt, only_ask=True)   # and again. So is a change past the account's bytes of a day
         for _ in range(CLOSE_TRIES):
             ready = store.closing(sid, shas)   # seconds for large files, so nobody waits for it (0.7.10)
             with store.db.transaction():
