@@ -42,7 +42,7 @@ MAX_RESOURCES = 64 << 20   # bytes of a program's resources that are looked thro
 YEAR = r"(?:19|20)\d\d"
 # not in a longer word, as "Copyright-Hinweise" and "Copyright- und Lizenzdetails" are
 _MARK = re.compile(r"(?:SPDX-File)?copyright(?:text)?(?:\b|(?=__))(?!-\s?[^\W\d_]):?|\(c\)|&copy;|\u00a9", re.I)
-# what code gives something called copyright. Some write a space before the arguments
+# what code gives something of that name. A space can stand before the arguments
 _CALL = re.compile(r"\s*(?:[:=]\s*[\w.$]+\(|=\s*[\w.$]+\s\([^()]*\)\s*;)")
 # what stands between such a key and its value
 _KEY = re.compile(r"\w*[\"']?\s*(?:(?:=>|[:=,(])\s*[uUrRbBfF]{0,2}[\"'`]|>)")
