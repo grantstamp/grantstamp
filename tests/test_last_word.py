@@ -197,6 +197,18 @@ def test_an_own_part_that_is_another_file_now_is_asked_about(shell, registry):
     shell["answers"].write_bytes(kept)
     done, out = shell["register"]("--version", "8", typed=["1", "y"])
     assert done == 0 and f"     1  {part}   you made another file of this name\n" in out and part in listing(shell)
+    # its old version can lie beside it under another name, and stays theirs
+    put(shell, {part: code(73), "steam_old.dll": code(71)})
+    for said in (MINE, NOT_MINE):
+        done, out = shell["register"]("--version", "9")
+        assert done == 3 and "1 question about files that may not be" in out and asks in out
+        kept = shell["answers"].read_bytes()
+        edit(shell, lambda doc: doc["parts"].update({part: said}))
+        for _ in range(2):
+            done, out = shell["register"]("--version", "9")
+            assert done == 0 and "steam_old.dll" in listing(shell) and (part in listing(shell)) == (said == MINE)
+        shell["answers"].write_bytes(kept)
+    (shell["game"] / "steam_old.dll").unlink()
     # another question can be open beside it
     put(shell, {part: code(72), "x/y.py": code(41, "# Copyright (c) 2019 Ann Bolt\n")})
     done, out = shell["register"]("--version", "9")
@@ -234,6 +246,28 @@ def test_an_old_version_of_a_refused_part_stays_out_under_another_name(tmp_path)
     S.part_names(rep, a, lambda p: {"sha256": new["sha256"]})
     a.apply(rep)
     assert a.again == {"bin/SDL2.dll"} and not a.more(rep) and claimed(rep) == ["bin/SDL2_old.dll", *SRC]
+
+
+@pytest.mark.parametrize("said", [MINE, "", NOT_MINE])
+def test_only_the_old_bytes_of_a_refused_part_are_refused(tmp_path, said):
+    """A part goes on under another name, and somebody else's lies at its place. ``said``: what the owner said of the
+    first one, where "" is nothing, as it names them alone. What they say of the second one is not about the first."""
+    old, new = entry("bin/tbb_old.dll", *["Moon Harbor Games"] * (not said)), entry("bin/tbb12.dll")
+    R.Answers(path=tmp_path / "answers.json", parts={"bin/tbb12.dll": said} if said else {}, part_files={
+        "bin/tbb12.dll": old["sha256"][:R.SHORT]}).save()
+    for v in range(3):
+        a = R.Answers.load(tmp_path / "answers.json")
+        a.known = ["Moon Harbor Games"]
+        rep = R.make([old, *OWN], a.ours, parts=["bin/tbb12.dll"])
+        S.part_names(rep, a, lambda p: {"sha256": new["sha256"]})
+        a.parts["bin/tbb12.dll"] = NOT_MINE
+        a.apply(rep)
+        while more := a.more(rep):
+            rep.lines = [*more, *rep.lines]
+        a.keep(rep)
+        a.save()
+        assert not rep.open and claimed(rep) == ["bin/tbb_old.dll"] * (said != NOT_MINE) + SRC, v
+        assert a.part_files == {"bin/tbb12.dll": new["sha256"][:R.SHORT]}
 
 
 def test_an_old_version_of_a_refused_part_stays_out_after_a_stop(shell, registry):

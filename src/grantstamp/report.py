@@ -1806,8 +1806,8 @@ class Answers:
         files = report.files
         parts = {**{p: sha for p, sha in self.part_files.items() if p in self.parts}, **report.part_files}
         # also as they were at the last release, since an old one can stay under another name (0.7.10)
-        theirs = {sha: p for p, sha in self.first_part_files.items() if p in self.parts and not self.is_part(p)
-                  and self.first_parts.get(p) != MINE}
+        theirs = {sha: p for p, sha in self.first_part_files.items() if self.first_parts.get(p) == NOT_MINE
+                  and not self.is_part(p)}
         theirs |= {sha[:SHORT]: p for p, sha in parts.items() if not self.is_part(p)}
         lines = [x for x in report.lines if x.answer == NOT_MINE and not x.implied]
         theirs |= {files[i]["sha256"][:SHORT]: files[i]["path"] for i in sorted((i for x in lines for i in x.at),
@@ -1861,10 +1861,11 @@ class Answers:
         ours = Ours(self.ours)
         out = set(report.places(NOT_MINE))
         left = {e["sha256"][:SHORT] for i, e in enumerate(report.files) if i not in out}
-        for p in self.parts:
-            if p in report.part_files and (self.is_part(p) or self.part_files.get(p) not in left):
-                self.part_files[p] = report.part_files[p][:SHORT]   # else a stop came before its old bytes, which lie
-        here = {e["path"] for e in report.files}                    # under another name now, were left out too
+        for p in self.parts:   # but where a stop came before its old bytes, now under another name, were left out too
+            if p in report.part_files and not (
+                    self.first_parts.get(p) == NOT_MINE and self.part_files.get(p) in left and not self.is_part(p)):
+                self.part_files[p] = report.part_files[p][:SHORT]
+        here = {e["path"] for e in report.files}
         put: set[str] = set()
         new: list[Kept] = []
         goes_on: dict[int, Kept] = {}   # by an entry from before, what becomes of it
