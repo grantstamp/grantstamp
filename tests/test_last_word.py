@@ -236,6 +236,23 @@ def test_an_old_version_of_a_refused_part_stays_out_under_another_name(tmp_path)
     assert a.again == {"bin/SDL2.dll"} and not a.more(rep) and claimed(rep) == ["bin/SDL2_old.dll", *SRC]
 
 
+def test_an_old_version_of_a_refused_part_stays_out_after_a_stop(shell, registry):
+    """The owner stopped at the first question, before the old file under its new name was left out. By then the answers
+    knew the part's new version alone."""
+    plain(shell)
+    put(shell, {"steam_api64.dll": code(7)})
+    assert shell["register"](typed=["", "y"])[0] == 0
+    put(shell, {"steam_api64.dll": code(70), "steam_old.dll": code(7), "x/y.py": code(41, "# Copyright (c) 2019 Ann "
+                                                                                      "Bolt\n")})
+    for _ in range(2):
+        assert "Stopped. Nothing was registered" in str(shell["register"]("--version", "2", typed=["", "q"])[0])
+    for v in "23":
+        done, out = shell["register"]("--version", v, "--leave-out-open", "--yes")
+        assert done == 0 and "steam_old.dll" not in listing(shell) and (v == "3" or "not yours covers it" in out)
+    kept = json.loads(shell["answers"].read_text())["part_files"]["steam_api64.dll"]
+    assert kept == R.sha256_hex(code(70))[:R.SHORT]
+
+
 def test_the_answers_file_says_that_a_name_settled_a_very_small_file(tmp_path):
     small = {**entry("src/a.txt", "Bo Chen"), "size": 60}
     release([small, *OWN], tmp_path, {"Bo Chen": NOT_MINE})

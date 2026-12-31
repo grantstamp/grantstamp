@@ -1859,10 +1859,12 @@ class Answers:
         earlier one goes on in its own, which is called by what it holds. An answer about a file that this release does
         not hold stays, in case the file comes back, as a debug library does."""
         ours = Ours(self.ours)
+        out = set(report.places(NOT_MINE))
+        left = {e["sha256"][:SHORT] for i, e in enumerate(report.files) if i not in out}
         for p in self.parts:
-            if p in report.part_files:
-                self.part_files[p] = report.part_files[p][:SHORT]
-        here = {e["path"] for e in report.files}
+            if p in report.part_files and (self.is_part(p) or self.part_files.get(p) not in left):
+                self.part_files[p] = report.part_files[p][:SHORT]   # else a stop came before its old bytes, which lie
+        here = {e["path"] for e in report.files}                    # under another name now, were left out too
         put: set[str] = set()
         new: list[Kept] = []
         goes_on: dict[int, Kept] = {}   # by an entry from before, what becomes of it
