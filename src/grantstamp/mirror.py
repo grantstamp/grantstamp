@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlencode
 
 import httpx
 
@@ -616,14 +617,17 @@ def pull(source: Source, dest: str | Path, policy: note.Policy, *, also: tuple[s
     wanted |= {s for s in changed if s.startswith("stamp_")}   # new or newly listed; unlisted ones are skipped below
     wanted = {s for s in wanted | refetch if STAMP_ID.match(s)}
     for sid in sorted(wanted):
-        try:
-            rec = _fetch_record(source, registry, sid)
-        except ValueError as exc:   # a copy that does not read: no copy, as for one that does not check
-            rec, why = None, [f"the record cannot be read: {exc}"[:300]]
-        else:
-            why = []
-        if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
-            why = _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
+        for fresh_one in (False, True):
+            try:
+                rec = _fetch_record(source, registry, sid, fresh_one)
+            except ValueError as exc:   # a copy that does not read: no copy, as for one that does not check
+                rec, why = None, [f"the record cannot be read: {exc}"[:300]]
+            else:
+                why = []
+            if rec is not None and not (_shaped(rec) and rec["stamp"].get("listed") is False):
+                why = _problems(audit_record, sid, rec, entries)   # one now unlisted is dropped below, unchecked
+            if not why or not registry:   # else a cache can have an older one, or it changed between the reads (0.7.10)
+                break
         if why:
             report["problems"].append(f"{sid}: " + ". ".join(why))
             if (rec_dir / f"{sid}.json").exists():          # no copy is better than a stale one
@@ -867,15 +871,18 @@ def _payloads_from_registry(registry: str, lacking: dict[int, tuple[str, str]],
     return found
 
 
-def _fetch_record(source: Source, registry: str | None, sid: str) -> dict[str, Any] | None:
+def _fetch_record(source: Source, registry: str | None, sid: str, fresh: bool = False) -> dict[str, Any] | None:
+    """``fresh``: from the registry itself, and no copy of it in a cache on the way."""
+    from .client import past_caches
+
     if registry:
         h = source.http
-        base = registry.rstrip("/")
-        r = h.get(f"{base}/v1/stamps/{sid}")
+        base, only = registry.rstrip("/"), "?" + urlencode(past_caches()) if fresh else ""
+        r = h.get(f"{base}/v1/stamps/{sid}{only}")
         if r.status_code == 404:
             return None
         r.raise_for_status()
-        p = h.get(f"{base}/v1/stamps/{sid}/proof")
+        p = h.get(f"{base}/v1/stamps/{sid}/proof{only}")
         p.raise_for_status()
         return {"stamp": loads(r.content), "proof": loads(p.content)}
     data = source.maybe(f"records/{sid}.json")

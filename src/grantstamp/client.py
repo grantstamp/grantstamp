@@ -32,6 +32,11 @@ RATE_TRIES = 12     # so a registration of many uploads, or its dry run, waits u
 # would store it twice, so the command stops and names the stamp (thirteenth review, 0.7.8)
 UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 GONE_WAIT, GONE_TRIES = 5.0, 12
+# A cache in front of a registry can hold an older copy of a stamp's record or of its proof, and a stamp can change
+# between the two reads. So before an audit says that something is wrong, it reads both again, under an address that no
+# cache has a copy for, after each of these pauses in seconds (0.7.10)
+READ_AGAIN = (0.0, GONE_WAIT, 60.0)
+UNSHOWN = "the log records that the stamp let go of files, and the owner's statement is missing"
 # A registry that says so stores a later upload sent again once. Then one is sent again after a connection lost on the
 # way too, and after a gateway's answer for a registry that went away (0.7.8)
 UPLOADS_ONCE = "uploads-once"
@@ -157,6 +162,11 @@ def _lost(exc: Exception) -> bool:
 def _after(r: httpx.Response) -> int | None:
     after = r.headers.get("retry-after", "")
     return int(after) if after.isdigit() else None
+
+
+def past_caches() -> dict[str, str]:
+    """A parameter that a registry passes over. No cache on the way has a copy for an address with it."""
+    return {"fresh": secrets.token_hex(8)}
 
 
 def busy_for(r: httpx.Response) -> int | None:
@@ -345,12 +355,15 @@ class Client:
         """How much more this owner can register, from release 0.7.9."""
         return self._request("GET", "/v1/room", sign=True)
 
-    def stamp(self, stamp_id: str) -> dict[str, Any]:
-        return self._request("GET", f"/v1/stamps/{stamp_id}", sign=False)
+    def stamp(self, stamp_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """``fresh``: from the registry itself, and no copy of it in a cache on the way."""
+        return self._request("GET", f"/v1/stamps/{stamp_id}", sign=False, params=past_caches() if fresh else None)
 
-    def proof(self, stamp_id: str) -> dict[str, Any]:
-        """The owner's signed claims, keys and DNS records, and the log entries, for one stamp."""
-        return self._request("GET", f"/v1/stamps/{stamp_id}/proof", sign=False)
+    def proof(self, stamp_id: str, *, fresh: bool = False) -> dict[str, Any]:
+        """The owner's signed claims, keys and DNS records, and the log entries, for one stamp. ``fresh``: as for
+        stamp()."""
+        return self._request("GET", f"/v1/stamps/{stamp_id}/proof", sign=False,
+                             params=past_caches() if fresh else None)
 
     def search(self, query: str = "", *, owner: str | None = None, before: int | None = None,
                limit: int = 20) -> dict[str, Any]:
@@ -530,8 +543,10 @@ class Client:
                                   "witness": None, "stamps": []}
         if witness:
             report["witness"] = self._audit_witness(witness, keys, hash_at)
-        for sid in stamps:
-            proof, pub = self.proof(sid), self.stamp(sid)
+
+        def look(sid: str, **how: bool) -> dict[str, Any]:
+            nonlocal hash_at
+            proof, pub = self.proof(sid, **how), self.stamp(sid, **how)
             end = max(hash_at)
             if any(type(e["seq"]) is int and e["seq"] > end for e in (*proof["log"], *proof.get("owner_log", ()))):
                 # it changed since the log was read. So the log is read again, and has to go on from there (0.7.10)
@@ -539,15 +554,26 @@ class Client:
                 _keys, _head, hash_at = self._verified_log(about)
                 if hash_at.get(end) != last:
                     raise ValueError(f"the log changed what it held at entry {end} a moment ago")
-            entries = about[sid] | about[private_subject(sid)]
-            if entries.difference(e["seq"] for e in proof["log"]):   # a cache can hold it from before the newest entry
-                self.sleep(GONE_WAIT)
-                proof, pub = self.proof(sid), self.stamp(sid)
             res = self._audit_stamp(sid, hash_at, dns_lookup if check_dns else None, check_dns, proof, pub)
+            entries = about[sid] | about[private_subject(sid)]
             if hidden := sorted(entries.difference(e["seq"] for e in proof["log"])):
                 res["problems"].append(f"the registry leaves out what its log records of this stamp: entr"
                                        f"{'y' if len(hidden) == 1 else 'ies'} {', '.join(map(str, hidden[:5]))}"
                                        + (f" and {len(hidden) - 5:,} more" if len(hidden) > 5 else ""))
+            return res
+        pauses = READ_AGAIN
+        for sid in stamps:
+            res = look(sid)
+            for pause in pauses if res["problems"] else ():
+                if pause:
+                    self.sleep(pause)
+                if not (res := look(sid, fresh=True))["problems"]:
+                    break
+            if res["problems"]:
+                pauses = pauses[:1]   # no copy from before is left by now, for the other stamps either
+            if UNSHOWN in res["problems"] and not self.supports(DISCLAIM):
+                res["problems"][res["problems"].index(UNSHOWN)] += \
+                    ". The registry runs a version from before 0.7.10 now, which shows none"
             report["stamps"].append(res)
         report["ok"] = not (report["witness"] or {}).get("problems") and \
             not any(s["problems"] for s in report["stamps"])
@@ -667,8 +693,7 @@ class Client:
             signing_kids.add(kid)
             let_go += n
         if any(n > 0 for n in logged.values()):
-            res["problems"].append("the log records that the stamp let go of files, and the owner's statement is "
-                                   "missing")
+            res["problems"].append(UNSHOWN)
         said = pub.get("disclaimed") or 0
         if type(said) is not int or said != let_go:
             res["problems"].append("the number of files that the stamp let go of differs from what the owner signed")

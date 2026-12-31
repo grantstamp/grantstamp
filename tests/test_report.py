@@ -1843,7 +1843,7 @@ def test_an_audit_ties_the_list_and_the_report_to_what_the_owner_signed(registry
     real = c.stamp
 
     def says(value):
-        c.stamp = lambda s: {**real(s), "shipped": value}
+        c.stamp = lambda s, **_k: {**real(s), "shipped": value}
         return c.audit([sid], witness=None, check_dns=False)["stamps"][0]["problems"]
     assert says(1) == [] and len(says(True)) == len(says("1")) == 1  # a whole number, and nothing that equals one
 
@@ -2984,8 +2984,8 @@ def test_whoever_stops_is_told_that_nothing_was_registered(shell, registry, monk
 def test_the_list_of_what_is_not_claimed_is_spoken_of_only_where_it_goes(shell, registry, monkeypatch):
     monkeypatch.setattr(shell["cli"], "MOST_LISTED", 2)
     done, out = shell["register"](typed=THEIRS)
-    assert done == 0 and "The stamp will not list the 3 files that you ship and do not claim, since it can list 2 at " \
-        "most." in out and "The SHA-256 of" not in out and last_stamp(shell, registry)["shipped"] == 0
+    assert done == 0 and "The stamp will not list the 3 files that you ship and said are not yours, since it can " \
+        "list 2 at most." in out and "The SHA-256 of" not in out and last_stamp(shell, registry)["shipped"] == 0
     monkeypatch.setattr(shell["cli"], "MOST_LISTED", 3)
     done, out = shell["register"]("--version", "2", typed=[])
     assert done == 0 and "The SHA-256 of 3 files" in out and last_stamp(shell, registry)["shipped"] == 3
@@ -3065,9 +3065,9 @@ def test_files_that_others_signed_are_told_of_once(shell, registry, tmp_path, mo
     assert done == 0 and out.count("Engine Works Ltd") == 1
     assert "1 file signed by Engine Works Ltd, with a key that you have not proven" in out
     assert "If a key is yours, prove it first with `grantstamp owner publisher`." in out
-    assert "(3 files, and 4 more listed as not claimed, " in out  # the signed one, and three that are not theirs
+    assert "(3 files, and 3 more listed as not claimed, " in out  # what the owner said is not theirs, and no more
     stamp = last_stamp(shell, registry)
-    assert stamp["shipped"] == 4 and not stamp.get("third_party")  # nothing of the signed file was sent
+    assert stamp["shipped"] == 3 and not stamp.get("third_party")  # nothing of the signed file was sent
 
 
 def test_a_dry_run_shows_the_questions_and_keeps_and_sends_nothing(shell, registry):

@@ -486,34 +486,40 @@ def _without_made(files: list[dict[str, Any]], opts: Options) -> list[dict[str, 
     return out
 
 
+def place_in(typed: str, root: Path) -> str:
+    """The path in the project of something there that a person typed, as a shell completes it, or ""."""
+    plain = typed.replace("\\", "/")
+    # from here, or in it. "~old/x" is a path as any other where nobody is called "old" (0.7.10)
+    for at in (Path(os.path.expanduser(typed)), root / plain.lstrip("/")) if "/" in plain else (Path(typed),):
+        try:
+            inner = at.resolve().relative_to(root.resolve()).as_posix() if at.exists() else "."
+        except (OSError, ValueError, RuntimeError):   # it lies elsewhere
+            continue
+        if inner != ".":
+            return inner
+    return ""
+
+
 def _in_project(typed: tuple[str, ...], root: Path) -> tuple[str, ...]:
-    """What a person typed to leave out. Where it has a slash and is the path of something in the project, as a shell
-    completes it, it means that alone. A name by itself means all that is called so (0.7.9)."""
+    """What a person typed to leave out. Where it has a slash and is the path of something in the project, it means that
+    alone. A name by itself means all that is called so (0.7.9)."""
     out = []
     for p in typed:
-        plain = p.replace("\\", "/")
-        slash = "/" in plain
-        # from here, or in it. "~old/x" is a path as any other where nobody is called "old" (0.7.10)
-        for at in (Path(os.path.expanduser(p)), root / plain.lstrip("/")) if slash else (Path(p),):
-            try:
-                inner = at.resolve().relative_to(root.resolve()).as_posix() if at.exists() else "."
-            except (OSError, ValueError, RuntimeError):   # it lies elsewhere
-                continue
-            if inner != ".":
-                out += ["/" + escape(inner)] if slash else [p, "/" + escape(inner)]
-                break
-        else:
-            out.append(p)
+        inner = place_in(p, root)
+        out += [p] * (not inner or not {"/", "\\"} & set(p)) + ["/" + escape(inner)] * bool(inner)
     return tuple(dict.fromkeys(out))
 
 
-def called(typed: str, paths: list[str], root: Path) -> list[int]:
-    """The places, among these paths of a project, of what a person typed, as --exclude reads it (0.7.9). In the quotes
-    that a terminal puts around a name with a space in it, too. And a name can hold what a pattern does, as
-    "[slug].tsx": then it means the files that are called so."""
+def unquoted(typed: str) -> str:
+    """What a person typed, without the quotes that a terminal puts around a name with a space in it."""
     typed = typed.strip()
-    if len(typed) > 2 and typed[0] == typed[-1] and typed[0] in "\"'":
-        typed = typed[1:-1]
+    return typed[1:-1] if len(typed) > 2 and typed[0] == typed[-1] and typed[0] in "\"'" else typed
+
+
+def called(typed: str, paths: list[str], root: Path) -> list[int]:
+    """The places, among these paths of a project, of what a person typed, as --exclude reads it (0.7.9). A name can
+    hold what a pattern does, as "[slug].tsx": then it means the files that are called so."""
+    typed = unquoted(typed)
     for some in ((escape(typed),) if "[" in typed else (), _in_project((typed,), root)):
         patterns = _patterns(some)
         if hits := [i for i, p in enumerate(paths) if _excluded("/" + p, patterns)]:

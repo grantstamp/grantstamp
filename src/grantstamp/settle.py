@@ -61,10 +61,10 @@ def ask_names(report: Report, answers: Answers, say: Say, ask: Ask) -> None:
             local = report.files[i].get("local") or {}
             licence, made = local.get("licence") or {}, local.get("maker") or {}
             if key in map(hints.name_key, licence.get("names") or []):
-                return "named in " + hints.tidy("/".join(p for p in (licence["of"], licence.get("in")) if p), 80)
+                return "named in " + hints.short("/".join(p for p in (licence["of"], licence.get("in")) if p), 80)
             if key in map(hints.name_key, made.get("names") or []):
-                return f"named in {hints.tidy(made['of'], 60)}/{hints.tidy(made['in'], 40)}"
-        return hints.tidy(report.files[at[0]]["path"], 60) if len(at) <= 3 else ""
+                return f"named in {hints.short(made['of'], 60)}/{hints.short(made['in'], 40)}"
+        return hints.short(report.files[at[0]]["path"], 60) if len(at) <= 3 else ""
 
     def show(some: list[tuple[int, tuple[str, list[int]]]]) -> None:
         wide = max(len(hints.tidy(n)) for _, (n, _) in some)
@@ -190,7 +190,7 @@ def ask_lines(report: Report, answers: Answers, say: Say, ask: Ask, save: Callab
                 line.answer = NOT_SURE
             elif key == "s":
                 for i in line.at[:FILES_SHOWN]:
-                    say("    " + hints.tidy(report.files[i]["path"], 160))
+                    say("    " + hints.short(report.files[i]["path"], 160))
                 if len(line.at) > FILES_SHOWN:
                     say(f"    and {count(len(line.at) - FILES_SHOWN)} more. Open the question to see them in parts.")
                 continue
@@ -254,11 +254,11 @@ def ask_yours(paths: list[str], say: Say, ask: Ask, all_the_same: bool = True) -
             return {}
         if many and key == "s":
             for p in paths:
-                say("    " + hints.tidy(p, 160))
+                say("    " + hints.short(p, 160))
         elif many and key == "o":
             out = {}
             for k, p in enumerate(paths):
-                say(f"\n{k + 1} of {len(paths)}: {hints.tidy(p, 160)}")
+                say(f"\n{k + 1} of {len(paths)}: {hints.short(p, 160)}")
                 out.update({k: yes for yes in ask_yours([p], say, ask, all_the_same).values()})
             return out
 
@@ -331,7 +331,7 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
     if kinds:
         said = joined([count(n, what) for what, n in kinds.most_common()])
         most = where.most_common(3 if len(where) > 4 else 4)
-        top = [f"{n:,} in {hints.tidy(folder, 100) + '/' if folder else 'the top folder'}" for folder, n in most]
+        top = [f"{n:,} in {hints.short(folder, 100) + '/' if folder else 'the top folder'}" for folder, n in most]
         if len(where) > len(most):
             top.append(f"{sum(where.values()) - sum(n for _, n in most):,} in {len(where) - len(most):,} more folders")
         out.append(f"Among {'the ' + count(len(claimed)) if len(claimed) > 1 else 'them'} "
@@ -341,7 +341,7 @@ def about_to_claim(report: Report, claimed: set[int], signs: bool = True, asks: 
     credits = sorted((report.files[i]["path"] for i in claimed if hints.is_credits(report.files[i]["path"])),
                      key=lambda p: (p.count("/"), p))[:3]
     if credits and (kinds or silent):
-        out.append(f"{joined([hints.tidy(p, 100) for p in credits])} may say who made some of them, so look into "
+        out.append(f"{joined([hints.short(p, 100) for p in credits])} may say who made some of them, so look into "
                    f"{'it' if len(credits) == 1 else 'them'} first.")
     by = _by_authors(report, silent)
     if by:
@@ -419,7 +419,7 @@ def from_elsewhere(report: Report, at: list[int], asks: bool = False) -> list[st
     lines = _by_line(some)
     left = sum(len(paths) for paths, _ in lines[CAME:])
     return [f"{count(len(some))} {say} that something in {them} comes from elsewhere:",
-            *(f"  {count(len(paths)) + ', such as ' if len(paths) > 1 else ''}{hints.tidy(paths[0], 100)}: {said}"
+            *(f"  {count(len(paths)) + ', such as ' if len(paths) > 1 else ''}{hints.short(paths[0], 100)}: {said}"
               for paths, said in lines[:CAME]),
             *([f"  and {count(left, 'more file')}. " + (
                 "Type s to see all of them first." if asks else "`grantstamp report --json` lists them all.")]
@@ -430,9 +430,9 @@ def _names_others(report: Report, i: int) -> str:
     """A file that names somebody else and is registered without a question about it, in a line: whom, and why."""
     e = report.files[i]
     who = [hints.tidy(n) for n in e["local"]["names"]]
-    why = f"A tool made it from {hints.tidy(report.tied[i], 100)}, so it goes with that" if i in report.tied else \
+    why = f"A tool made it from {hints.short(report.tied[i], 100)}, so it goes with that" if i in report.tied else \
         "You said that you made it" if i in report.made else ""
-    return f"{hints.tidy(e['path'], 100)}, with the name{'s' * (len(who) > 1)} of " + joined(
+    return f"{hints.short(e['path'], 100)}, with the name{'s' * (len(who) > 1)} of " + joined(
         who[:3] + [f"{len(who) - 3:,} more"] * (len(who) > 3)) + "." + f" {why}." * bool(why)
 
 
@@ -450,7 +450,7 @@ def _kept(report: Report, line: Line) -> str:
 def _mostly(paths: list[str], most: int = 4) -> list[str]:
     """Where most of some files lie, in words, by the outermost folders: a few of them, and how many lie elsewhere."""
     top = Counter(p.partition("/")[0] + "/" if "/" in p else "" for p in paths).most_common()
-    some = [f"{n:,} {'are ' * (not k)}in {hints.tidy(d, 80) or 'the top folder'}"
+    some = [f"{n:,} {'are ' * (not k)}in {hints.short(d, 80) or 'the top folder'}"
             for k, (d, n) in enumerate(top[:most])]
     return some + [f"{sum(n for _, n in top[most:]):,} elsewhere"] * (len(top) > most)
 
@@ -476,9 +476,9 @@ def files_to_show(report: Report, claimed: set[int], folder: str = "", among: se
         for paths, line in _by_line(some):
             if len(paths) > LISTED:
                 out += [f"    {count(len(paths))}, {which}: {line}",
-                        *("        " + hints.tidy(p, 156) for p in in_folders(paths, folder))]
+                        *("        " + hints.short(p, 156) for p in in_folders(paths, folder))]
             else:
-                out += [f"    {hints.tidy(p, 160)}: {line}" for p in paths]
+                out += [f"    {hints.short(p, 160)}: {line}" for p in paths]
     for one, many, some in ((NAMELESS, NAMELESS, silent),
                             ("that names somebody else", "that name somebody else", others),
                             ("that is yours as you said", "that are yours as you said", said),
@@ -486,7 +486,7 @@ def files_to_show(report: Report, claimed: set[int], folder: str = "", among: se
         paths = [report.files[i]["path"] for i in shown(some)]
         if paths:
             out += ["", f"{count(len(paths))} {many if len(paths) > 1 else one}:"]
-            out += ["    " + hints.tidy(p, 160) for p in (
+            out += ["    " + hints.short(p, 160) for p in (
                 in_folders(paths, folder, len(paths)) if among is None else sorted(paths))]
     return out
 
@@ -535,11 +535,11 @@ def take_out(report: Report, answers: Answers, at: list[int], called: str, folde
     for i in lost:
         d = next((d for d in report.inside[i] if d in folders), None)
         where[report.inside[i][-1] if d is None else d] += 1
-        by_name += [hints.tidy(report.files[i]["path"], 100)] if d is None else []
+        by_name += [hints.short(report.files[i]["path"], 100)] if d is None else []
     if len(by_name) == len(lost) <= LISTED:
         return f"{count(len(lost))}: {joined(by_name)}{also}"
     most = where.most_common(LISTED)
-    some = [(f"{hints.tidy(d, 100)}/" if d else "the top folder", n) for d, n in most]
+    some = [(f"{hints.short(d, 100)}/" if d else "the top folder", n) for d, n in most]
     if len(some) == 1:
         return f"{count(len(lost))}, in {some[0][0]}{also}"
     more = len(lost) - sum(n for _, n in most)
@@ -560,7 +560,7 @@ def new_files(report: Report, answers: Answers, claimed: set[int]) -> list[str]:
             one = len(some) == 1
             out += [*[""] * bool(out), head.format(it="it holds" if one else "they hold", them="it" if one else "them",
                                                    these="this file" if one else "these files")]
-            out += ["    " + hints.tidy(p, 160) for p in in_folders([report.files[i]["path"] for i in some])]
+            out += ["    " + hints.short(p, 160) for p in in_folders([report.files[i]["path"] for i in some])]
     return out
 
 
@@ -583,7 +583,7 @@ def ask_parts(report: Report, answers: Answers, says: dict[str, list[str]], say:
                               "its name is that of a well-known part") + " that many programs ship:\n")
     for k, (name, some) in enumerate(list(groups.items())[:PARTS_SHOWN], 1):
         who = ", ".join(hints.tidy(n) for n in says.get(name) or [])
-        say(f"  {k:4}  {hints.tidy(name, 160)}" + (f"   {count(len(some))}" if name.endswith("/") else "")
+        say(f"  {k:4}  {hints.short(name, 160)}" + (f"   {count(len(some))}" if name.endswith("/") else "")
             + (f"   it names {who}" if who else "")
             + ("   you made another file of this name" if not answers.again.isdisjoint(some) else ""))
     if len(groups) > PARTS_SHOWN:
@@ -630,7 +630,7 @@ def parts_again(report: Report, answers: Answers) -> list[str]:
 def parts_in_words(report: Report, some: list[str], say: Say) -> None:
     """The questions about these, where nobody is asked."""
     for n, p in enumerate(some):
-        say("\n" * bool(n) + hints.tidy(p, 200))
+        say("\n" * bool(n) + hints.short(p, 200))
         if who := report.part_says.get(p):
             say(f"    It names {joined([hints.tidy(w) for w in who])}.")
         say("    It has the name of a well-known part that many programs ship.")
@@ -716,7 +716,7 @@ def _named(report: Report, places: list[int], most: int = LISTED) -> str:
         path = report.files[i]["path"]
         box = path.split("!/", 1)[0]
         names[box if box in report.packages else path] = names.get(box, 0) + 1
-    some = [hints.tidy(p, 100) for p in list(names)[:most]]
+    some = [hints.short(p, 100) for p in list(names)[:most]]
     return ", ".join(some) + (f" and {len(names) - most:,} more" if len(names) > most else "")
 
 
@@ -771,7 +771,7 @@ def outcome(report: Report, answers: Answers, claimed: set[int] | None = None) -
     waits = {i for x in report.lines if x.unanswered or x.answer is None for i in x.at}
     near = set(stand.near) - unsure - waits
     folders = [d for d, _ in Counter(stand.near[i] for i in near).most_common()]
-    where = ", ".join(hints.tidy(d.removesuffix("!"), 100) + "/" * (d[-1:] != "!") for d in folders[:LISTED]) + (
+    where = ", ".join(hints.short(d.removesuffix("!"), 100) + "/" * (d[-1:] != "!") for d in folders[:LISTED]) + (
         f" and {len(folders) - LISTED:,} more folders" if len(folders) > LISTED else "")
     n = len(set(stand.theirs) & (report.wraps.keys() - report.aside))   # no question counts these, but their files
     boxes = "" if not n else (

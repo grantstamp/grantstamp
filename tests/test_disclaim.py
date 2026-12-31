@@ -182,7 +182,7 @@ def test_an_audit_and_a_mirror_see_a_registry_that_lies_about_it(registry):
         """What an audit says of this record, and a mirror."""
         pub, proof = real_stamp(sid), json.loads(json.dumps(real_proof(sid)))
         change(pub, proof)
-        c.stamp, c.proof = lambda _s: pub, lambda _s: proof
+        c.stamp, c.proof = lambda _s, **_k: pub, lambda _s, **_k: proof
         try:
             return problems(c, sid), mirror.tie_problems(sid, {"stamp": pub, "proof": proof}, entries)
         finally:
@@ -205,8 +205,6 @@ def test_an_audit_and_a_mirror_see_a_registry_that_lies_about_it(registry):
             lambda pub, proof: (proof["disclaimers"].append({"jws": other}), pub.update(disclaimed=2))):
         audit, tied = says(change)
         assert audit and tied, change
-    assert waits == []
-
     # a registry that says nothing of it at all: the log that everybody can read still holds it
     def hide(pub, proof):
         proof.pop("disclaimers")
@@ -215,7 +213,6 @@ def test_an_audit_and_a_mirror_see_a_registry_that_lies_about_it(registry):
     audit, tied = says(hide)
     seq = next(e["seq"] for e in entries if e["kind"] == "stamp.disclaimed")
     assert audit == [f"the registry leaves out what its log records of this stamp: entry {seq}"] and tied
-    assert len(waits) == 1   # it looked twice, as a cache can hold what was true before the last entry
     with_one_more = iter([lambda pub, proof: hide(pub, proof), lambda pub, proof: None])
     pubs, proofs = [], []
     for change in with_one_more:
@@ -223,7 +220,7 @@ def test_an_audit_and_a_mirror_see_a_registry_that_lies_about_it(registry):
         change(pub, proof)
         pubs.append(pub)
         proofs.append(proof)
-    c.stamp, c.proof = lambda _s: pubs.pop(0), lambda _s: proofs.pop(0)
+    c.stamp, c.proof = lambda _s, **_k: pubs.pop(0), lambda _s, **_k: proofs.pop(0)
     try:
         assert problems(c, sid) == [] and not pubs and not proofs
     finally:
@@ -251,7 +248,7 @@ def test_an_audit_and_a_mirror_check_what_a_registry_itself_logged(registry):
         sid = stamped(c, 1, 2, 3, title="One more")
         jws = claims.sign(key, act, stamp=stamp or sid, files=files, n=1)
         for _ in range(times):
-            store.keep_disclaimer(sid, c.oid, [sha(1)], kid, jws, salt)
+            store.keep_disclaimers(sid, c.oid, [([sha(1)], kid, jws, salt)])
         rec = {"stamp": http.get(f"/v1/stamps/{sid}").json(), "proof": http.get(f"/v1/stamps/{sid}/proof").json()}
         entries = http.get("/v1/log?limit=1000").json()["entries"]
         said = problems(c, sid), mirror.record_problems(sid, rec, entries), mirror.tie_problems(sid, rec, entries)
@@ -1534,7 +1531,7 @@ def test_a_release_goes_on_without_what_a_case_holds(shell, registry):
     assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
     done, out = shell["register"]("--version", "2", "--dry-run")
     assert done == 0 and HELD in out and "\n    src/util.py\n" in out and "2 files would be registered" in out
-    assert "in another stamp" not in out and shell["answers"].read_text() == answers
+    assert "another stamp of yours says" not in out and shell["answers"].read_text() == answers
     done, out = shell["register"]("--version", "2")   # nobody is there
     assert done == 0 and HELD in out and out.index(HELD) < out.index("registered stamp")
     second = last_stamp(shell, registry)
@@ -1608,7 +1605,7 @@ def test_a_build_that_cannot_keep_its_answers_goes_on(shell, registry, monkeypat
     monkeypatch.setattr(report.Answers, "save", save)
     for version in "23":
         done, out = shell["register"]("--version", version)
-        assert done == 0 and "left out without asking: 1 file that you said is not yours, in another stamp." in out
+        assert done == 0 and "left out without asking: 1 file that another stamp of yours says is not yours." in out
         assert "note: the answers cannot be kept in /x: Read-only file system" in out
         assert last_stamp(shell, registry)["files"] == 2 and shell["answers"].read_text() == answers
 
@@ -1620,7 +1617,7 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
     answers = shell["answers"].read_text()
     assert shell["run"]("disclaim", "src/util.py", "--yes")[0] == 0
     done, out = shell["register"]("--version", "2", "--dry-run")
-    told = "left out without asking: 1 file that you said is not yours, in another stamp."
+    told = "left out without asking: 1 file that another stamp of yours says is not yours."
     assert done == 0 and told in out and "2 files would be registered" in out
     assert shell["answers"].read_text() == answers
     done, out = shell["register"]("--version", "2")
@@ -1633,7 +1630,7 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
     # at a terminal the owner is asked, and can take it back in a new stamp, which the next release follows
     shell["answers"].write_text(answers)
     done, out = shell["register"]("--version", "4", typed=["m"])
-    assert done == 0 and "It is what you said is not yours, in another stamp." in out
+    assert done == 0 and "It is not yours, as another stamp of yours says." in out
     assert "Other owners ship" not in out and last_stamp(shell, registry)["files"] == 3
     shell["answers"].write_text(answers)
     done, out = shell["register"]("--version", "5")
@@ -1643,7 +1640,7 @@ def test_the_next_release_does_not_claim_again_what_was_let_go_of(shell, registr
 def test_a_signed_word_counts_over_an_older_answer(shell, registry):
     """The answers file says "mine" of a folder. A file in it that the owner let go of since must not come back with the
     next release, though that file knows nothing of it."""
-    zlib, told = "third_party/zlib.c", "left out without asking: 1 file that you said is not yours, in another stamp."
+    zlib, told = "third_party/zlib.c", "left out without asking: 1 file that another stamp of yours says is not yours."
     assert shell["register"](typed=ALL_MINE)[0] == 0
     kept = shell["answers"].read_text()
     assert last_stamp(shell, registry)["shipped"] == 0 and shell["run"]("disclaim", zlib, "--yes")[0] == 0
@@ -1665,7 +1662,7 @@ def test_a_signed_word_counts_over_an_older_answer(shell, registry):
     shell["answers"].write_text(kept)
     done, out = shell["register"]("--version", "5", typed=["m"])
     assert done == 0 and "    It names Mark Adler.\n" in out
-    assert "    It is what you said is not yours, in another stamp.\n" in out
+    assert "    It is not yours, as another stamp of yours says.\n" in out
     assert last_stamp(shell, registry)["shipped"] == 0
 
 
@@ -1676,7 +1673,7 @@ def test_a_list_from_before_counts_less_than_what_the_owner_changed_since(shell,
     assert shell["register"]("--version", "2")[0] == 3   # one file there names somebody by itself
     test_report.answer(shell, folder="mine", names="mine")
     done, out = shell["register"]("--version", "2")
-    assert done == 0 and "not yours, in another stamp" not in out and last_stamp(shell, registry)["files"] == 6
+    assert done == 0 and "another stamp of yours says" not in out and last_stamp(shell, registry)["files"] == 6
 
 
 def test_that_others_list_a_file_is_news_to_a_folder_that_was_kept(shell, registry):

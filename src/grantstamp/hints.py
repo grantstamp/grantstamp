@@ -150,6 +150,16 @@ def tidy(text: str, most: int = MAX_NAME) -> str:
     return text if len(text) <= most else text[:most - 3].rstrip() + "..."
 
 
+def short(path: str, most: int = MAX_NAME) -> str:
+    """A path as it is shown: as tidy() does, but a long one is cut in its middle. Its end says which file it is. Cut
+    there, two files of a deep folder looked alike, and the owner signed about one of them (0.7.10)."""
+    path = tidy(path, len(path) + 1)
+    if len(path) <= most:
+        return path
+    first = (most - 5) // 3
+    return f"{path[:first].rstrip()} ... {path[first + 5 - most:].lstrip()}"
+
+
 @lru_cache(maxsize=1 << 17)   # asked about the same ones many times
 def name_key(name: str) -> str:
     """What two spellings of one name have in common: "Valve Corporation" and "VALVE" are one, and so are "The Foo

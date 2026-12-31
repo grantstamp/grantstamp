@@ -130,6 +130,12 @@ def registry(tmp_path):
     return {"app": app, "http": http, "verifier": verifier, "settings": settings}
 
 
+@pytest.fixture(autouse=True)
+def _no_waiting_for_caches(monkeypatch):
+    """No cache stands before a registry of these tests, so an audit reads twice, and not a minute later once more."""
+    monkeypatch.setattr("grantstamp.client.READ_AGAIN", (0.0,))
+
+
 def make_client(registry, key=None):
     return Client("http://testserver", key, http=registry["http"], solve_pow=True)
 

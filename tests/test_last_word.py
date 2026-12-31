@@ -13,7 +13,7 @@ from grantstamp import hints
 from grantstamp import report as R
 from grantstamp import settle as S
 from test_answers import GUI, OWN, about, edit, job, listing, said_of, terminal, write
-from test_report import MINE, NOT_MINE, NOT_SURE, THEIRS, Killed, claimed, code, entry, paths, release, talk
+from test_report import MINE, NOT_MINE, NOT_SURE, THEIRS, Killed, claimed, code, entry, last_stamp, paths, release, talk
 
 shell = test_report.shell   # a terminal and a project
 OPEN, SRC = R.OPEN_IT, [e["path"] for e in OWN]
@@ -1538,11 +1538,13 @@ def test_a_file_that_nobody_was_asked_about_is_not_offered_to_be_let_go(shell, r
     (shell["game"] / "src" / "own.py").replace(shell["game"] / "lib" / "own.py")
     for path in (shell["home"] / "reports").glob("*.files.json"):
         path.unlink()
-    done, out = shell["register"]("--version", "3")
-    assert done == 0 and "disclaim" not in out and "lib/own.py" not in listing(shell)
-    assert "\nAn earlier stamp of yours claims 1 file that is left out now, though you were not asked, as what you " \
-           "said of others covers it: lib/own.py. If it is yours, write \"open\" at that answer in " \
-           f"{shell['answers']}, and run this again.\n" in out
+    for version in "345":   # the output of the next release said that the owner had refused it
+        done, out = shell["register"]("--version", version)
+        assert done == 0 and "disclaim" not in out and "lib/own.py" not in listing(shell)
+        assert "\nAn earlier stamp of yours claims 1 file that is left out now, though you were not asked, as what " \
+               "you said of others covers it: lib/own.py. To say whether it is yours, write \"open\" at that answer " \
+               f"in {shell['answers']}, and run this again.\n" in out
+        assert last_stamp(shell, registry)["shipped"] == 5   # nor is it in the list of what is not theirs
     edit(shell, lambda doc: [q.update(answer=OPEN) for q in doc["questions"]])
     done, _, _ = by_file(shell, ["src", "lib/own"], "--version", "3")
     assert done == 0 and "lib/own.py" in listing(shell) and "lib/1.py" not in listing(shell)
@@ -1613,3 +1615,24 @@ def test_a_copy_of_the_owners_file_at_a_refused_place_goes_with_the_answer_about
     put(shell, {"out/zip.py": code(21, ANN)})
     done, out = shell["register"]("--version", "2", typed=["", "y", "m", "y"])
     assert {"src/zip.py", "out/zip.py"} < set(listing(shell)) and "Left out too" not in out
+
+
+@pytest.mark.parametrize("other", ["a/gone.c", "z/gone.c"])
+def test_a_copy_of_several_files_stays_out_with_any_of_them(tmp_path, other):
+    """It was left out unasked with a refused file, and before that with another one. Which of the two counted hung on
+    the order of a set, which differs from run to run: one build job registered, and the next one asked."""
+    files = [*(entry(f"third_party/{k}.c", sha=k * 64) for k in "abc"), *OWN]
+    release(files, tmp_path, {"third_party": NOT_MINE})
+    files.append(entry("m/x.c", sha="a" * 64))
+    rep, _ = job(files, tmp_path)
+    assert [paths(rep, x.at) for x in rep.open] == [["m/x.c"]]
+
+    def left_out(doc):
+        q = next(q for q in doc["questions"] if "m/x.c" in doc["files"][q["id"]])
+        assert q["why"] == ["copy: third_party/a.c"]
+        q.update(answer=NOT_MINE, unasked=True, done="n", why=[*q["why"], f"copy: {other}"])
+        doc["files"][q["id"]]["m/x.c"] += " 1"
+    write(tmp_path, left_out)
+    for _ in range(2):
+        rep, _ = job(files, tmp_path)
+        assert claimed(rep) == SRC and not rep.open and said_of(tmp_path)["m/x.c"] == NOT_MINE

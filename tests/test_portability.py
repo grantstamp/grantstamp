@@ -340,7 +340,7 @@ def test_a_move_takes_no_statement_about_another_stamp_or_about_files_that_it_ne
             (stamp(1, 2), _made(1)["sha256"], None), (stamp(3, 4), _made(3)["sha256"], other),
             (stamp(5, 6), "f" * 64, None))):
         jws = claims.sign(key, "disclaim", stamp=about or sid, files=claims.disclaimed_digest([sha], salt), n=1)
-        a["store"].keep_disclaimer(sid, oid, [sha], thumbprint(public_jwk(key)), jws, salt)
+        a["store"].keep_disclaimers(sid, oid, [([sha], thumbprint(public_jwk(key)), jws, salt)])
         cosign(pair, a)
         item = next(x for x in portable.build_export(at_a, oid, bundles=bundles)["stamps"] if x["stamp"] == sid)
         assert len(item["disclaimers"]) == 1

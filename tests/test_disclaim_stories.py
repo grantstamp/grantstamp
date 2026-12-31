@@ -38,6 +38,14 @@ class Model:
     def lists(self, o):
         return {f for x in self.of(o, "active", "suspended") for f in x["ship"] | x["gone"]}
 
+    def went(self, o):
+        """What a stamp of the owner let go of and none of theirs claimed since. Older claims do not count."""
+        gone = {}
+        for x in self.of(o, "active", "suspended"):
+            for f in x["gone"]:
+                gone[f] = max(gone.get(f, -1), x["at"][f])
+        return {f for f, at in gone.items() if not any(f in self.claims(x) and x["at"][f] > at for x in self.of(o))}
+
     def held(self, o):
         """What the owner took out of a stamp that a case holds."""
         return {f for p, f, x in self.barred if p == o and x["case"] in HOLDS}
@@ -104,7 +112,7 @@ def test_a_random_story_agrees_with_a_simple_model(registry, seed):
             if taken:
                 before = m.holds(o)
                 m.stamps[sid] = {"id": sid, "o": o, "files": files, "gone": set(), "ship": ship, "status": "active",
-                                 "case": None}
+                                 "case": None, "at": dict.fromkeys(files, step)}   # when it last said so of each file
                 m.asked[o] |= (ship & before) | (set(files) & m.others(o).keys() if shows else set())
             continue
         if not m.stamps:
@@ -116,6 +124,7 @@ def test_a_random_story_agrees_with_a_simple_model(registry, seed):
             try:
                 c._request("POST", f"/v1/stamps/{sid}/files", {"files": [ENTRY[f] for f in files]}, sign=True)
                 x["files"] = x["files"] + files
+                x["at"].update(dict.fromkeys(files, step))
                 assert x["status"] != "withdrawn" and not set(files) & x["gone"], (step, act, files, x)
                 assert not m.refuses(x["o"], files) or x["status"] == "suspended", (step, act, files, x)
             except RegistryError as e:
@@ -132,6 +141,7 @@ def test_a_random_story_agrees_with_a_simple_model(registry, seed):
                 continue
             if fits:
                 x["gone"] |= files
+                x["at"].update(dict.fromkeys(files, step))
                 m.asked[x["o"]] |= files & m.holds(x["o"])
                 m.out(x, files)
         elif act == "withdraw" and x["status"] != "withdrawn":
@@ -172,7 +182,7 @@ def test_a_random_story_agrees_with_a_simple_model(registry, seed):
         dry = c.register({"files": [ENTRY[f] for f in free]}, title="x", dry_run=True)
         listed = {free[int(k)]: n for k, n in dry["listed_by_others"].items()}
         assert listed == {f: n for f, n in others.items() if f in free}, o
-        went = {f for x in m.of(o, "active", "suspended") for f in x["gone"]} - mine
+        went = m.went(o)
         assert {free[k] for k in dry["let_go_before"]} == went & set(free), o
         assert {free[k] for k in dry["listed_before"]} == (m.lists(o) - mine - went) & set(free), o
         assert {free[k] for k in dry.get("held_by_case", [])} == m.held(o) & set(free), o

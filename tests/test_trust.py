@@ -361,7 +361,7 @@ def test_throwaway_accounts_share_one_pool_and_the_registry_has_a_ceiling(tmp_pa
         real.register(b, title="Real Game 2", policy=POLICY, exclusive=False)
     assert e.value.status == 507 and e.value.detail["error"] == "this registry is full"
     st = reg["http"].get("/v1/status").json()["database"]
-    assert st["features"] == 3 * n and st["features_limit"] == int(n * 3.5)
+    assert st["features"] == 3 * n // 10_000 * 10_000 and st["features_limit"] == int(n * 3.5)   # in round numbers
 
     from grantstamp_server import admin
     junk = make_client(reg).search("junk")["results"][0]["id"]

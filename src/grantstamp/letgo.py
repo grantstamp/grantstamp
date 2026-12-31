@@ -30,6 +30,7 @@ from .util import home_dir, sha256_hex
 Say = Callable[[str], None]
 KEPT_LISTS = 200   # stamps whose lists are read, the newest
 SHOWN = 12         # files that are named at once
+WHOLE_NAME = 400   # characters of a path that are shown where the owner signs about it: nearly always all of it
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -122,15 +123,15 @@ class Mine:
 
     def name(self, sha: str, sid: str = "") -> str:
         """What to call a file: by its path in a stamp, or in the newest one with a list that has it, with those of its
-        copies there. Or by what else is known of it."""
+        copies there. Or by what else is known of it. The owner signs about what is called so."""
         from .report import joined
 
         some = [sid] if sid else [*self.titles, *self.lists]
         paths = next((p for x in some if (p := self.paths(sha, x))), None) or [p for p, h in self.here if h == sha]
         if paths:
-            copies = [hints.tidy(p, 120) for p in paths[1:3]] + [f"{len(paths) - 3:,} more"] * (len(paths) > 3)
-            return hints.tidy(paths[0], 160) + (f", and its cop{'y' if len(paths) == 2 else 'ies'} "
-                                                f"{joined(copies)}" if copies else "")
+            copies = [hints.short(p, 120) for p in paths[1:3]] + [f"{len(paths) - 3:,} more"] * (len(paths) > 3)
+            return hints.short(paths[0], WHOLE_NAME) + (f", and its cop{'y' if len(paths) == 2 else 'ies'} "
+                                                        f"{joined(copies)}" if copies else "")
         of = "" if sid else next(iter(self.held.get(sha) or []), "")
         return (f"a file of {self.title(of)}, sha256 " if of else "sha256 ") + f"{sha[:16]}..."
 
@@ -154,14 +155,16 @@ class Mine:
 
     def by_stamp(self, shas: Iterable[str], only: set[str] | None = None) -> dict[str, list[str]]:
         """The files that each stamp would let go of, the newest stamp first. ``only``: of these stamps. An archive goes
-        with the last of its files, as far as the stamp's list is kept here and ``held`` knows of them (around)."""
+        with the last of its files, as far as the stamp's list or the folder that the owner named says what is in it,
+        and ``held`` knows of that (around)."""
         out: dict[str, set[str]] = defaultdict(set)
+        there = _archives(self.here)
         for sha in shas:
             for sid in self.held.get(sha) or []:
                 if only is None or sid in only:
                     out[sid].add(sha)
         for sid, gone in out.items():
-            for h, inner in _archives(self.lists.get(sid, {})):
+            for h, inner in _archives(self.lists[sid].values()) if sid in self.lists else there:
                 if sid in self.held.get(h, ()) and inner & gone and not any(
                         sid in self.held.get(x, ()) for x in inner - gone):
                     gone.add(h)
@@ -170,19 +173,23 @@ class Mine:
             order.get(x[0], len(order)), x[0]))}
 
 
-def _archives(files: dict[str, tuple[str, str]]) -> list[tuple[str, set[str]]]:
-    """The archives in a stamp's list: the hash of each, and those of the files in it."""
+def _archives(files: Iterable[tuple[str, str]]) -> list[tuple[str, set[str]]]:
+    """The archives among some files, each by its path and hash: the hash of each, and those of the files in it."""
     inner: dict[str, set[str]] = defaultdict(set)
-    for path, h in files.values():
+    files = list(files)
+    for path, h in files:
         if "!/" in path:
             inner[path.partition("!/")[0]].add(h)
-    return [(h, inner[path]) for path, h in files.values() if path in inner]
+    return [(h, inner[path]) for path, h in files if path in inner]
 
 
-def around(lists: dict[str, dict[str, tuple[str, str]]], shas: Iterable[str]) -> set[str]:
-    """These files, with the archives that hold one of them and all that is in those: what to ask the registry about."""
+def around(lists: dict[str, dict[str, tuple[str, str]]], shas: Iterable[str],
+           here: Iterable[tuple[str, str]] = ()) -> set[str]:
+    """These files, with the archives that hold one of them and all that is in those: what to ask the registry about.
+    ``here``: the files of a folder that the owner named."""
     out = set(shas)
-    more = [{h, *inner} for files in lists.values() for h, inner in _archives(files) if inner & out]
+    more = [{h, *inner} for files in (*(x.values() for x in lists.values()), here) for h, inner in _archives(files)
+            if inner & out]
     return out.union(*more)
 
 
@@ -197,35 +204,80 @@ def same_title(a: str, b: str) -> bool:
     return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
 
 
-def find(words: list[str], lists: dict[str, dict[str, tuple[str, str]]], here: list[tuple[str, str]], root: Path,
-         ) -> tuple[dict[str, dict[str, dict[str, str]]], list[str]]:
-    """The files that the owner named, by each word: their paths and hashes, by the stamp whose list has them, in the
-    order of the lists. A word is a path, a folder or a pattern as --exclude reads it. In a folder that the owner named
-    (``here``), or else in the lists that are kept here. Or it is a hash, or a file on this disk, which ``here`` has
-    then too. What no list says stands by "". And the words that name nothing."""
-    from .fingerprint.bundle import called
+def _plain(path: str) -> str:
+    """A path in a stamp's list as it is typed: that of a file in an archive as "pack.zip/inside.py"."""
+    return path.replace("!/", "/").removesuffix("!")
 
-    def among(word: str, some: list[tuple[str, str]]) -> dict[str, str]:
-        names = [p.replace("!/", "/").removesuffix("!") for p, _ in some]
-        return dict(some[i] for i in called(word.replace("!/", "/"), names, root))
+
+def _called_so(path: str, tail: str) -> str:
+    """The outermost folder in a path that is called so, or the path itself."""
+    steps = path.split("/")
+    return next((some for k in range(1, len(steps))
+                 if ("/" + (some := "/".join(steps[:k]))).lower().endswith("/" + tail)), path)
+
+
+def meant(word: str, files: list[tuple[str, str]], root: Path) -> tuple[set[str], list[str]]:
+    """The paths, among these files, of what the owner named to let go of it, which is for good. First, what has that
+    very path: a file, or all that is in a folder. Else what --exclude would find by it, in letters of either kind: by
+    a pattern, or by the end of a path. A word that is no pattern stands for one thing. Where it fits several that
+    differ, as "util.py" does in many a project, nothing is meant, and the second value names them (0.7.10)."""
+    from .fingerprint.bundle import called, escape, place_in, unquoted
+
+    word = unquoted(word)
+    names = {p: _plain(p) for p, _ in files}
+    for typed in (word, place_in(word, root)):
+        typed = _plain(typed.replace("\\", "/")).removeprefix("./").strip("/")
+        if got := {p for p, name in names.items() if typed and (name == typed or name.startswith(typed + "/"))}:
+            return got, []
+    paths, typed = list(names), word.replace("!/", "/")
+    places = [names[p] for p in paths]
+    hits = called(escape(typed), places, root) if "[" in typed else []   # a name can hold what a pattern does
+    if not hits:
+        hits = called(typed, places, root)
+        if re.search(r"[*?[]", typed):
+            return {paths[i] for i in hits}, []
+    tail = typed.replace("\\", "/").removeprefix("./").strip("/").lower()
+    found = {paths[i]: _called_so(places[i], tail) for i in hits}   # by the path of a file, what the word stands for
+    within: dict[str, set[tuple[str, str]]] = defaultdict(set)      # by that, the files there and what they hold
+    for p, h in files:
+        if p in found:
+            within[found[p]].add((names[p][len(found[p]):], h))
+    if any(some != within[next(iter(within))] for some in within.values()):
+        return set(), sorted(within)
+    return set(found), []
+
+
+def find(words: list[str], lists: dict[str, dict[str, tuple[str, str]]], here: list[tuple[str, str]], root: Path,
+         ) -> tuple[dict[str, dict[str, dict[str, str]]], list[str], dict[str, list[str]]]:
+    """The files that the owner named, by each word: their paths and hashes, by the stamp whose list has them, in the
+    order of the lists. A word is a path, a folder or a pattern (meant). In a folder that the owner named (``here``),
+    or else in the lists that are kept here. Or it is a hash, or a file on this disk, which ``here`` has then too. What
+    no list says stands by "". Then the words that name nothing, and those that can stand for several things, each with
+    these."""
     out: dict[str, dict[str, dict[str, str]]] = {}
-    odd = []
+    odd, many, there = [], {}, list(here)
+    kept = {sid: list(files.values()) for sid, files in lists.items()}
+    every = list(dict.fromkeys(x for files in kept.values() for x in files))
     for word in words:
         got: dict[str, dict[str, str]] = {}
         if SHA256.fullmatch(word.lower()):
             got[""] = {word: word.lower()}
-        elif some := among(word, here):
-            got[""] = some
         else:
-            got = {sid: some for sid, files in lists.items() if (some := among(word, list(files.values())))}
-            if not got and (path := Path(os.path.expanduser(word))).is_file():
+            for some, by in ((there, {"": there}), (every, kept)):
+                paths, several = meant(word, some, root)
+                if several:
+                    many[word] = several
+                got = {sid: x for sid, files in by.items() if (x := {p: h for p, h in files if p in paths})}
+                if got or several:
+                    break
+            if not got and word not in many and (path := Path(os.path.expanduser(word))).is_file():
                 here.append((word, _hash_of(path)))
                 got[""] = dict(here[-1:])
         if got:
             out[word] = got
-        else:
+        elif word not in many:
             odd.append(word)
-    return out, odd
+    return out, odd, many
 
 
 def as_now(found: Iterable[dict[str, str]]) -> tuple[set[str], set[str]]:
@@ -257,8 +309,8 @@ def keep(said: dict[str, Any], path_of: Callable[[str], str]) -> Path:
 
 
 def let_go(c: Any, mine: Mine, stamps: dict[str, list[str]], say: Say) -> tuple[int, list[str]]:
-    """Sign for each stamp that these files are not the owner's, and send it. Returns how many stamps let go of them,
-    and why others did not."""
+    """Sign for each stamp that these files are not the owner's, and send it. Returns how many stamps let go of some,
+    and why others did not, or not of all."""
     import httpx
 
     from .client import RegistryError
@@ -267,7 +319,7 @@ def let_go(c: Any, mine: Mine, stamps: dict[str, list[str]], say: Say) -> tuple[
         keep(said, lambda h: mine.name(h, said["stamp"]))
     done, failed = 0, []
     for n, (sid, shas) in enumerate(stamps.items()):
-        shas = sorted(shas)
+        shas, sent = sorted(shas), 0
         try:
             if len(shas) > claims.MAX_DISCLAIMED and sid in mine.lists:   # the registry could say it at the last part
                 rest = {h for _p, h in mine.lists[sid].values()}.difference(shas)
@@ -276,10 +328,16 @@ def let_go(c: Any, mine: Mine, stamps: dict[str, list[str]], say: Say) -> tuple[
                                   f"`grantstamp withdraw {sid}`")
                     continue
             for k in range(0, len(shas), claims.MAX_DISCLAIMED):
-                c.disclaim(sid, shas[k:k + claims.MAX_DISCLAIMED], keep=kept)
+                c.disclaim(sid, some := shas[k:k + claims.MAX_DISCLAIMED], keep=kept)
+                sent += len(some)
+                say_mine(some, yes=False)
         except (RegistryError, httpx.TransportError) as exc:
             d = getattr(exc, "detail", "the registry could not be reached, or its answer was lost")
             why = f"{mine.title(sid)}: {d.get('error') if isinstance(d, dict) else d}"
+            if sent:   # what is signed about many files goes in parts
+                done += 1
+                why = f"{len(shas) - sent:,} of the {len(shas):,} files of {why}"
+                say(f"  {mine.title(sid)} let go of {sent:,} files")
             if isinstance(exc, RegistryError) and exc.status != 429:
                 failed.append(why)
                 continue
@@ -289,6 +347,5 @@ def let_go(c: Any, mine: Mine, stamps: dict[str, list[str]], say: Say) -> tuple[
                           + ": what was done stays done")
             break
         done += 1
-        say_mine(shas, yes=False)
         say(f"  {mine.title(sid)} let go of {len(shas):,} file{'s' * (len(shas) != 1)}")
     return done, failed
